@@ -122,7 +122,6 @@ export const WS_CLIENT_ACTIONS = [
   'member:delete',
   'profile:update',
   'notifications:read-all',
-  'mqtt:configure',
   'mqtt:publish',
   'cloud-mqtt:configure',
   'cloud-mqtt:sync',

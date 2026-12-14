@@ -23,6 +23,7 @@ const (
 	AddonMosquitto   AddonID = "mosquitto"
 	AddonZigbee2MQTT AddonID = "zigbee2mqtt"
 	AddonCloudflared AddonID = "cloudflared"
+	AddonNgrok       AddonID = "ngrok"
 )
 
 // AddonInfo holds live status of a native component for CLI & TUI display.
@@ -108,6 +109,17 @@ func ListAddons(ctx context.Context, layout Layout) []AddonInfo {
 		cfStatus = "binary ready (" + cfBin + ")"
 	}
 
+	ngrokBin := FindNgrokBin(layout)
+	ngrokInstalled := ngrokBin != ""
+	ngrokURL := queryNgrokAPIURL()
+	ngrokRunning := ngrokURL != ""
+	ngrokStatus := "not installed"
+	if ngrokRunning {
+		ngrokStatus = "live (" + ngrokURL + ")"
+	} else if ngrokInstalled {
+		ngrokStatus = "binary ready (" + ngrokBin + ")"
+	}
+
 	return []AddonInfo{
 		{
 			ID:          AddonCore,
@@ -145,6 +157,15 @@ func ListAddons(ctx context.Context, layout Layout) []AddonInfo {
 			InstallPath: cfBin,
 			StatusText:  cfStatus,
 		},
+		{
+			ID:          AddonNgrok,
+			Name:        "ngrok Free Tunnel",
+			Description: "Instant HTTPS test URL for Core REST API (use [n] on Overview)",
+			Installed:   ngrokInstalled,
+			Running:     ngrokRunning,
+			InstallPath: ngrokBin,
+			StatusText:  ngrokStatus,
+		},
 	}
 }
 
@@ -162,8 +183,10 @@ func InstallAddon(ctx context.Context, layout Layout, id AddonID) (string, error
 		return installZigbee2MQTT(ctx, layout)
 	case AddonCloudflared:
 		return installCloudflared(ctx, layout)
+	case AddonNgrok:
+		return InstallNgrok(ctx, layout)
 	default:
-		return "", fmt.Errorf("unknown addon %q (allowed: ruangkit-core, mosquitto, zigbee2mqtt, cloudflared)", id)
+		return "", fmt.Errorf("unknown addon %q (allowed: ruangkit-core, mosquitto, zigbee2mqtt, cloudflared, ngrok)", id)
 	}
 }
 
@@ -292,7 +315,7 @@ func installMosquitto(ctx context.Context, layout Layout) (string, error) {
 func installZigbee2MQTT(ctx context.Context, layout Layout) (string, error) {
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
-		return "", errors.New("Node.js 18+ is required for native Zigbee2MQTT (install Node.js LTS from nodejs.org or via brew/apt/winget)")
+		return "", errors.New("node.js 18+ is required for native Zigbee2MQTT (install Node.js LTS from nodejs.org or via brew/apt/winget)")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", errors.New("git is required to install native Zigbee2MQTT")
@@ -504,7 +527,7 @@ func downloadFile(ctx context.Context, rawURL, dst string, mode os.FileMode) err
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("download %s returned HTTP %d", rawURL, resp.StatusCode)
 	}

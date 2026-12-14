@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Bell,
   Clock,
   Cpu,
   Grid2x2,
@@ -10,13 +9,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { HouseholdMember, NavTab } from '../types/iot';
-import { AvatarIllustration, RuangKitLogo } from './ui/Primitives';
+import { AvatarIllustration } from './ui/Primitives';
 
 interface SidebarRailProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  unreadNotifications: number;
-  onOpenNotifications: () => void;
   onOpenSettings: () => void;
   profileAvatar: HouseholdMember['avatarVariant'];
 }
@@ -46,31 +43,21 @@ const MOBILE_TABS: Array<{
 export const SidebarRail: React.FC<SidebarRailProps> = ({
   activeTab,
   onSelectTab,
-  unreadNotifications,
-  onOpenNotifications,
   onOpenSettings,
   profileAvatar,
 }) => {
   return (
     <>
-      {/* Desktop Floating White Pill Rail */}
+      {/* Desktop Detached Floating Pill Rails */}
       <aside
         aria-label="Primary navigation"
-        className="hidden md:flex flex-col items-center justify-between gap-2.5 lg:gap-4 w-[68px] shrink-0 self-start bg-white rounded-[34px] py-3 lg:py-4 px-1.5 shadow-[0_4px_24px_rgba(20,24,38,0.04)] sticky top-3 lg:top-5 h-[calc(100dvh-24px)] lg:h-[calc(100dvh-40px)] max-h-[820px] overflow-y-auto no-scrollbar"
+        className="hidden md:flex flex-col items-center justify-between w-[58px] shrink-0 self-start sticky top-5 h-[calc(100dvh-116px)] min-h-[420px] max-h-[760px]"
       >
-        {/* Top brand mark */}
-        <button
-          type="button"
-          onClick={() => onSelectTab('dashboard')}
-          aria-label="RuangKit Home"
-          title="RuangKit"
-          className="w-9 h-9 lg:w-10 lg:h-10 shrink-0 rounded-2xl flex items-center justify-center hover:bg-[#F3F5FA] transition-colors"
+        {/* Top Navigation Pill */}
+        <nav
+          aria-label="Main sections"
+          className="bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full p-2 flex flex-col items-center gap-2"
         >
-          <RuangKitLogo size={26} />
-        </button>
-
-        {/* Center 6 primary nav icons */}
-        <nav className="flex flex-col items-center gap-1.5 lg:gap-2 shrink-0" aria-label="Main sections">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -82,10 +69,10 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
                 aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
                 title={item.label}
-                className={`relative w-9 h-9 lg:w-10 lg:h-10 shrink-0 rounded-full flex items-center justify-center transition-all duration-200 ${
+                className={`w-10 h-10 shrink-0 rounded-[15px] flex items-center justify-center transition-all duration-150 ${
                   isActive
-                    ? 'bg-[#1A1C20] text-white shadow-[0_6px_14px_rgba(26,28,32,0.22)]'
-                    : 'text-[#8C92A0] hover:text-[#1A1C20] hover:bg-[#F4F6FA]'
+                    ? 'bg-[#559129] dark:bg-[#66AA35] text-white shadow-[0_6px_14px_rgba(85,145,41,0.28)]'
+                    : 'text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822]'
                 }`}
               >
                 <Icon className="w-[18px] h-[18px]" />
@@ -94,17 +81,17 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
           })}
         </nav>
 
-        {/* Bottom utilities: Settings, Notifications, Profile Avatar */}
-        <div className="flex flex-col items-center gap-1.5 lg:gap-2 shrink-0">
+        {/* Bottom Utility Pill: Settings + Profile Avatar */}
+        <div className="bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full p-2 flex flex-col items-center gap-2">
           <button
             type="button"
             onClick={onOpenSettings}
             aria-label="Settings and Connection Config"
             title="Settings"
-            className={`w-9 h-9 lg:w-10 lg:h-10 shrink-0 rounded-full flex items-center justify-center transition-colors ${
+            className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors ${
               activeTab === 'profile'
-                ? 'bg-[#F0F2F7] text-[#1A1C20]'
-                : 'text-[#8C92A0] hover:text-[#1A1C20] hover:bg-[#F4F6FA]'
+                ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-white'
+                : 'text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822]'
             }`}
           >
             <Settings className="w-[18px] h-[18px]" />
@@ -112,37 +99,24 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
 
           <button
             type="button"
-            onClick={onOpenNotifications}
-            aria-label={`Notifications (${unreadNotifications} unread)`}
-            title="Notifications"
-            className="relative w-9 h-9 lg:w-10 lg:h-10 shrink-0 rounded-full flex items-center justify-center text-[#8C92A0] hover:text-[#1A1C20] hover:bg-[#F4F6FA] transition-colors"
-          >
-            <Bell className="w-[18px] h-[18px]" />
-            {unreadNotifications > 0 && (
-              <span className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#F98B2B] text-white text-[10px] font-semibold flex items-center justify-center leading-none tabular-nums">
-                {unreadNotifications}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => onSelectTab('profile')}
             aria-label="User Profile and Access"
-            title="Profile & Family"
-            className={`mt-0.5 shrink-0 rounded-full p-0.5 transition-all ${
-              activeTab === 'profile' ? 'ring-2 ring-[#1A1C20]' : 'hover:ring-2 hover:ring-[#D7DCE6]'
+            title="Profile & Gateway"
+            className={`shrink-0 rounded-full p-0.5 transition-all ${
+              activeTab === 'profile'
+                ? 'ring-2 ring-[#559129] dark:ring-[#8CE63C]'
+                : 'hover:ring-2 hover:ring-[#C7D4C9] dark:hover:ring-[#3A4A40]'
             }`}
           >
-            <AvatarIllustration variant={profileAvatar} size={34} />
+            <AvatarIllustration variant={profileAvatar} size={36} />
           </button>
         </div>
       </aside>
 
-      {/* Mobile Bottom Navigation Bar (5 labeled tabs, ~7.5% of 844px viewport) */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 min-h-16 bg-white/95 backdrop-blur-md border-t border-[#E8EBF2] px-1.5 sm:px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around gap-0.5 shadow-[0_-6px_24px_rgba(20,24,38,0.06)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 min-h-16 bg-white/95 dark:bg-[#161E1A]/95 backdrop-blur-md border-t border-[#E3EAE4] dark:border-[#2A362F] px-1.5 sm:px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around gap-0.5 shadow-[0_-6px_24px_rgba(16,28,18,0.06)]"
       >
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon;
@@ -155,17 +129,19 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
               aria-label={item.label}
               aria-current={isActive ? 'page' : undefined}
               className={`flex-1 min-w-0 max-w-[76px] min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                isActive ? 'text-[#1A1C20]' : 'text-[#8C92A0]'
+                isActive ? 'text-[#142217] dark:text-white' : 'text-[#6C796F] dark:text-[#98A69B]'
               }`}
             >
               <span
                 className={`px-2.5 sm:px-3 py-1 rounded-full flex items-center justify-center transition-colors ${
-                  isActive ? 'bg-[#1A1C20] text-white' : ''
+                  isActive ? 'bg-[#559129] dark:bg-[#66AA35] text-white' : ''
                 }`}
               >
                 <Icon className="w-[17px] h-[17px]" />
               </span>
-              <span className="text-[10px] font-semibold leading-none truncate max-w-full">{item.shortLabel}</span>
+              <span className="text-[10px] font-semibold leading-none truncate max-w-full">
+                {item.shortLabel}
+              </span>
             </button>
           );
         })}

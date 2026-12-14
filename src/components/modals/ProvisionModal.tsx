@@ -91,9 +91,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     onClose();
   };
 
+  const fieldCls =
+    'w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]';
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Add Device"
@@ -102,147 +105,135 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="bg-white rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(17,24,39,0.22)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain"
+        className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-[#E3EAE4] dark:border-[#2A362F]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#F2F4F8]">
-          <h2 className="text-base font-semibold text-[#1A1C20]">Add Device</h2>
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
+          <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF]">Add Device</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-full bg-[#F4F6FA] hover:bg-[#EAEFF7] flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3">
-            <div className="rounded-2xl bg-[#F8F9FC] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[#5A606D]">
-                Tuya &amp; Zigbee devices managed in Core sync automatically.
-              </span>
-              {state.activeCoreId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSyncCore(state.activeCoreId);
-                    onClose();
-                  }}
-                  className="px-2.5 py-1 rounded-full bg-white border border-[#E3E7F0] text-[11px] font-semibold text-[#1A1C20] inline-flex items-center gap-1 shrink-0"
-                >
-                  <RefreshCw className="w-3 h-3" /> Sync Core
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {PROTOCOLS.map((p) => {
-                const Icon = p.icon;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setProtocol(p.id)}
-                    className={`p-2.5 rounded-2xl border text-left flex items-center gap-2 text-xs font-semibold ${
-                      protocol === p.id
-                        ? 'border-[#1A1C20] bg-[#1A1C20] text-white'
-                        : 'border-[#E3E7F0] bg-[#F8F9FC] text-[#1A1C20]'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{p.title}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div>
-              <input
-                type="text"
-                aria-label="Device name"
-                aria-invalid={Boolean(error)}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Device name"
-                className={`w-full px-3.5 py-2.5 rounded-2xl bg-[#F8F9FC] border text-xs ${
-                  error ? 'border-[#D93025]' : 'border-[#E3E7F0]'
-                }`}
-              />
-              {error && (
-                <p role="alert" className="mt-1 text-[11px] text-[#D93025] font-medium">
-                  {error}
-                </p>
-              )}
-            </div>
-
-            {state.cores.length > 1 && (
-              <select
-                value={coreId}
-                onChange={(e) => setCoreId(e.target.value)}
-                aria-label="Core"
-                className="w-full px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-[#556358] dark:text-[#98A69B]">
+              Tuya &amp; Zigbee devices managed in Core sync automatically.
+            </span>
+            {state.activeCoreId && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSyncCore(state.activeCoreId);
+                  onClose();
+                }}
+                className="px-2.5 py-1 rounded-full bg-white dark:bg-[#232F28] border border-[#DCE5DD] dark:border-[#2A362F] text-[11px] font-semibold text-[#142217] dark:text-[#EEF4EF] inline-flex items-center gap-1 shrink-0"
               >
-                {state.cores.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                <RefreshCw className="w-3 h-3" /> Sync Core
+              </button>
             )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <select
-                value={roomId}
-                onChange={(e) => setRoomId(e.target.value)}
-                aria-label="Room"
-                className="w-full px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
-              >
-                <option value="">Unassigned</option>
-                {state.rooms.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as DeviceCategory)}
-                aria-label="Category"
-                className="w-full px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
-              >
-                <option value="switches">Switch</option>
-                <option value="meters">Meter</option>
-                <option value="sensors">Sensor</option>
-                <option value="lighting">Light</option>
-                <option value="climate">Climate</option>
-              </select>
-            </div>
-
-            <input
-              type="text"
-              value={mqttTopic}
-              onChange={(e) => setMqttTopic(e.target.value)}
-              placeholder="Telemetry topic (optional)"
-              className="w-full px-3.5 py-2 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs font-mono"
-            />
-            <input
-              type="text"
-              value={commandTopic}
-              onChange={(e) => setCommandTopic(e.target.value)}
-              placeholder="Command topic (optional)"
-              className="w-full px-3.5 py-2 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs font-mono"
-            />
           </div>
 
-          <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#F2F4F8] bg-white">
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-full bg-[#1A1C20] hover:bg-[#2F333B] text-white text-xs font-semibold transition-colors"
+          <div className="grid grid-cols-2 gap-2">
+            {PROTOCOLS.map((p) => {
+              const Icon = p.icon;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setProtocol(p.id)}
+                  className={`p-2.5 rounded-2xl border text-left flex items-center gap-2 text-xs font-semibold ${
+                    protocol === p.id
+                      ? 'border-[#559129] bg-[#559129] text-white'
+                      : 'border-[#DCE5DD] dark:border-[#2A362F] bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{p.title}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div>
+            <input
+              type="text"
+              aria-label="Device name"
+              aria-invalid={Boolean(error)}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Device name"
+              className={`${fieldCls} ${error ? 'border-[#D9482B]' : ''}`}
+            />
+            {error && (
+              <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+                {error}
+              </p>
+            )}
+          </div>
+
+          {state.cores.length > 1 && (
+            <select value={coreId} onChange={(e) => setCoreId(e.target.value)} aria-label="Core" className={fieldCls}>
+              {state.cores.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select value={roomId} onChange={(e) => setRoomId(e.target.value)} aria-label="Room" className={fieldCls}>
+              <option value="">Unassigned</option>
+              {state.rooms.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as DeviceCategory)}
+              aria-label="Category"
+              className={fieldCls}
             >
-              Add
-            </button>
+              <option value="switches">Switch</option>
+              <option value="meters">Meter</option>
+              <option value="sensors">Sensor</option>
+              <option value="lighting">Light</option>
+              <option value="climate">Climate</option>
+            </select>
           </div>
+
+          <input
+            type="text"
+            value={mqttTopic}
+            onChange={(e) => setMqttTopic(e.target.value)}
+            placeholder="Telemetry topic (optional)"
+            className={`${fieldCls} font-mono`}
+          />
+          <input
+            type="text"
+            value={commandTopic}
+            onChange={(e) => setCommandTopic(e.target.value)}
+            placeholder="Command topic (optional)"
+            className={`${fieldCls} font-mono`}
+          />
+        </div>
+
+        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A]">
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors"
+          >
+            Add
+          </button>
+        </div>
       </form>
     </div>
   );

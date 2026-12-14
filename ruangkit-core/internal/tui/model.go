@@ -29,6 +29,7 @@ const (
 	PromptConsoleCmd
 	PromptConnectURL
 	PromptConnectToken
+	PromptNgrokToken
 )
 
 type PromptState struct {
@@ -73,6 +74,8 @@ const (
 	OpAddonUninstall
 	OpCoreCheckUpdate
 	OpCoreSelfUpdate
+	OpToggleServe
+	OpToggleNgrok
 )
 
 type AsyncRequest struct {
@@ -102,22 +105,22 @@ type State struct {
 
 	Snapshot domain.CoreSnapshot
 
-	Logs       []domain.LogEntry
-	LogModule  string
-	LogLevel   string
-	LogOffset  int
-	logModIdx  int
-	logLvlIdx  int
+	Logs      []domain.LogEntry
+	LogModule string
+	LogLevel  string
+	LogOffset int
+	logModIdx int
+	logLvlIdx int
 
-	Devices    []UnifiedDeviceRow
-	DevCursor  int
-	DevOffset  int
+	Devices   []UnifiedDeviceRow
+	DevCursor int
+	DevOffset int
 
-	DBTables    []string
-	DBTableIdx  int
-	DBInspect   domain.DbInspection
-	ConsoleOut  string
-	ConsoleCmd  string
+	DBTables   []string
+	DBTableIdx int
+	DBInspect  domain.DbInspection
+	ConsoleOut string
+	ConsoleCmd string
 
 	Layout       sysmgr.Layout
 	Addons       []sysmgr.AddonInfo
@@ -129,6 +132,45 @@ type State struct {
 
 	Prompt     PromptState
 	ShouldQuit bool
+
+	OverviewCard int
+	QuickOpen    bool
+	QuickCursor  int
+
+	ServeRunning bool
+	ServeBusy    bool
+	NgrokRunning bool
+	NgrokBusy    bool
+	NgrokURL     string
+	NgrokError   string
+}
+
+type QuickActionItem struct {
+	ID       string
+	Label    string
+	Hint     string
+	Shortcut string
+}
+
+func QuickActionItems() []QuickActionItem {
+	return []QuickActionItem{
+		{ID: "tab-overview", Label: "Open Overview Workspace", Hint: "Switch to Bento dashboard", Shortcut: "1"},
+		{ID: "tab-env", Label: "Open .env Configurator", Hint: "Edit tokens, MQTT & Tuya credentials", Shortcut: "2 / e"},
+		{ID: "tab-logs", Label: "Open Live Core Logs", Hint: "Inspect structured real-time telemetry", Shortcut: "3"},
+		{ID: "tab-devices", Label: "Open Device Matrix", Hint: "Toggle & inspect Tuya/Zigbee devices", Shortcut: "4"},
+		{ID: "tab-console", Label: "Open DB & Console", Hint: "Query SQLite tables & run Core commands", Shortcut: "5"},
+		{ID: "tab-addons", Label: "Open Install & Addons", Hint: "Manage OS service, Mosquitto, Z2M & ngrok", Shortcut: "6"},
+		{ID: "toggle-serve", Label: "Start / Stop Core Serve", Hint: "Run ruangkit-core daemon right from TUI", Shortcut: "x"},
+		{ID: "toggle-ngrok", Label: "Start / Stop ngrok Tunnel", Hint: "Expose local Core HTTP via free ngrok URL", Shortcut: "n"},
+		{ID: "push-env", Label: "Push .env Settings to Core", Hint: "Apply broker & Tuya credentials live", Shortcut: "p"},
+		{ID: "tuya-scan", Label: "Scan Tuya LAN Devices", Hint: "UDP 6666/6667 local discovery", Shortcut: "d"},
+		{ID: "tuya-sync", Label: "Sync Tuya Cloud OpenAPI", Hint: "Pull device list & localKeys", Shortcut: "y"},
+		{ID: "z2m-permit", Label: "Zigbee Permit Join (60s)", Hint: "Allow new Zigbee sensors to pair", Shortcut: "p"},
+		{ID: "core-url", Label: "Configure Core HTTP URL", Hint: "Change target daemon address", Shortcut: "c"},
+		{ID: "core-token", Label: "Configure Core Bearer Token", Hint: "Set session CORE_AUTH_TOKEN", Shortcut: "k"},
+		{ID: "check-update", Label: "Check RuangKitCore Updates", Hint: "Check RuangKit Cloud release manifest", Shortcut: "c"},
+		{ID: "refresh", Label: "Refresh Core Snapshot", Hint: "Fetch latest state & addons", Shortcut: "r"},
+	}
 }
 
 var logModules = []string{"all", "cloud-mqtt", "mqtt", "tuya-local", "tuya-cloud", "zigbee", "http", "system"}
@@ -296,10 +338,19 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 		return s.handlePromptKey(ev)
 	}
 
+	// Quick Actions palette active
+	if s.QuickOpen {
+		return s.handleQuickKey(ev)
+	}
+
 	// Global shortcuts
 	switch ev.Code {
 	case KeyCtrlC:
 		s.ShouldQuit = true
+		return nil
+	case KeyCtrlK:
+		s.QuickOpen = true
+		s.QuickCursor = 0
 		return nil
 	case KeyCtrlS:
 		return s.saveEnvFile()
@@ -311,6 +362,10 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 		return s.onTabEnter()
 	case KeyRune:
 		switch ev.Rune {
+		case '/', '?':
+			s.QuickOpen = true
+			s.QuickCursor = 0
+			return nil
 		case 'q', 'Q':
 			s.ShouldQuit = true
 			return nil
@@ -343,8 +398,37 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 	// Tab-specific controls
 	switch s.ActiveTab {
 	case TabOverview:
-		if ev.Code == KeyRune {
+		switch ev.Code {
+		case KeyLeft:
+			s.OverviewCard = (s.OverviewCard + 3) % 4
+		case KeyRight:
+			s.OverviewCard = (s.OverviewCard + 1) % 4
+		case KeyUp:
+			s.OverviewCard = (s.OverviewCard + 2) % 4
+		case KeyDown:
+			s.OverviewCard = (s.OverviewCard + 2) % 4
+		case KeyEnter:
+			switch s.OverviewCard {
+			case 0:
+				s.ActiveTab = TabLogs
+			case 1:
+				s.ActiveTab = TabEnv
+			case 2:
+				s.ActiveTab = TabDevices
+			case 3:
+				s.ActiveTab = TabAddons
+			}
+			return s.onTabEnter()
+		case KeyRune:
 			switch ev.Rune {
+			case 'h':
+				s.OverviewCard = (s.OverviewCard + 3) % 4
+			case 'l':
+				s.OverviewCard = (s.OverviewCard + 1) % 4
+			case 'x', 'X':
+				return &AsyncRequest{Kind: OpToggleServe}
+			case 'n', 'N':
+				return &AsyncRequest{Kind: OpToggleNgrok}
 			case 'e', 'E':
 				s.ActiveTab = TabEnv
 			case 'p', 'P':
@@ -642,9 +726,122 @@ func (s *State) handlePromptKey(ev KeyEvent) *AsyncRequest {
 			s.CoreToken = strings.TrimSpace(val)
 			s.SetStatus("Updated session token; refreshing...", false)
 			return &AsyncRequest{Kind: OpReconnectClient}
+		case PromptNgrokToken:
+			tok := strings.TrimSpace(val)
+			if tok == "" {
+				s.SetStatus("Empty NGROK_AUTHTOKEN — cancelled", true)
+				return nil
+			}
+			if s.EnvDoc != nil {
+				_ = s.EnvDoc.Set("NGROK_AUTHTOKEN", tok)
+				if err := s.EnvDoc.Save(); err != nil {
+					s.SetStatus("Save NGROK_AUTHTOKEN failed: "+err.Error(), true)
+					return nil
+				}
+			}
+			s.SetStatus("Saved NGROK_AUTHTOKEN — starting ngrok tunnel...", false)
+			return &AsyncRequest{Kind: OpToggleNgrok}
 		}
 	case KeyRune:
 		s.Prompt.Buffer = append(s.Prompt.Buffer, ev.Rune)
+	}
+	return nil
+}
+
+func (s *State) handleQuickKey(ev KeyEvent) *AsyncRequest {
+	items := QuickActionItems()
+	switch ev.Code {
+	case KeyCtrlC:
+		s.ShouldQuit = true
+		return nil
+	case KeyEsc, KeyCtrlK:
+		s.QuickOpen = false
+		return nil
+	case KeyUp:
+		if s.QuickCursor > 0 {
+			s.QuickCursor--
+		}
+		return nil
+	case KeyDown:
+		if s.QuickCursor < len(items)-1 {
+			s.QuickCursor++
+		}
+		return nil
+	case KeyRune:
+		switch ev.Rune {
+		case '/', '?', 'q', 'Q':
+			s.QuickOpen = false
+			return nil
+		case 'k':
+			if s.QuickCursor > 0 {
+				s.QuickCursor--
+			}
+			return nil
+		case 'j':
+			if s.QuickCursor < len(items)-1 {
+				s.QuickCursor++
+			}
+			return nil
+		}
+	case KeyEnter:
+		if s.QuickCursor < 0 || s.QuickCursor >= len(items) {
+			s.QuickOpen = false
+			return nil
+		}
+		item := items[s.QuickCursor]
+		s.QuickOpen = false
+		switch item.ID {
+		case "tab-overview":
+			s.ActiveTab = TabOverview
+		case "tab-env":
+			s.ActiveTab = TabEnv
+		case "tab-logs":
+			s.ActiveTab = TabLogs
+			return s.onTabEnter()
+		case "tab-devices":
+			s.ActiveTab = TabDevices
+		case "tab-console":
+			s.ActiveTab = TabConsole
+			return s.onTabEnter()
+		case "tab-addons":
+			s.ActiveTab = TabAddons
+			return s.onTabEnter()
+		case "toggle-serve":
+			return &AsyncRequest{Kind: OpToggleServe}
+		case "toggle-ngrok":
+			return &AsyncRequest{Kind: OpToggleNgrok}
+		case "push-env":
+			return &AsyncRequest{Kind: OpPushEnvToCore}
+		case "tuya-scan":
+			s.ActiveTab = TabDevices
+			return &AsyncRequest{Kind: OpTuyaDiscover}
+		case "tuya-sync":
+			s.ActiveTab = TabDevices
+			return &AsyncRequest{Kind: OpTuyaCloudSync}
+		case "z2m-permit":
+			s.ActiveTab = TabDevices
+			return &AsyncRequest{Kind: OpZigbeePermitJoin}
+		case "core-url":
+			s.Prompt = PromptState{
+				Kind:   PromptConnectURL,
+				Title:  "Core HTTP URL",
+				Hint:   "Enter URL (e.g. http://127.0.0.1:8080)",
+				Buffer: []rune(s.CoreURL),
+			}
+		case "core-token":
+			s.Prompt = PromptState{
+				Kind:   PromptConnectToken,
+				Title:  "Core Bearer Token",
+				Hint:   "Enter CORE_AUTH_TOKEN to authenticate live API",
+				Buffer: []rune(s.CoreToken),
+				Secret: true,
+			}
+		case "check-update":
+			s.ActiveTab = TabAddons
+			return &AsyncRequest{Kind: OpCoreCheckUpdate}
+		case "refresh":
+			return &AsyncRequest{Kind: OpRefresh}
+		}
 	}
 	return nil
 }

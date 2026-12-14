@@ -8,9 +8,11 @@ set -eu
 
 DEFAULT_CLOUD_URL="__RUANGKIT_CLOUD_URL__"
 DEFAULT_CLOUD_MQTT_URL="__RUANGKIT_CLOUD_MQTT_URL__"
+DEFAULT_ASSET_BASE_URL="__RUANGKIT_ASSET_BASE_URL__"
 
 RUANGKIT_CLOUD_URL="${RUANGKIT_CLOUD_URL:-$DEFAULT_CLOUD_URL}"
 RUANGKIT_CLOUD_MQTT_URL="${RUANGKIT_CLOUD_MQTT_URL:-$DEFAULT_CLOUD_MQTT_URL}"
+RUANGKIT_ASSET_BASE_URL="${RUANGKIT_ASSET_BASE_URL:-$DEFAULT_ASSET_BASE_URL}"
 RUANGKIT_NO_TUI="${RUANGKIT_NO_TUI:-0}"
 WITH_SERVICE=0
 WITH_MOSQUITTO=0
@@ -24,6 +26,10 @@ while [ $# -gt 0 ]; do
       ;;
     --cloud-mqtt)
       RUANGKIT_CLOUD_MQTT_URL="$2"
+      shift 2
+      ;;
+    --asset-url)
+      RUANGKIT_ASSET_BASE_URL="$2"
       shift 2
       ;;
     --no-tui)
@@ -62,13 +68,29 @@ ok()   { printf "\033[1;32m[OK]\033[0m %s\n" "$1"; }
 warn() { printf "\033[1;33m[WARN]\033[0m %s\n" "$1"; }
 fail() { printf "\033[1;31m[ERROR]\033[0m %s\n" "$1" >&2; exit 1; }
 
-if [ "$RUANGKIT_CLOUD_URL" = "__RUANGKIT_CLOUD_URL__" ] || [ -z "$RUANGKIT_CLOUD_URL" ]; then
-  fail "RUANGKIT_CLOUD_URL is not set. Pass --cloud-url https://your-ruangkit-cloud"
-fi
-if [ "$RUANGKIT_CLOUD_MQTT_URL" = "__RUANGKIT_CLOUD_MQTT_URL__" ]; then
-  RUANGKIT_CLOUD_MQTT_URL=""
-fi
+case "$RUANGKIT_CLOUD_URL" in
+  __RUANGKIT_*) RUANGKIT_CLOUD_URL="" ;;
+esac
+case "$RUANGKIT_CLOUD_MQTT_URL" in
+  __RUANGKIT_*) RUANGKIT_CLOUD_MQTT_URL="" ;;
+esac
+case "$RUANGKIT_ASSET_BASE_URL" in
+  __RUANGKIT_*) RUANGKIT_ASSET_BASE_URL="" ;;
+esac
 RUANGKIT_CLOUD_URL="${RUANGKIT_CLOUD_URL%/}"
+RUANGKIT_ASSET_BASE_URL="${RUANGKIT_ASSET_BASE_URL%/}"
+
+LOCAL_BUILD_DIR=""
+for CANDIDATE in "$(pwd)" "$(pwd)/ruangkit-core"; do
+  if [ -f "${CANDIDATE}/go.mod" ]; then
+    LOCAL_BUILD_DIR="$CANDIDATE"
+    break
+  fi
+done
+
+if [ -z "$RUANGKIT_ASSET_BASE_URL" ] && [ -z "$RUANGKIT_CLOUD_URL" ] && [ -z "$LOCAL_BUILD_DIR" ]; then
+  fail "RUANGKIT_ASSET_BASE_URL or RUANGKIT_CLOUD_URL is not set."
+fi
 
 RAW_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$RAW_OS" in
@@ -116,49 +138,114 @@ TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t ruangkit-core)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 
-log "Installing RuangKitCore native (${OS}/${ARCH}, zero Docker) from ${RUANGKIT_CLOUD_URL}"
+log "Installing RuangKitCore native (${OS}/${ARCH}, zero Docker) from ${RUANGKIT_ASSET_BASE_URL:-${RUANGKIT_CLOUD_URL:-$LOCAL_BUILD_DIR}}"
 
 ASSET_NAME="ruangkit-core-${OS}-${ARCH}"
 MANIFEST_FILE="${TMP_DIR}/manifest.json"
 STAGED_BIN="${TMP_DIR}/ruangkit-core"
 EXPECTED_SHA=""
+MANIFEST_VERSION="1.3.0"
+MANIFEST_TGZ_URL=""
+MANIFEST_BIN_URL=""
 
-if fetch_to "${RUANGKIT_CLOUD_URL}/api/installer/core/manifest" "$MANIFEST_FILE" 2>/dev/null; then
-  # Extract sha256 for this asset if present in manifest JSON
-  EXPECTED_SHA="$(tr '\n' ' ' < "$MANIFEST_FILE" | sed -n "s/.*\"filename\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"sha256\"[[:space:]]*:[[:space:]]*\"\([a-fA-F0-9]*\)\".*/\1/p")"
+MANIFEST_URL=""
+if [ -n "$RUANGKIT_ASSET_BASE_URL" ]; then
+  MANIFEST_URL="${RUANGKIT_ASSET_BASE_URL}/manifest.json"
+elif [ -n "$RUANGKIT_CLOUD_URL" ]; then
+  MANIFEST_URL="${RUANGKIT_CLOUD_URL}/api/installer/core/manifest"
+fi
+
+if [ -n "$MANIFEST_URL" ] && fetch_to "$MANIFEST_URL" "$MANIFEST_FILE" 2>/dev/null; then
+  MANIFEST_FLAT="$(tr '\n' ' ' < "$MANIFEST_FILE")"
+  EXPECTED_SHA="$(printf '%s' "$MANIFEST_FLAT" | sed -n "s/.*\"filename\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"sha256\"[[:space:]]*:[[:space:]]*\"\([a-fA-F0-9]*\)\".*/\1/p")"
+  MANIFEST_BIN_AVAIL="$(printf '%s' "$MANIFEST_FLAT" | sed -n "s/.*\"filename\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"available\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p")"
+  if [ "$MANIFEST_BIN_AVAIL" = "true" ]; then
+    MANIFEST_BIN_URL="$(printf '%s' "$MANIFEST_FLAT" | sed -n "s/.*\"filename\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"url\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p")"
+  fi
+  MANIFEST_VER_PARSED="$(printf '%s' "$MANIFEST_FLAT" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  if [ -n "$MANIFEST_VER_PARSED" ]; then
+    MANIFEST_VERSION="$MANIFEST_VER_PARSED"
+  fi
+  MANIFEST_TGZ_URL="$(printf '%s' "$MANIFEST_FLAT" | sed -n 's/.*"bundleTarGzUrl"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
 fi
 
 BINARY_OK=0
-log "Checking for prebuilt binary (${ASSET_NAME})..."
-if fetch_to "${RUANGKIT_CLOUD_URL}/api/installer/core/binary/${ASSET_NAME}" "$STAGED_BIN" 2>/dev/null; then
-  if [ -s "$STAGED_BIN" ]; then
-    if [ -n "$EXPECTED_SHA" ]; then
-      GOT_SHA="$(sha256_file "$STAGED_BIN")"
-      if [ -n "$GOT_SHA" ] && [ "$GOT_SHA" != "$EXPECTED_SHA" ]; then
-        fail "SHA-256 mismatch for ${ASSET_NAME} (got ${GOT_SHA}, want ${EXPECTED_SHA})"
+BIN_URL=""
+if [ -n "$MANIFEST_BIN_URL" ]; then
+  case "$MANIFEST_BIN_URL" in
+    http://*|https://*) BIN_URL="$MANIFEST_BIN_URL" ;;
+    *)
+      if [ -n "$RUANGKIT_ASSET_BASE_URL" ]; then
+        BIN_URL="${RUANGKIT_ASSET_BASE_URL}${MANIFEST_BIN_URL}"
+      elif [ -n "$RUANGKIT_CLOUD_URL" ]; then
+        BIN_URL="${RUANGKIT_CLOUD_URL}${MANIFEST_BIN_URL}"
       fi
-      ok "Verified SHA-256 checksum for ${ASSET_NAME}"
+      ;;
+  esac
+elif [ -n "$RUANGKIT_CLOUD_URL" ] && [ -z "$RUANGKIT_ASSET_BASE_URL" ]; then
+  BIN_URL="${RUANGKIT_CLOUD_URL}/api/installer/core/binary/${ASSET_NAME}"
+fi
+
+if [ -n "$BIN_URL" ]; then
+  log "Checking for prebuilt binary (${ASSET_NAME})..."
+  if fetch_to "$BIN_URL" "$STAGED_BIN" 2>/dev/null; then
+    if [ -s "$STAGED_BIN" ]; then
+      if [ -n "$EXPECTED_SHA" ]; then
+        GOT_SHA="$(sha256_file "$STAGED_BIN")"
+        if [ -n "$GOT_SHA" ] && [ "$GOT_SHA" != "$EXPECTED_SHA" ]; then
+          fail "SHA-256 mismatch for ${ASSET_NAME} (got ${GOT_SHA}, want ${EXPECTED_SHA})"
+        fi
+        ok "Verified SHA-256 checksum for ${ASSET_NAME}"
+      fi
+      chmod 0755 "$STAGED_BIN"
+      BINARY_OK=1
     fi
-    chmod 0755 "$STAGED_BIN"
-    BINARY_OK=1
   fi
 fi
 
 if [ "$BINARY_OK" -eq 0 ]; then
-  warn "Prebuilt binary not hosted yet — downloading source bundle and compiling locally (CGO_ENABLED=0)..."
   if ! command -v go >/dev/null 2>&1; then
     printf "\n"
     fail "Go 1.22+ is required when no prebuilt binary is hosted. Install Go:\n  macOS:  brew install go\n  Linux:  sudo apt-get install -y golang-go   (or https://go.dev/dl/)\nThen re-run this installer."
   fi
-  BUNDLE_FILE="${TMP_DIR}/ruangkit-core.tar.gz"
-  fetch_to "${RUANGKIT_CLOUD_URL}/api/installer/core/bundle?format=tar.gz" "$BUNDLE_FILE" \
-    || fail "Failed to download RuangKitCore bundle from ${RUANGKIT_CLOUD_URL}"
-  mkdir -p "${TMP_DIR}/src"
-  tar -xzf "$BUNDLE_FILE" -C "${TMP_DIR}/src"
-  BUILD_DIR="${TMP_DIR}/src"
-  if [ -f "${TMP_DIR}/src/ruangkit-core/go.mod" ]; then
-    BUILD_DIR="${TMP_DIR}/src/ruangkit-core"
+
+  BUILD_DIR="$LOCAL_BUILD_DIR"
+  if [ -n "$BUILD_DIR" ]; then
+    log "Building from local source directory (${BUILD_DIR})..."
+  else
+    warn "Prebuilt binary not hosted yet — downloading source bundle and compiling locally (CGO_ENABLED=0)..."
+    BUNDLE_FILE="${TMP_DIR}/ruangkit-core.tar.gz"
+    BUNDLE_URL=""
+    if [ -n "$MANIFEST_TGZ_URL" ]; then
+      case "$MANIFEST_TGZ_URL" in
+        http://*|https://*) BUNDLE_URL="$MANIFEST_TGZ_URL" ;;
+        *)
+          if [ -n "$RUANGKIT_CLOUD_URL" ]; then
+            BUNDLE_URL="${RUANGKIT_CLOUD_URL}${MANIFEST_TGZ_URL}"
+          fi
+          ;;
+      esac
+    fi
+    if [ -z "$BUNDLE_URL" ]; then
+      if [ -n "$RUANGKIT_ASSET_BASE_URL" ]; then
+        BUNDLE_URL="${RUANGKIT_ASSET_BASE_URL}/ruangkit-core-v${MANIFEST_VERSION}.tar.gz"
+      else
+        BUNDLE_URL="${RUANGKIT_CLOUD_URL}/api/installer/core/bundle?format=tar.gz"
+      fi
+    fi
+    fetch_to "$BUNDLE_URL" "$BUNDLE_FILE" \
+      || fail "Failed to download RuangKitCore bundle from ${BUNDLE_URL}"
+    if ! head -c 2 "$BUNDLE_FILE" | od -An -tx1 | grep -q "1f.*8b"; then
+      fail "Download from ${BUNDLE_URL} did not return a valid tar.gz archive."
+    fi
+    mkdir -p "${TMP_DIR}/src"
+    tar -xzf "$BUNDLE_FILE" -C "${TMP_DIR}/src"
+    BUILD_DIR="${TMP_DIR}/src"
+    if [ -f "${TMP_DIR}/src/ruangkit-core/go.mod" ]; then
+      BUILD_DIR="${TMP_DIR}/src/ruangkit-core"
+    fi
   fi
+
   log "Compiling native single binary with Go (CGO_ENABLED=0)..."
   (
     cd "$BUILD_DIR"
@@ -191,11 +278,18 @@ case ":${PATH}:" in
         printf "\n# Added by RuangKitCore installer\n%s\n" "$EXPORT_LINE" >> "$PROFILE"
       fi
     done
+    FISH_CFG="${HOME}/.config/fish/config.fish"
+    if [ -f "$FISH_CFG" ] && ! grep -Fq "$BIN_DIR" "$FISH_CFG" 2>/dev/null; then
+      printf "\n# Added by RuangKitCore installer\nfish_add_path %s\n" "$BIN_DIR" >> "$FISH_CFG"
+    fi
     ;;
 esac
 
 # Run native setup to initialize ~/.local/share/ruangkit-core (or ~/Library/Application Support/RuangKitCore) + .env
-set -- setup --cloud-url "$RUANGKIT_CLOUD_URL"
+set -- setup
+if [ -n "$RUANGKIT_CLOUD_URL" ]; then
+  set -- "$@" --cloud-url "$RUANGKIT_CLOUD_URL"
+fi
 if [ -n "$RUANGKIT_CLOUD_MQTT_URL" ]; then
   set -- "$@" --cloud-mqtt "$RUANGKIT_CLOUD_MQTT_URL"
 fi
@@ -210,6 +304,7 @@ if [ "$WITH_Z2M" -eq 1 ]; then
 fi
 
 "$TARGET_BIN" "$@"
+ok "Random CORE_AUTH_TOKEN auto-generated. View anytime via: ruangkit-core env get --reveal CORE_AUTH_TOKEN"
 
 if [ "$RUANGKIT_NO_TUI" = "1" ]; then
   ok "Setup complete. Run 'ruangkit-core tui' anytime to open the interactive TUI."

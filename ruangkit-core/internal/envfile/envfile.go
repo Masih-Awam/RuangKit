@@ -62,6 +62,9 @@ var managedSchema = []FieldSpec{
 	{Key: "TUYA_CLIENT_SECRET", Category: "Tuya Cloud", Default: "", Description: "Tuya IoT Access Secret", Secret: true},
 	{Key: "TUYA_UID", Category: "Tuya Cloud", Default: "", Description: "Tuya App Account UID (optional)"},
 
+	// Tunnel & Expose
+	{Key: "NGROK_AUTHTOKEN", Category: "Tunnel & Expose", Default: "", Description: "Free ngrok authtoken (dashboard.ngrok.com) for instant test URL", Secret: true},
+
 	// Installer & Self-Update
 	{Key: "RUANGKIT_UPDATE_URL", Category: "Installer & Updates", Default: "", Description: "RuangKit Cloud base URL for `ruangkit-core update`"},
 }
@@ -399,69 +402,71 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 
 	doc, err := Load(*envPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 
 	switch sub {
 	case "path":
-		fmt.Fprintf(stdout, "%s (exists=%v)\n", doc.Path, doc.Exists)
+		_, _ = fmt.Fprintf(stdout, "%s (exists=%v)\n", doc.Path, doc.Exists)
 		return 0
 	case "init":
+		generatedToken := false
 		if strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN")) == "" || doc.Get("CORE_AUTH_TOKEN") == "replace-with-strong-random-token" {
 			_ = doc.Set("CORE_AUTH_TOKEN", GenerateAuthToken())
+			generatedToken = true
 		}
 		if strings.TrimSpace(doc.Get("CLOUD_MQTT_CORE_KEY")) == "" {
 			_ = doc.Set("CLOUD_MQTT_CORE_KEY", GenerateCoreKey())
 		}
 		if err := doc.Save(); err != nil {
-			fmt.Fprintf(stderr, "error saving %s: %v\n", doc.Path, err)
+			_, _ = fmt.Fprintf(stderr, "error saving %s: %v\n", doc.Path, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Initialized %s (mode 0600)\n", doc.Path)
-		fmt.Fprintf(stdout, "CORE_PORT=%s\n", doc.Get("CORE_PORT"))
-		fmt.Fprintf(stdout, "CLOUD_MQTT_CORE_KEY=%s\n", doc.Get("CLOUD_MQTT_CORE_KEY"))
-		fmt.Fprintf(stdout, "CORE_AUTH_TOKEN=%s\n", MaskValue(doc.Get("CORE_AUTH_TOKEN"), !*reveal))
+		_, _ = fmt.Fprintf(stdout, "Initialized %s (mode 0600)\n", doc.Path)
+		_, _ = fmt.Fprintf(stdout, "CORE_PORT=%s\n", doc.Get("CORE_PORT"))
+		_, _ = fmt.Fprintf(stdout, "CLOUD_MQTT_CORE_KEY=%s\n", doc.Get("CLOUD_MQTT_CORE_KEY"))
+		_, _ = fmt.Fprintf(stdout, "CORE_AUTH_TOKEN=%s\n", MaskValue(doc.Get("CORE_AUTH_TOKEN"), !*reveal && !generatedToken))
 		return 0
 	case "gen-token":
 		tok := GenerateAuthToken()
 		_ = doc.Set("CORE_AUTH_TOKEN", tok)
 		if err := doc.Save(); err != nil {
-			fmt.Fprintf(stderr, "error saving %s: %v\n", doc.Path, err)
+			_, _ = fmt.Fprintf(stderr, "error saving %s: %v\n", doc.Path, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Updated CORE_AUTH_TOKEN in %s\n", doc.Path)
-		fmt.Fprintf(stdout, "CORE_AUTH_TOKEN=%s\n", tok)
+		_, _ = fmt.Fprintf(stdout, "Updated CORE_AUTH_TOKEN in %s\n", doc.Path)
+		_, _ = fmt.Fprintf(stdout, "CORE_AUTH_TOKEN=%s\n", tok)
 		return 0
 	case "set":
 		rem := fs.Args()
 		if len(rem) == 0 {
-			fmt.Fprintln(stderr, "Usage: ruangkit-core env set [--env .env] KEY=VALUE ...")
+			_, _ = fmt.Fprintln(stderr, "Usage: ruangkit-core env set [--env .env] KEY=VALUE ...")
 			return 2
 		}
 		for _, pair := range rem {
 			eq := strings.IndexByte(pair, '=')
 			if eq <= 0 {
-				fmt.Fprintf(stderr, "invalid pair %q (expected KEY=VALUE)\n", pair)
+				_, _ = fmt.Fprintf(stderr, "invalid pair %q (expected KEY=VALUE)\n", pair)
 				return 2
 			}
 			k := strings.TrimSpace(pair[:eq])
 			v := pair[eq+1:]
 			if err := doc.Set(k, v); err != nil {
-				fmt.Fprintf(stderr, "error: %v\n", err)
+				_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 				return 2
 			}
 		}
 		if err := doc.Save(); err != nil {
-			fmt.Fprintf(stderr, "error saving %s: %v\n", doc.Path, err)
+			_, _ = fmt.Fprintf(stderr, "error saving %s: %v\n", doc.Path, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Saved %d variable(s) to %s\n", len(rem), doc.Path)
+		_, _ = fmt.Fprintf(stdout, "Saved %d variable(s) to %s\n", len(rem), doc.Path)
 		return 0
 	case "get":
 		rem := fs.Args()
 		if len(rem) != 1 {
-			fmt.Fprintln(stderr, "Usage: ruangkit-core env get [--env .env] KEY")
+			_, _ = fmt.Fprintln(stderr, "Usage: ruangkit-core env get [--env .env] KEY")
 			return 2
 		}
 		k := strings.TrimSpace(rem[0])
@@ -470,39 +475,39 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		if spec.Secret && !*reveal {
 			val = MaskValue(val, true)
 		}
-		fmt.Fprintf(stdout, "%s\n", val)
+		_, _ = fmt.Fprintf(stdout, "%s\n", val)
 		return 0
 	case "list", "show":
-		fmt.Fprintf(stdout, "# File: %s (exists=%v)\n", doc.Path, doc.Exists)
+		_, _ = fmt.Fprintf(stdout, "# File: %s (exists=%v)\n", doc.Path, doc.Exists)
 		cat := ""
 		for _, spec := range managedSchema {
 			if spec.Category != cat {
 				cat = spec.Category
-				fmt.Fprintf(stdout, "\n[%s]\n", cat)
+				_, _ = fmt.Fprintf(stdout, "\n[%s]\n", cat)
 			}
 			val := doc.Get(spec.Key)
 			if spec.Secret && !*reveal {
 				val = MaskValue(val, true)
 			}
-			fmt.Fprintf(stdout, "  %-24s = %s\n", spec.Key, val)
+			_, _ = fmt.Fprintf(stdout, "  %-24s = %s\n", spec.Key, val)
 		}
 		return 0
 	case "help", "-h", "--help":
 		printEnvUsage(stdout)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "unknown env subcommand: %s\n", sub)
+		_, _ = fmt.Fprintf(stderr, "unknown env subcommand: %s\n", sub)
 		printEnvUsage(stderr)
 		return 2
 	}
 }
 
 func printEnvUsage(w io.Writer) {
-	fmt.Fprintln(w, "RuangKitCore .env CLI Manager:")
-	fmt.Fprintln(w, "  ruangkit-core env init [--env .env] [--reveal]      Create .env + generate CORE_AUTH_TOKEN & coreKey")
-	fmt.Fprintln(w, "  ruangkit-core env list [--env .env] [--reveal]      Show managed env values (secrets masked)")
-	fmt.Fprintln(w, "  ruangkit-core env set [--env .env] KEY=VAL [...]    Validate and save one or more variables")
-	fmt.Fprintln(w, "  ruangkit-core env get [--env .env] [--reveal] KEY   Print single key value")
-	fmt.Fprintln(w, "  ruangkit-core env gen-token [--env .env]            Rotate CORE_AUTH_TOKEN and save")
-	fmt.Fprintln(w, "  ruangkit-core env path [--env .env]                 Show resolved .env path")
+	_, _ = fmt.Fprintln(w, "RuangKitCore .env CLI Manager:")
+	_, _ = fmt.Fprintln(w, "  ruangkit-core env init [--env .env] [--reveal]      Create .env + generate CORE_AUTH_TOKEN & coreKey")
+	_, _ = fmt.Fprintln(w, "  ruangkit-core env list [--env .env] [--reveal]      Show managed env values (secrets masked)")
+	_, _ = fmt.Fprintln(w, "  ruangkit-core env set [--env .env] KEY=VAL [...]    Validate and save one or more variables")
+	_, _ = fmt.Fprintln(w, "  ruangkit-core env get [--env .env] [--reveal] KEY   Print single key value")
+	_, _ = fmt.Fprintln(w, "  ruangkit-core env gen-token [--env .env]            Rotate CORE_AUTH_TOKEN and save")
+	_, _ = fmt.Fprintln(w, "  ruangkit-core env path [--env .env]                 Show resolved .env path")
 }

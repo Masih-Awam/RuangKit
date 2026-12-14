@@ -145,13 +145,40 @@ func main() {
 func runServer() {
 	seedProcessEnvFromDotEnv()
 
+	layout := sysmgr.ResolveLayout("")
 	port := envOr("PORT", envOr("CORE_PORT", "8080"))
-	authToken := os.Getenv("CORE_AUTH_TOKEN")
-	if authToken == "" {
-		log.Fatal("CORE_AUTH_TOKEN environment variable is required (run `ruangkit-core tui` or `ruangkit-core env init`)")
+	authToken := strings.TrimSpace(os.Getenv("CORE_AUTH_TOKEN"))
+	if authToken == "" || authToken == "replace-with-strong-random-token" {
+		_ = layout.EnsureDirs()
+		doc, err := envfile.Load(layout.EnvPath)
+		if err == nil {
+			existing := strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN"))
+			if existing == "" || existing == "replace-with-strong-random-token" {
+				authToken = envfile.GenerateAuthToken()
+				_ = doc.Set("CORE_AUTH_TOKEN", authToken)
+				if strings.TrimSpace(doc.Get("CLOUD_MQTT_CORE_KEY")) == "" {
+					_ = doc.Set("CLOUD_MQTT_CORE_KEY", envfile.GenerateCoreKey())
+				}
+				if strings.TrimSpace(doc.Get("CORE_DB_PATH")) == "" || doc.Get("CORE_DB_PATH") == "./data/ruangkit-core.db" {
+					_ = doc.Set("CORE_DB_PATH", layout.DBPath)
+				}
+				if saveErr := doc.Save(); saveErr == nil {
+					log.Printf("Auto-generated CORE_AUTH_TOKEN and saved to %s (mode 0600)", doc.Path)
+				} else {
+					log.Printf("Auto-generated ephemeral CORE_AUTH_TOKEN (save .env warning: %v)", saveErr)
+				}
+			} else {
+				authToken = existing
+			}
+		} else {
+			authToken = envfile.GenerateAuthToken()
+			log.Printf("Auto-generated ephemeral CORE_AUTH_TOKEN (load .env warning: %v)", err)
+		}
+		_ = os.Setenv("CORE_AUTH_TOKEN", authToken)
+		log.Printf("CORE_AUTH_TOKEN=%s", authToken)
 	}
 
-	dbPath := envOr("CORE_DB_PATH", "./data/ruangkit-core.db")
+	dbPath := envOr("CORE_DB_PATH", layout.DBPath)
 	store, err := sqlitestore.NewStore(dbPath)
 	if err != nil {
 		log.Fatalf("sqlite store init failed: %v", err)

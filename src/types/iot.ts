@@ -183,7 +183,6 @@ export interface AutomationRule {
 export interface MqttConnectionState {
   status: 'connected' | 'connecting' | 'needs_credentials' | 'disconnected' | 'error';
   brokerUrl: string;
-  usernameSet: boolean;
   protocolVersion: 5 | 4;
   messageCount: number;
   topicsSeen: string[];

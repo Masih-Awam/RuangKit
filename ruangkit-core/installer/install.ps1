@@ -5,6 +5,7 @@
 param(
     [string]$CloudUrl = "",
     [string]$CloudMqttUrl = "",
+    [string]$AssetBaseUrl = "",
     [switch]$NoTui,
     [switch]$WithService,
     [switch]$WithMosquitto,
@@ -12,29 +13,56 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
 
 $DefaultCloudUrl = "__RUANGKIT_CLOUD_URL__"
 $DefaultCloudMqttUrl = "__RUANGKIT_CLOUD_MQTT_URL__"
+$DefaultAssetBaseUrl = "__RUANGKIT_ASSET_BASE_URL__"
 
 if ([string]::IsNullOrWhiteSpace($CloudUrl)) {
     if (-not [string]::IsNullOrWhiteSpace($env:RUANGKIT_CLOUD_URL)) {
         $CloudUrl = $env:RUANGKIT_CLOUD_URL
-    } elseif ($DefaultCloudUrl -ne "__RUANGKIT_CLOUD_URL__") {
+    } elseif ($DefaultCloudUrl -notmatch "^__RUANGKIT_") {
         $CloudUrl = $DefaultCloudUrl
     }
 }
 if ([string]::IsNullOrWhiteSpace($CloudMqttUrl)) {
     if (-not [string]::IsNullOrWhiteSpace($env:RUANGKIT_CLOUD_MQTT_URL)) {
         $CloudMqttUrl = $env:RUANGKIT_CLOUD_MQTT_URL
-    } elseif ($DefaultCloudMqttUrl -ne "__RUANGKIT_CLOUD_MQTT_URL__") {
+    } elseif ($DefaultCloudMqttUrl -notmatch "^__RUANGKIT_") {
         $CloudMqttUrl = $DefaultCloudMqttUrl
     }
 }
-
-if ([string]::IsNullOrWhiteSpace($CloudUrl)) {
-    throw "CloudUrl is required. Pass -CloudUrl https://your-ruangkit-cloud"
+if ([string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:RUANGKIT_ASSET_BASE_URL)) {
+        $AssetBaseUrl = $env:RUANGKIT_ASSET_BASE_URL
+    } elseif ($DefaultAssetBaseUrl -notmatch "^__RUANGKIT_") {
+        $AssetBaseUrl = $DefaultAssetBaseUrl
+    }
 }
+
 $CloudUrl = $CloudUrl.TrimEnd('/')
+$AssetBaseUrl = $AssetBaseUrl.TrimEnd('/')
+
+$LocalSourceDir = $null
+$CandidateDirs = @()
+if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+    $CandidateDirs += (Join-Path $PSScriptRoot "..")
+}
+$CandidateDirs += (Get-Location).Path
+$CandidateDirs += (Join-Path (Get-Location).Path "ruangkit-core")
+foreach ($Candidate in $CandidateDirs) {
+    if (Test-Path (Join-Path $Candidate "go.mod")) {
+        $LocalSourceDir = (Resolve-Path $Candidate).Path
+        break
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($AssetBaseUrl) -and [string]::IsNullOrWhiteSpace($CloudUrl) -and $null -eq $LocalSourceDir) {
+    throw "AssetBaseUrl or CloudUrl is required when installing remotely."
+}
 
 $Arch = "amd64"
 if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") {
@@ -42,7 +70,8 @@ if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") {
 }
 $AssetName = "ruangkit-core-windows-$Arch.exe"
 
-Write-Host "[RuangKitCore] Installing native Windows binary (windows/$Arch, zero Docker) from $CloudUrl" -ForegroundColor Cyan
+$SourceLabel = if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) { $AssetBaseUrl } elseif (-not [string]::IsNullOrWhiteSpace($CloudUrl)) { $CloudUrl } else { $LocalSourceDir }
+Write-Host "[RuangKitCore] Installing native Windows binary (windows/$Arch, zero Docker) from $SourceLabel" -ForegroundColor Cyan
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ruangkit-core-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
@@ -50,17 +79,21 @@ New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 try {
     $StagedBin = Join-Path $TempDir "ruangkit-core.exe"
     $Manifest = $null
-    try {
-        $Manifest = Invoke-RestMethod -Uri "$CloudUrl/api/installer/core/manifest" -Method Get -TimeoutSec 20
-    } catch {
-        Write-Host "[WARN] Could not read manifest, continuing with fallback..." -ForegroundColor Yellow
+    $ManifestUrl = if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) { "$AssetBaseUrl/manifest.json" } elseif (-not [string]::IsNullOrWhiteSpace($CloudUrl)) { "$CloudUrl/api/installer/core/manifest" } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($ManifestUrl)) {
+        try {
+            $Manifest = Invoke-RestMethod -Uri $ManifestUrl -Method Get -TimeoutSec 20
+        } catch {
+            Write-Host "[WARN] Could not read manifest, continuing with fallback..." -ForegroundColor Yellow
+        }
     }
 
     $BinaryReady = $false
     if ($null -ne $Manifest -and $null -ne $Manifest.binaries) {
         $Match = $Manifest.binaries | Where-Object { $_.os -eq "windows" -and $_.arch -eq $Arch -and $_.available -eq $true } | Select-Object -First 1
         if ($null -ne $Match -and -not [string]::IsNullOrWhiteSpace($Match.url)) {
-            $DownloadUrl = if ($Match.url -match "^https?://") { $Match.url } else { "$CloudUrl$($Match.url)" }
+            $BaseForRel = if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) { $AssetBaseUrl } else { $CloudUrl }
+            $DownloadUrl = if ($Match.url -match "^https?://") { $Match.url } else { "$BaseForRel$($Match.url)" }
             Write-Host "[RuangKitCore] Downloading prebuilt $AssetName..." -ForegroundColor Cyan
             Invoke-WebRequest -Uri $DownloadUrl -OutFile $StagedBin -UseBasicParsing
             if (-not [string]::IsNullOrWhiteSpace($Match.sha256)) {
@@ -75,19 +108,46 @@ try {
     }
 
     if (-not $BinaryReady) {
-        Write-Host "[WARN] Prebuilt Windows binary not hosted yet — downloading source bundle and compiling locally..." -ForegroundColor Yellow
         $GoCmd = Get-Command go -ErrorAction SilentlyContinue
         if ($null -eq $GoCmd) {
             throw "Go 1.22+ is required when no prebuilt binary is hosted. Run 'winget install GoLang.Go' then re-run this installer."
         }
-        $ZipPath = Join-Path $TempDir "ruangkit-core.zip"
-        $SrcDir = Join-Path $TempDir "src"
-        Invoke-WebRequest -Uri "$CloudUrl/api/installer/core/bundle?format=zip" -OutFile $ZipPath -UseBasicParsing
-        Expand-Archive -Path $ZipPath -DestinationPath $SrcDir -Force
-        $BuildDir = $SrcDir
-        if (Test-Path (Join-Path $SrcDir "ruangkit-core\go.mod")) {
-            $BuildDir = Join-Path $SrcDir "ruangkit-core"
+
+        if ($null -ne $LocalSourceDir) {
+            Write-Host "[RuangKitCore] Building from local source directory: $LocalSourceDir" -ForegroundColor Cyan
+            $BuildDir = $LocalSourceDir
+        } else {
+            Write-Host "[WARN] Prebuilt Windows binary not hosted yet — downloading source bundle and compiling locally..." -ForegroundColor Yellow
+            $ZipPath = Join-Path $TempDir "ruangkit-core.zip"
+            $SrcDir = Join-Path $TempDir "src"
+            $BundleUrl = ""
+            if ($null -ne $Manifest -and -not [string]::IsNullOrWhiteSpace($Manifest.bundleZipUrl)) {
+                if ($Manifest.bundleZipUrl -match "^https?://") {
+                    $BundleUrl = $Manifest.bundleZipUrl
+                } elseif (-not [string]::IsNullOrWhiteSpace($CloudUrl)) {
+                    $BundleUrl = "$CloudUrl$($Manifest.bundleZipUrl)"
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($BundleUrl)) {
+                if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
+                    $Ver = if ($null -ne $Manifest -and -not [string]::IsNullOrWhiteSpace($Manifest.version)) { $Manifest.version } else { "1.3.0" }
+                    $BundleUrl = "$AssetBaseUrl/ruangkit-core-v$Ver.zip"
+                } else {
+                    $BundleUrl = "$CloudUrl/api/installer/core/bundle?format=zip"
+                }
+            }
+            Invoke-WebRequest -Uri $BundleUrl -OutFile $ZipPath -UseBasicParsing
+            $HeaderBytes = [System.IO.File]::ReadAllBytes($ZipPath) | Select-Object -First 2
+            if ($HeaderBytes.Count -lt 2 -or $HeaderBytes[0] -ne 0x50 -or $HeaderBytes[1] -ne 0x4B) {
+                throw "Download from $BundleUrl did not return a valid ZIP bundle."
+            }
+            Expand-Archive -Path $ZipPath -DestinationPath $SrcDir -Force
+            $BuildDir = $SrcDir
+            if (Test-Path (Join-Path $SrcDir "ruangkit-core\go.mod")) {
+                $BuildDir = Join-Path $SrcDir "ruangkit-core"
+            }
         }
+
         Write-Host "[RuangKitCore] Compiling native Windows binary (CGO_ENABLED=0)..." -ForegroundColor Cyan
         Push-Location $BuildDir
         try {
@@ -128,7 +188,10 @@ try {
         Write-Host "[OK] Added $BinDir to User PATH." -ForegroundColor Green
     }
 
-    $SetupArgs = @("setup", "--cloud-url", $CloudUrl)
+    $SetupArgs = @("setup")
+    if (-not [string]::IsNullOrWhiteSpace($CloudUrl)) {
+        $SetupArgs += @("--cloud-url", $CloudUrl)
+    }
     if (-not [string]::IsNullOrWhiteSpace($CloudMqttUrl)) {
         $SetupArgs += @("--cloud-mqtt", $CloudMqttUrl)
     }
@@ -137,6 +200,7 @@ try {
     if ($WithZ2M)       { $SetupArgs += "--zigbee2mqtt" }
 
     & $TargetBin @SetupArgs
+    Write-Host "[OK] Random CORE_AUTH_TOKEN auto-generated. View anytime via: ruangkit-core env get --reveal CORE_AUTH_TOKEN" -ForegroundColor Green
 
     if ($NoTui -or $env:RUANGKIT_NO_TUI -eq "1") {
         Write-Host "[OK] Setup complete. Run 'ruangkit-core tui' anytime." -ForegroundColor Green

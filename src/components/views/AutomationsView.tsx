@@ -40,7 +40,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
 
   const [creatingScene, setCreatingScene] = useState(false);
   const [sceneName, setSceneName] = useState('');
-  const [sceneAccent, setSceneAccent] = useState<WidgetAccent>('blue');
+  const [sceneAccent, setSceneAccent] = useState<WidgetAccent>('emerald');
   const [sceneIcon, setSceneIcon] = useState<Scene['icon']>('sun');
   const [sceneDeviceIds, setSceneDeviceIds] = useState<string[]>([]);
   const [scenePowerOn, setScenePowerOn] = useState(true);
@@ -132,10 +132,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
     setCreatingScene(false);
   };
 
+  const inputClass =
+    'px-3.5 py-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]';
+
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[22px] font-semibold text-[#1A1C20] tracking-[-0.015em]">
+        <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
           Automations
         </h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -146,7 +149,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               setCreatingRule(false);
               setSceneError('');
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-[#1A1C20] text-xs font-semibold shadow-[0_2px_10px_rgba(20,24,38,0.035)]"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white dark:bg-[#161E1A] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold rk-pill-shadow"
           >
             <Plus className="w-3.5 h-3.5" /> New Scene
           </button>
@@ -157,7 +160,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               setCreatingScene(false);
               setRuleError('');
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1A1C20] text-white text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold"
           >
             <Plus className="w-3.5 h-3.5" /> New Rule
           </button>
@@ -174,15 +177,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               value={sceneName}
               onChange={(e) => setSceneName(e.target.value)}
               placeholder="Scene name"
-              className={`px-3.5 py-2 rounded-xl bg-[#F8F9FC] border text-xs ${
-                sceneError ? 'border-[#D93025]' : 'border-[#E3E7F0]'
-              }`}
+              className={`${inputClass} ${sceneError ? 'border-[#D9482B]' : ''}`}
             />
             <select
               aria-label="Scene icon"
               value={sceneIcon}
               onChange={(e) => setSceneIcon(e.target.value as Scene['icon'])}
-              className="px-3.5 py-2 rounded-xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+              className={inputClass}
             >
               <option value="sun">Sun</option>
               <option value="moon">Moon</option>
@@ -194,11 +195,11 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               aria-label="Scene accent"
               value={sceneAccent}
               onChange={(e) => setSceneAccent(e.target.value as WidgetAccent)}
-              className="px-3.5 py-2 rounded-xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+              className={inputClass}
             >
-              <option value="blue">Blue</option>
+              <option value="emerald">Green</option>
               <option value="amber">Amber</option>
-              <option value="emerald">Emerald</option>
+              <option value="blue">Sage</option>
               <option value="coral">Coral</option>
               <option value="purple">Purple</option>
             </select>
@@ -206,17 +207,19 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#5A606D]">Target Devices</span>
+              <span className="text-xs font-semibold text-[#556358] dark:text-[#98A69B]">
+                Target Devices
+              </span>
               <button
                 type="button"
                 onClick={() => setScenePowerOn((v) => !v)}
-                className="px-3 py-1 rounded-full bg-[#F4F6FA] text-[11px] font-semibold text-[#1A1C20]"
+                className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[11px] font-semibold text-[#142217] dark:text-[#EEF4EF]"
               >
                 Action: {scenePowerOn ? 'Turn ON' : 'Turn OFF'}
               </button>
             </div>
             {state.devices.length === 0 ? (
-              <p className="text-xs text-[#8C92A0]">
+              <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
                 No devices synced yet. Connect a Core or add devices first.
               </p>
             ) : (
@@ -230,8 +233,8 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                       onClick={() => toggleSceneDevice(dev.id)}
                       className={`px-3 py-1.5 rounded-full text-[11px] font-medium transition-colors ${
                         picked
-                          ? 'bg-[#1A1C20] text-white'
-                          : 'bg-[#F8F9FC] text-[#5A606D] border border-[#E3E7F0]'
+                          ? 'bg-[#559129] text-white'
+                          : 'bg-[#F4F7F4] dark:bg-[#1E2822] text-[#556358] dark:text-[#98A69B] border border-[#DCE5DD] dark:border-[#2A362F]'
                       }`}
                     >
                       {dev.name}
@@ -243,7 +246,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           </div>
 
           {sceneError && (
-            <p role="alert" className="text-xs text-[#D93025] font-medium">
+            <p role="alert" className="text-xs text-[#D9482B] font-medium">
               {sceneError}
             </p>
           )}
@@ -252,7 +255,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             <button
               type="submit"
               disabled={state.devices.length === 0}
-              className="px-4 py-2 rounded-full bg-[#1A1C20] text-white text-xs font-semibold disabled:opacity-40"
+              className="px-4 py-2 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-xs font-semibold disabled:opacity-40"
             >
               Save Scene
             </button>
@@ -270,15 +273,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Rule name"
-              className={`px-3.5 py-2 rounded-xl bg-[#F8F9FC] border text-xs ${
-                ruleError ? 'border-[#D93025]' : 'border-[#E3E7F0]'
-              }`}
+              className={`${inputClass} ${ruleError ? 'border-[#D9482B]' : ''}`}
             />
             <select
               value={resolvedMcuId}
               onChange={(e) => setMcuId(e.target.value)}
               aria-label="Source node"
-              className="px-3.5 py-2 rounded-xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+              className={inputClass}
             >
               {state.microcontrollers.length === 0 ? (
                 <option value="">No nodes available</option>
@@ -296,13 +297,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                 value={pinName}
                 onChange={(e) => setPinName(e.target.value)}
                 placeholder="Sensor key (e.g. CO2)"
-                className="w-28 min-w-0 flex-1 px-2.5 py-2 rounded-xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                className={`w-28 min-w-0 flex-1 ${inputClass}`}
               />
               <select
                 value={operator}
                 onChange={(e) => setOperator(e.target.value as '>' | '<' | '==')}
                 aria-label="Operator"
-                className="px-2 py-2 rounded-xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                className={inputClass}
               >
                 <option value=">">&gt;</option>
                 <option value="<">&lt;</option>
@@ -313,13 +314,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                 value={threshold}
                 onChange={(e) => setThreshold(e.target.value)}
                 aria-label="Threshold"
-                className="w-20 min-w-[64px] px-2.5 py-2 rounded-xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                className={`w-20 min-w-[64px] ${inputClass}`}
               />
             </div>
           </div>
 
           {ruleError && (
-            <p role="alert" className="text-xs text-[#D93025] font-medium">
+            <p role="alert" className="text-xs text-[#D9482B] font-medium">
               {ruleError}
             </p>
           )}
@@ -330,7 +331,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                 value={resolvedTargetId}
                 onChange={(e) => setTargetId(e.target.value)}
                 aria-label="Target device"
-                className="min-w-0 flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                className={`min-w-0 flex-1 sm:flex-initial ${inputClass}`}
               >
                 {state.devices.length === 0 ? (
                   <option value="">No devices available</option>
@@ -345,7 +346,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setTargetOn((v) => !v)}
-                className="px-3 py-2 rounded-xl bg-[#F4F6FA] text-xs font-semibold shrink-0"
+                className="px-3 py-2 rounded-xl bg-[#EFF4F0] dark:bg-[#232F28] text-xs font-semibold shrink-0"
               >
                 {targetOn ? 'Turn ON' : 'Turn OFF'}
               </button>
@@ -353,7 +354,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             <button
               type="submit"
               disabled={state.microcontrollers.length === 0 || state.devices.length === 0}
-              className="px-4 py-2 rounded-full bg-[#1A1C20] text-white text-xs font-semibold shrink-0 disabled:opacity-40"
+              className="px-4 py-2 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-xs font-semibold shrink-0 disabled:opacity-40"
             >
               Save
             </button>
@@ -363,28 +364,30 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
 
       {/* Scenes Strip */}
       <section className="space-y-2.5">
-        <h2 className="text-sm font-semibold text-[#1A1C20]">Scenes</h2>
+        <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">Scenes</h2>
         {state.scenes.length === 0 ? (
-          <div className="rk-card p-6 text-center text-xs text-[#8C92A0]">
+          <div className="rk-card p-6 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
             No scenes created yet.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             {state.scenes.map((scene) => (
-              <div key={scene.id} className="rk-card p-4 flex items-center justify-between gap-2">
+              <div key={scene.id} className="rk-card rk-card-hover p-4 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => onRunScene(scene.id)}
                   className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                 >
-                  <Sparkles className="w-4 h-4 text-[#5B86FF] shrink-0" />
-                  <span className="text-sm font-semibold text-[#1A1C20] truncate">{scene.name}</span>
+                  <Sparkles className="w-4 h-4 text-[#559129] dark:text-[#8CE63C] shrink-0" />
+                  <span className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                    {scene.name}
+                  </span>
                 </button>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => onRunScene(scene.id)}
-                    className="text-xs font-semibold text-[#5B86FF] px-2 py-1 rounded-full hover:bg-[#EAF1FF]"
+                    className="text-xs font-semibold text-[#559129] dark:text-[#8CE63C] px-2.5 py-1 rounded-full hover:bg-[#E5F4DE] dark:hover:bg-[#1E3317]"
                   >
                     Run
                   </button>
@@ -392,7 +395,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                     type="button"
                     onClick={() => onDeleteScene(scene.id)}
                     aria-label={`Delete scene ${scene.name}`}
-                    className="w-7 h-7 rounded-full text-[#A2A8B4] hover:text-[#E5484D] flex items-center justify-center"
+                    className="w-7 h-7 rounded-full text-[#9AA79D] dark:text-[#66756A] hover:text-[#D9482B] flex items-center justify-center"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -405,19 +408,21 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
 
       {/* Rules List */}
       <section className="space-y-2.5">
-        <h2 className="text-sm font-semibold text-[#1A1C20]">Rules</h2>
+        <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">Rules</h2>
         {state.automations.length === 0 ? (
-          <div className="rk-card p-8 text-center text-xs text-[#8C92A0]">
+          <div className="rk-card p-8 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
             No automation rules yet.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {state.automations.map((rule) => (
-              <div key={rule.id} className="rk-card p-5 flex flex-col justify-between gap-4">
+              <div key={rule.id} className="rk-card rk-card-hover p-5 flex flex-col justify-between gap-4">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#1A1C20] truncate">{rule.name}</div>
-                    <div className="text-xs text-[#8C92A0] mt-0.5 truncate">
+                    <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                      {rule.name}
+                    </div>
+                    <div className="text-xs text-[#6C796F] dark:text-[#98A69B] mt-0.5 truncate">
                       {rule.trigger.sourceLabel} {rule.trigger.pin} {rule.trigger.operator}{' '}
                       {String(rule.trigger.threshold)} → {rule.action.targetLabel}{' '}
                       {rule.action.value ? 'ON' : 'OFF'}
@@ -431,11 +436,11 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-[#F3F5F9]">
+                <div className="flex items-center justify-between pt-2 border-t border-[#E3EAE4] dark:border-[#2A362F]">
                   <button
                     type="button"
                     onClick={() => onTestRunAutomation(rule.id)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B86FF]"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#559129] dark:text-[#8CE63C]"
                   >
                     <Play className="w-3.5 h-3.5" /> Test
                   </button>
@@ -443,7 +448,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                     type="button"
                     onClick={() => onDeleteAutomation(rule.id)}
                     aria-label={`Delete ${rule.name}`}
-                    className="w-7 h-7 rounded-full text-[#A2A8B4] hover:text-[#E5484D] flex items-center justify-center"
+                    className="w-7 h-7 rounded-full text-[#9AA79D] dark:text-[#66756A] hover:text-[#D9482B] flex items-center justify-center"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -456,4 +461,3 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
     </div>
   );
 };
-

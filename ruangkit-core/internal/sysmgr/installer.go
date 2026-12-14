@@ -60,41 +60,41 @@ func RunInstallerWizard(args []string, stdin io.Reader, stdout, stderr io.Writer
 	cloudURL := firstNonEmpty(strings.TrimSpace(*cloudURLFlag), seed.CloudBaseURL, os.Getenv("RUANGKIT_UPDATE_URL"))
 	cloudMqtt := firstNonEmpty(strings.TrimSpace(*cloudMqttFlag), seed.CloudMqttURL, os.Getenv("CLOUD_MQTT_URL"))
 
-	fmt.Fprintln(stdout, "")
-	fmt.Fprintf(stdout, "============================================================\n")
-	fmt.Fprintf(stdout, "  RuangKitCore v%s — Native Installer (%s/%s)\n", domain.CoreVersion, layout.OS, layout.Arch)
-	fmt.Fprintf(stdout, "  Zero Docker · Native Service (%s) · Built-in TUI\n", ServiceManagerName())
-	fmt.Fprintf(stdout, "============================================================\n\n")
+	_, _ = fmt.Fprintln(stdout, "")
+	_, _ = fmt.Fprintf(stdout, "============================================================\n")
+	_, _ = fmt.Fprintf(stdout, "  RuangKitCore v%s — Native Installer (%s/%s)\n", domain.CoreVersion, layout.OS, layout.Arch)
+	_, _ = fmt.Fprintf(stdout, "  Zero Docker · Native Service (%s) · Built-in TUI\n", ServiceManagerName())
+	_, _ = fmt.Fprintf(stdout, "============================================================\n\n")
 
 	if err := layout.EnsureDirs(); err != nil {
-		fmt.Fprintf(stderr, "[ERROR] Failed creating data directory: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Failed creating data directory: %v\n", err)
 		return InstallerWizardResult{ExitCode: 1}
 	}
 
 	// Step 1: Install binary into native bin dir
 	if err := installSelfBinary(layout); err != nil {
-		fmt.Fprintf(stderr, "[ERROR] Failed installing binary: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Failed installing binary: %v\n", err)
 		return InstallerWizardResult{ExitCode: 1}
 	}
-	fmt.Fprintf(stdout, "[1/4] Installed binary -> %s\n", layout.BinaryPath)
+	_, _ = fmt.Fprintf(stdout, "[1/4] Installed binary -> %s\n", layout.BinaryPath)
 
 	// Step 2: Ensure PATH + native Desktop/Applications shortcut
 	if pathMsg := ensureBinOnPath(layout); pathMsg != "" {
-		fmt.Fprintf(stdout, "      %s\n", pathMsg)
+		_, _ = fmt.Fprintf(stdout, "      %s\n", pathMsg)
 	}
 	if shortcutMsg := createDesktopLauncher(layout); shortcutMsg != "" {
-		fmt.Fprintf(stdout, "[2/4] %s\n", shortcutMsg)
+		_, _ = fmt.Fprintf(stdout, "[2/4] %s\n", shortcutMsg)
 	} else {
-		fmt.Fprintf(stdout, "[2/4] CLI ready: run `ruangkit-core tui` anytime\n")
+		_, _ = fmt.Fprintf(stdout, "[2/4] CLI ready: run `ruangkit-core tui` anytime\n")
 	}
 
 	// Step 3: Initialize native .env (mode 0600)
 	doc, err := envfile.Load(layout.EnvPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "[ERROR] Load .env failed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Load .env failed: %v\n", err)
 		return InstallerWizardResult{ExitCode: 1}
 	}
-	if strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN")) == "" {
+	if strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN")) == "" || doc.Get("CORE_AUTH_TOKEN") == "replace-with-strong-random-token" {
 		_ = doc.Set("CORE_AUTH_TOKEN", envfile.GenerateAuthToken())
 	}
 	if strings.TrimSpace(doc.Get("CLOUD_MQTT_CORE_KEY")) == "" {
@@ -116,10 +116,12 @@ func RunInstallerWizard(args []string, stdin io.Reader, stdout, stderr io.Writer
 		_ = doc.Set("CLOUD_MQTT_URL", cloudMqtt)
 	}
 	if err := doc.Save(); err != nil {
-		fmt.Fprintf(stderr, "[ERROR] Save .env failed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "[ERROR] Save .env failed: %v\n", err)
 		return InstallerWizardResult{ExitCode: 1}
 	}
-	fmt.Fprintf(stdout, "[3/4] Config ready   -> %s (CoreKey: %s)\n\n", doc.Path, doc.Get("CLOUD_MQTT_CORE_KEY"))
+	_, _ = fmt.Fprintf(stdout, "[3/4] Config ready   -> %s\n", doc.Path)
+	_, _ = fmt.Fprintf(stdout, "      CoreKey:   %s\n", doc.Get("CLOUD_MQTT_CORE_KEY"))
+	_, _ = fmt.Fprintf(stdout, "      AuthToken: %s\n\n", doc.Get("CORE_AUTH_TOKEN"))
 
 	// Step 4: Quick optional component selection (Service, Mosquitto, Zigbee2MQTT)
 	reader := bufio.NewReader(stdin)
@@ -128,37 +130,37 @@ func RunInstallerWizard(args []string, stdin io.Reader, stdout, stderr io.Writer
 	installZ2M := false
 
 	if !*unattended {
-		fmt.Fprintln(stdout, "[4/4] Quick Setup (press Enter for default — you can also manage addons later in TUI Tab [6]):")
+		_, _ = fmt.Fprintln(stdout, "[4/4] Quick Setup (press Enter for default — you can also manage addons later in TUI Tab [6]):")
 		installCoreSvc = promptYesNo(reader, stdout, "      Install & start RuangKitCore background service?", true)
 		installMosq = promptYesNo(reader, stdout, "      Install local Mosquitto MQTT broker (127.0.0.1:1883)?", false)
 		installZ2M = promptYesNo(reader, stdout, "      Install native Zigbee2MQTT (requires Node.js & git)?", false)
-		fmt.Fprintln(stdout, "")
+		_, _ = fmt.Fprintln(stdout, "")
 	}
 
 	ctx := context.Background()
 	if installCoreSvc {
 		if msg, err := InstallService(ctx, layout, CoreServiceSpec(layout)); err != nil {
-			fmt.Fprintf(stdout, "      [WARN] Core service: %v (you can start it from TUI Tab [6])\n", err)
+			_, _ = fmt.Fprintf(stdout, "      [WARN] Core service: %v (you can start it from TUI Tab [6])\n", err)
 		} else {
-			fmt.Fprintf(stdout, "      [OK] %s\n", msg)
+			_, _ = fmt.Fprintf(stdout, "      [OK] %s\n", msg)
 		}
 	}
 	if installMosq {
 		if msg, err := InstallAddon(ctx, layout, AddonMosquitto); err != nil {
-			fmt.Fprintf(stdout, "      [WARN] Mosquitto: %v\n", err)
+			_, _ = fmt.Fprintf(stdout, "      [WARN] Mosquitto: %v\n", err)
 		} else {
-			fmt.Fprintf(stdout, "      [OK] %s\n", msg)
+			_, _ = fmt.Fprintf(stdout, "      [OK] %s\n", msg)
 		}
 	}
 	if installZ2M {
 		if msg, err := InstallAddon(ctx, layout, AddonZigbee2MQTT); err != nil {
-			fmt.Fprintf(stdout, "      [WARN] Zigbee2MQTT: %v\n", err)
+			_, _ = fmt.Fprintf(stdout, "      [WARN] Zigbee2MQTT: %v\n", err)
 		} else {
-			fmt.Fprintf(stdout, "      [OK] %s\n", msg)
+			_, _ = fmt.Fprintf(stdout, "      [OK] %s\n", msg)
 		}
 	}
 
-	fmt.Fprintln(stdout, "\nInstall complete! Opening RuangKitCore TUI (Tab [6] manages Addons & Updates)...")
+	_, _ = fmt.Fprintln(stdout, "\nInstall complete! Opening RuangKitCore TUI (Tab [6] manages Addons & Updates)...")
 	return InstallerWizardResult{
 		ExitCode:  0,
 		LaunchTUI: !*noTUI,
@@ -180,7 +182,7 @@ func promptYesNo(r *bufio.Reader, out io.Writer, question string, defaultYes boo
 	if defaultYes {
 		hint = "[Y/n]"
 	}
-	fmt.Fprintf(out, "%s %s: ", question, hint)
+	_, _ = fmt.Fprintf(out, "%s %s: ", question, hint)
 	line, err := r.ReadString('\n')
 	if err != nil && strings.TrimSpace(line) == "" {
 		return defaultYes
@@ -263,7 +265,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err

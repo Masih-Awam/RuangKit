@@ -31,8 +31,8 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
         e.stopPropagation();
         if (!disabled) onChange();
       }}
-      className={`relative inline-flex shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#5B86FF] ${trackClasses} ${
-        checked ? 'bg-[#1A1C20]' : 'bg-[#E3E6EE]'
+      className={`relative inline-flex shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#559129] ${trackClasses} ${
+        checked ? 'bg-[#559129] dark:bg-[#66AA35]' : 'bg-[#DDE3DE] dark:bg-[#2C3831]'
       } ${disabled ? 'opacity-45 cursor-not-allowed' : ''}`}
     >
       <span
@@ -47,7 +47,6 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
 };
 
 export const RuangKitLogo: React.FC<{ size?: number }> = ({ size = 28 }) => {
-  const gradId = React.useId();
   return (
     <svg
       width={size}
@@ -57,23 +56,21 @@ export const RuangKitLogo: React.FC<{ size?: number }> = ({ size = 28 }) => {
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient id={gradId} x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#6D9BFF" />
-          <stop offset="100%" stopColor="#4670E8" />
-        </linearGradient>
-      </defs>
-      {/* Iconic rounded architectural smart-home mark: outer modular room + inner lit roof portal */}
-      <rect x="2" y="2" width="32" height="32" rx="10" fill={`url(#${gradId})`} />
+      <rect x="2" y="2" width="32" height="32" rx="10" fill="#E3F2D3" />
       <path
-        d="M10.5 17.2L18 11L25.5 17.2V24.5C25.5 25.3284 24.8284 26 24 26H12C11.1716 26 10.5 25.3284 10.5 24.5V17.2Z"
-        stroke="white"
+        d="M10.5 17.5L18 11.2L25.5 17.5V24.2C25.5 24.918 24.918 25.5 24.2 25.5H11.8C11.082 25.5 10.5 24.918 10.5 24.2V17.5Z"
+        stroke="#4B8423"
         strokeWidth="2.3"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <rect x="15.75" y="18.5" width="4.5" height="7.5" rx="2.25" fill="white" />
-      <circle cx="25.5" cy="10.5" r="2.2" fill="#FDE047" />
+      <path
+        d="M15.6 25.5V20.5C15.6 19.3954 16.4954 18.5 17.6 18.5H18.4C19.5046 18.5 20.4 19.3954 20.4 20.5V25.5"
+        stroke="#4B8423"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+      <circle cx="18" cy="14.9" r="1.4" fill="#65A30D" />
     </svg>
   );
 };
@@ -82,11 +79,11 @@ const AVATAR_PALETTES: Record<
   HouseholdMember['avatarVariant'],
   { bg: string; hair: string; skin: string; shirt: string; initials: string }
 > = {
-  raka: { bg: '#E7EEF9', hair: '#2A2E37', skin: '#F2C5A2', shirt: '#4B74F0', initials: 'RP' },
-  nadia: { bg: '#FCEBE2', hair: '#3B2820', skin: '#F6CFB4', shirt: '#F28B50', initials: 'NK' },
+  raka: { bg: '#E3F0DF', hair: '#232B24', skin: '#F2C5A2', shirt: '#4E8626', initials: 'RP' },
+  nadia: { bg: '#FCEBE2', hair: '#3B2820', skin: '#F6CFB4', shirt: '#D9482B', initials: 'NK' },
   bima: { bg: '#E4F5EC', hair: '#1E242B', skin: '#E6B38F', shirt: '#2E9B6B', initials: 'BS' },
-  clara: { bg: '#F2EBFA', hair: '#4A3123', skin: '#F8D6C0', shirt: '#8B62F0', initials: 'CW' },
-  dion: { bg: '#FEF4DC', hair: '#2D3139', skin: '#EAC09E', shirt: '#E5A926', initials: 'DA' },
+  clara: { bg: '#F2EBFA', hair: '#4A3123', skin: '#F8D6C0', shirt: '#7C5CDB', initials: 'CW' },
+  dion: { bg: '#FEF4DC', hair: '#2D3139', skin: '#EAC09E', shirt: '#D99B1E', initials: 'DA' },
 };
 
 export const AvatarIllustration: React.FC<{
@@ -105,28 +102,22 @@ export const AvatarIllustration: React.FC<{
       aria-hidden="true"
     >
       <rect width="48" height="48" rx="24" fill={p.bg} />
-      {/* Shoulders */}
       <path
         d="M9 48C9 38.6 15.7 33 24 33C32.3 33 39 38.6 39 48H9Z"
         fill={p.shirt}
       />
-      {/* Neck */}
       <rect x="20.5" y="28" width="7" height="7" rx="3" fill={p.skin} />
-      {/* Hair back */}
       {variant === 'nadia' || variant === 'clara' ? (
         <path
           d="M14 21C14 14.5 18.5 10.5 24 10.5C29.5 10.5 34 14.5 34 21V31C34 32.2 32.8 33 31.5 33H16.5C15.2 33 14 32.2 14 31V21Z"
           fill={p.hair}
         />
       ) : null}
-      {/* Face */}
       <circle cx="24" cy="21" r="8.5" fill={p.skin} />
-      {/* Hair top */}
       <path
         d="M15.2 19.5C15.8 13.8 19.6 11 24.3 11C28.8 11 32.3 14 32.7 19C30.4 16.5 27.2 15.3 23.6 15.6C20.2 15.9 17.5 17.4 15.2 19.5Z"
         fill={p.hair}
       />
-      {/* Subtle eyes & smile */}
       <circle cx="21" cy="21.3" r="1.1" fill="#1F2329" />
       <circle cx="27" cy="21.3" r="1.1" fill="#1F2329" />
       <path

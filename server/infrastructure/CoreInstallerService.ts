@@ -31,6 +31,7 @@ export interface CoreInstallerManifest {
   releasedAt: string;
   cloudBaseUrl: string;
   cloudMqttUrl: string;
+  assetBaseUrl?: string;
   prebuiltAvailableCount: number;
   scripts: {
     unix: string;
@@ -351,13 +352,19 @@ export class CoreInstallerService {
   private readonly distDir: string;
   private readonly installerDir: string;
   private readonly releasedAt: string;
+  private readonly publicAssetBaseUrl: string;
   private readonly hashCache = new Map<string, { mtimeMs: number; size: number; sha256: string }>();
 
-  constructor(workspaceRoot: string) {
+  constructor(workspaceRoot: string, options: { publicAssetBaseUrl?: string } = {}) {
     this.coreDir = path.resolve(workspaceRoot, 'ruangkit-core');
     this.distDir = path.resolve(this.coreDir, 'dist');
     this.installerDir = path.resolve(this.coreDir, 'installer');
     this.releasedAt = new Date().toISOString();
+    this.publicAssetBaseUrl = (options.publicAssetBaseUrl || '').trim().replace(/\/+$/, '');
+  }
+
+  getPublicAssetBaseUrl(): string {
+    return this.publicAssetBaseUrl;
   }
 
   getCoreVersion(): string {
@@ -547,20 +554,24 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
     };
   }
 
-  getManifest(origin: string, cloudMqttBrokerUrl?: string): CoreInstallerManifest {
+  getManifest(origin: string, cloudMqttBrokerUrl?: string, assetBaseUrlOverride?: string): CoreInstallerManifest {
     const base = origin.replace(/\/+$/, '');
     const safeMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
     const version = this.getCoreVersion();
+    const assetBase = (assetBaseUrlOverride ?? this.publicAssetBaseUrl).trim().replace(/\/+$/, '');
 
     const binaries: CoreBinaryTarget[] = BINARY_TARGETS.map((target) => {
       const resolved = this.resolveBinaryAsset(target.filename);
+      const url = assetBase
+        ? `${assetBase}/binaries/${target.filename}`
+        : `/api/installer/core/binary/${target.filename}`;
       if (!resolved) {
         return {
           os: target.os,
           arch: target.arch,
           filename: target.filename,
           available: false,
-          url: `/api/installer/core/binary/${target.filename}`,
+          url,
         };
       }
       const meta = this.getFileMeta(resolved);
@@ -569,7 +580,7 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
         arch: target.arch,
         filename: target.filename,
         available: true,
-        url: `/api/installer/core/binary/${target.filename}`,
+        url,
         sizeBytes: meta.sizeBytes,
         sha256: meta.sha256,
       };
@@ -577,6 +588,9 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
 
     const packages: CoreInstallerPackage[] = PACKAGE_DEFS.map((def) => {
       const filename = this.packageFilename(def, version);
+      const url = assetBase
+        ? `${assetBase}/packages/${filename}`
+        : `/api/installer/core/package/${def.id}`;
       let resolved: string | null = null;
       if (def.format === 'deb' && def.debArch) {
         resolved = this.resolveDebAsset(version, def.debArch);
@@ -593,11 +607,10 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
           filename,
           available: false,
           primary: def.primary,
-          url: `/api/installer/core/package/${def.id}`,
+          url,
         };
       }
       const stat = fs.statSync(resolved);
-      // macOS .app zip compresses ~11MB binary to ~4MB; report actual or raw size cleanly
       const estSize = def.format === 'app' ? Math.round(stat.size * 0.42) : stat.size;
       return {
         id: def.id,
@@ -608,37 +621,47 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
         filename,
         available: true,
         primary: def.primary,
-        url: `/api/installer/core/package/${def.id}`,
+        url,
         sizeBytes: estSize,
       };
     });
 
     const prebuiltAvailableCount = binaries.filter((b) => b.available).length;
-    const unixScriptUrl = `${base}/api/installer/core/install.sh`;
-    const windowsScriptUrl = `${base}/api/installer/core/install.ps1`;
+    const unixScriptUrl = assetBase ? `${assetBase}/install.sh` : `${base}/api/installer/core/install.sh`;
+    const windowsScriptUrl = assetBase ? `${assetBase}/install.ps1` : `${base}/api/installer/core/install.ps1`;
 
     return {
       version,
       releasedAt: this.releasedAt,
       cloudBaseUrl: base,
       cloudMqttUrl: safeMqtt,
+      ...(assetBase ? { assetBaseUrl: assetBase } : {}),
       prebuiltAvailableCount,
       scripts: {
-        unix: '/api/installer/core/install.sh',
-        windows: '/api/installer/core/install.ps1',
+        unix: assetBase ? unixScriptUrl : '/api/installer/core/install.sh',
+        windows: assetBase ? windowsScriptUrl : '/api/installer/core/install.ps1',
       },
       commands: {
         unix: `curl -fsSL ${unixScriptUrl} | sh`,
         windows: `irm ${windowsScriptUrl} | iex`,
       },
-      bundleTarGzUrl: '/api/installer/core/bundle?format=tar.gz',
-      bundleZipUrl: '/api/installer/core/bundle?format=zip',
+      bundleTarGzUrl: assetBase
+        ? `${assetBase}/ruangkit-core-v${version}.tar.gz`
+        : '/api/installer/core/bundle?format=tar.gz',
+      bundleZipUrl: assetBase
+        ? `${assetBase}/ruangkit-core-v${version}.zip`
+        : '/api/installer/core/bundle?format=zip',
       packages,
       binaries,
     };
   }
 
-  renderInstallScript(target: 'sh' | 'ps1', origin: string, cloudMqttBrokerUrl?: string): string {
+  renderInstallScript(
+    target: 'sh' | 'ps1',
+    origin: string,
+    cloudMqttBrokerUrl?: string,
+    assetBaseUrlOverride?: string
+  ): string {
     const file = target === 'sh' ? 'install.sh' : 'install.ps1';
     const scriptPath = path.resolve(this.installerDir, file);
     if (!scriptPath.startsWith(this.installerDir + path.sep)) {
@@ -647,9 +670,11 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
     const raw = fs.readFileSync(scriptPath, 'utf8');
     const cleanOrigin = origin.replace(/\/+$/, '');
     const cleanMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
+    const cleanAssetBase = (assetBaseUrlOverride ?? this.publicAssetBaseUrl).trim().replace(/\/+$/, '');
     return raw
       .replaceAll('__RUANGKIT_CLOUD_URL__', cleanOrigin)
-      .replaceAll('__RUANGKIT_CLOUD_MQTT_URL__', cleanMqtt);
+      .replaceAll('__RUANGKIT_CLOUD_MQTT_URL__', cleanMqtt)
+      .replaceAll('__RUANGKIT_ASSET_BASE_URL__', cleanAssetBase);
   }
 
   private collectCoreFiles(): ArchiveEntry[] {

@@ -313,7 +313,7 @@ func (s *Store) SaveTuyaCloudDevices(devices []domain.TuyaCloudDeviceSnapshot, l
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 
 	for _, dev := range devices {
 		statusBytes, _ := json.Marshal(dev.Status)
@@ -346,7 +346,7 @@ func (s *Store) LoadTuyaCloudDevices() ([]domain.TuyaCloudDeviceSnapshot, map[st
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	devices := make([]domain.TuyaCloudDeviceSnapshot, 0)
 	localKeys := make(map[string]string)
@@ -435,7 +435,7 @@ func (s *Store) ListTuyaLocalDevices() ([]domain.TuyaLocalDeviceRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]domain.TuyaLocalDeviceRecord, 0)
 	for rows.Next() {
@@ -518,7 +518,7 @@ func (s *Store) ListZigbeeDevices() ([]domain.ZigbeeDeviceEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]domain.ZigbeeDeviceEvent, 0)
 	for rows.Next() {
@@ -577,7 +577,7 @@ func (s *Store) QueryLogs(module, level string, limit int) ([]domain.LogEntry, e
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]domain.LogEntry, 0, limit)
 	for rows.Next() {
@@ -662,7 +662,7 @@ func (s *Store) InspectDatabase(table string, limit int) (domain.DbInspection, e
 	if err != nil {
 		return domain.DbInspection{}, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	cols, err := rows.Columns()
 	if err != nil {

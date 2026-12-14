@@ -15,7 +15,7 @@ import (
 // RunServiceCLI handles `ruangkit-core service <install|start|stop|restart|status|uninstall>`.
 func RunServiceCLI(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stdout, "Usage: ruangkit-core service <install|start|stop|restart|status|uninstall> [--env .env]")
+		_, _ = fmt.Fprintln(stdout, "Usage: ruangkit-core service <install|start|stop|restart|status|uninstall> [--env .env]")
 		return 0
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
@@ -33,34 +33,34 @@ func RunServiceCLI(args []string, stdout, stderr io.Writer) int {
 	case "install":
 		msg, err := InstallService(ctx, layout, CoreServiceSpec(layout))
 		if err != nil {
-			fmt.Fprintf(stderr, "service install error: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "service install error: %v\n", err)
 			return 1
 		}
-		fmt.Fprintln(stdout, msg)
+		_, _ = fmt.Fprintln(stdout, msg)
 		return 0
 	case "uninstall":
 		msg, err := UninstallService(ctx, layout, "ruangkit-core")
 		if err != nil {
-			fmt.Fprintf(stderr, "service uninstall error: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "service uninstall error: %v\n", err)
 			return 1
 		}
-		fmt.Fprintln(stdout, msg)
+		_, _ = fmt.Fprintln(stdout, msg)
 		return 0
 	case "start", "stop", "restart":
 		msg, err := ControlService(ctx, layout, "ruangkit-core", sub)
 		if err != nil {
-			fmt.Fprintf(stderr, "service %s error: %v\n", sub, err)
+			_, _ = fmt.Fprintf(stderr, "service %s error: %v\n", sub, err)
 			return 1
 		}
-		fmt.Fprintln(stdout, msg)
+		_, _ = fmt.Fprintln(stdout, msg)
 		return 0
 	case "status":
 		st := GetServiceStatus(ctx, layout, "ruangkit-core")
-		fmt.Fprintf(stdout, "Service:   %s (%s)\nInstalled: %v\nRunning:   %v\nDetail:    %s\nDataDir:   %s\nEnvFile:   %s\n",
+		_, _ = fmt.Fprintf(stdout, "Service:   %s (%s)\nInstalled: %v\nRunning:   %v\nDetail:    %s\nDataDir:   %s\nEnvFile:   %s\n",
 			st.Name, st.Manager, st.Installed, st.Running, st.Detail, layout.DataDir, layout.EnvPath)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "unknown service action %q\n", sub)
+		_, _ = fmt.Fprintf(stderr, "unknown service action %q\n", sub)
 		return 2
 	}
 }
@@ -68,7 +68,7 @@ func RunServiceCLI(args []string, stdout, stderr io.Writer) int {
 // RunAddonCLI handles `ruangkit-core addon <list|install|start|stop|restart|update|uninstall> [name]`.
 func RunAddonCLI(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stdout, "Usage: ruangkit-core addon <list|install|start|stop|restart|update|uninstall> [mosquitto|zigbee2mqtt|cloudflared]")
+		_, _ = fmt.Fprintln(stdout, "Usage: ruangkit-core addon <list|install|start|stop|restart|update|uninstall> [mosquitto|zigbee2mqtt|cloudflared]")
 		return 0
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
@@ -84,7 +84,7 @@ func RunAddonCLI(args []string, stdout, stderr io.Writer) int {
 
 	if sub == "list" || sub == "status" {
 		items := ListAddons(ctx, layout)
-		fmt.Fprintf(stdout, "Native Addons (%s/%s | manager=%s | zero Docker):\n", layout.OS, layout.Arch, ServiceManagerName())
+		_, _ = fmt.Fprintf(stdout, "Native Addons (%s/%s | manager=%s | zero Docker):\n", layout.OS, layout.Arch, ServiceManagerName())
 		for _, item := range items {
 			state := "not-installed"
 			if item.Running {
@@ -92,17 +92,17 @@ func RunAddonCLI(args []string, stdout, stderr io.Writer) int {
 			} else if item.Installed {
 				state = "stopped"
 			}
-			fmt.Fprintf(stdout, "  %-16s [%-13s] %s — %s\n", item.ID, state, item.Name, item.StatusText)
+			_, _ = fmt.Fprintf(stdout, "  %-16s [%-13s] %s — %s\n", item.ID, state, item.Name, item.StatusText)
 		}
 		if ports := DetectSerialPorts(); len(ports) > 0 {
-			fmt.Fprintf(stdout, "\nDetected USB/Serial Ports: %s\n", strings.Join(ports, ", "))
+			_, _ = fmt.Fprintf(stdout, "\nDetected USB/Serial Ports: %s\n", strings.Join(ports, ", "))
 		}
 		return 0
 	}
 
 	rem := fs.Args()
 	if len(rem) < 1 {
-		fmt.Fprintf(stderr, "addon name required (mosquitto | zigbee2mqtt | cloudflared)\n")
+		_, _ = fmt.Fprintf(stderr, "addon name required (mosquitto | zigbee2mqtt | cloudflared)\n")
 		return 2
 	}
 	id := AddonID(strings.ToLower(strings.TrimSpace(rem[0])))
@@ -121,14 +121,14 @@ func RunAddonCLI(args []string, stdout, stderr io.Writer) int {
 	case "uninstall", "remove":
 		msg, err = UninstallAddon(ctx, layout, id)
 	default:
-		fmt.Fprintf(stderr, "unknown addon subcommand %q\n", sub)
+		_, _ = fmt.Fprintf(stderr, "unknown addon subcommand %q\n", sub)
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "addon %s %s failed: %v\n", sub, id, err)
+		_, _ = fmt.Fprintf(stderr, "addon %s %s failed: %v\n", sub, id, err)
 		return 1
 	}
-	fmt.Fprintln(stdout, msg)
+	_, _ = fmt.Fprintln(stdout, msg)
 	return 0
 }
 
@@ -158,20 +158,20 @@ func RunUpdateCLI(args []string, stdout, stderr io.Writer) int {
 	if *checkOnly {
 		res, err := CheckForUpdate(ctx, baseURL)
 		if err != nil {
-			fmt.Fprintf(stderr, "update check failed: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "update check failed: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Current: v%s | Latest: v%s | Update available: %v | Prebuilt binary: %v\n",
+		_, _ = fmt.Fprintf(stdout, "Current: v%s | Latest: v%s | Update available: %v | Prebuilt binary: %v\n",
 			res.CurrentVersion, res.LatestVersion, res.UpdateAvailable, res.BinaryAvailable)
 		return 0
 	}
 
 	msg, err := SelfUpdate(ctx, layout, baseURL)
 	if err != nil {
-		fmt.Fprintf(stderr, "update failed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "update failed: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, msg)
+	_, _ = fmt.Fprintln(stdout, msg)
 	return 0
 }
 
@@ -191,16 +191,16 @@ func RunSetupCLI(args []string, stdout, stderr io.Writer) int {
 
 	layout := ResolveLayout(*envPath)
 	if err := layout.EnsureDirs(); err != nil {
-		fmt.Fprintf(stderr, "setup dir error: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "setup dir error: %v\n", err)
 		return 1
 	}
 
 	doc, err := envfile.Load(layout.EnvPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "load env error: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "load env error: %v\n", err)
 		return 1
 	}
-	if strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN")) == "" {
+	if strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN")) == "" || doc.Get("CORE_AUTH_TOKEN") == "replace-with-strong-random-token" {
 		_ = doc.Set("CORE_AUTH_TOKEN", envfile.GenerateAuthToken())
 	}
 	if strings.TrimSpace(doc.Get("CLOUD_MQTT_CORE_KEY")) == "" {
@@ -222,40 +222,41 @@ func RunSetupCLI(args []string, stdout, stderr io.Writer) int {
 		_ = doc.Set("CLOUD_MQTT_URL", strings.TrimSpace(*cloudMqtt))
 	}
 	if err := doc.Save(); err != nil {
-		fmt.Fprintf(stderr, "save env error: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "save env error: %v\n", err)
 		return 1
 	}
 
-	fmt.Fprintf(stdout, "RuangKitCore v%s native setup ready (%s/%s)\n", domain.CoreVersion, layout.OS, layout.Arch)
-	fmt.Fprintf(stdout, "  DataDir:  %s\n", layout.DataDir)
-	fmt.Fprintf(stdout, "  EnvFile:  %s (mode 0600)\n", doc.Path)
-	fmt.Fprintf(stdout, "  CoreKey:  %s\n", doc.Get("CLOUD_MQTT_CORE_KEY"))
+	_, _ = fmt.Fprintf(stdout, "RuangKitCore v%s native setup ready (%s/%s)\n", domain.CoreVersion, layout.OS, layout.Arch)
+	_, _ = fmt.Fprintf(stdout, "  DataDir:   %s\n", layout.DataDir)
+	_, _ = fmt.Fprintf(stdout, "  EnvFile:   %s (mode 0600)\n", doc.Path)
+	_, _ = fmt.Fprintf(stdout, "  CoreKey:   %s\n", doc.Get("CLOUD_MQTT_CORE_KEY"))
+	_, _ = fmt.Fprintf(stdout, "  AuthToken: %s\n", doc.Get("CORE_AUTH_TOKEN"))
 
 	ctx := context.Background()
 	if *withMosquitto {
 		msg, err := InstallAddon(ctx, layout, AddonMosquitto)
 		if err != nil {
-			fmt.Fprintf(stderr, "  Mosquitto warning: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "  Mosquitto warning: %v\n", err)
 		} else {
-			fmt.Fprintf(stdout, "  Mosquitto: %s\n", msg)
+			_, _ = fmt.Fprintf(stdout, "  Mosquitto: %s\n", msg)
 		}
 	}
 	if *withZ2M {
 		msg, err := InstallAddon(ctx, layout, AddonZigbee2MQTT)
 		if err != nil {
-			fmt.Fprintf(stderr, "  Zigbee2MQTT warning: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "  Zigbee2MQTT warning: %v\n", err)
 		} else {
-			fmt.Fprintf(stdout, "  Zigbee2MQTT: %s\n", msg)
+			_, _ = fmt.Fprintf(stdout, "  Zigbee2MQTT: %s\n", msg)
 		}
 	}
 	if *installSvc {
 		msg, err := InstallService(ctx, layout, CoreServiceSpec(layout))
 		if err != nil {
-			fmt.Fprintf(stderr, "  Service warning: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "  Service warning: %v\n", err)
 		} else {
-			fmt.Fprintf(stdout, "  Service: %s\n", msg)
+			_, _ = fmt.Fprintf(stdout, "  Service: %s\n", msg)
 		}
 	}
-	fmt.Fprintln(stdout, "\nNext: launch interactive TUI with `ruangkit-core tui` (Tab [6] manages Addons, Z2M & Updates).")
+	_, _ = fmt.Fprintln(stdout, "\nNext: launch interactive TUI with `ruangkit-core tui` (Tab [6] manages Addons, Z2M & Updates).")
 	return 0
 }

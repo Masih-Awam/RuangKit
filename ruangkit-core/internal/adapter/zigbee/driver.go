@@ -50,7 +50,7 @@ func NewDriver(cfg Config, logSink domain.LogSink) *Driver {
 func (d *Driver) Configure(brokerURL, username, password, baseTopic, traceparent string) error {
 	trimmedURL := strings.TrimSpace(brokerURL)
 	if trimmedURL == "" {
-		return errors.New("Zigbee MQTT broker URL required")
+		return errors.New("zigbee MQTT broker URL required")
 	}
 	if strings.TrimSpace(baseTopic) == "" {
 		baseTopic = "zigbee2mqtt"

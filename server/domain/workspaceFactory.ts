@@ -21,7 +21,6 @@ export const DEFAULT_CLOUD_MQTT_STATUS: CloudMqttBrokerState = {
 export const DEFAULT_MQTT_STATUS: MqttConnectionState = {
   status: 'needs_credentials',
   brokerUrl: '',
-  usernameSet: false,
   protocolVersion: 5,
   messageCount: 0,
   topicsSeen: [],

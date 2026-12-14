@@ -17,6 +17,7 @@ import { ToggleSwitch } from '../ui/Primitives';
 interface DevicesViewProps {
   state: AppState;
   selectedRoomId: string | 'all';
+  onSelectRoom: (roomId: string | 'all') => void;
   onToggleDevice: (deviceId: string, source?: string) => void;
   onSetDeviceLevel: (deviceId: string, level: number) => void;
   onToggleFavorite: (deviceId: string) => void;
@@ -64,6 +65,7 @@ function formatMetrics(device: Device): string {
 export const DevicesView: React.FC<DevicesViewProps> = ({
   state,
   selectedRoomId,
+  onSelectRoom,
   onToggleDevice,
   onToggleFavorite,
   onDeleteDevice,
@@ -83,41 +85,73 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[22px] font-semibold text-[#1A1C20] tracking-[-0.015em]">Devices</h1>
+        <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
+          Devices
+        </h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onOpenRoomManager}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white text-xs font-semibold text-[#1A1C20] shadow-[0_2px_10px_rgba(20,24,38,0.035)]"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] rk-pill-shadow"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" /> Rooms
           </button>
           <button
             type="button"
             onClick={onOpenProvision}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1A1C20] text-white text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold"
           >
             <Plus className="w-3.5 h-3.5" /> Add
           </button>
         </div>
       </div>
 
-      {/* Category Filter */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-        {CATEGORIES.map((c) => (
+      {/* Category & Room Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          {CATEGORIES.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setCategory(c.id)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                category === c.id
+                  ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
+                  : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white rk-pill-shadow'
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
           <button
-            key={c.id}
             type="button"
-            onClick={() => setCategory(c.id)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
-              category === c.id
-                ? 'bg-[#1A1C20] text-white'
-                : 'bg-white text-[#7C828E] hover:text-[#1A1C20]'
+            onClick={() => onSelectRoom('all')}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+              selectedRoomId === 'all'
+                ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
+                : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] rk-pill-shadow'
             }`}
           >
-            {c.label}
+            All Rooms
           </button>
-        ))}
+          {state.rooms.map((room) => (
+            <button
+              key={room.id}
+              type="button"
+              onClick={() => onSelectRoom(room.id)}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                selectedRoomId === room.id
+                  ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
+                  : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] rk-pill-shadow'
+              }`}
+            >
+              {room.name}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Device Groups if any */}
@@ -130,8 +164,12 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             return (
               <div key={group.id} className="rk-card p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[#1A1C20] truncate">{group.name}</div>
-                  <div className="text-xs text-[#8C92A0]">{group.deviceIds.length} nodes</div>
+                  <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                    {group.name}
+                  </div>
+                  <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+                    {group.deviceIds.length} nodes
+                  </div>
                 </div>
                 <ToggleSwitch
                   checked={anyOn}
@@ -147,7 +185,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
 
       {/* Devices Grid */}
       {filtered.length === 0 ? (
-        <div className="rk-card p-10 text-center text-xs text-[#8C92A0]">
+        <div className="rk-card p-10 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
           No live devices yet.
         </div>
       ) : (
@@ -162,21 +200,23 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               Boolean(device.tuyaDeviceId);
             const isTuya = Boolean(device.tuyaDeviceId);
             return (
-              <div key={device.id} className="rk-card p-5 flex flex-col justify-between gap-4">
+              <div key={device.id} className="rk-card rk-card-hover p-5 flex flex-col justify-between gap-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-3 min-w-0">
                     <div
                       className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                        device.isOn ? 'bg-[#1A1C20] text-white' : 'bg-[#F3F5F9] text-[#7C828E]'
+                        device.isOn
+                          ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
+                          : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#6C796F] dark:text-[#98A69B]'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#1A1C20] truncate">
+                      <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
                         {device.name}
                       </div>
-                      <div className="text-[11px] text-[#8C92A0] truncate">
+                      <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B] truncate">
                         {roomName} · {device.protocol.replace('_', ' ').toUpperCase()}
                       </div>
                     </div>
@@ -191,11 +231,11 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   )}
                 </div>
 
-                <div className="rounded-2xl bg-[#F8F9FC] px-3.5 py-2.5 text-xs text-[#4A505C] font-mono truncate">
+                <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-xs text-[#435246] dark:text-[#C5D1C8] font-mono truncate">
                   {formatMetrics(device)}
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] text-[#8C92A0] gap-2">
+                <div className="flex items-center justify-between text-[11px] text-[#6C796F] dark:text-[#98A69B] gap-2">
                   <span className="min-w-0 flex-1 truncate font-mono">
                     {device.mqttTopic || device.tuyaLocalIp || device.tuyaDeviceId || 'local'}
                   </span>
@@ -209,7 +249,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                             device.tuyaMode === 'local' ? 'cloud' : 'local'
                           )
                         }
-                        className="px-2 py-0.5 rounded-full bg-[#EAF1FF] text-[#4B76F2] text-[10px] font-semibold"
+                        className="px-2 py-0.5 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] text-[10px] font-semibold"
                       >
                         {device.tuyaMode === 'local' ? 'Local' : 'Cloud'}
                       </button>
@@ -219,7 +259,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       onClick={() => onToggleFavorite(device.id)}
                       aria-label={`Star ${device.name}`}
                       className={`w-7 h-7 rounded-full flex items-center justify-center ${
-                        device.isFavorite ? 'text-[#F5B82E]' : 'text-[#B2B7C2]'
+                        device.isFavorite ? 'text-[#EAB308]' : 'text-[#9AA79D] dark:text-[#66756A]'
                       }`}
                     >
                       <Star className="w-3.5 h-3.5" />
@@ -228,7 +268,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       type="button"
                       onClick={() => onDeleteDevice(device.id)}
                       aria-label={`Remove ${device.name}`}
-                      className="w-7 h-7 rounded-full text-[#B2B7C2] hover:text-[#E5484D] flex items-center justify-center"
+                      className="w-7 h-7 rounded-full text-[#9AA79D] dark:text-[#66756A] hover:text-[#D9482B] flex items-center justify-center"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

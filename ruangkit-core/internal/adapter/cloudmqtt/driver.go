@@ -172,8 +172,8 @@ func (d *Driver) Configure(brokerURL, username, password, coreKey string, coales
 		AddBroker(pahoURL).
 		SetClientID(fmt.Sprintf("rk-core-%s-%d", cleanKey, time.Now().Unix()%10000)).
 		SetAutoReconnect(true).
-		SetKeepAlive(30 * time.Second).
-		SetConnectTimeout(8 * time.Second).
+		SetKeepAlive(30*time.Second).
+		SetConnectTimeout(8*time.Second).
 		SetWill(d.topicState(cleanKey), string(lwtPayload), 1, true)
 
 	if userCopy != "" {

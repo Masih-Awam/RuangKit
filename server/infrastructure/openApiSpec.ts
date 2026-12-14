@@ -22,7 +22,6 @@ export const CLOUD_REST_ENDPOINTS = [
 
 export const CLOUD_MQTT_CORE_RPC_ACTIONS = [
   'mqtt:publish',
-  'mqtt:configure',
   'tuya:dps',
   'tuya:local:connect',
   'tuya:local:disconnect',
@@ -284,19 +283,6 @@ const WS_ACTION_DESCRIPTIONS: Record<
   'notifications:read-all': {
     summary: 'Mark all notifications as read',
     dataSchema: { type: 'object', properties: {} },
-  },
-  'mqtt:configure': {
-    summary: 'Configure Core internal Local MQTT broker connection',
-    dataSchema: {
-      type: 'object',
-      required: ['brokerUrl'],
-      properties: {
-        coreId: { type: 'string' },
-        brokerUrl: { type: 'string', format: 'uri' },
-        username: { type: 'string' },
-        password: { type: 'string', writeOnly: true },
-      },
-    },
   },
   'mqtt:publish': {
     summary: 'Publish JSON payload to Core internal Local MQTT broker',
