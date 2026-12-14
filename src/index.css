@@ -1,32 +1,60 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-canvas: #F3F4F8;
-  --color-surface: #FFFFFF;
-  --color-surface-subtle: #F8F9FC;
-  --color-ink: #1A1C20;
-  --color-ink-muted: #7C828E;
-  --color-ink-subtle: #A2A8B4;
-  --color-accent: #5B86FF;
-  --color-accent-deep: #4670E8;
-  --color-sun: #F6DE5A;
-  --color-warm: #F98B2B;
-  --color-lime: #77D94F;
-  --color-coral: #F25757;
+  --color-canvas: var(--rk-canvas);
+  --color-surface: var(--rk-surface);
+  --color-surface-subtle: var(--rk-surface-subtle);
+  --color-ink: var(--rk-ink);
+  --color-ink-muted: var(--rk-ink-muted);
+  --color-ink-subtle: var(--rk-ink-subtle);
+  --color-accent: #559129;
+  --color-accent-deep: #43761E;
+  --color-lime: #A3E635;
+  --color-warm: #D9482B;
+  --color-sun: #EAB308;
+  --color-coral: #E04B3A;
+}
+
+:root {
+  --rk-canvas: #eff4f0;
+  --rk-surface: #ffffff;
+  --rk-surface-subtle: #f4f7f4;
+  --rk-border: #e3eae4;
+  --rk-ink: #142217;
+  --rk-ink-muted: #6c796f;
+  --rk-ink-subtle: #9aa79d;
+  --rk-bar-muted: #dde3de;
+  --rk-shadow: 0 2px 14px rgba(16, 28, 18, 0.04), 0 1px 2px rgba(16, 28, 18, 0.02);
+  --rk-shadow-hover: 0 10px 26px rgba(16, 28, 18, 0.07), 0 1px 3px rgba(16, 28, 18, 0.03);
+}
+
+.dark {
+  --rk-canvas: #0e1310;
+  --rk-surface: #161e1a;
+  --rk-surface-subtle: #1e2822;
+  --rk-border: #2a362f;
+  --rk-ink: #eef4ef;
+  --rk-ink-muted: #98a69b;
+  --rk-ink-subtle: #66756a;
+  --rk-bar-muted: #2c3831;
+  --rk-shadow: 0 2px 14px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --rk-shadow-hover: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: var(--color-canvas);
-    color: var(--color-ink);
+    background-color: var(--rk-canvas);
+    color: var(--rk-ink);
     overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   button,
@@ -38,7 +66,7 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid #5B86FF;
+    outline: 2px solid #559129;
     outline-offset: 2px;
   }
 }
@@ -48,9 +76,9 @@
 }
 
 .rk-card {
-  background-color: #ffffff;
-  border-radius: 22px;
-  box-shadow: 0 2px 14px rgba(20, 24, 38, 0.032), 0 1px 2px rgba(20, 24, 38, 0.02);
+  background-color: var(--rk-surface);
+  border-radius: 24px;
+  box-shadow: var(--rk-shadow);
 }
 
 .rk-card-hover {
@@ -59,7 +87,11 @@
 }
 
 .rk-card-hover:hover {
-  box-shadow: 0 8px 24px rgba(20, 24, 38, 0.06), 0 1px 3px rgba(20, 24, 38, 0.03);
+  box-shadow: var(--rk-shadow-hover);
+}
+
+.rk-pill-shadow {
+  box-shadow: var(--rk-shadow);
 }
 
 /* Custom sleek range slider */
@@ -68,7 +100,7 @@ input[type="range"].rk-slider {
   appearance: none;
   height: 6px;
   border-radius: 999px;
-  background: #E8EBF2;
+  background: var(--rk-bar-muted);
   outline: none;
 }
 
@@ -78,9 +110,9 @@ input[type="range"].rk-slider::-webkit-slider-thumb {
   width: 18px;
   height: 18px;
   border-radius: 999px;
-  background: #1A1C20;
-  border: 3px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(26, 28, 32, 0.25);
+  background: #559129;
+  border: 3px solid var(--rk-surface);
+  box-shadow: 0 2px 6px rgba(16, 28, 18, 0.25);
   cursor: pointer;
   transition: transform 120ms ease;
 }
@@ -100,12 +132,12 @@ input[type="range"].rk-slider::-webkit-slider-thumb:hover {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #D7DCE6;
+  background: var(--rk-border);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #B8C0CF;
+  background: var(--rk-ink-subtle);
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -120,7 +152,7 @@ input[type="range"].rk-slider::-webkit-slider-thumb:hover {
 @keyframes rkFadeUp {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -138,12 +170,12 @@ input[type="range"].rk-slider::-webkit-slider-thumb:hover {
 }
 
 .rk-animate-in {
-  animation: rkFadeUp 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: rkFadeUp 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .rk-bar-animate {
   transform-origin: bottom center;
-  animation: rkBarGrow 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: rkBarGrow 400ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

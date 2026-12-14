@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavTab } from './types/iot';
 import { useRuangKitStore } from './store/useRuangKitStore';
 import { SidebarRail } from './components/SidebarRail';
@@ -19,6 +19,8 @@ import { MqttConnectModal } from './components/modals/MqttConnectModal';
 import { CoreConnectModal } from './components/modals/CoreConnectModal';
 import { NotificationsDrawer, QuickSearchModal } from './components/modals/QuickOverlays';
 
+const THEME_STORAGE_KEY = 'ruangkit_theme';
+
 export default function App() {
   const {
     user,
@@ -32,6 +34,21 @@ export default function App() {
     authActions,
     actions,
   } = useRuangKitStore();
+
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window === 'undefined') return 'light';
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage error
+    }
+  }, [theme]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [selectedRoomId, setSelectedRoomId] = useState<string | 'all'>('all');
@@ -107,162 +124,163 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-dvh bg-[#F3F4F8] text-[#1A1C20] overflow-x-clip">
+    <div className="min-h-dvh bg-[#EFF4F0] dark:bg-[#0E1310] text-[#142217] dark:text-[#EEF4EF] overflow-x-clip transition-colors">
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-3 sm:py-5 flex gap-4 md:gap-5">
-        <SidebarRail
-          activeTab={activeTab}
-          onSelectTab={handleSelectTab}
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-4">
+        <TopBar
+          cores={state.cores}
+          activeCoreId={state.activeCoreId}
+          onSelectCore={actions.selectCore}
+          onOpenAddCore={openAddCoreModal}
+          onSelectRoom={setSelectedRoomId}
+          onOpenProvision={() => setProvisionOpen(true)}
+          onOpenSearch={() => setSearchOpen(true)}
+          onOpenRoomManager={() => setRoomManagerOpen(true)}
+          wsStatus={wsStatus}
+          cloudMqttStatus={state.cloudMqtt}
+          onOpenMqttConnect={() => setMqttModalOpen(true)}
           unreadNotifications={unreadCount}
           onOpenNotifications={() => setNotificationsOpen(true)}
-          onOpenSettings={() => handleSelectTab('profile')}
+          onSelectTab={handleSelectTab}
+          activeTab={activeTab}
           profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
+          theme={theme}
+          onChangeTheme={setTheme}
         />
 
-        <div className="flex-1 min-w-0 flex flex-col">
-          <TopBar
-            cores={state.cores}
-            activeCoreId={state.activeCoreId}
-            onSelectCore={actions.selectCore}
-            onOpenAddCore={openAddCoreModal}
-            rooms={state.rooms}
-            selectedRoomId={selectedRoomId}
-            onSelectRoom={setSelectedRoomId}
-            onOpenProvision={() => setProvisionOpen(true)}
-            onOpenSearch={() => setSearchOpen(true)}
-            onOpenRoomManager={() => setRoomManagerOpen(true)}
-            customizeMode={customizeMode}
-            onToggleCustomize={handleToggleCustomize}
-            wsStatus={wsStatus}
-            cloudMqttStatus={state.cloudMqtt}
-            onOpenMqttConnect={() => setMqttModalOpen(true)}
-            unreadNotifications={unreadCount}
-            onOpenNotifications={() => setNotificationsOpen(true)}
-            onSelectTab={handleSelectTab}
+        <div className="flex gap-4 md:gap-5 items-start">
+          <SidebarRail
             activeTab={activeTab}
+            onSelectTab={handleSelectTab}
+            onOpenSettings={() => handleSelectTab('profile')}
             profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
           />
 
-          {state.cores.length === 0 ? (
-            <div className="mb-4 rounded-2xl bg-[#EAF1FF] text-[#1E3A8A] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-              <span>No RuangKitCore added yet. Add a Core to manage devices.</span>
-              <button
-                type="button"
-                onClick={openAddCoreModal}
-                className="px-3.5 py-1 rounded-full bg-[#1A1C20] text-white font-semibold"
-              >
-                Add Core
-              </button>
-            </div>
-          ) : (
-            state.coreStatus.status !== 'connected' && (
-              <div className="mb-4 rounded-2xl bg-[#FFF6E6] text-[#9A5B00] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-                <span>
-                  {activeCore?.name || 'RuangKitCore'} offline. Connect Core to manage devices.
-                </span>
+          <div className="flex-1 min-w-0 flex flex-col">
+            {state.cores.length === 0 ? (
+              <div className="mb-4 rounded-2xl bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                <span>No RuangKitCore added yet. Add a Core to manage devices.</span>
                 <button
                   type="button"
-                  onClick={() => openEditCoreModal(state.activeCoreId)}
-                  className="px-3.5 py-1 rounded-full bg-[#1A1C20] text-white font-semibold"
+                  onClick={openAddCoreModal}
+                  className="px-3.5 py-1.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] font-semibold"
                 >
-                  Connect Core
+                  Add Core
                 </button>
               </div>
-            )
-          )}
-
-          <main className="flex-1 min-w-0">
-            {activeTab === 'dashboard' && (
-              <DashboardView
-                state={state}
-                selectedRoomId={selectedRoomId}
-                customizeMode={customizeMode}
-                onOpenAddWidget={() => setWidgetBuilderOpen(true)}
-                onRemoveWidget={actions.removeWidget}
-                onToggleDevice={actions.toggleDevice}
-                onAdjustThermostat={(delta) => actions.adjustThermostat(delta, false)}
-                onToggleThermostat={actions.toggleThermostat}
-                onSetSecurityMode={actions.setSecurityMode}
-                onUpdateVirtualPin={actions.updateVirtualPin}
-                onRunScene={actions.runScene}
-                onOpenMqttConnect={() => setMqttModalOpen(true)}
-                onSyncCore={actions.syncCore}
-                onNavigate={handleSelectTab}
-              />
+            ) : (
+              state.coreStatus.status !== 'connected' && (
+                <div className="mb-4 rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] text-[#8E5400] dark:text-[#FCD34D] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+                  <span>
+                    {activeCore?.name || 'RuangKitCore'} offline. Connect Core to manage devices.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openEditCoreModal(state.activeCoreId)}
+                    className="px-3.5 py-1 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] font-semibold"
+                  >
+                    Connect Core
+                  </button>
+                </div>
+              )
             )}
 
-            {activeTab === 'devices' && (
-              <DevicesView
-                state={state}
-                selectedRoomId={selectedRoomId}
-                onToggleDevice={actions.toggleDevice}
-                onSetDeviceLevel={actions.setDeviceLevel}
-                onToggleFavorite={actions.toggleFavoriteDevice}
-                onDeleteDevice={actions.deleteDevice}
-                onToggleGroup={actions.toggleGroup}
-                onSwitchTuyaMode={actions.switchTuyaMode}
-                onOpenProvision={() => setProvisionOpen(true)}
-                onOpenRoomManager={() => setRoomManagerOpen(true)}
-              />
-            )}
+            <main className="flex-1 min-w-0">
+              {activeTab === 'dashboard' && (
+                <DashboardView
+                  state={state}
+                  selectedRoomId={selectedRoomId}
+                  onSelectRoom={setSelectedRoomId}
+                  onOpenRoomManager={() => setRoomManagerOpen(true)}
+                  customizeMode={customizeMode}
+                  onToggleCustomize={handleToggleCustomize}
+                  onOpenAddWidget={() => setWidgetBuilderOpen(true)}
+                  onRemoveWidget={actions.removeWidget}
+                  onToggleDevice={actions.toggleDevice}
+                  onAdjustThermostat={(delta) => actions.adjustThermostat(delta, false)}
+                  onToggleThermostat={actions.toggleThermostat}
+                  onUpdateVirtualPin={actions.updateVirtualPin}
+                  onRunScene={actions.runScene}
+                  onOpenMqttConnect={() => setMqttModalOpen(true)}
+                  onSyncCore={actions.syncCore}
+                  onNavigate={handleSelectTab}
+                />
+              )}
 
-            {activeTab === 'automations' && (
-              <AutomationsView
-                state={state}
-                onRunScene={actions.runScene}
-                onAddScene={actions.addScene}
-                onDeleteScene={actions.deleteScene}
-                onToggleAutomation={actions.toggleAutomation}
-                onTestRunAutomation={actions.testRunAutomation}
-                onAddAutomation={actions.addAutomation}
-                onDeleteAutomation={actions.deleteAutomation}
-                onNotifyError={notifyFormError}
-              />
-            )}
+              {activeTab === 'devices' && (
+                <DevicesView
+                  state={state}
+                  selectedRoomId={selectedRoomId}
+                  onSelectRoom={setSelectedRoomId}
+                  onToggleDevice={actions.toggleDevice}
+                  onSetDeviceLevel={actions.setDeviceLevel}
+                  onToggleFavorite={actions.toggleFavoriteDevice}
+                  onDeleteDevice={actions.deleteDevice}
+                  onToggleGroup={actions.toggleGroup}
+                  onSwitchTuyaMode={actions.switchTuyaMode}
+                  onOpenProvision={() => setProvisionOpen(true)}
+                  onOpenRoomManager={() => setRoomManagerOpen(true)}
+                />
+              )}
 
-            {activeTab === 'hardware' && (
-              <HardwareHubView
-                state={state}
-                onUpdateVirtualPin={actions.updateVirtualPin}
-                onPublishMqtt={actions.publishMqtt}
-                onConfigureMqtt={() => setMqttModalOpen(true)}
-                onSelectCore={actions.selectCore}
-                onAddCore={openAddCoreModal}
-                onConfigureCore={(cid) => openEditCoreModal(cid || state.activeCoreId)}
-                onSyncCore={actions.syncCore}
-                onClearCoreLogs={actions.clearCoreLogs}
-                onInspectCoreDb={actions.inspectCoreDb}
-                onRunCoreConsole={actions.runCoreConsole}
-                onStartPermitJoin={actions.startZigbeePermitJoin}
-                onOpenProvision={() => setProvisionOpen(true)}
-                onOpenAddWidget={() => setWidgetBuilderOpen(true)}
-                onNotifyError={notifyFormError}
-              />
-            )}
+              {activeTab === 'automations' && (
+                <AutomationsView
+                  state={state}
+                  onRunScene={actions.runScene}
+                  onAddScene={actions.addScene}
+                  onDeleteScene={actions.deleteScene}
+                  onToggleAutomation={actions.toggleAutomation}
+                  onTestRunAutomation={actions.testRunAutomation}
+                  onAddAutomation={actions.addAutomation}
+                  onDeleteAutomation={actions.deleteAutomation}
+                  onNotifyError={notifyFormError}
+                />
+              )}
 
-            {activeTab === 'energy' && <EnergyView state={state} />}
+              {activeTab === 'hardware' && (
+                <HardwareHubView
+                  state={state}
+                  onUpdateVirtualPin={actions.updateVirtualPin}
+                  onPublishMqtt={actions.publishMqtt}
+                  onConfigureMqtt={() => setMqttModalOpen(true)}
+                  onSelectCore={actions.selectCore}
+                  onAddCore={openAddCoreModal}
+                  onConfigureCore={(cid) => openEditCoreModal(cid || state.activeCoreId)}
+                  onSyncCore={actions.syncCore}
+                  onClearCoreLogs={actions.clearCoreLogs}
+                  onInspectCoreDb={actions.inspectCoreDb}
+                  onRunCoreConsole={actions.runCoreConsole}
+                  onStartPermitJoin={actions.startZigbeePermitJoin}
+                  onOpenProvision={() => setProvisionOpen(true)}
+                  onOpenAddWidget={() => setWidgetBuilderOpen(true)}
+                  onNotifyError={notifyFormError}
+                />
+              )}
 
-            {activeTab === 'activity' && <ActivityView state={state} />}
+              {activeTab === 'energy' && <EnergyView state={state} />}
 
-            {activeTab === 'profile' && (
-              <ProfileSettingsView
-                state={state}
-                user={user}
-                onUpdateProfile={actions.updateProfile}
-                onAddMember={actions.addMember}
-                onRemoveMember={actions.removeMember}
-                onOpenMqttConnect={() => setMqttModalOpen(true)}
-                onOpenCoreConnect={(cid) => openEditCoreModal(cid || state.activeCoreId)}
-                onSyncCore={actions.syncCore}
-                onAddCore={openAddCoreModal}
-                onRemoveCore={actions.removeCore}
-                onResetWorkspace={actions.resetWorkspace}
-                onLogout={handleLogout}
-                onNotifyError={notifyFormError}
-              />
-            )}
-          </main>
+              {activeTab === 'activity' && <ActivityView state={state} />}
+
+              {activeTab === 'profile' && (
+                <ProfileSettingsView
+                  state={state}
+                  user={user}
+                  onUpdateProfile={actions.updateProfile}
+                  onAddMember={actions.addMember}
+                  onRemoveMember={actions.removeMember}
+                  onOpenMqttConnect={() => setMqttModalOpen(true)}
+                  onOpenCoreConnect={(cid) => openEditCoreModal(cid || state.activeCoreId)}
+                  onSyncCore={actions.syncCore}
+                  onAddCore={openAddCoreModal}
+                  onRemoveCore={actions.removeCore}
+                  onResetWorkspace={actions.resetWorkspace}
+                  onLogout={handleLogout}
+                  onNotifyError={notifyFormError}
+                />
+              )}
+            </main>
+          </div>
         </div>
       </div>
 
@@ -306,7 +324,6 @@ export default function App() {
         open={coreModalOpen}
         mode={coreModalMode}
         coreNode={activeCore}
-        cloudCoreKeys={state.cloudMqtt?.connectedCoreKeys ?? []}
         canRemove={state.cores.length > 0}
         onClose={() => setCoreModalOpen(false)}
         onAdd={actions.addCore}

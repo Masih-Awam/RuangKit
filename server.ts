@@ -14,6 +14,7 @@ import { AppError } from './server/domain/errors.ts';
 import { CloudMqttClient } from './server/infrastructure/CloudMqttClient.ts';
 import { CoreInstallerService, sanitizeOrigin } from './server/infrastructure/CoreInstallerService.ts';
 import { loadServerEnv } from './server/infrastructure/envConfig.ts';
+import { GcsInstallerPublisher } from './server/infrastructure/GcsInstallerPublisher.ts';
 import { JwksService } from './server/infrastructure/JwksService.ts';
 import { buildCloudOpenApiSpec } from './server/infrastructure/openApiSpec.ts';
 import {
@@ -187,7 +188,15 @@ async function startServer(): Promise<void> {
   });
 
   const openApiSpec = buildCloudOpenApiSpec();
-  const coreInstaller = new CoreInstallerService(__dirname);
+  const gcsPublisher = new GcsInstallerPublisher({ workspaceRoot: __dirname });
+  const coreInstaller = new CoreInstallerService(__dirname, {
+    publicAssetBaseUrl: gcsPublisher.getPublicBaseUrl(),
+  });
+  if (gcsPublisher.hasServiceAccount()) {
+    void gcsPublisher
+      .publishAll(coreInstaller, { cloudMqttUrl: env.cloudMqttUrl })
+      .catch(() => {});
+  }
 
   app.get('/.well-known/jwks.json', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -233,7 +242,13 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // RuangKitCore Cross-Platform Native Installer & Self-Update Endpoints (Zero Docker)
+  // RuangKitCore Cross-Platform Native Installer & Self-Update Endpoints (Public, No Auth)
+  app.use('/api/installer/core', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    next();
+  });
+
   const getRequestOrigin = (req: Request): string =>
     sanitizeOrigin({
       forwardedProto: req.headers['x-forwarded-proto'],

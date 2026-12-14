@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -37,7 +38,7 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		BaseURL: *baseURL,
 		Token:   *token,
 	}, stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "tui error: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "tui error: %v\n", err)
 		return 1
 	}
 	return 0
@@ -88,6 +89,14 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 		resolvedURL = "http://127.0.0.1:" + resolvedPort
 	}
 
+	if strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN")) == "" || doc.Get("CORE_AUTH_TOKEN") == "replace-with-strong-random-token" {
+		_ = doc.Set("CORE_AUTH_TOKEN", envfile.GenerateAuthToken())
+		if strings.TrimSpace(doc.Get("CLOUD_MQTT_CORE_KEY")) == "" {
+			_ = doc.Set("CLOUD_MQTT_CORE_KEY", envfile.GenerateCoreKey())
+		}
+		_ = doc.Save()
+	}
+
 	resolvedToken := strings.TrimSpace(opts.Token)
 	if resolvedToken == "" {
 		resolvedToken = strings.TrimSpace(os.Getenv("CORE_AUTH_TOKEN"))
@@ -125,12 +134,28 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 	}
 	asyncCh := make(chan asyncDone, 16)
 
+	var serveSess *sysmgr.ServeSession
+	var ngrokSess *sysmgr.NgrokSession
+	defer func() {
+		if ngrokSess != nil {
+			ngrokSess.Stop()
+		}
+		if serveSess != nil {
+			serveSess.Stop()
+		}
+	}()
+
 	runRefresh := func() {
 		go func() {
 			cCtx, cCancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cCancel()
 			snap, err := api.State(cCtx)
 			asyncCh <- asyncDone{fn: func() {
+				state.ServeRunning = serveSess != nil && serveSess.Running()
+				if ngrokSess != nil && !ngrokSess.Running() {
+					state.NgrokRunning = false
+					state.NgrokURL = ""
+				}
 				if err != nil {
 					state.CoreOnline = false
 					state.LastError = err.Error()
@@ -398,6 +423,122 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 					state.AddonOutput = msg
 					state.SetStatus(msg, false)
 					runRefresh()
+				}}
+			}()
+		case OpToggleServe:
+			if state.ServeBusy {
+				return
+			}
+			if serveSess != nil && serveSess.Running() {
+				state.ServeBusy = true
+				state.SetStatus("Stopping Core serve...", false)
+				sess := serveSess
+				serveSess = nil
+				go func() {
+					sess.Stop()
+					asyncCh <- asyncDone{fn: func() {
+						state.ServeBusy = false
+						state.ServeRunning = false
+						state.CoreOnline = false
+						state.SetStatus("Stopped in-TUI Core server", false)
+					}}
+				}()
+				return
+			}
+			state.ServeBusy = true
+			state.SetStatus("Starting RuangKitCore daemon in background...", false)
+			envOverrides := map[string]string{}
+			for _, spec := range envfile.Schema() {
+				if v := strings.TrimSpace(doc.Get(spec.Key)); v != "" {
+					envOverrides[spec.Key] = v
+				}
+			}
+			if envOverrides["CORE_AUTH_TOKEN"] == "" && state.CoreToken != "" {
+				envOverrides["CORE_AUTH_TOKEN"] = state.CoreToken
+			}
+			if envOverrides["CORE_DB_PATH"] == "" || envOverrides["CORE_DB_PATH"] == "./data/ruangkit-core.db" {
+				envOverrides["CORE_DB_PATH"] = state.Layout.DBPath
+			}
+			go func() {
+				sess, err := sysmgr.StartServeProcess(state.Layout, envOverrides)
+				if err == nil {
+					time.Sleep(650 * time.Millisecond)
+				}
+				asyncCh <- asyncDone{fn: func() {
+					state.ServeBusy = false
+					if err != nil {
+						state.ServeRunning = false
+						state.SetStatus("Serve start failed: "+err.Error(), true)
+						return
+					}
+					serveSess = sess
+					state.ServeRunning = true
+					state.SetStatus("Core serving on "+state.CoreURL, false)
+					runRefresh()
+				}}
+			}()
+		case OpToggleNgrok:
+			if state.NgrokBusy {
+				return
+			}
+			if ngrokSess != nil && ngrokSess.Running() {
+				state.NgrokBusy = true
+				state.SetStatus("Stopping ngrok tunnel...", false)
+				sess := ngrokSess
+				ngrokSess = nil
+				go func() {
+					sess.Stop()
+					items := sysmgr.ListAddons(ctx, state.Layout)
+					asyncCh <- asyncDone{fn: func() {
+						state.NgrokBusy = false
+						state.NgrokRunning = false
+						state.NgrokURL = ""
+						state.Addons = items
+						state.SetStatus("Stopped ngrok tunnel", false)
+					}}
+				}()
+				return
+			}
+			port := strings.TrimSpace(doc.Effective("CORE_PORT"))
+			if port == "" {
+				port = "8080"
+			}
+			authtoken := strings.TrimSpace(doc.Get("NGROK_AUTHTOKEN"))
+			state.NgrokBusy = true
+			state.NgrokError = ""
+			state.SetStatus("Starting free ngrok tunnel (auto-installing if needed)...", false)
+			go func() {
+				nCtx, nCancel := context.WithTimeout(ctx, 2*time.Minute)
+				defer nCancel()
+				sess, err := sysmgr.StartNgrok(nCtx, state.Layout, port, authtoken)
+				items := sysmgr.ListAddons(ctx, state.Layout)
+				asyncCh <- asyncDone{fn: func() {
+					state.NgrokBusy = false
+					state.Addons = items
+					if err != nil {
+						state.NgrokRunning = false
+						state.NgrokURL = ""
+						if errors.Is(err, sysmgr.ErrNgrokAuthRequired) {
+							state.NgrokError = "NGROK_AUTHTOKEN required"
+							state.Prompt = PromptState{
+								Kind:   PromptNgrokToken,
+								Title:  "Free ngrok Authtoken Required",
+								Hint:   "Paste free token from dashboard.ngrok.com/get-started/your-authtoken",
+								Buffer: []rune(doc.Get("NGROK_AUTHTOKEN")),
+								Secret: true,
+							}
+							state.SetStatus("Enter free NGROK_AUTHTOKEN to get instant URL", true)
+							return
+						}
+						state.NgrokError = err.Error()
+						state.SetStatus("ngrok failed: "+err.Error(), true)
+						return
+					}
+					ngrokSess = sess
+					state.NgrokRunning = true
+					state.NgrokURL = sess.PublicURL
+					state.NgrokError = ""
+					state.SetStatus("ngrok LIVE: "+sess.PublicURL, false)
 				}}
 			}()
 		}

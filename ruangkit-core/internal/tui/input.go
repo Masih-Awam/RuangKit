@@ -26,6 +26,7 @@ const (
 	KeyEsc
 	KeyCtrlC
 	KeyCtrlS
+	KeyCtrlK
 )
 
 type KeyEvent struct {
@@ -41,6 +42,8 @@ func parseKeyBytes(buf []byte) KeyEvent {
 	switch b {
 	case 3:
 		return KeyEvent{Code: KeyCtrlC}
+	case 11:
+		return KeyEvent{Code: KeyCtrlK}
 	case 19:
 		return KeyEvent{Code: KeyCtrlS}
 	case '\r', '\n':

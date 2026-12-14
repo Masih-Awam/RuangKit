@@ -98,7 +98,7 @@ func TestIsRetryableDialErrorAndRetry(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer ln2.Close()
+		defer func() { _ = ln2.Close() }()
 		conn, err := ln2.Accept()
 		if err == nil {
 			_ = conn.Close()
@@ -116,8 +116,8 @@ func TestReadConnMarksDPReadyAndEmitsDPS(t *testing.T) {
 	key := []byte("0123456789abcdef")
 	drv := NewDriver(nil)
 	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
+	defer func() { _ = serverConn.Close() }()
+	defer func() { _ = clientConn.Close() }()
 
 	loopCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()

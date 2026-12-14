@@ -16,12 +16,6 @@ import type {
 } from '../../src/types/iot.ts';
 import type { ProblemDetail } from '../../src/domain/standards.ts';
 
-export interface MqttConnectConfig {
-  brokerUrl: string;
-  username?: string;
-  password?: string;
-}
-
 export interface CloudMqttConnectConfig {
   brokerUrl: string;
   username?: string;
@@ -224,7 +218,6 @@ export interface IRuangKitCoreClient {
     command: string,
     traceparent: string
   ): Promise<CoreConsoleResult>;
-  configureMqtt(config: MqttConnectConfig, traceparent: string): Promise<MqttConnectionState>;
   configureCloudMqtt(
     config: { brokerUrl: string; username?: string; password?: string; coreKey?: string; coalesceMs?: number },
     traceparent: string

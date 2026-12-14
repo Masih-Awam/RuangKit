@@ -1,0 +1,266 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { CoreInstallerService } from './CoreInstallerService.ts';
+
+interface ServiceAccountKey {
+  type?: string;
+  client_email: string;
+  private_key: string;
+  project_id?: string;
+}
+
+export interface GcsPublishResult {
+  publicBaseUrl: string;
+  uploadedObjects: string[];
+  prebuiltCount: number;
+}
+
+function base64Url(input: unknown): string {
+  return Buffer.from(JSON.stringify(input)).toString('base64url');
+}
+
+const DEFAULT_BUCKET = 'farismnrr-storage';
+const DEFAULT_PREFIX = 'ruangkit-core';
+const SKIP_SCAN_JSON = new Set(['package.json', 'package-lock.json', 'tsconfig.json', 'metadata.json']);
+
+export class GcsInstallerPublisher {
+  private readonly bucket: string;
+  private readonly prefix: string;
+  private readonly workspaceRoot: string;
+
+  constructor(options: { bucket?: string; prefix?: string; workspaceRoot?: string } = {}) {
+    this.bucket = (options.bucket || DEFAULT_BUCKET).trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+    this.prefix = (options.prefix ?? DEFAULT_PREFIX).trim().replace(/^\/+|\/+$/g, '');
+    this.workspaceRoot = path.resolve(options.workspaceRoot || process.cwd());
+  }
+
+  getPublicBaseUrl(): string {
+    return this.prefix
+      ? `https://storage.googleapis.com/${this.bucket}/${this.prefix}`
+      : `https://storage.googleapis.com/${this.bucket}`;
+  }
+
+  private findServiceAccount(): ServiceAccountKey | null {
+    try {
+      const entries = fs.readdirSync(this.workspaceRoot, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (!entry.name.endsWith('.json') || SKIP_SCAN_JSON.has(entry.name)) continue;
+        const full = path.resolve(this.workspaceRoot, entry.name);
+        try {
+          const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Partial<ServiceAccountKey>;
+          if (parsed.type === 'service_account' && parsed.client_email && parsed.private_key) {
+            return {
+              type: parsed.type,
+              client_email: parsed.client_email,
+              private_key: parsed.private_key,
+              project_id: parsed.project_id,
+            };
+          }
+        } catch {
+          // ignore non-service-account JSON
+        }
+      }
+    } catch {
+      // ignore fs errors
+    }
+    return null;
+  }
+
+  hasServiceAccount(): boolean {
+    return this.findServiceAccount() !== null;
+  }
+
+  private loadServiceAccount(): ServiceAccountKey {
+    const sa = this.findServiceAccount();
+    if (!sa) {
+      throw new Error('No GCP service account JSON file found in workspace root.');
+    }
+    return sa;
+  }
+
+  private async fetchAccessToken(sa: ServiceAccountKey): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    const header = base64Url({ alg: 'RS256', typ: 'JWT' });
+    const claim = base64Url({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/devstorage.full_control',
+      aud: 'https://oauth2.googleapis.com/token',
+      exp: now + 3600,
+      iat: now,
+    });
+    const unsigned = `${header}.${claim}`;
+    const signature = crypto.sign('RSA-SHA256', Buffer.from(unsigned), sa.private_key).toString('base64url');
+
+    const resp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: `${unsigned}.${signature}`,
+      }),
+    });
+
+    const data = (await resp.json()) as { access_token?: string; error?: string; error_description?: string };
+    if (!resp.ok || !data.access_token) {
+      throw new Error(`GCS OAuth token error (${resp.status}): ${data.error_description || data.error || 'unknown'}`);
+    }
+    return data.access_token;
+  }
+
+  private async ensureBucket(token: string, projectId?: string): Promise<void> {
+    const check = await fetch(`https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(this.bucket)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (check.ok) return;
+    if (check.status !== 404) {
+      throw new Error(`Unable to inspect bucket ${this.bucket} (HTTP ${check.status}).`);
+    }
+    if (!projectId) {
+      throw new Error(`Bucket ${this.bucket} not found and service account has no project_id.`);
+    }
+    const create = await fetch(
+      `https://storage.googleapis.com/storage/v1/b?project=${encodeURIComponent(projectId)}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: this.bucket,
+          location: 'ASIA-SOUTHEAST2',
+          cors: [
+            {
+              origin: ['*'],
+              method: ['GET', 'HEAD', 'OPTIONS'],
+              responseHeader: ['Content-Type', 'ETag'],
+              maxAgeSeconds: 3600,
+            },
+          ],
+        }),
+      }
+    );
+    if (!create.ok) {
+      throw new Error(`Failed to create bucket ${this.bucket} (HTTP ${create.status}): ${await create.text()}`);
+    }
+  }
+
+  private objectName(rel: string): string {
+    const clean = rel.replace(/^\/+/, '');
+    return this.prefix ? `${this.prefix}/${clean}` : clean;
+  }
+
+  private async uploadPublicObject(
+    token: string,
+    relName: string,
+    body: Buffer | string,
+    contentType: string,
+    cacheControl = 'public, max-age=60'
+  ): Promise<string> {
+    const fullName = this.objectName(relName);
+    const url =
+      `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(this.bucket)}/o` +
+      `?uploadType=media&name=${encodeURIComponent(fullName)}&predefinedAcl=publicRead`;
+
+    const bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': contentType,
+        'Cache-Control': cacheControl,
+      },
+      body: new Uint8Array(bytes),
+    });
+
+    if (!resp.ok) {
+      throw new Error(`Failed to upload ${fullName} (HTTP ${resp.status}): ${await resp.text()}`);
+    }
+    return `https://storage.googleapis.com/${this.bucket}/${fullName}`;
+  }
+
+  async publishAll(
+    installer: CoreInstallerService,
+    options: { cloudUrl?: string; cloudMqttUrl?: string } = {}
+  ): Promise<GcsPublishResult> {
+    const sa = this.loadServiceAccount();
+    const token = await this.fetchAccessToken(sa);
+    await this.ensureBucket(token, sa.project_id);
+
+    const publicBaseUrl = this.getPublicBaseUrl();
+    const cloudUrl = (options.cloudUrl || '').trim();
+    const cloudMqttUrl = (options.cloudMqttUrl || '').trim();
+    const manifest = installer.getManifest(cloudUrl, cloudMqttUrl, publicBaseUrl);
+
+    const uploadedObjects: string[] = [];
+
+    const zipBundle = installer.buildCoreBundle('zip');
+    uploadedObjects.push(
+      await this.uploadPublicObject(token, zipBundle.filename, zipBundle.buffer, zipBundle.contentType, 'public, max-age=300')
+    );
+
+    const tgzBundle = installer.buildCoreBundle('tar.gz');
+    uploadedObjects.push(
+      await this.uploadPublicObject(token, tgzBundle.filename, tgzBundle.buffer, tgzBundle.contentType, 'public, max-age=300')
+    );
+
+    const ps1 = installer.renderInstallScript('ps1', cloudUrl, cloudMqttUrl, publicBaseUrl);
+    uploadedObjects.push(
+      await this.uploadPublicObject(token, 'install.ps1', ps1, 'text/plain; charset=utf-8', 'no-cache')
+    );
+
+    const sh = installer.renderInstallScript('sh', cloudUrl, cloudMqttUrl, publicBaseUrl);
+    uploadedObjects.push(
+      await this.uploadPublicObject(token, 'install.sh', sh, 'text/x-shellscript; charset=utf-8', 'no-cache')
+    );
+
+    for (const bin of manifest.binaries) {
+      if (!bin.available) continue;
+      const resolved = installer.resolveBinaryAsset(bin.filename);
+      if (!resolved) continue;
+      uploadedObjects.push(
+        await this.uploadPublicObject(
+          token,
+          `binaries/${bin.filename}`,
+          fs.readFileSync(resolved),
+          'application/octet-stream',
+          'public, max-age=300'
+        )
+      );
+    }
+
+    for (const pkg of manifest.packages) {
+      if (!pkg.available) continue;
+      const built = installer.buildClickablePackage(pkg.id, cloudUrl || publicBaseUrl, cloudMqttUrl);
+      if (!built) continue;
+      const payload = built.kind === 'file' ? fs.readFileSync(built.filePath) : built.buffer;
+      uploadedObjects.push(
+        await this.uploadPublicObject(
+          token,
+          `packages/${built.filename}`,
+          payload,
+          built.contentType,
+          'public, max-age=300'
+        )
+      );
+    }
+
+    uploadedObjects.push(
+      await this.uploadPublicObject(
+        token,
+        'manifest.json',
+        JSON.stringify(manifest, null, 2),
+        'application/json; charset=utf-8',
+        'no-cache'
+      )
+    );
+
+    return {
+      publicBaseUrl,
+      uploadedObjects,
+      prebuiltCount: manifest.prebuiltAvailableCount,
+    };
+  }
+}

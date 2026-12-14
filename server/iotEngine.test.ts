@@ -121,7 +121,6 @@ async function startMockCoreServer(opts: {
             mqttStatus: {
               status: 'connected',
               brokerUrl: 'mqtts://broker.devoutsys.com:8883',
-              usernameSet: true,
               protocolVersion: 5,
               messageCount: 1,
               topicsSeen: ['gateway-01/plc-control/data'],
@@ -158,22 +157,6 @@ async function startMockCoreServer(opts: {
                 traceparent: createTraceparent(),
               },
             ],
-          })
-        );
-        return;
-      }
-
-      if (urlPath === '/api/v1/mqtt/configure') {
-        res.end(
-          JSON.stringify({
-            mqttStatus: {
-              status: 'connected',
-              brokerUrl: String(parsedBody?.brokerUrl || ''),
-              usernameSet: Boolean(parsedBody?.username),
-              protocolVersion: 5,
-              messageCount: 0,
-              topicsSeen: [],
-            },
           })
         );
         return;
@@ -1084,7 +1067,6 @@ test('tuyaMapper safely handles JSON null slices and objects from ruangkit-core 
       mqttStatus: {
         status: 'connected',
         brokerUrl: 'mqtt://127.0.0.1:1883',
-        usernameSet: false,
         protocolVersion: 5,
         messageCount: 0,
         topicsSeen: null,
@@ -1339,11 +1321,35 @@ test('CoreInstallerService safely generates manifest, sanitized install scripts,
   assert.equal(sh.includes('DEFAULT_CLOUD_URL="https://cloud.ruangkit.io"'), true);
   assert.equal(sh.includes('DEFAULT_CLOUD_MQTT_URL="mqtts://broker.ruangkit.io:8883"'), true);
   assert.equal(sh.includes('__RUANGKIT_CLOUD_URL__'), false);
+  assert.equal(sh.includes('case "$RUANGKIT_CLOUD_URL" in'), true);
 
   const ps1 = svc.renderInstallScript('ps1', 'https://cloud.ruangkit.io', 'mqtts://user:secret@broker.ruangkit.io:8883');
   assert.equal(ps1.includes('$DefaultCloudUrl = "https://cloud.ruangkit.io"'), true);
   assert.equal(ps1.includes('$DefaultCloudMqttUrl = ""'), true);
+  assert.equal(ps1.includes('$DefaultCloudUrl -notmatch "^__RUANGKIT_"'), true);
   assert.equal(ps1.includes('secret'), false);
+
+  const gcsSvc = new CoreInstallerService(process.cwd(), {
+    publicAssetBaseUrl: 'https://storage.googleapis.com/farismnrr-storage/ruangkit-core',
+  });
+  const gcsManifest = gcsSvc.getManifest('https://cloud.ruangkit.io');
+  assert.equal(
+    gcsManifest.commands.windows,
+    'irm https://storage.googleapis.com/farismnrr-storage/ruangkit-core/install.ps1 | iex'
+  );
+  assert.equal(
+    gcsManifest.commands.unix,
+    'curl -fsSL https://storage.googleapis.com/farismnrr-storage/ruangkit-core/install.sh | sh'
+  );
+  assert.equal(
+    gcsManifest.bundleZipUrl,
+    'https://storage.googleapis.com/farismnrr-storage/ruangkit-core/ruangkit-core-v1.3.0.zip'
+  );
+  const gcsPs1 = gcsSvc.renderInstallScript('ps1', '');
+  assert.equal(
+    gcsPs1.includes('$DefaultAssetBaseUrl = "https://storage.googleapis.com/farismnrr-storage/ruangkit-core"'),
+    true
+  );
 
   // 4. Pure-Node .tar.gz and .zip bundles include Core sources + sysmgr + installer and exclude .env / *.db
   const tgz = svc.buildCoreBundle('tar.gz');

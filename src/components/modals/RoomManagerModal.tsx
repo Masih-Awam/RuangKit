@@ -91,23 +91,23 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="room-manager-title"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(17,24,39,0.22)] w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden"
+        className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden border border-[#E3EAE4] dark:border-[#2A362F]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#F2F4F8] space-y-3.5">
+        <div className="px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F] space-y-3.5">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h2 id="room-manager-title" className="text-base sm:text-lg font-semibold text-[#1A1C20] truncate">
+              <h2 id="room-manager-title" className="text-base sm:text-lg font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
                 Rooms &amp; Groups
               </h2>
-              <p className="text-xs text-[#8C92A0] truncate">
+              <p className="text-xs text-[#6C796F] dark:text-[#98A69B] truncate">
                 Organize spaces and bundle devices
               </p>
             </div>
@@ -115,18 +115,18 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close room manager"
-              className="w-8 h-8 rounded-full bg-[#F4F6FA] hover:bg-[#E8ECF4] flex items-center justify-center shrink-0"
+              className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#F4F6FA] rounded-full">
+          <div className="flex items-center gap-1 p-1 bg-[#EFF4F0] dark:bg-[#1E2822] rounded-full">
             <button
               type="button"
               onClick={() => setTab('rooms')}
               className={`flex-1 py-2 rounded-full text-xs font-semibold transition-colors ${
-                tab === 'rooms' ? 'bg-[#1A1C20] text-white' : 'text-[#7C828E]'
+                tab === 'rooms' ? 'bg-[#559129] text-white' : 'text-[#6C796F] dark:text-[#98A69B]'
               }`}
             >
               Rooms ({state.rooms.length})
@@ -135,7 +135,7 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
               type="button"
               onClick={() => setTab('groups')}
               className={`flex-1 py-2 rounded-full text-xs font-semibold transition-colors ${
-                tab === 'groups' ? 'bg-[#1A1C20] text-white' : 'text-[#7C828E]'
+                tab === 'groups' ? 'bg-[#559129] text-white' : 'text-[#6C796F] dark:text-[#98A69B]'
               }`}
             >
               Device Groups ({state.deviceGroups.length})
@@ -153,14 +153,14 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                   onChange={(e) => setRoomName(e.target.value)}
                   placeholder="New room name (e.g., Master Bedroom)"
                   aria-label="New room name"
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]"
                 />
                 <div className="flex gap-2">
                   <select
                     aria-label="Floor level"
                     value={roomFloor}
                     onChange={(e) => setRoomFloor(e.target.value)}
-                    className="flex-1 sm:flex-initial px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                    className="flex-1 sm:flex-initial px-3 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]"
                   >
                     <option value="1st Floor">1st Floor</option>
                     <option value="2nd Floor">2nd Floor</option>
@@ -169,17 +169,17 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                   </select>
                   <button
                     type="submit"
-                    className="px-4 py-2.5 rounded-full bg-[#1A1C20] text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                    className="px-4 py-2.5 rounded-full bg-[#A3E635] text-[#14260D] text-xs font-semibold inline-flex items-center gap-1 shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add
                   </button>
                 </div>
               </form>
-              {roomError && <p className="text-xs text-[#E5484D]">{roomError}</p>}
+              {roomError && <p className="text-xs text-[#D9482B]">{roomError}</p>}
 
               <div className="space-y-2">
                 {state.rooms.length === 0 ? (
-                  <div className="rounded-2xl bg-[#F8F9FC] px-4 py-6 text-center text-xs text-[#8C92A0]">
+                  <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-6 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
                     No rooms created yet. Add one above to organize devices.
                   </div>
                 ) : (
@@ -188,11 +188,13 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                     return (
                       <div
                         key={room.id}
-                        className="rounded-2xl bg-[#F8F9FC] px-4 py-3 flex items-center justify-between gap-2"
+                        className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-3 flex items-center justify-between gap-2"
                       >
                         <div className="min-w-0">
-                          <div className="text-sm font-semibold text-[#1A1C20] truncate">{room.name}</div>
-                          <div className="text-xs text-[#8C92A0]">
+                          <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                            {room.name}
+                          </div>
+                          <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">
                             {room.floor} · {count} devices
                           </div>
                         </div>
@@ -200,7 +202,7 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                           type="button"
                           onClick={() => onDeleteRoom(room.id)}
                           aria-label={`Delete room ${room.name}`}
-                          className="w-8 h-8 rounded-full text-[#A2A8B4] hover:text-[#E5484D] hover:bg-[#FFEBE9] flex items-center justify-center shrink-0"
+                          className="w-8 h-8 rounded-full text-[#9AA79D] hover:text-[#D9482B] hover:bg-[#FDE8E4] dark:hover:bg-[#3B1B16] flex items-center justify-center shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -212,17 +214,17 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
-              <form onSubmit={handleCreateGroup} className="space-y-3 bg-[#F8F9FC] p-4 rounded-2xl">
+              <form onSubmit={handleCreateGroup} className="space-y-3 bg-[#F4F7F4] dark:bg-[#1E2822] p-4 rounded-2xl">
                 <input
                   type="text"
                   value={groupName}
                   onChange={(e) => setGroupName(e.target.value)}
                   placeholder="Group name (e.g., Nighttime Downstairs)"
                   aria-label="New device group name"
-                  className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#E3E7F0] text-xs"
+                  className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-[#161E1A] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]"
                 />
                 {state.devices.length === 0 ? (
-                  <div className="text-[11px] text-[#8C92A0] py-1">
+                  <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B] py-1">
                     No devices available yet. Sync a Core or add a device first.
                   </div>
                 ) : (
@@ -236,8 +238,8 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                           onClick={() => toggleDevSelection(dev.id)}
                           className={`px-3 py-1.5 rounded-full text-[11px] font-medium transition-colors ${
                             picked
-                              ? 'bg-[#1A1C20] text-white'
-                              : 'bg-white text-[#5A606D] border border-[#E3E7F0]'
+                              ? 'bg-[#559129] text-white'
+                              : 'bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#98A69B] border border-[#DCE5DD] dark:border-[#2A362F]'
                           }`}
                         >
                           {dev.name}
@@ -246,11 +248,11 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                     })}
                   </div>
                 )}
-                {groupError && <p className="text-xs text-[#E5484D]">{groupError}</p>}
+                {groupError && <p className="text-xs text-[#D9482B]">{groupError}</p>}
                 <button
                   type="submit"
                   disabled={state.devices.length === 0}
-                  className="w-full py-2 rounded-full bg-[#1A1C20] text-white text-xs font-semibold disabled:opacity-40"
+                  className="w-full py-2 rounded-full bg-[#A3E635] text-[#14260D] text-xs font-semibold disabled:opacity-40"
                 >
                   Create Device Group
                 </button>
@@ -258,27 +260,31 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
 
               <div className="space-y-2">
                 {state.deviceGroups.length === 0 ? (
-                  <div className="rounded-2xl bg-[#F8F9FC] px-4 py-6 text-center text-xs text-[#8C92A0]">
+                  <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-6 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
                     No device groups yet.
                   </div>
                 ) : (
                   state.deviceGroups.map((grp) => (
                     <div
                       key={grp.id}
-                      className="rounded-2xl bg-[#F8F9FC] px-4 py-3 flex items-center justify-between gap-2"
+                      className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-3 flex items-center justify-between gap-2"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <Layers className="w-4 h-4 text-[#5B86FF] shrink-0" />
+                        <Layers className="w-4 h-4 text-[#559129] dark:text-[#8CE63C] shrink-0" />
                         <div className="min-w-0">
-                          <div className="text-sm font-semibold text-[#1A1C20] truncate">{grp.name}</div>
-                          <div className="text-xs text-[#8C92A0]">{grp.deviceIds.length} devices</div>
+                          <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                            {grp.name}
+                          </div>
+                          <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+                            {grp.deviceIds.length} devices
+                          </div>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => onDeleteGroup(grp.id)}
                         aria-label={`Delete group ${grp.name}`}
-                        className="w-8 h-8 rounded-full text-[#A2A8B4] hover:text-[#E5484D] hover:bg-[#FFEBE9] flex items-center justify-center shrink-0"
+                        className="w-8 h-8 rounded-full text-[#9AA79D] hover:text-[#D9482B] hover:bg-[#FDE8E4] dark:hover:bg-[#3B1B16] flex items-center justify-center shrink-0"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

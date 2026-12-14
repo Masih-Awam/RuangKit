@@ -508,9 +508,9 @@ func BuildOpenAPISpec() map[string]any {
 			},
 			"/api/v1/tuya/discover": map[string]any{
 				"post": map[string]any{
-					"tags":       []string{"Tuya Local"},
-					"summary":    "Listen 9s (3-20s) on LAN UDP 6666/6667 broadcasts to discover Tuya devices",
-					"security":   coreBearerAuth(),
+					"tags":     []string{"Tuya Local"},
+					"summary":  "Listen 9s (3-20s) on LAN UDP 6666/6667 broadcasts to discover Tuya devices",
+					"security": coreBearerAuth(),
 					"parameters": []map[string]any{
 						{"$ref": "#/components/parameters/TraceparentHeader"},
 						{"name": "timeoutSec", "in": "query", "required": false, "schema": map[string]any{"type": "integer", "minimum": 3, "maximum": 20, "default": 9}},

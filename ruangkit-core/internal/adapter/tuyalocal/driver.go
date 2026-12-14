@@ -331,7 +331,7 @@ func (d *Driver) ConnectDevice(ctx context.Context, req domain.TuyaLocalConnectR
 		return nil, errors.New("invalid Tuya device ID")
 	}
 	if len(req.LocalKey) != 16 {
-		return nil, errors.New("Tuya Local Key must be 16 chars")
+		return nil, errors.New("tuya Local Key must be 16 chars")
 	}
 	if req.Version == "" {
 		req.Version = "3.3"

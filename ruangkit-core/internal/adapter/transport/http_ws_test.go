@@ -17,7 +17,7 @@ func TestBearerAuthAndRFCStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore failed: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	_ = store.SaveMqttConfig(domain.MqttConfigRecord{
 		BrokerURL: "mqtts://broker.devoutsys.com:8883",

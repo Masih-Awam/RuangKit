@@ -16,7 +16,7 @@ func TestCoreClientAgainstLiveHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore failed: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	core := usecase.NewCoreService(store)
 	srv := httptest.NewServer(transport.NewServer("tok-live-123", core).Handler())

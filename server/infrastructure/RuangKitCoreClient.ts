@@ -23,7 +23,6 @@ import type {
   ICloudMqttBridge,
   IncomingMqttPacket,
   IRuangKitCoreClient,
-  MqttConnectConfig,
   TuyaCloudConfig,
   TuyaCloudDeviceSnapshot,
   TuyaLocalDataEvent,
@@ -45,7 +44,6 @@ interface RuangKitCoreClientOptions {
 const DEFAULT_MQTT_STATUS: MqttConnectionState = {
   status: 'needs_credentials',
   brokerUrl: '',
-  usernameSet: false,
   protocolVersion: 5,
   messageCount: 0,
   topicsSeen: [],
@@ -59,22 +57,6 @@ const DEFAULT_TUYA_STATUS: TuyaConnectionState = {
   localDevicesOnline: 0,
   discoveredLan: [],
 };
-
-function validateLocalMqttSyntax(rawUrl: string): { ok: true } | { ok: false; reason: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    return { ok: false, reason: 'Invalid MQTT broker URL syntax.' };
-  }
-  if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(parsed.protocol)) {
-    return { ok: false, reason: 'Protocol must be mqtt:, mqtts:, ws:, or wss:.' };
-  }
-  if (!parsed.hostname) {
-    return { ok: false, reason: 'Broker hostname required.' };
-  }
-  return { ok: true };
-}
 
 class CoreHttpTransportError extends AppError {
   public readonly isTransportOutage = true;
@@ -725,55 +707,6 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
       { command: clean }
     );
     return data;
-  }
-
-  async configureMqtt(
-    config: MqttConnectConfig,
-    traceparent = createTraceparent()
-  ): Promise<MqttConnectionState> {
-    const brokerUrl = config.brokerUrl.trim();
-    const check = validateLocalMqttSyntax(brokerUrl);
-    if (!check.ok) {
-      throw validationError(check.reason, { brokerUrl: check.reason });
-    }
-
-    const payload = {
-      brokerUrl,
-      username: config.username?.trim() || '',
-      password: config.password || '',
-    };
-
-    if (this.canDispatchViaCloudMqtt()) {
-      await this.dispatchCloudCommand('mqtt:configure', payload, traceparent);
-      this.mqttStatus = {
-        ...this.mqttStatus,
-        status: 'connecting',
-        brokerUrl,
-        usernameSet: Boolean(payload.username),
-      };
-      return this.mqttStatus;
-    }
-
-    const { data } = await this.requestWithCloudFallback<{ mqttStatus?: MqttConnectionState }>({
-      method: 'POST',
-      path: '/api/v1/mqtt/configure',
-      traceparent,
-      body: payload,
-      cloudAction: 'mqtt:configure',
-      cloudPayload: payload,
-      fallbackData: {
-        mqttStatus: {
-          ...this.mqttStatus,
-          status: 'connecting',
-          brokerUrl,
-          usernameSet: Boolean(payload.username),
-        },
-      },
-    });
-    if (data.mqttStatus) {
-      this.mqttStatus = data.mqttStatus;
-    }
-    return this.mqttStatus;
   }
 
   async configureCloudMqtt(

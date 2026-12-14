@@ -101,7 +101,7 @@ func (d *Driver) endpoint() string {
 
 func (d *Driver) Configure(region, clientID, clientSecret, uid, traceparent string) error {
 	if strings.TrimSpace(clientID) == "" || strings.TrimSpace(clientSecret) == "" {
-		return errors.New("Tuya Access ID and Secret required")
+		return errors.New("tuya Access ID and Secret required")
 	}
 	if region == "" {
 		region = "sg"
@@ -167,7 +167,7 @@ func (d *Driver) ensureToken(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var parsed struct {
 		Success bool   `json:"success"`
@@ -233,7 +233,7 @@ func (d *Driver) apiRequest(ctx context.Context, method, path string, bodyObj an
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var env struct {
 		Success bool            `json:"success"`

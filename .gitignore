@@ -8,3 +8,5 @@ coverage/
 !.env.example
 data/
 *.db*
+farismnrr-gclouds-*.json
+*-gclouds-*.json

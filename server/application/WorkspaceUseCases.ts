@@ -1066,34 +1066,6 @@ export class WorkspaceUseCases {
         break;
       }
 
-      case 'mqtt:configure': {
-        const brokerUrl = String(data.brokerUrl ?? '').trim();
-        const username = typeof data.username === 'string' ? data.username.trim() : undefined;
-        const password = typeof data.password === 'string' ? data.password : undefined;
-        if (!brokerUrl) {
-          throw validationError('Broker URL required.', { brokerUrl: 'Broker URL required.' });
-        }
-
-        const core = this.requireCoreClient(requestedCoreId);
-        await core.configureMqtt({ brokerUrl, username, password }, traceparent);
-        state = {
-          ...state,
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: 'Local MQTT Broker',
-              roomName: core.getName(),
-              source: core.getName(),
-              sourceDetail: brokerUrl,
-              statusLabel: 'Configured',
-              badgeTone: 'green',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ].slice(0, 60),
-        };
-        break;
-      }
-
       case 'thermostat:set': {
         const deltaOrValue = Number(data.deltaOrValue);
         const isAbsolute = Boolean(data.isAbsolute);

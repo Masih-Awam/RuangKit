@@ -85,7 +85,7 @@ func CheckForUpdate(ctx context.Context, baseURL string) (UpdateCheckResult, err
 	if err != nil {
 		return UpdateCheckResult{}, fmt.Errorf("fetch manifest: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return UpdateCheckResult{}, fmt.Errorf("manifest endpoint returned HTTP %d", resp.StatusCode)
 	}
@@ -193,7 +193,7 @@ func fileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
@@ -239,13 +239,13 @@ func extractTarGzSafe(archivePath, dstDir string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return err
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	cleanBase := filepath.Clean(dstDir)
 	if err := os.MkdirAll(cleanBase, 0o750); err != nil {

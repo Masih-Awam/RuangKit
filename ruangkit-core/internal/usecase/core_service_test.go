@@ -83,7 +83,7 @@ func TestCoreServiceLogsAndCommandsWithSqlite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore(:memory:) failed: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	core := NewCoreService(store)
 	stubTuya := &stubTuyaDriver{}

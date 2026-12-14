@@ -38,12 +38,12 @@ type EnvSeed struct {
 
 // CoreService coordinates Local MQTT, Cloud MQTT Uplink, Tuya Cloud, Tuya Local, Zigbee2MQTT, SQLite persistence, and Cloud WS subscribers.
 type CoreService struct {
-	startedAt   time.Time
-	mu          sync.RWMutex
-	store       domain.CoreStore
-	coreName    string
-	logs        []domain.LogEntry
-	logSeq      atomic.Uint64
+	startedAt  time.Time
+	mu         sync.RWMutex
+	store      domain.CoreStore
+	coreName   string
+	logs       []domain.LogEntry
+	logSeq     atomic.Uint64
 	discovered []domain.TuyaDiscoveredDevice
 
 	mqtt      domain.MqttDriver
