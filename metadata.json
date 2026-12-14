@@ -1,0 +1,8 @@
+{
+  "name": "RuangKit",
+  "description": "Modern smart home and IoT management platform with ESP32/ESP8266 virtual pins, customizable widgets, Tuya and Zigbee2MQTT integrations, automations, and energy analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,264 @@
+import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
+import { AppState, DashboardWidget, WidgetAccent, WidgetType } from '../../types/iot';
+
+interface WidgetBuilderModalProps {
+  open: boolean;
+  state: AppState;
+  onClose: () => void;
+  onAddWidget: (widget: Omit<DashboardWidget, 'id'>) => void;
+  onNotifyError: (title: string, message?: string) => void;
+}
+
+export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
+  open,
+  state,
+  onClose,
+  onAddWidget,
+  onNotifyError,
+}) => {
+  const defaultMcu = state.microcontrollers[0];
+  const [title, setTitle] = useState('');
+  const [mcuId, setMcuId] = useState(defaultMcu?.id ?? '');
+  const [virtualPin, setVirtualPin] = useState(defaultMcu?.pins[0]?.pin ?? '');
+  const [type, setType] = useState<WidgetType>('gauge');
+  const [accent, setAccent] = useState<WidgetAccent>('blue');
+  const [roomId, setRoomId] = useState<string | 'all'>('all');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const currentMcu = state.microcontrollers.find((m) => m.id === mcuId) ?? state.microcontrollers[0];
+    setMcuId(currentMcu?.id ?? '');
+    if (currentMcu && !currentMcu.pins.some((p) => p.pin === virtualPin)) {
+      setVirtualPin(currentMcu.pins[0]?.pin ?? '');
+    } else if (!currentMcu) {
+      setVirtualPin('');
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose, state.microcontrollers, mcuId, virtualPin]);
+
+  if (!open) return null;
+
+  const selectedMcu = state.microcontrollers.find((m) => m.id === mcuId) ?? defaultMcu;
+  const selectedPinObj = selectedMcu?.pins.find((p) => p.pin === virtualPin);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      const msg = 'Enter a widget title.';
+      setError(msg);
+      onNotifyError('Invalid widget', msg);
+      return;
+    }
+    if (!selectedMcu) {
+      const msg = 'No active node available.';
+      setError(msg);
+      onNotifyError('Invalid widget', msg);
+      return;
+    }
+
+    onAddWidget({
+      title: title.trim(),
+      type,
+      mcuId: selectedMcu.id,
+      virtualPin,
+      roomId,
+      accent,
+      unit: selectedPinObj?.unit,
+      min: selectedPinObj?.min,
+      max: selectedPinObj?.max,
+    });
+
+    setTitle('');
+    setError('');
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/30 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="widget-builder-title"
+      onClick={onClose}
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(17,24,39,0.22)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#F2F4F8]">
+          <div className="min-w-0">
+            <h2 id="widget-builder-title" className="text-base sm:text-lg font-semibold text-[#1A1C20] truncate">
+              Add Quick Control
+            </h2>
+            <p className="text-xs text-[#8C92A0] mt-0.5 truncate">
+              Pin a live control or sensor to your Home screen
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close widget builder"
+            className="w-8 h-8 rounded-full bg-[#F4F6FA] hover:bg-[#E8ECF4] flex items-center justify-center shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-4">
+            <div>
+              <label htmlFor="wgt-title" className="block text-xs font-semibold text-[#1A1C20] mb-1">
+                Control Name
+              </label>
+              <input
+                id="wgt-title"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g., Living Room Air Quality"
+                className="w-full px-4 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-sm"
+              />
+            </div>
+
+            {state.microcontrollers.length === 0 ? (
+              <div className="rounded-2xl bg-[#F8F9FC] p-3.5 text-xs text-[#8C92A0]">
+                No live telemetry nodes yet. Sync a Core or stream MQTT telemetry first.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="wgt-mcu" className="block text-xs font-semibold text-[#1A1C20] mb-1">
+                    Smart Hub
+                  </label>
+                  <select
+                    id="wgt-mcu"
+                    value={mcuId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setMcuId(nextId);
+                      const nextMcu = state.microcontrollers.find((m) => m.id === nextId);
+                      setVirtualPin(nextMcu?.pins[0]?.pin ?? '');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                  >
+                    {state.microcontrollers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="wgt-pin" className="block text-xs font-semibold text-[#1A1C20] mb-1">
+                    Control / Sensor
+                  </label>
+                  <select
+                    id="wgt-pin"
+                    value={virtualPin}
+                    onChange={(e) => setVirtualPin(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs font-mono"
+                  >
+                    {(selectedMcu?.pins ?? []).map((p) => (
+                      <option key={p.pin} value={p.pin}>
+                        {p.pin} — {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="wgt-type" className="block text-xs font-semibold text-[#1A1C20] mb-1">
+                  Widget Control Type
+                </label>
+                <select
+                  id="wgt-type"
+                  value={type}
+                  onChange={(e) => setType(e.target.value as WidgetType)}
+                  className="w-full px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                >
+                  <option value="toggle">Toggle Switch</option>
+                  <option value="slider">Range Slider</option>
+                  <option value="gauge">Progress Gauge</option>
+                  <option value="value">Value Readout</option>
+                  <option value="button">Push Trigger</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="wgt-room" className="block text-xs font-semibold text-[#1A1C20] mb-1">
+                  Room Visibility
+                </label>
+                <select
+                  id="wgt-room"
+                  value={roomId}
+                  onChange={(e) => setRoomId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-2xl bg-[#F8F9FC] border border-[#E3E7F0] text-xs"
+                >
+                  <option value="all">All Rooms</option>
+                  {state.rooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-xs font-semibold text-[#1A1C20] mb-2">Accent Color</span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {(
+                  [
+                    { id: 'blue', dot: 'bg-[#5B86FF]' },
+                    { id: 'amber', dot: 'bg-[#F5B82E]' },
+                    { id: 'emerald', dot: 'bg-[#22C55E]' },
+                    { id: 'purple', dot: 'bg-[#8B5CF6]' },
+                    { id: 'coral', dot: 'bg-[#F25757]' },
+                  ] as const
+                ).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setAccent(c.id)}
+                    aria-label={`Select ${c.id} accent`}
+                    className={`w-8 h-8 rounded-full ${c.dot} transition-transform ${
+                      accent === c.id ? 'ring-2 ring-offset-2 ring-[#1A1C20] scale-110' : 'opacity-75 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {error && <p className="text-xs text-[#E5484D]">{error}</p>}
+          </div>
+
+          <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#F2F4F8] bg-white flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-full text-xs font-semibold text-[#7C828E] hover:bg-[#F4F6FA]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!selectedMcu || !virtualPin}
+              className="px-5 py-2.5 rounded-full bg-[#1A1C20] hover:bg-[#2F333B] text-white text-xs font-semibold disabled:opacity-40"
+            >
+              Add to Dashboard
+            </button>
+          </div>
+      </form>
+    </div>
+  );
+};

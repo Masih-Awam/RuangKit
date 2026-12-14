@@ -1,0 +1,8 @@
+# Optional override when attaching a physical USB Zigbee dongle (e.g. Sonoff / CC2652)
+# Usage: docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d --build
+services:
+  zigbee2mqtt:
+    devices:
+      - "${ZIGBEE_USB_DEVICE:-/dev/ttyACM0}:/dev/ttyACM0"
+    environment:
+      ZIGBEE2MQTT_CONFIG_SERIAL_PORT: /dev/ttyACM0
