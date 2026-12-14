@@ -1,0 +1,409 @@
+import type {
+  AppState,
+  AuthUser,
+  CloudMqttBrokerState,
+  CoreCloudMqttStatus,
+  CoreConnectionState,
+  CoreLogEntry,
+  CoreNode,
+  DeviceCategory,
+  MqttConnectionState,
+  MqttPacketLog,
+  TuyaConnectionState,
+  TuyaDiscoveredLanDevice,
+  TuyaLocalVersion,
+  TuyaRegion,
+} from '../../src/types/iot.ts';
+import type { ProblemDetail } from '../../src/domain/standards.ts';
+
+export interface MqttConnectConfig {
+  brokerUrl: string;
+  username?: string;
+  password?: string;
+}
+
+export interface CloudMqttConnectConfig {
+  brokerUrl: string;
+  username?: string;
+  password?: string;
+  clientGroup?: string;
+  useSharedSub?: boolean;
+}
+
+export interface CloudTelemetryBatchItem {
+  kind: 'mqtt' | 'zigbee' | 'tuya_local' | 'tuya_conn' | 'log';
+  topic?: string;
+  payloadText?: string;
+  deviceId?: string;
+  dps?: Record<string, unknown>;
+  ieeeAddress?: string;
+  friendlyName?: string;
+  model?: string;
+  metrics?: Record<string, number | boolean | string>;
+  online?: boolean;
+  log?: CoreLogEntry;
+  receivedAtIso: string;
+}
+
+export interface CloudTelemetryBatchEnvelope {
+  coreKey: string;
+  sentAtIso: string;
+  packets: CloudTelemetryBatchItem[];
+}
+
+export interface CloudCoreStateEnvelope {
+  online: boolean;
+  coreKey: string;
+  timestamp: string;
+  snapshot?: CoreStateSnapshot;
+}
+
+export interface CloudCommandAckEnvelope {
+  requestId: string;
+  coreKey: string;
+  action: string;
+  ok: boolean;
+  error?: string;
+  traceId: string;
+  timestamp: string;
+}
+
+export interface IncomingMqttPacket {
+  coreId?: string;
+  topic: string;
+  payloadText: string;
+  receivedAtIso: string;
+}
+
+export interface TuyaCloudConfig {
+  region: TuyaRegion;
+  clientId?: string;
+  clientSecret?: string;
+  uid?: string;
+}
+
+export interface TuyaCloudStatusItem {
+  code: string;
+  value: unknown;
+}
+
+export interface TuyaCloudDeviceSnapshot {
+  id: string;
+  name: string;
+  category: string;
+  productName?: string;
+  online: boolean;
+  ip?: string;
+  hasLocalKey?: boolean;
+  localKey?: string;
+  status: TuyaCloudStatusItem[];
+}
+
+export interface TuyaCloudEvent {
+  coreId?: string;
+  deviceId: string;
+  online?: boolean;
+  status: TuyaCloudStatusItem[];
+  receivedAtIso: string;
+}
+
+export interface TuyaLocalDeviceConfig {
+  deviceId: string;
+  localKey: string;
+  ip?: string;
+  version: TuyaLocalVersion;
+  name?: string;
+  roomId?: string;
+  category?: DeviceCategory;
+  dpIndex?: number;
+  dpCode?: string;
+}
+
+export interface TuyaLocalDataEvent {
+  coreId?: string;
+  deviceId: string;
+  dps: Record<string, unknown>;
+  online: boolean;
+  receivedAtIso: string;
+}
+
+export interface CoreConfigureInput {
+  name?: string;
+  url?: string;
+  token?: string;
+  coreKey?: string;
+  transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+}
+
+export interface CoreZigbeeDeviceEvent {
+  coreId?: string;
+  ieeeAddress: string;
+  friendlyName: string;
+  online: boolean;
+  metrics: Record<string, number | boolean | string>;
+  model?: string;
+  receivedAtIso: string;
+}
+
+export interface CoreTuyaLocalSnapshot {
+  deviceId: string;
+  name?: string;
+  ip?: string;
+  version: TuyaLocalVersion;
+  dpIndex?: number;
+  dpCode?: string;
+  online: boolean;
+  dps: Record<string, unknown>;
+}
+
+export interface CoreStateSnapshot {
+  version: string;
+  coreKey?: string;
+  coreName?: string;
+  uptimeSec: number;
+  mqttStatus?: MqttConnectionState;
+  cloudMqttStatus?: CoreCloudMqttStatus;
+  mqttPackets?: IncomingMqttPacket[];
+  tuyaCloudStatus?: Pick<
+    TuyaConnectionState,
+    'cloudStatus' | 'region' | 'pulsarStatus' | 'clientIdSet' | 'lastSyncIso' | 'error'
+  >;
+  tuyaCloudDevices?: TuyaCloudDeviceSnapshot[];
+  tuyaLocalOnline: number;
+  discoveredLan: TuyaDiscoveredLanDevice[];
+  tuyaDevices: CoreTuyaLocalSnapshot[];
+  zigbeeOnline: boolean;
+  zigbeePermitJoinSeconds: number;
+  zigbeeDevices: CoreZigbeeDeviceEvent[];
+  logs: CoreLogEntry[];
+}
+
+export interface CoreDbTableSummary {
+  name: string;
+  rowCount: number;
+}
+
+export interface CoreDbInspection {
+  dbPath: string;
+  sizeBytes: number;
+  tables: CoreDbTableSummary[];
+  activeTable: string;
+  rows: Array<Record<string, unknown>>;
+}
+
+export interface CoreConsoleResult {
+  command: string;
+  output: string;
+  exitCode: number;
+  timestamp: string;
+  traceId: string;
+}
+
+export interface IRuangKitCoreClient {
+  readonly id: string;
+  getName(): string;
+  setName(name: string): void;
+  getCoreKey(): string;
+  setCoreKey(coreKey: string): void;
+  getTransportMode(): 'http' | 'cloud-mqtt' | 'hybrid';
+  configure(config: CoreConfigureInput, traceparent?: string): Promise<void>;
+  disconnect(): void;
+  ingestCloudMqttState(envelope: CloudCoreStateEnvelope): CoreStateSnapshot | undefined;
+  markCloudMqttPresence(online: boolean): void;
+  syncState(traceparent: string): Promise<CoreStateSnapshot>;
+  fetchLogs(
+    params: { module?: string; level?: string; limit?: number },
+    traceparent: string
+  ): Promise<CoreLogEntry[]>;
+  inspectDatabase(
+    table: string,
+    limit: number,
+    traceparent: string
+  ): Promise<CoreDbInspection>;
+  runConsoleCommand(
+    command: string,
+    traceparent: string
+  ): Promise<CoreConsoleResult>;
+  configureMqtt(config: MqttConnectConfig, traceparent: string): Promise<MqttConnectionState>;
+  configureCloudMqtt(
+    config: { brokerUrl: string; username?: string; password?: string; coreKey?: string; coalesceMs?: number },
+    traceparent: string
+  ): Promise<CoreCloudMqttStatus>;
+  publishMqtt(
+    topic: string,
+    payload: Record<string, unknown>,
+    traceparent: string
+  ): Promise<void>;
+  configureTuyaCloud(
+    config: TuyaCloudConfig,
+    traceparent: string
+  ): Promise<TuyaCloudDeviceSnapshot[]>;
+  syncTuyaCloud(traceparent: string): Promise<TuyaCloudDeviceSnapshot[]>;
+  sendTuyaCloudCommands(
+    deviceId: string,
+    commands: Array<{ code: string; value: unknown }>,
+    traceparent: string
+  ): Promise<void>;
+  discoverTuyaLan(traceparent: string): Promise<TuyaDiscoveredLanDevice[]>;
+  connectTuyaLocal(
+    config: TuyaLocalDeviceConfig,
+    traceparent: string
+  ): Promise<Record<string, unknown>>;
+  disconnectTuyaLocal(deviceId: string, traceparent: string): Promise<void>;
+  setTuyaLocalDps(
+    deviceId: string,
+    dpIndex: number,
+    value: unknown,
+    traceparent: string
+  ): Promise<void>;
+  permitZigbeeJoin(seconds: number, traceparent: string): Promise<void>;
+  sendZigbeeCommand(
+    deviceOrTopic: string,
+    payload: Record<string, unknown>,
+    traceparent: string
+  ): Promise<void>;
+  getStatus(): CoreConnectionState;
+  getNodeSummary(deviceCount?: number): CoreNode;
+  getCachedLogs(): CoreLogEntry[];
+  clearCachedLogs(): void;
+  onStatus(listener: (status: CoreConnectionState) => void): () => void;
+  onLog(listener: (entry: CoreLogEntry) => void): () => void;
+  onMqttPacket(listener: (packet: IncomingMqttPacket) => void): () => void;
+  onMqttStatus(listener: (status: MqttConnectionState) => void): () => void;
+  onTuyaLocalData(listener: (event: TuyaLocalDataEvent) => void): () => void;
+  onTuyaLocalConnection(listener: (deviceId: string, online: boolean) => void): () => void;
+  onZigbeeData(listener: (event: CoreZigbeeDeviceEvent) => void): () => void;
+  onSnapshot(listener: (snapshot: CoreStateSnapshot) => void): () => void;
+}
+
+export interface ICoreRegistry {
+  listNodes(deviceCountByCore?: Record<string, number>): CoreNode[];
+  getClient(coreId: string): IRuangKitCoreClient | undefined;
+  findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined;
+  getDefaultCoreId(): string;
+  addOrConfigureCore(
+    input: {
+      id?: string;
+      name?: string;
+      url?: string;
+      token?: string;
+      coreKey?: string;
+      transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+    },
+    traceparent: string
+  ): Promise<{ client: IRuangKitCoreClient; snapshot?: CoreStateSnapshot }>;
+  removeCore(coreId: string): boolean;
+  getAllCachedLogs(): CoreLogEntry[];
+  clearAllCachedLogs(coreId?: string): void;
+  onStatus(listener: (coreId: string, status: CoreConnectionState) => void): () => void;
+  onLog(listener: (coreId: string, entry: CoreLogEntry) => void): () => void;
+  onMqttPacket(listener: (coreId: string, packet: IncomingMqttPacket) => void): () => void;
+  onMqttStatus(listener: (coreId: string, status: MqttConnectionState) => void): () => void;
+  onTuyaLocalData(listener: (coreId: string, event: TuyaLocalDataEvent) => void): () => void;
+  onTuyaLocalConnection(
+    listener: (coreId: string, deviceId: string, online: boolean) => void
+  ): () => void;
+  onZigbeeData(listener: (coreId: string, event: CoreZigbeeDeviceEvent) => void): () => void;
+  onSnapshot(listener: (coreId: string, snapshot: CoreStateSnapshot) => void): () => void;
+}
+
+export interface ICloudMqttBridge {
+  configure(config: CloudMqttConnectConfig, traceparent?: string): Promise<CloudMqttBrokerState>;
+  getStatus(): CloudMqttBrokerState;
+  getPersistedConfig(): StoredCloudMqttConfig | undefined;
+  publishCoreCommand(
+    coreKey: string,
+    action: string,
+    payload: Record<string, unknown>,
+    traceparent: string
+  ): Promise<void>;
+  onStatus(listener: (status: CloudMqttBrokerState) => void): () => void;
+  onTelemetry(listener: (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void): () => void;
+  onCoreState(listener: (coreKey: string, state: CloudCoreStateEnvelope) => void): () => void;
+  onAck(listener: (coreKey: string, ack: CloudCommandAckEnvelope) => void): () => void;
+  close(): void;
+}
+
+export interface IRealtimeHub {
+  broadcastWorkspaceState(userId: string, state: AppState, traceparent?: string): void;
+  broadcastAllWorkspaces(
+    provider: (userId: string) => AppState | undefined,
+    traceparent?: string
+  ): void;
+  broadcastTelemetryDelta(
+    userId: string,
+    packet: MqttPacketLog,
+    state: AppState
+  ): void;
+  sendProblem(clientId: string, problem: ProblemDetail, traceparent?: string): void;
+}
+
+export interface IUserRepository {
+  findByEmail(email: string): StoredUserRecord | undefined;
+  findById(id: string): StoredUserRecord | undefined;
+  save(user: StoredUserRecord): void;
+}
+
+export interface StoredUserRecord {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  role: AuthUser['role'];
+}
+
+export interface StoredSessionRecord {
+  tokenHash: string;
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface ISessionRepository {
+  save(session: StoredSessionRecord): void;
+  findByTokenHash(tokenHash: string): StoredSessionRecord | undefined;
+  deleteByTokenHash(tokenHash: string): void;
+  deleteExpired(nowMs: number): void;
+}
+
+export interface StoredCloudMqttConfig {
+  brokerUrl: string;
+  username: string;
+  password: string;
+  clientGroup: string;
+  useSharedSub: boolean;
+  updatedAt: string;
+}
+
+export interface ICloudMqttRepository {
+  get(): StoredCloudMqttConfig | undefined;
+  save(config: StoredCloudMqttConfig): void;
+  clear(): void;
+}
+
+export interface StoredCoreRecord {
+  id: string;
+  name: string;
+  url: string;
+  token: string;
+  coreKey: string;
+  transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ICoreRepository {
+  list(): StoredCoreRecord[];
+  findById(id: string): StoredCoreRecord | undefined;
+  upsert(core: StoredCoreRecord): void;
+  delete(id: string): boolean;
+  appendLog(coreId: string, entry: CoreLogEntry): void;
+  listLogs(coreId?: string, limit?: number): CoreLogEntry[];
+  clearLogs(coreId?: string): void;
+}
+
+export interface IWorkspaceRepository {
+  get(userId: string): AppState | undefined;
+  set(userId: string, state: AppState): void;
+  entries(): Array<{ userId: string; state: AppState }>;
+}

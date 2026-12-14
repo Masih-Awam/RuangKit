@@ -1,0 +1,704 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+export interface CoreBinaryTarget {
+  os: 'linux' | 'darwin' | 'windows';
+  arch: 'amd64' | 'arm64';
+  filename: string;
+  available: boolean;
+  url: string;
+  sizeBytes?: number;
+  sha256?: string;
+}
+
+export interface CoreInstallerPackage {
+  id: string;
+  os: 'linux' | 'darwin' | 'windows';
+  arch: 'amd64' | 'arm64';
+  label: string;
+  format: 'exe' | 'app' | 'deb' | 'setup';
+  filename: string;
+  available: boolean;
+  primary: boolean;
+  url: string;
+  sizeBytes?: number;
+}
+
+export interface CoreInstallerManifest {
+  version: string;
+  releasedAt: string;
+  cloudBaseUrl: string;
+  cloudMqttUrl: string;
+  prebuiltAvailableCount: number;
+  scripts: {
+    unix: string;
+    windows: string;
+  };
+  commands: {
+    unix: string;
+    windows: string;
+  };
+  bundleTarGzUrl: string;
+  bundleZipUrl: string;
+  packages: CoreInstallerPackage[];
+  binaries: CoreBinaryTarget[];
+}
+
+const BINARY_TARGETS: ReadonlyArray<{
+  os: 'linux' | 'darwin' | 'windows';
+  arch: 'amd64' | 'arm64';
+  filename: string;
+}> = [
+  { os: 'linux', arch: 'amd64', filename: 'ruangkit-core-linux-amd64' },
+  { os: 'linux', arch: 'arm64', filename: 'ruangkit-core-linux-arm64' },
+  { os: 'darwin', arch: 'arm64', filename: 'ruangkit-core-darwin-arm64' },
+  { os: 'darwin', arch: 'amd64', filename: 'ruangkit-core-darwin-amd64' },
+  { os: 'windows', arch: 'amd64', filename: 'ruangkit-core-windows-amd64.exe' },
+  { os: 'windows', arch: 'arm64', filename: 'ruangkit-core-windows-arm64.exe' },
+];
+
+type PackageDef = {
+  id: string;
+  os: 'linux' | 'darwin' | 'windows';
+  arch: 'amd64' | 'arm64';
+  label: string;
+  format: 'exe' | 'app' | 'deb' | 'setup';
+  primary: boolean;
+  sourceBinary: string;
+  debArch?: 'amd64' | 'arm64';
+};
+
+const PACKAGE_DEFS: ReadonlyArray<PackageDef> = [
+  {
+    id: 'windows-amd64-exe',
+    os: 'windows',
+    arch: 'amd64',
+    label: 'Windows Setup (.exe · 64-bit)',
+    format: 'exe',
+    primary: true,
+    sourceBinary: 'ruangkit-core-windows-amd64.exe',
+  },
+  {
+    id: 'windows-arm64-exe',
+    os: 'windows',
+    arch: 'arm64',
+    label: 'ARM64 (.exe)',
+    format: 'exe',
+    primary: false,
+    sourceBinary: 'ruangkit-core-windows-arm64.exe',
+  },
+  {
+    id: 'macos-arm64-app',
+    os: 'darwin',
+    arch: 'arm64',
+    label: 'macOS Installer (.app · Apple Silicon)',
+    format: 'app',
+    primary: true,
+    sourceBinary: 'ruangkit-core-darwin-arm64',
+  },
+  {
+    id: 'macos-amd64-app',
+    os: 'darwin',
+    arch: 'amd64',
+    label: 'Intel (.app)',
+    format: 'app',
+    primary: false,
+    sourceBinary: 'ruangkit-core-darwin-amd64',
+  },
+  {
+    id: 'linux-amd64-deb',
+    os: 'linux',
+    arch: 'amd64',
+    label: 'Ubuntu / Debian (.deb · x64)',
+    format: 'deb',
+    primary: true,
+    sourceBinary: 'ruangkit-core-linux-amd64',
+    debArch: 'amd64',
+  },
+  {
+    id: 'linux-arm64-deb',
+    os: 'linux',
+    arch: 'arm64',
+    label: 'Raspberry Pi / ARM64 (.deb)',
+    format: 'deb',
+    primary: false,
+    sourceBinary: 'ruangkit-core-linux-arm64',
+    debArch: 'arm64',
+  },
+  {
+    id: 'linux-amd64-setup',
+    os: 'linux',
+    arch: 'amd64',
+    label: 'Universal Setup (x64)',
+    format: 'setup',
+    primary: false,
+    sourceBinary: 'ruangkit-core-linux-amd64',
+  },
+  {
+    id: 'linux-arm64-setup',
+    os: 'linux',
+    arch: 'arm64',
+    label: 'Universal Setup (ARM64)',
+    format: 'setup',
+    primary: false,
+    sourceBinary: 'ruangkit-core-linux-arm64',
+  },
+];
+
+const SAFE_HOST_RE = /^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?$/;
+const SAFE_BINARY_NAME_RE = /^ruangkit-core-(?:(linux|darwin)-(amd64|arm64)|(windows)-(amd64|arm64)\.exe)$/;
+const SAFE_DEB_NAME_RE = /^ruangkit-core_[0-9]+\.[0-9]+\.[0-9]+_(amd64|arm64)\.deb$/;
+const SAFE_MQTT_URL_RE = /^[a-zA-Z0-9:/.?&=%_-]+$/;
+
+const EXCLUDED_DIR_NAMES = new Set(['dist', 'bin', '.git', 'node_modules', 'data', '.idea', '.vscode']);
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export function sanitizeOrigin(params: {
+  forwardedProto?: string | string[];
+  protocol?: string;
+  forwardedHost?: string | string[];
+  host?: string | string[];
+  fallbackPort?: number;
+}): string {
+  const pickFirst = (val?: string | string[]): string => {
+    const raw = Array.isArray(val) ? val[0] : val;
+    if (!raw) return '';
+    return raw.split(',')[0].trim();
+  };
+
+  const protoRaw = (pickFirst(params.forwardedProto) || params.protocol || 'http').toLowerCase();
+  const proto = protoRaw === 'https' ? 'https' : 'http';
+
+  const hostRaw = pickFirst(params.forwardedHost) || pickFirst(params.host);
+  if (hostRaw && hostRaw.length <= 255 && SAFE_HOST_RE.test(hostRaw) && !hostRaw.includes('..')) {
+    return `${proto}://${hostRaw}`;
+  }
+  const port = params.fallbackPort && Number.isFinite(params.fallbackPort) ? params.fallbackPort : 3000;
+  return `http://127.0.0.1:${port}`;
+}
+
+export function sanitizePublicMqttUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.length > 256 || !SAFE_MQTT_URL_RE.test(trimmed)) return '';
+  try {
+    const u = new URL(trimmed);
+    if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(u.protocol)) return '';
+    // Never embed broker credentials into generated installer scripts
+    if (u.username || u.password) return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
+function isExcludedFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower === '.env') return true;
+  if (lower.startsWith('.env.') && lower !== '.env.example') return true;
+  if (
+    lower.endsWith('.db') ||
+    lower.endsWith('.db-wal') ||
+    lower.endsWith('.db-shm') ||
+    lower.endsWith('.sqlite') ||
+    lower.endsWith('.sqlite3') ||
+    lower.endsWith('.log')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+interface ArchiveEntry {
+  relPath: string;
+  content: Buffer;
+  mode: number;
+  mtimeSec: number;
+}
+
+function createTarGz(entries: ArchiveEntry[]): Buffer {
+  const chunks: Buffer[] = [];
+  for (const entry of entries) {
+    const fullName = entry.relPath.replace(/\\/g, '/');
+    let nameField = fullName;
+    let prefixField = '';
+    if (Buffer.byteLength(fullName, 'utf8') > 100) {
+      const idx = fullName.lastIndexOf('/');
+      if (idx > 0 && idx <= 155 && fullName.length - idx - 1 <= 100) {
+        prefixField = fullName.slice(0, idx);
+        nameField = fullName.slice(idx + 1);
+      }
+    }
+
+    const header = Buffer.alloc(512, 0);
+    header.write(nameField, 0, Math.min(100, Buffer.byteLength(nameField)), 'utf8');
+    header.write(`${entry.mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${entry.content.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write(`${Math.max(0, entry.mtimeSec).toString(8).padStart(11, '0')}\0`, 136, 12, 'ascii');
+    header.fill(0x20, 148, 156);
+    header.write('0', 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    if (prefixField) {
+      header.write(prefixField, 345, Math.min(155, Buffer.byteLength(prefixField)), 'utf8');
+    }
+
+    let chksum = 0;
+    for (let i = 0; i < 512; i++) chksum += header[i];
+    header.write(`${chksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+
+    chunks.push(header);
+    chunks.push(entry.content);
+    const rem = entry.content.length % 512;
+    if (rem !== 0) {
+      chunks.push(Buffer.alloc(512 - rem, 0));
+    }
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  return zlib.gzipSync(Buffer.concat(chunks), { level: 6 });
+}
+
+function createZip(entries: ArchiveEntry[]): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.relPath.replace(/\\/g, '/'), 'utf8');
+    const compressed = zlib.deflateRawSync(entry.content, { level: 6 });
+    const checksum = crc32(entry.content);
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x5421, 12);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(entry.content.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+
+    localParts.push(local, nameBuf, compressed);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(0x0314, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0x5421, 14);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(entry.content.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(((0o100000 | (entry.mode & 0o777)) << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+
+    centralParts.push(central, nameBuf);
+    offset += local.length + nameBuf.length + compressed.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+export type ClickablePackageResult =
+  | { kind: 'file'; filePath: string; filename: string; contentType: string }
+  | { kind: 'buffer'; buffer: Buffer; filename: string; contentType: string };
+
+export class CoreInstallerService {
+  private readonly coreDir: string;
+  private readonly distDir: string;
+  private readonly installerDir: string;
+  private readonly releasedAt: string;
+  private readonly hashCache = new Map<string, { mtimeMs: number; size: number; sha256: string }>();
+
+  constructor(workspaceRoot: string) {
+    this.coreDir = path.resolve(workspaceRoot, 'ruangkit-core');
+    this.distDir = path.resolve(this.coreDir, 'dist');
+    this.installerDir = path.resolve(this.coreDir, 'installer');
+    this.releasedAt = new Date().toISOString();
+  }
+
+  getCoreVersion(): string {
+    try {
+      const modelsPath = path.resolve(this.coreDir, 'internal', 'domain', 'models.go');
+      const text = fs.readFileSync(modelsPath, 'utf8');
+      const match = /CoreVersion\s*=\s*"([^"]+)"/.exec(text);
+      if (match?.[1]) return match[1].trim();
+    } catch {
+      // fallback
+    }
+    return '1.3.0';
+  }
+
+  private getFileMeta(filePath: string): { sizeBytes: number; sha256: string } {
+    const stat = fs.statSync(filePath);
+    const cached = this.hashCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return { sizeBytes: cached.size, sha256: cached.sha256 };
+    }
+    const bytes = fs.readFileSync(filePath);
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    this.hashCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, sha256 });
+    return { sizeBytes: stat.size, sha256 };
+  }
+
+  resolveBinaryAsset(filename: string): string | null {
+    const clean = filename.trim();
+    if (!SAFE_BINARY_NAME_RE.test(clean)) {
+      return null;
+    }
+    const candidate = path.resolve(this.distDir, clean);
+    if (!candidate.startsWith(this.distDir + path.sep)) {
+      return null;
+    }
+    try {
+      const stat = fs.statSync(candidate);
+      if (!stat.isFile()) return null;
+      return candidate;
+    } catch {
+      return null;
+    }
+  }
+
+  private resolveDebAsset(version: string, arch: 'amd64' | 'arm64'): string | null {
+    const clean = `ruangkit-core_${version}_${arch}.deb`;
+    if (!SAFE_DEB_NAME_RE.test(clean)) return null;
+    const candidate = path.resolve(this.distDir, clean);
+    if (!candidate.startsWith(this.distDir + path.sep)) return null;
+    try {
+      const stat = fs.statSync(candidate);
+      if (!stat.isFile()) return null;
+      return candidate;
+    } catch {
+      return null;
+    }
+  }
+
+  private packageFilename(def: PackageDef, version: string): string {
+    switch (def.format) {
+      case 'exe':
+        return `RuangKitCore-Setup-windows-${def.arch}.exe`;
+      case 'app':
+        return `RuangKitCore-Installer-macOS-${def.arch}.zip`;
+      case 'deb':
+        return `ruangkit-core_${version}_${def.arch}.deb`;
+      case 'setup':
+        return `RuangKitCore-Setup-linux-${def.arch}`;
+    }
+  }
+
+  buildClickablePackage(
+    packageId: string,
+    origin: string,
+    cloudMqttBrokerUrl?: string
+  ): ClickablePackageResult | null {
+    const def = PACKAGE_DEFS.find((p) => p.id === packageId.trim());
+    if (!def) return null;
+    const version = this.getCoreVersion();
+    const filename = this.packageFilename(def, version);
+
+    if (def.format === 'deb' && def.debArch) {
+      const debPath = this.resolveDebAsset(version, def.debArch);
+      if (!debPath) return null;
+      return {
+        kind: 'file',
+        filePath: debPath,
+        filename,
+        contentType: 'application/vnd.debian.binary-package',
+      };
+    }
+
+    const binPath = this.resolveBinaryAsset(def.sourceBinary);
+    if (!binPath) return null;
+
+    if (def.format === 'exe') {
+      return {
+        kind: 'file',
+        filePath: binPath,
+        filename,
+        contentType: 'application/vnd.microsoft.portable-executable',
+      };
+    }
+
+    if (def.format === 'setup') {
+      return {
+        kind: 'file',
+        filePath: binPath,
+        filename,
+        contentType: 'application/octet-stream',
+      };
+    }
+
+    // macOS clickable .app bundle inside .zip (contains real Mach-O binary + seeded installer-config.json)
+    const binBytes = fs.readFileSync(binPath);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const cleanOrigin = origin.replace(/\/+$/, '');
+    const cleanMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
+
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Install RuangKitCore</string>
+  <key>CFBundleDisplayName</key><string>Install RuangKitCore</string>
+  <key>CFBundleIdentifier</key><string>io.ruangkit.core.installer</string>
+  <key>CFBundleVersion</key><string>${version}</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleExecutable</key><string>InstallRuangKitCore</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict>
+</plist>
+`;
+
+    const launcher = `#!/bin/sh
+set -eu
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+RES="$(CDPATH= cd -- "$DIR/../Resources" && pwd)"
+BIN="$RES/ruangkit-core"
+CFG="$RES/installer-config.json"
+chmod +x "$BIN" 2>/dev/null || true
+CMD="\\"$BIN\\" install --config \\"$CFG\\""
+osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell application "Terminal" to activate'
+`;
+
+    const seedJson = JSON.stringify(
+      {
+        cloudBaseUrl: cleanOrigin,
+        cloudMqttUrl: cleanMqtt,
+      },
+      null,
+      2
+    );
+
+    const zipBuf = createZip([
+      {
+        relPath: 'Install RuangKitCore.app/Contents/Info.plist',
+        content: Buffer.from(plist, 'utf8'),
+        mode: 0o644,
+        mtimeSec: nowSec,
+      },
+      {
+        relPath: 'Install RuangKitCore.app/Contents/MacOS/InstallRuangKitCore',
+        content: Buffer.from(launcher, 'utf8'),
+        mode: 0o755,
+        mtimeSec: nowSec,
+      },
+      {
+        relPath: 'Install RuangKitCore.app/Contents/Resources/installer-config.json',
+        content: Buffer.from(seedJson, 'utf8'),
+        mode: 0o644,
+        mtimeSec: nowSec,
+      },
+      {
+        relPath: 'Install RuangKitCore.app/Contents/Resources/ruangkit-core',
+        content: binBytes,
+        mode: 0o755,
+        mtimeSec: nowSec,
+      },
+    ]);
+
+    return {
+      kind: 'buffer',
+      buffer: zipBuf,
+      filename,
+      contentType: 'application/zip',
+    };
+  }
+
+  getManifest(origin: string, cloudMqttBrokerUrl?: string): CoreInstallerManifest {
+    const base = origin.replace(/\/+$/, '');
+    const safeMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
+    const version = this.getCoreVersion();
+
+    const binaries: CoreBinaryTarget[] = BINARY_TARGETS.map((target) => {
+      const resolved = this.resolveBinaryAsset(target.filename);
+      if (!resolved) {
+        return {
+          os: target.os,
+          arch: target.arch,
+          filename: target.filename,
+          available: false,
+          url: `/api/installer/core/binary/${target.filename}`,
+        };
+      }
+      const meta = this.getFileMeta(resolved);
+      return {
+        os: target.os,
+        arch: target.arch,
+        filename: target.filename,
+        available: true,
+        url: `/api/installer/core/binary/${target.filename}`,
+        sizeBytes: meta.sizeBytes,
+        sha256: meta.sha256,
+      };
+    });
+
+    const packages: CoreInstallerPackage[] = PACKAGE_DEFS.map((def) => {
+      const filename = this.packageFilename(def, version);
+      let resolved: string | null = null;
+      if (def.format === 'deb' && def.debArch) {
+        resolved = this.resolveDebAsset(version, def.debArch);
+      } else {
+        resolved = this.resolveBinaryAsset(def.sourceBinary);
+      }
+      if (!resolved) {
+        return {
+          id: def.id,
+          os: def.os,
+          arch: def.arch,
+          label: def.label,
+          format: def.format,
+          filename,
+          available: false,
+          primary: def.primary,
+          url: `/api/installer/core/package/${def.id}`,
+        };
+      }
+      const stat = fs.statSync(resolved);
+      // macOS .app zip compresses ~11MB binary to ~4MB; report actual or raw size cleanly
+      const estSize = def.format === 'app' ? Math.round(stat.size * 0.42) : stat.size;
+      return {
+        id: def.id,
+        os: def.os,
+        arch: def.arch,
+        label: def.label,
+        format: def.format,
+        filename,
+        available: true,
+        primary: def.primary,
+        url: `/api/installer/core/package/${def.id}`,
+        sizeBytes: estSize,
+      };
+    });
+
+    const prebuiltAvailableCount = binaries.filter((b) => b.available).length;
+    const unixScriptUrl = `${base}/api/installer/core/install.sh`;
+    const windowsScriptUrl = `${base}/api/installer/core/install.ps1`;
+
+    return {
+      version,
+      releasedAt: this.releasedAt,
+      cloudBaseUrl: base,
+      cloudMqttUrl: safeMqtt,
+      prebuiltAvailableCount,
+      scripts: {
+        unix: '/api/installer/core/install.sh',
+        windows: '/api/installer/core/install.ps1',
+      },
+      commands: {
+        unix: `curl -fsSL ${unixScriptUrl} | sh`,
+        windows: `irm ${windowsScriptUrl} | iex`,
+      },
+      bundleTarGzUrl: '/api/installer/core/bundle?format=tar.gz',
+      bundleZipUrl: '/api/installer/core/bundle?format=zip',
+      packages,
+      binaries,
+    };
+  }
+
+  renderInstallScript(target: 'sh' | 'ps1', origin: string, cloudMqttBrokerUrl?: string): string {
+    const file = target === 'sh' ? 'install.sh' : 'install.ps1';
+    const scriptPath = path.resolve(this.installerDir, file);
+    if (!scriptPath.startsWith(this.installerDir + path.sep)) {
+      throw new Error('Invalid installer script path.');
+    }
+    const raw = fs.readFileSync(scriptPath, 'utf8');
+    const cleanOrigin = origin.replace(/\/+$/, '');
+    const cleanMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
+    return raw
+      .replaceAll('__RUANGKIT_CLOUD_URL__', cleanOrigin)
+      .replaceAll('__RUANGKIT_CLOUD_MQTT_URL__', cleanMqtt);
+  }
+
+  private collectCoreFiles(): ArchiveEntry[] {
+    const entries: ArchiveEntry[] = [];
+    const walk = (dir: string) => {
+      const items = fs.readdirSync(dir, { withFileTypes: true });
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      for (const item of items) {
+        if (item.isSymbolicLink()) continue;
+        const abs = path.resolve(dir, item.name);
+        if (!abs.startsWith(this.coreDir + path.sep)) continue;
+        if (item.isDirectory()) {
+          if (EXCLUDED_DIR_NAMES.has(item.name)) continue;
+          walk(abs);
+          continue;
+        }
+        if (!item.isFile()) continue;
+        if (isExcludedFile(item.name)) continue;
+
+        const rel = path.relative(this.coreDir, abs).replace(/\\/g, '/');
+        const stat = fs.statSync(abs);
+        const content = fs.readFileSync(abs);
+        const mode = rel.endsWith('.sh') ? 0o755 : 0o644;
+        entries.push({
+          relPath: `ruangkit-core/${rel}`,
+          content,
+          mode,
+          mtimeSec: Math.floor(stat.mtimeMs / 1000),
+        });
+      }
+    };
+    walk(this.coreDir);
+    return entries;
+  }
+
+  buildCoreBundle(format: 'tar.gz' | 'zip'): { filename: string; contentType: string; buffer: Buffer } {
+    const version = this.getCoreVersion();
+    const entries = this.collectCoreFiles();
+    if (format === 'zip') {
+      return {
+        filename: `ruangkit-core-v${version}.zip`,
+        contentType: 'application/zip',
+        buffer: createZip(entries),
+      };
+    }
+    return {
+      filename: `ruangkit-core-v${version}.tar.gz`,
+      contentType: 'application/gzip',
+      buffer: createTarGz(entries),
+    };
+  }
+}

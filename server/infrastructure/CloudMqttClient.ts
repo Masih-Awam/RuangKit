@@ -1,0 +1,356 @@
+import crypto from 'node:crypto';
+import mqtt, { type MqttClient } from 'mqtt';
+import { createTraceparent, nowIso } from '../../src/domain/standards.ts';
+import type { CloudMqttBrokerState } from '../../src/types/iot.ts';
+import { badGatewayError, validationError } from '../domain/errors.ts';
+import type {
+  CloudCommandAckEnvelope,
+  CloudCoreStateEnvelope,
+  CloudMqttConnectConfig,
+  CloudTelemetryBatchEnvelope,
+  ICloudMqttBridge,
+  ICloudMqttRepository,
+  StoredCloudMqttConfig,
+} from '../domain/ports.ts';
+import { isValidCoreKey, validateBrokerUrl } from './envConfig.ts';
+
+interface CloudMqttBridgeOptions {
+  repo?: ICloudMqttRepository;
+  envSeed?: {
+    brokerUrl?: string;
+    username?: string;
+    password?: string;
+  };
+  allowLoopbackForTest?: boolean;
+}
+
+const GROUP_RE = /^[a-zA-Z0-9_-]{2,32}$/;
+
+export function buildCloudMqttSubscriptions(clientGroup: string, useSharedSub: boolean): string[] {
+  const baseTopics = [
+    'ruangkit/v1/cores/+/telemetry',
+    'ruangkit/v1/cores/+/state',
+    'ruangkit/v1/cores/+/ack',
+  ];
+  if (!useSharedSub) return baseTopics;
+  const safeGroup = GROUP_RE.test(clientGroup) ? clientGroup : 'ruangkit-cloud';
+  return baseTopics.map((t) => `$share/${safeGroup}/${t}`);
+}
+
+export class CloudMqttClient implements ICloudMqttBridge {
+  private readonly repo?: ICloudMqttRepository;
+  private readonly allowLoopbackForTest: boolean;
+  private client: MqttClient | null = null;
+  private persisted: StoredCloudMqttConfig | undefined;
+
+  private status: CloudMqttBrokerState = {
+    status: 'unconfigured',
+    brokerUrl: '',
+    usernameSet: false,
+    clientGroup: 'ruangkit-cloud',
+    useSharedSub: true,
+    connectedCoreKeys: [],
+    messageCount: 0,
+  };
+
+  private readonly activeCoreKeys = new Map<string, boolean>();
+  private readonly statusListeners = new Set<(status: CloudMqttBrokerState) => void>();
+  private readonly telemetryListeners = new Set<
+    (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void
+  >();
+  private readonly stateListeners = new Set<
+    (coreKey: string, state: CloudCoreStateEnvelope) => void
+  >();
+  private readonly ackListeners = new Set<
+    (coreKey: string, ack: CloudCommandAckEnvelope) => void
+  >();
+
+  constructor(options: CloudMqttBridgeOptions = {}) {
+    this.repo = options.repo;
+    this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
+
+    let saved = this.repo?.get();
+    if (!saved && options.envSeed?.brokerUrl) {
+      saved = {
+        brokerUrl: options.envSeed.brokerUrl,
+        username: options.envSeed.username || '',
+        password: options.envSeed.password || '',
+        clientGroup: 'ruangkit-cloud',
+        useSharedSub: true,
+        updatedAt: nowIso(),
+      };
+      this.repo?.save(saved);
+    }
+
+    if (saved?.brokerUrl) {
+      this.persisted = saved;
+      void this.configure(
+        {
+          brokerUrl: saved.brokerUrl,
+          username: saved.username,
+          password: saved.password,
+          clientGroup: saved.clientGroup,
+          useSharedSub: saved.useSharedSub,
+        },
+        createTraceparent()
+      ).catch(() => {});
+    }
+  }
+
+  getStatus(): CloudMqttBrokerState {
+    return {
+      ...this.status,
+      connectedCoreKeys: Array.from(this.activeCoreKeys.entries())
+        .filter(([, online]) => online)
+        .map(([k]) => k),
+    };
+  }
+
+  getPersistedConfig(): StoredCloudMqttConfig | undefined {
+    return this.persisted;
+  }
+
+  onStatus(listener: (status: CloudMqttBrokerState) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  onTelemetry(listener: (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void): () => void {
+    this.telemetryListeners.add(listener);
+    return () => this.telemetryListeners.delete(listener);
+  }
+
+  onCoreState(listener: (coreKey: string, state: CloudCoreStateEnvelope) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  onAck(listener: (coreKey: string, ack: CloudCommandAckEnvelope) => void): () => void {
+    this.ackListeners.add(listener);
+    return () => this.ackListeners.delete(listener);
+  }
+
+  private emitStatus(patch: Partial<CloudMqttBrokerState>): void {
+    this.status = {
+      ...this.status,
+      ...patch,
+      connectedCoreKeys: Array.from(this.activeCoreKeys.entries())
+        .filter(([, online]) => online)
+        .map(([k]) => k),
+    };
+    const snapshot = this.getStatus();
+    for (const l of this.statusListeners) l(snapshot);
+  }
+
+  async configure(
+    config: CloudMqttConnectConfig,
+    _traceparent = createTraceparent()
+  ): Promise<CloudMqttBrokerState> {
+    const rawUrl = config.brokerUrl.trim();
+    if (!rawUrl) {
+      throw validationError('Cloud Broker URL required.', { brokerUrl: 'Broker URL required.' });
+    }
+
+    if (!this.allowLoopbackForTest) {
+      const check = validateBrokerUrl(rawUrl);
+      if (!check.ok) {
+        throw validationError(check.reason, { brokerUrl: check.reason });
+      }
+    } else {
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        throw validationError('Invalid MQTT broker URL syntax.', {
+          brokerUrl: 'Invalid MQTT broker URL syntax.',
+        });
+      }
+      if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+        throw validationError('Protocol must be mqtts:, mqtt:, wss:, or ws:.', {
+          brokerUrl: 'Protocol must be mqtts:, mqtt:, wss:, or ws:.',
+        });
+      }
+    }
+
+    const clientGroup = config.clientGroup?.trim() || 'ruangkit-cloud';
+    if (!GROUP_RE.test(clientGroup)) {
+      throw validationError('Client group must be 2-32 chars [a-zA-Z0-9_-].', {
+        clientGroup: 'Client group must be 2-32 chars [a-zA-Z0-9_-].',
+      });
+    }
+    const useSharedSub = config.useSharedSub !== false;
+
+    const existing = this.persisted;
+    const nextRecord: StoredCloudMqttConfig = {
+      brokerUrl: rawUrl,
+      username: config.username !== undefined ? config.username.trim() : existing?.username || '',
+      password: config.password !== undefined && config.password !== '' ? config.password : existing?.password || '',
+      clientGroup,
+      useSharedSub,
+      updatedAt: nowIso(),
+    };
+    this.persisted = nextRecord;
+    this.repo?.save(nextRecord);
+
+    this.disconnectClientOnly();
+
+    this.emitStatus({
+      status: 'connecting',
+      brokerUrl: rawUrl,
+      usernameSet: Boolean(nextRecord.username),
+      clientGroup,
+      useSharedSub,
+      error: undefined,
+    });
+
+    const client = mqtt.connect(rawUrl, {
+      clientId: `rk-cloud-${crypto.randomBytes(4).toString('hex')}`,
+      protocolVersion: useSharedSub ? 5 : 4,
+      clean: true,
+      keepalive: 30,
+      reconnectPeriod: 4000,
+      connectTimeout: 8000,
+      ...(nextRecord.username ? { username: nextRecord.username } : {}),
+      ...(nextRecord.password ? { password: nextRecord.password } : {}),
+    });
+    this.client = client;
+
+    const subs = buildCloudMqttSubscriptions(clientGroup, useSharedSub);
+
+    client.on('connect', () => {
+      client.subscribe(subs, { qos: 1 }, (err) => {
+        if (err && useSharedSub) {
+          // Graceful fallback when external broker speaks MQTT 3.1.1 without $share
+          const plainSubs = buildCloudMqttSubscriptions(clientGroup, false);
+          client.subscribe(plainSubs, { qos: 1 });
+        }
+      });
+      this.emitStatus({
+        status: 'connected',
+        error: undefined,
+      });
+    });
+
+    client.on('reconnect', () => {
+      this.emitStatus({ status: 'connecting' });
+    });
+
+    client.on('offline', () => {
+      this.emitStatus({ status: 'disconnected' });
+    });
+
+    client.on('error', (err) => {
+      this.emitStatus({
+        status: 'error',
+        error: err.message || 'Cloud MQTT Broker connection failed.',
+      });
+    });
+
+    client.on('message', (topic, payloadBuf) => {
+      this.handleMessage(topic, payloadBuf);
+    });
+
+    return this.getStatus();
+  }
+
+  private handleMessage(topic: string, payloadBuf: Buffer): void {
+    // Topic shape: ruangkit/v1/cores/<coreKey>/<channel>
+    const match = /^ruangkit\/v1\/cores\/([a-zA-Z0-9_-]{3,48})\/(telemetry|state|ack)$/.exec(topic);
+    if (!match) return;
+
+    const [, coreKey, channel] = match;
+    if (!isValidCoreKey(coreKey)) return;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payloadBuf.toString('utf8'));
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+
+    const ts = nowIso();
+    this.status.messageCount += 1;
+    this.status.lastMessageIso = ts;
+
+    if (channel === 'state') {
+      const env = parsed as CloudCoreStateEnvelope;
+      const isOnline = Boolean(env.online);
+      const prevOnline = this.activeCoreKeys.get(coreKey);
+      this.activeCoreKeys.set(coreKey, isOnline);
+      if (prevOnline !== isOnline) {
+        this.emitStatus({});
+      }
+      for (const l of this.stateListeners) l(coreKey, env);
+      return;
+    }
+
+    if (channel === 'telemetry') {
+      const wasOnline = this.activeCoreKeys.get(coreKey);
+      if (!wasOnline) {
+        this.activeCoreKeys.set(coreKey, true);
+        this.emitStatus({});
+      }
+      const batch = parsed as CloudTelemetryBatchEnvelope;
+      if (Array.isArray(batch.packets)) {
+        for (const l of this.telemetryListeners) l(coreKey, batch);
+      }
+      return;
+    }
+
+    if (channel === 'ack') {
+      const ack = parsed as CloudCommandAckEnvelope;
+      for (const l of this.ackListeners) l(coreKey, ack);
+    }
+  }
+
+  async publishCoreCommand(
+    coreKey: string,
+    action: string,
+    payload: Record<string, unknown>,
+    traceparent: string
+  ): Promise<void> {
+    if (!isValidCoreKey(coreKey)) {
+      throw validationError('Invalid coreKey.', { coreKey: 'Invalid coreKey.' });
+    }
+    if (!this.client || !this.client.connected) {
+      throw badGatewayError('Cloud MQTT Broker not connected.');
+    }
+
+    const topic = `ruangkit/v1/cores/${coreKey}/cmd`;
+    const envelope = {
+      requestId: `cmd-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      action,
+      payload,
+      traceparent,
+      sentAtIso: nowIso(),
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      this.client!.publish(topic, JSON.stringify(envelope), { qos: 1 }, (err) => {
+        if (err) {
+          reject(badGatewayError(`Cloud MQTT command publish failed: ${err.message}`));
+          return;
+        }
+        resolve();
+      });
+    });
+  }
+
+  private disconnectClientOnly(): void {
+    if (this.client) {
+      try {
+        this.client.removeAllListeners();
+        this.client.on('error', () => {});
+        this.client.end(true);
+      } catch {
+        // ignore
+      }
+      this.client = null;
+    }
+  }
+
+  close(): void {
+    this.disconnectClientOnly();
+  }
+}

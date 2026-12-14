@@ -1,0 +1,338 @@
+import { createTraceparent, nowIso } from '../../src/domain/standards.ts';
+import type {
+  CoreConnectionState,
+  CoreLogEntry,
+  CoreNode,
+  MqttConnectionState,
+} from '../../src/types/iot.ts';
+import type {
+  CoreStateSnapshot,
+  CoreZigbeeDeviceEvent,
+  ICloudMqttBridge,
+  ICoreRegistry,
+  ICoreRepository,
+  IncomingMqttPacket,
+  IRuangKitCoreClient,
+  TuyaLocalDataEvent,
+} from '../domain/ports.ts';
+import { RuangKitCoreClient } from './RuangKitCoreClient.ts';
+
+interface RegistryOptions {
+  coreRepo: ICoreRepository;
+  cloudMqttBridge?: ICloudMqttBridge;
+  allowLoopbackForTest?: boolean;
+}
+
+export class RuangKitCoreRegistry implements ICoreRegistry {
+  private readonly coreRepo: ICoreRepository;
+  private readonly cloudMqttBridge?: ICloudMqttBridge;
+  private readonly clients = new Map<string, IRuangKitCoreClient>();
+  private readonly unsubs = new Map<string, Array<() => void>>();
+  private readonly allowLoopbackForTest: boolean;
+
+  private readonly statusListeners = new Set<
+    (coreId: string, status: CoreConnectionState) => void
+  >();
+  private readonly logListeners = new Set<(coreId: string, entry: CoreLogEntry) => void>();
+  private readonly mqttPacketListeners = new Set<
+    (coreId: string, packet: IncomingMqttPacket) => void
+  >();
+  private readonly mqttStatusListeners = new Set<
+    (coreId: string, status: MqttConnectionState) => void
+  >();
+  private readonly tuyaDataListeners = new Set<
+    (coreId: string, event: TuyaLocalDataEvent) => void
+  >();
+  private readonly tuyaConnListeners = new Set<
+    (coreId: string, deviceId: string, online: boolean) => void
+  >();
+  private readonly zigbeeDataListeners = new Set<
+    (coreId: string, event: CoreZigbeeDeviceEvent) => void
+  >();
+  private readonly snapshotListeners = new Set<
+    (coreId: string, snapshot: CoreStateSnapshot) => void
+  >();
+
+  constructor(options: RegistryOptions) {
+    this.coreRepo = options.coreRepo;
+    this.cloudMqttBridge = options.cloudMqttBridge;
+    this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
+
+    const savedCores = this.coreRepo.list();
+    for (const saved of savedCores) {
+      this.registerClient(
+        new RuangKitCoreClient({
+          id: saved.id,
+          name: saved.name,
+          url: saved.url,
+          token: saved.token,
+          coreKey: saved.coreKey,
+          transportMode: saved.transportMode,
+          cloudMqtt: this.cloudMqttBridge,
+          allowLoopbackForTest: this.allowLoopbackForTest,
+        })
+      );
+    }
+  }
+
+  private registerClient(client: IRuangKitCoreClient): void {
+    const coreId = client.id;
+    this.clients.set(coreId, client);
+    const hooks = [
+      client.onStatus((status) => {
+        const existing = this.coreRepo.findById(coreId);
+        if (existing) {
+          const latestKey = client.getCoreKey();
+          const latestMode = client.getTransportMode();
+          if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
+            this.coreRepo.upsert({
+              ...existing,
+              coreKey: latestKey,
+              transportMode: latestMode,
+              updatedAt: nowIso(),
+            });
+          }
+        }
+        for (const l of this.statusListeners) l(coreId, status);
+      }),
+      client.onLog((entry) => {
+        if (this.coreRepo.findById(coreId)) {
+          this.coreRepo.appendLog(coreId, entry);
+        }
+        for (const l of this.logListeners) l(coreId, entry);
+      }),
+      client.onMqttPacket((pkt) => {
+        for (const l of this.mqttPacketListeners) l(coreId, pkt);
+      }),
+      client.onMqttStatus((st) => {
+        for (const l of this.mqttStatusListeners) l(coreId, st);
+      }),
+      client.onTuyaLocalData((evt) => {
+        for (const l of this.tuyaDataListeners) l(coreId, evt);
+      }),
+      client.onTuyaLocalConnection((deviceId, online) => {
+        for (const l of this.tuyaConnListeners) l(coreId, deviceId, online);
+      }),
+      client.onZigbeeData((evt) => {
+        for (const l of this.zigbeeDataListeners) l(coreId, evt);
+      }),
+      client.onSnapshot((snap) => {
+        const existing = this.coreRepo.findById(coreId);
+        if (existing) {
+          for (const entry of Array.isArray(snap.logs) ? snap.logs : []) {
+            this.coreRepo.appendLog(coreId, entry);
+          }
+          const latestKey = client.getCoreKey();
+          const latestMode = client.getTransportMode();
+          if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
+            this.coreRepo.upsert({
+              ...existing,
+              coreKey: latestKey,
+              transportMode: latestMode,
+              updatedAt: nowIso(),
+            });
+          }
+        }
+        for (const l of this.snapshotListeners) l(coreId, snap);
+      }),
+    ];
+    this.unsubs.set(coreId, hooks);
+  }
+
+  private unregisterClient(coreId: string): void {
+    const hooks = this.unsubs.get(coreId) ?? [];
+    for (const unsub of hooks) unsub();
+    this.unsubs.delete(coreId);
+    const client = this.clients.get(coreId);
+    if (client) {
+      client.disconnect();
+      this.clients.delete(coreId);
+    }
+  }
+
+  listNodes(deviceCountByCore: Record<string, number> = {}): CoreNode[] {
+    return Array.from(this.clients.values()).map((c) =>
+      c.getNodeSummary(deviceCountByCore[c.id] ?? 0)
+    );
+  }
+
+  getClient(coreId: string): IRuangKitCoreClient | undefined {
+    return this.clients.get(coreId);
+  }
+
+  findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined {
+    const clean = coreKey.trim();
+    if (!clean) return undefined;
+    for (const client of this.clients.values()) {
+      if (client.getCoreKey() === clean) return client;
+    }
+    return undefined;
+  }
+
+  getDefaultCoreId(): string {
+    return this.clients.keys().next().value || '';
+  }
+
+  async addOrConfigureCore(
+    input: {
+      id?: string;
+      name?: string;
+      url?: string;
+      token?: string;
+      coreKey?: string;
+      transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+    },
+    traceparent = createTraceparent()
+  ): Promise<{ client: IRuangKitCoreClient; snapshot?: CoreStateSnapshot }> {
+    const requestedId = input.id?.trim();
+    const isNew = !requestedId || !this.clients.has(requestedId);
+    const targetId =
+      requestedId ||
+      `core-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+    const existingRecord = this.coreRepo.findById(targetId);
+    const resolvedName =
+      input.name?.trim() || existingRecord?.name || `Core ${this.clients.size + 1}`;
+    const resolvedToken = input.token?.trim() || existingRecord?.token || '';
+    const resolvedUrl = input.url?.trim() || '';
+    const resolvedCoreKey = input.coreKey?.trim() || existingRecord?.coreKey || '';
+    const resolvedMode: 'http' | 'cloud-mqtt' | 'hybrid' =
+      resolvedUrl && resolvedCoreKey
+        ? 'hybrid'
+        : resolvedUrl
+          ? 'http'
+          : input.transportMode === 'cloud-mqtt' || resolvedCoreKey
+            ? 'cloud-mqtt'
+            : 'http';
+
+    let client = this.clients.get(targetId);
+    if (!client) {
+      client = new RuangKitCoreClient({
+        id: targetId,
+        name: resolvedName,
+        coreKey: resolvedCoreKey,
+        transportMode: resolvedMode,
+        cloudMqtt: this.cloudMqttBridge,
+        allowLoopbackForTest: this.allowLoopbackForTest,
+      });
+      this.registerClient(client);
+    }
+
+    try {
+      await client.configure(
+        {
+          name: resolvedName,
+          url: resolvedUrl,
+          token: resolvedToken,
+          coreKey: resolvedCoreKey,
+          transportMode: resolvedMode,
+        },
+        traceparent
+      );
+
+      if (resolvedMode === 'cloud-mqtt') {
+        const ts = nowIso();
+        this.coreRepo.upsert({
+          id: targetId,
+          name: client.getName(),
+          url: '',
+          token: '',
+          coreKey: client.getCoreKey() || resolvedCoreKey,
+          transportMode: 'cloud-mqtt',
+          createdAt: existingRecord?.createdAt ?? ts,
+          updatedAt: ts,
+        });
+        return { client };
+      }
+
+      const snapshot = await client.syncState(traceparent);
+
+      const ts = nowIso();
+      this.coreRepo.upsert({
+        id: targetId,
+        name: client.getName(),
+        url: resolvedUrl,
+        token: resolvedToken,
+        coreKey: client.getCoreKey() || resolvedCoreKey,
+        transportMode: client.getTransportMode(),
+        createdAt: existingRecord?.createdAt ?? ts,
+        updatedAt: ts,
+      });
+      for (const entry of Array.isArray(snapshot.logs) ? snapshot.logs : []) {
+        this.coreRepo.appendLog(targetId, entry);
+      }
+
+      return { client, snapshot };
+    } catch (err) {
+      if (isNew) {
+        this.unregisterClient(targetId);
+      }
+      throw err;
+    }
+  }
+
+  removeCore(coreId: string): boolean {
+    const existed = this.clients.has(coreId) || Boolean(this.coreRepo.findById(coreId));
+    if (!existed) return false;
+    this.unregisterClient(coreId);
+    this.coreRepo.delete(coreId);
+    return true;
+  }
+
+  getAllCachedLogs(): CoreLogEntry[] {
+    return this.coreRepo.listLogs(undefined, 160);
+  }
+
+  clearAllCachedLogs(coreId?: string): void {
+    if (coreId) {
+      this.clients.get(coreId)?.clearCachedLogs();
+    } else {
+      for (const client of this.clients.values()) {
+        client.clearCachedLogs();
+      }
+    }
+    this.coreRepo.clearLogs(coreId);
+  }
+
+  onStatus(listener: (coreId: string, status: CoreConnectionState) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  onLog(listener: (coreId: string, entry: CoreLogEntry) => void): () => void {
+    this.logListeners.add(listener);
+    return () => this.logListeners.delete(listener);
+  }
+
+  onMqttPacket(listener: (coreId: string, packet: IncomingMqttPacket) => void): () => void {
+    this.mqttPacketListeners.add(listener);
+    return () => this.mqttPacketListeners.delete(listener);
+  }
+
+  onMqttStatus(listener: (coreId: string, status: MqttConnectionState) => void): () => void {
+    this.mqttStatusListeners.add(listener);
+    return () => this.mqttStatusListeners.delete(listener);
+  }
+
+  onTuyaLocalData(listener: (coreId: string, event: TuyaLocalDataEvent) => void): () => void {
+    this.tuyaDataListeners.add(listener);
+    return () => this.tuyaDataListeners.delete(listener);
+  }
+
+  onTuyaLocalConnection(
+    listener: (coreId: string, deviceId: string, online: boolean) => void
+  ): () => void {
+    this.tuyaConnListeners.add(listener);
+    return () => this.tuyaConnListeners.delete(listener);
+  }
+
+  onZigbeeData(listener: (coreId: string, event: CoreZigbeeDeviceEvent) => void): () => void {
+    this.zigbeeDataListeners.add(listener);
+    return () => this.zigbeeDataListeners.delete(listener);
+  }
+
+  onSnapshot(listener: (coreId: string, snapshot: CoreStateSnapshot) => void): () => void {
+    this.snapshotListeners.add(listener);
+    return () => this.snapshotListeners.delete(listener);
+  }
+}

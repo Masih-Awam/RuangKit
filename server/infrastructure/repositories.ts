@@ -1,0 +1,386 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { nowIso } from '../../src/domain/standards.ts';
+import type { AppState, CoreLogEntry, CoreLogLevel, CoreLogModule } from '../../src/types/iot.ts';
+import type {
+  ICloudMqttRepository,
+  ICoreRepository,
+  ISessionRepository,
+  IUserRepository,
+  IWorkspaceRepository,
+  StoredCloudMqttConfig,
+  StoredCoreRecord,
+  StoredSessionRecord,
+  StoredUserRecord,
+} from '../domain/ports.ts';
+
+export class SqliteUserRepository implements IUserRepository {
+  constructor(private readonly db: DatabaseSync) {}
+
+  findByEmail(email: string): StoredUserRecord | undefined {
+    const row = this.db
+      .prepare('SELECT id, name, email, password_hash, role FROM users WHERE lower(email) = ? LIMIT 1')
+      .get(email.toLowerCase()) as
+      | { id: string; name: string; email: string; password_hash: string; role: StoredUserRecord['role'] }
+      | undefined;
+
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      passwordHash: row.password_hash,
+      role: row.role,
+    };
+  }
+
+  findById(id: string): StoredUserRecord | undefined {
+    const row = this.db
+      .prepare('SELECT id, name, email, password_hash, role FROM users WHERE id = ? LIMIT 1')
+      .get(id) as
+      | { id: string; name: string; email: string; password_hash: string; role: StoredUserRecord['role'] }
+      | undefined;
+
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      passwordHash: row.password_hash,
+      role: row.role,
+    };
+  }
+
+  save(user: StoredUserRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO users (id, name, email, password_hash, role, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           email = excluded.email,
+           password_hash = excluded.password_hash,
+           role = excluded.role`
+      )
+      .run(user.id, user.name, user.email.toLowerCase(), user.passwordHash, user.role, nowIso());
+  }
+}
+
+export class SqliteSessionRepository implements ISessionRepository {
+  constructor(private readonly db: DatabaseSync) {}
+
+  save(session: StoredSessionRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(token_hash) DO UPDATE SET
+           user_id = excluded.user_id,
+           expires_at = excluded.expires_at`
+      )
+      .run(session.tokenHash, session.userId, session.createdAt, session.expiresAt);
+  }
+
+  findByTokenHash(tokenHash: string): StoredSessionRecord | undefined {
+    const row = this.db
+      .prepare('SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = ? LIMIT 1')
+      .get(tokenHash) as
+      | { token_hash: string; user_id: string; created_at: number; expires_at: number }
+      | undefined;
+
+    if (!row) return undefined;
+    return {
+      tokenHash: row.token_hash,
+      userId: row.user_id,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+    };
+  }
+
+  deleteByTokenHash(tokenHash: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  }
+
+  deleteExpired(nowMs: number): void {
+    this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowMs);
+  }
+}
+
+export class SqliteWorkspaceRepository implements IWorkspaceRepository {
+  constructor(private readonly db: DatabaseSync) {}
+
+  get(userId: string): AppState | undefined {
+    const row = this.db
+      .prepare('SELECT state_json FROM workspaces WHERE user_id = ? LIMIT 1')
+      .get(userId) as { state_json: string } | undefined;
+
+    if (!row) return undefined;
+    try {
+      return JSON.parse(row.state_json) as AppState;
+    } catch {
+      return undefined;
+    }
+  }
+
+  set(userId: string, state: AppState): void {
+    this.db
+      .prepare(
+        `INSERT INTO workspaces (user_id, state_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           state_json = excluded.state_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(userId, JSON.stringify(state), nowIso());
+  }
+
+  entries(): Array<{ userId: string; state: AppState }> {
+    const rows = this.db
+      .prepare('SELECT user_id, state_json FROM workspaces')
+      .all() as Array<{ user_id: string; state_json: string }>;
+
+    const result: Array<{ userId: string; state: AppState }> = [];
+    for (const row of rows) {
+      try {
+        result.push({
+          userId: row.user_id,
+          state: JSON.parse(row.state_json) as AppState,
+        });
+      } catch {
+        // Ignore corrupt JSON row
+      }
+    }
+    return result;
+  }
+}
+
+export class SqliteCloudMqttRepository implements ICloudMqttRepository {
+  constructor(private readonly db: DatabaseSync) {}
+
+  get(): StoredCloudMqttConfig | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT broker_url, username, password, client_group, use_shared_sub, updated_at
+         FROM cloud_mqtt_config WHERE id = 'default' LIMIT 1`
+      )
+      .get() as
+      | {
+          broker_url: string;
+          username: string;
+          password: string;
+          client_group: string;
+          use_shared_sub: number;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) return undefined;
+    return {
+      brokerUrl: row.broker_url,
+      username: row.username,
+      password: row.password,
+      clientGroup: row.client_group,
+      useSharedSub: row.use_shared_sub === 1,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  save(config: StoredCloudMqttConfig): void {
+    this.db
+      .prepare(
+        `INSERT INTO cloud_mqtt_config (id, broker_url, username, password, client_group, use_shared_sub, updated_at)
+         VALUES ('default', ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           broker_url = excluded.broker_url,
+           username = CASE WHEN excluded.username != '' THEN excluded.username ELSE cloud_mqtt_config.username END,
+           password = CASE WHEN excluded.password != '' THEN excluded.password ELSE cloud_mqtt_config.password END,
+           client_group = excluded.client_group,
+           use_shared_sub = excluded.use_shared_sub,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        config.brokerUrl.trim(),
+        config.username,
+        config.password,
+        config.clientGroup,
+        config.useSharedSub ? 1 : 0,
+        config.updatedAt || nowIso()
+      );
+  }
+
+  clear(): void {
+    this.db.prepare(`DELETE FROM cloud_mqtt_config WHERE id = 'default'`).run();
+  }
+}
+
+export class SqliteCoreRepository implements ICoreRepository {
+  constructor(private readonly db: DatabaseSync) {}
+
+  list(): StoredCoreRecord[] {
+    const rows = this.db
+      .prepare(
+        'SELECT id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes ORDER BY created_at ASC'
+      )
+      .all() as Array<{
+      id: string;
+      name: string;
+      url: string;
+      token: string;
+      core_key: string;
+      transport_mode: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      url: r.url,
+      token: r.token,
+      coreKey: r.core_key || '',
+      transportMode:
+        r.transport_mode === 'cloud-mqtt' || r.transport_mode === 'hybrid'
+          ? r.transport_mode
+          : 'http',
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  findById(id: string): StoredCoreRecord | undefined {
+    const row = this.db
+      .prepare(
+        'SELECT id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes WHERE id = ? LIMIT 1'
+      )
+      .get(id) as
+      | {
+          id: string;
+          name: string;
+          url: string;
+          token: string;
+          core_key: string;
+          transport_mode: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      name: row.name,
+      url: row.url,
+      token: row.token,
+      coreKey: row.core_key || '',
+      transportMode:
+        row.transport_mode === 'cloud-mqtt' || row.transport_mode === 'hybrid'
+          ? row.transport_mode
+          : 'http',
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  upsert(core: StoredCoreRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO core_nodes (id, name, url, token, core_key, transport_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           url = excluded.url,
+           token = excluded.token,
+           core_key = excluded.core_key,
+           transport_mode = excluded.transport_mode,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        core.id,
+        core.name,
+        core.url,
+        core.token,
+        core.coreKey || '',
+        core.transportMode || 'http',
+        core.createdAt,
+        core.updatedAt
+      );
+  }
+
+  delete(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM core_nodes WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  appendLog(coreId: string, entry: CoreLogEntry): void {
+    const logId = entry.id || `cl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO core_logs (id, core_id, timestamp, level, module, device_id, message, traceparent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        logId,
+        coreId,
+        entry.timestamp,
+        entry.level,
+        entry.module,
+        entry.deviceId ?? null,
+        entry.message,
+        entry.traceparent ?? null
+      );
+
+    this.db
+      .prepare(
+        `DELETE FROM core_logs WHERE id NOT IN (
+           SELECT id FROM core_logs ORDER BY timestamp DESC LIMIT 300
+         )`
+      )
+      .run();
+  }
+
+  listLogs(coreId?: string, limit = 160): CoreLogEntry[] {
+    const safeLimit = Math.min(300, Math.max(1, limit));
+    const rows = (
+      coreId
+        ? this.db
+            .prepare(
+              `SELECT id, core_id, timestamp, level, module, device_id, message, traceparent
+               FROM core_logs WHERE core_id = ? ORDER BY timestamp DESC LIMIT ?`
+            )
+            .all(coreId, safeLimit)
+        : this.db
+            .prepare(
+              `SELECT id, core_id, timestamp, level, module, device_id, message, traceparent
+               FROM core_logs ORDER BY timestamp DESC LIMIT ?`
+            )
+            .all(safeLimit)
+    ) as Array<{
+      id: string;
+      core_id: string;
+      timestamp: string;
+      level: CoreLogLevel;
+      module: CoreLogModule;
+      device_id: string | null;
+      message: string;
+      traceparent: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      coreId: r.core_id,
+      timestamp: r.timestamp,
+      level: r.level,
+      module: r.module,
+      ...(r.device_id ? { deviceId: r.device_id } : {}),
+      message: r.message,
+      ...(r.traceparent ? { traceparent: r.traceparent } : {}),
+    }));
+  }
+
+  clearLogs(coreId?: string): void {
+    if (coreId) {
+      this.db.prepare('DELETE FROM core_logs WHERE core_id = ?').run(coreId);
+      return;
+    }
+    this.db.prepare('DELETE FROM core_logs').run();
+  }
+}
