@@ -1,6 +1,7 @@
 package sysmgr
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -72,9 +73,10 @@ func ResolveLayout(explicitEnvPath string) Layout {
 
 	envPath := strings.TrimSpace(explicitEnvPath)
 	if envPath == "" {
-		if _, err := os.Stat(".env"); err == nil {
-			abs, err := filepath.Abs(".env")
-			if err == nil {
+		_, hasGoMod := os.Stat("go.mod")
+		_, hasLocalEnv := os.Stat(".env")
+		if hasGoMod == nil && hasLocalEnv == nil {
+			if abs, err := filepath.Abs(".env"); err == nil {
 				envPath = abs
 			} else {
 				envPath = ".env"
@@ -99,6 +101,55 @@ func ResolveLayout(explicitEnvPath string) Layout {
 		LogsDir:    filepath.Join(dataDir, "logs"),
 		IsRoot:     isRoot,
 	}
+}
+
+// MigrateLegacyDBIfNeeded copies a previous relative ./data/ruangkit-core.db into the canonical
+// persistent layout.DBPath when upgrading, only if layout.DBPath does not yet exist.
+func MigrateLegacyDBIfNeeded(layout Layout) {
+	if _, err := os.Stat(layout.DBPath); err == nil {
+		return
+	}
+	legacy := filepath.Join("data", "ruangkit-core.db")
+	info, err := os.Stat(legacy)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return
+	}
+	legacyAbs, _ := filepath.Abs(legacy)
+	targetAbs, _ := filepath.Abs(layout.DBPath)
+	if legacyAbs == targetAbs {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(layout.DBPath), 0o750); err != nil {
+		return
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		src := legacy + suffix
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		_ = copyDBFileIfMissing(src, layout.DBPath+suffix)
+	}
+}
+
+func copyDBFileIfMissing(src, dst string) error {
+	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
 }
 
 // EnsureDirs prepares native directories with safe permissions.

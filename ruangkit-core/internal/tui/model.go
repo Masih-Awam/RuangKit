@@ -33,12 +33,13 @@ const (
 )
 
 type PromptState struct {
-	Kind   PromptKind
-	Key    string
-	Title  string
-	Hint   string
-	Buffer []rune
-	Secret bool
+	Kind            PromptKind
+	Key             string
+	Title           string
+	Hint            string
+	Buffer          []rune
+	Secret          bool
+	CanToggleSecret bool
 }
 
 type UnifiedDeviceRow struct {
@@ -76,11 +77,13 @@ const (
 	OpCoreSelfUpdate
 	OpToggleServe
 	OpToggleNgrok
+	OpCopyClipboard
 )
 
 type AsyncRequest struct {
 	Kind    AsyncOpKind
 	Arg     string
+	Label   string
 	Device  *UnifiedDeviceRow
 	Table   string
 	AddonID sysmgr.AddonID
@@ -166,6 +169,8 @@ func QuickActionItems() []QuickActionItem {
 		{ID: "tuya-scan", Label: "Scan Tuya LAN Devices", Hint: "UDP 6666/6667 local discovery", Shortcut: "d"},
 		{ID: "tuya-sync", Label: "Sync Tuya Cloud OpenAPI", Hint: "Pull device list & localKeys", Shortcut: "y"},
 		{ID: "z2m-permit", Label: "Zigbee Permit Join (60s)", Hint: "Allow new Zigbee sensors to pair", Shortcut: "p"},
+		{ID: "toggle-secrets", Label: "Show / Hide .env Passwords", Hint: "Reveal or mask tokens & MQTT/Tuya secrets", Shortcut: "2 + v"},
+		{ID: "copy-auth-token", Label: "Copy CORE_AUTH_TOKEN", Hint: "Copy Core bearer token for RuangKit Cloud", Shortcut: "2 + c"},
 		{ID: "core-url", Label: "Configure Core HTTP URL", Hint: "Change target daemon address", Shortcut: "c"},
 		{ID: "core-token", Label: "Configure Core Bearer Token", Hint: "Set session CORE_AUTH_TOKEN", Shortcut: "k"},
 		{ID: "check-update", Label: "Check RuangKitCore Updates", Hint: "Check RuangKit Cloud release manifest", Shortcut: "c"},
@@ -203,7 +208,7 @@ func NewState(doc *envfile.Document, coreURL, coreToken string) *State {
 		ConsoleOut:   "Press [Enter] to run a safe Core console command (e.g. status, help, db tables, cloud-mqtt status).",
 		Layout:       sysmgr.ResolveLayout(envPath),
 		AddonOutput:  "Select a component and press [i] Install, [s] Start, [x] Stop, [u] Update, or [c] Check Core Update.",
-		UpdateStatus: "Core v" + domain.CoreVersion + " (press [c] to check RuangKit Cloud for updates)",
+		UpdateStatus: "Core v" + domain.CoreVersion + " ([c] check update · [u] auto-update)",
 	}
 	return st
 }
@@ -354,6 +359,11 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 		return nil
 	case KeyCtrlS:
 		return s.saveEnvFile()
+	case KeyEsc, KeyBackspace:
+		if s.ActiveTab != TabOverview {
+			s.ActiveTab = TabOverview
+			return nil
+		}
 	case KeyTab:
 		s.ActiveTab = (s.ActiveTab + 1) % 6
 		return s.onTabEnter()
@@ -369,7 +379,7 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 		case 'q', 'Q':
 			s.ShouldQuit = true
 			return nil
-		case '1':
+		case '0', '1':
 			s.ActiveTab = TabOverview
 			return nil
 		case '2':
@@ -442,17 +452,18 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 				}
 			case 'k', 'K':
 				s.Prompt = PromptState{
-					Kind:   PromptConnectToken,
-					Title:  "Core Bearer Token",
-					Hint:   "Enter CORE_AUTH_TOKEN to authenticate live API",
-					Buffer: []rune(s.CoreToken),
-					Secret: true,
+					Kind:            PromptConnectToken,
+					Title:           "Core Bearer Token",
+					Hint:            "Enter CORE_AUTH_TOKEN to authenticate live API",
+					Buffer:          []rune(s.CoreToken),
+					Secret:          true,
+					CanToggleSecret: true,
 				}
 			}
 		}
 
 	case TabEnv:
-		maxVis := viewRows
+		maxVis := max(4, viewRows-6)
 		switch ev.Code {
 		case KeyUp:
 			s.moveEnvCursor(-1, maxVis)
@@ -466,12 +477,13 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 			if s.EnvCursor >= 0 && s.EnvCursor < len(s.EnvFields) {
 				spec := s.EnvFields[s.EnvCursor]
 				s.Prompt = PromptState{
-					Kind:   PromptEnvEdit,
-					Key:    spec.Key,
-					Title:  "Edit " + spec.Key,
-					Hint:   spec.Description,
-					Buffer: []rune(s.EnvDoc.Get(spec.Key)),
-					Secret: spec.Secret && !s.RevealSecrets,
+					Kind:            PromptEnvEdit,
+					Key:             spec.Key,
+					Title:           "Edit " + spec.Key,
+					Hint:            spec.Description,
+					Buffer:          []rune(s.EnvDoc.Get(spec.Key)),
+					Secret:          spec.Secret && !s.RevealSecrets,
+					CanToggleSecret: spec.Secret,
 				}
 			}
 		case KeyRune:
@@ -486,6 +498,20 @@ func (s *State) HandleKey(ev KeyEvent, viewRows int) *AsyncRequest {
 					s.SetStatus("Secret values revealed in .env editor", false)
 				} else {
 					s.SetStatus("Secret values masked", false)
+				}
+			case 'c', 'C':
+				if s.EnvCursor >= 0 && s.EnvCursor < len(s.EnvFields) && s.EnvDoc != nil {
+					spec := s.EnvFields[s.EnvCursor]
+					val := s.EnvDoc.Get(spec.Key)
+					if val == "" {
+						s.SetStatus(spec.Key+" is empty — nothing to copy", true)
+						return nil
+					}
+					return &AsyncRequest{
+						Kind:  OpCopyClipboard,
+						Arg:   val,
+						Label: spec.Key,
+					}
 				}
 			case 'g', 'G':
 				if s.EnvCursor >= 0 && s.EnvCursor < len(s.EnvFields) {
@@ -692,6 +718,22 @@ func (s *State) handlePromptKey(ev KeyEvent) *AsyncRequest {
 		s.Prompt = PromptState{}
 		s.SetStatus("Cancelled", false)
 		return nil
+	case KeyTab:
+		if s.Prompt.CanToggleSecret {
+			s.Prompt.Secret = !s.Prompt.Secret
+		}
+		return nil
+	case KeyCtrlY:
+		val := string(s.Prompt.Buffer)
+		if val == "" {
+			s.SetStatus("Input is empty — nothing to copy", true)
+			return nil
+		}
+		return &AsyncRequest{
+			Kind:  OpCopyClipboard,
+			Arg:   val,
+			Label: fallbackStr(s.Prompt.Key, s.Prompt.Title),
+		}
 	case KeyBackspace:
 		if len(s.Prompt.Buffer) > 0 {
 			s.Prompt.Buffer = s.Prompt.Buffer[:len(s.Prompt.Buffer)-1]
@@ -821,6 +863,28 @@ func (s *State) handleQuickKey(ev KeyEvent) *AsyncRequest {
 		case "z2m-permit":
 			s.ActiveTab = TabDevices
 			return &AsyncRequest{Kind: OpZigbeePermitJoin}
+		case "toggle-secrets":
+			s.ActiveTab = TabEnv
+			s.RevealSecrets = !s.RevealSecrets
+			if s.RevealSecrets {
+				s.SetStatus("Secret values revealed in .env editor", false)
+			} else {
+				s.SetStatus("Secret values masked", false)
+			}
+		case "copy-auth-token":
+			tok := strings.TrimSpace(s.CoreToken)
+			if tok == "" && s.EnvDoc != nil {
+				tok = strings.TrimSpace(s.EnvDoc.Get("CORE_AUTH_TOKEN"))
+			}
+			if tok == "" {
+				s.SetStatus("CORE_AUTH_TOKEN is empty", true)
+				return nil
+			}
+			return &AsyncRequest{
+				Kind:  OpCopyClipboard,
+				Arg:   tok,
+				Label: "CORE_AUTH_TOKEN",
+			}
 		case "core-url":
 			s.Prompt = PromptState{
 				Kind:   PromptConnectURL,
@@ -830,11 +894,12 @@ func (s *State) handleQuickKey(ev KeyEvent) *AsyncRequest {
 			}
 		case "core-token":
 			s.Prompt = PromptState{
-				Kind:   PromptConnectToken,
-				Title:  "Core Bearer Token",
-				Hint:   "Enter CORE_AUTH_TOKEN to authenticate live API",
-				Buffer: []rune(s.CoreToken),
-				Secret: true,
+				Kind:            PromptConnectToken,
+				Title:           "Core Bearer Token",
+				Hint:            "Enter CORE_AUTH_TOKEN to authenticate live API",
+				Buffer:          []rune(s.CoreToken),
+				Secret:          true,
+				CanToggleSecret: true,
 			}
 		case "check-update":
 			s.ActiveTab = TabAddons

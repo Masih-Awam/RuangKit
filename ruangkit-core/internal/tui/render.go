@@ -17,9 +17,12 @@ const (
 )
 
 type themePalette struct {
+	trueColor    bool
 	bgCanvas     string
 	bgCard       string
 	bgTile       string
+	bgViewport   string
+	viewportHex  string
 	bgActiveTab  string
 	bgRowSelect  string
 	border       string
@@ -46,9 +49,12 @@ func activePalette() themePalette {
 
 	if !useTrueColor {
 		return themePalette{
+			trueColor:    false,
 			bgCanvas:     "\x1b[48;5;232m",
 			bgCard:       "\x1b[48;5;233m",
 			bgTile:       "\x1b[48;5;235m",
+			bgViewport:   "\x1b[48;5;234m",
+			viewportHex:  "#1E2328",
 			bgActiveTab:  "\x1b[48;5;236m",
 			bgRowSelect:  "\x1b[48;5;236m",
 			border:       "\x1b[38;5;240m",
@@ -67,9 +73,12 @@ func activePalette() themePalette {
 	}
 
 	return themePalette{
+		trueColor:    true,
 		bgCanvas:     "\x1b[48;2;10;12;14m",    // #0A0C0E deep obsidian canvas
 		bgCard:       "\x1b[48;2;18;21;24m",    // #121518 elevated card surface
 		bgTile:       "\x1b[48;2;28;33;38m",    // #1C2126 crisp bento sub-tile
+		bgViewport:   "\x1b[48;2;23;28;32m",    // #171C20 visual art viewport
+		viewportHex:  "#171C20",
 		bgActiveTab:  "\x1b[48;2;28;34;38m",    // #1C2226 active tab pill
 		bgRowSelect:  "\x1b[48;2;29;41;31m",    // #1D291F focused table row
 		border:       "\x1b[38;2;56;63;71m",    // #383F47 clearly visible hairline
@@ -269,10 +278,9 @@ func Render(s *State, width, height int) string {
 
 	var lines []string
 
-	// Outer Top Frame + Chrome Bar + Tab Bar
+	// Outer Top Frame + Single-Row Chrome Bar
 	lines = append(lines, p.bgCanvas+p.border+"╭"+strings.Repeat("─", innerW)+"╮"+ansiReset)
 	lines = append(lines, outerFrameLine(renderTopChrome(s, innerW, p), innerW, p))
-	lines = append(lines, outerFrameLine(renderTabRibbon(s, innerW, p), innerW, p))
 	lines = append(lines, p.bgCanvas+p.border+"├"+strings.Repeat("─", innerW)+"┤"+ansiReset)
 
 	// Reserve 3 lines below body (divider + footer bar + bottom border)
@@ -327,16 +335,35 @@ func renderTopChrome(s *State, innerW int, p themePalette) string {
 		nodeName = "Home Core"
 	}
 
-	// Left: Workspace pill
+	tabLabel := ""
+	switch s.ActiveTab {
+	case TabEnv:
+		tabLabel = ".env Config"
+	case TabLogs:
+		tabLabel = "Live Logs"
+	case TabDevices:
+		tabLabel = "Devices"
+	case TabConsole:
+		tabLabel = "DB & Console"
+	case TabAddons:
+		tabLabel = "Install & Addons"
+	}
+
+	// Left: Workspace pill + contextual Back to Overview breadcrumb when inside a sub-view
+	ctxChip := p.bgCard + p.fgSecondary + " " + truncateRunes(nodeName, 14) + " " + ansiReset
+	if s.ActiveTab != TabOverview {
+		ctxChip = p.bgTile + p.lime + " ← Overview " + p.fgMuted + "[Esc]" + ansiReset +
+			p.bgCanvas + p.fgMuted + " › " + ansiBold + p.fgPrimary + tabLabel + ansiReset
+	}
 	left := p.bgCanvas + " " +
 		p.limeBgDark + ansiBold + p.lime + " RK " + ansiReset + p.bgCanvas + " " +
 		p.bgTile + ansiBold + p.fgPrimary + " RuangKitCore TUI " + ansiReset + p.bgCanvas + " " +
-		p.bgCard + p.fgSecondary + " " + truncateRunes(nodeName, 14) + " " + ansiReset
+		ctxChip
 
 	// Center: High-contrast Quick Actions pill
 	center := p.bgTile + p.lime + " ▸ " + p.fgPrimary + "Quick Actions  " + p.lime + ansiBold + "[/] " + ansiReset
 
-	// Right: Core status + ngrok badge + active view index
+	// Right: Core status + ngrok badge
 	connBadge := p.amber + "○ OFFLINE"
 	if s.CoreOnline {
 		connBadge = p.green + "● ONLINE"
@@ -361,8 +388,6 @@ func renderTopChrome(s *State, innerW int, p themePalette) string {
 
 	right := p.bgTile + " " + connBadge + p.fgSecondary + " " + truncateRunes(portLabel, 7) + dirty + " " + ansiReset +
 		ngrokChip +
-		p.bgCanvas + " " +
-		p.bgTile + p.fgPrimary + " " + fmt.Sprintf("%d/6", int(s.ActiveTab)+1) + " " + ansiReset +
 		p.bgCanvas + " "
 
 	lw := visWidth(left)
@@ -386,31 +411,6 @@ func renderTopChrome(s *State, innerW int, p themePalette) string {
 	return padVisible(left+p.bgCanvas+strings.Repeat(" ", gap)+right, innerW, p.bgCanvas)
 }
 
-func renderTabRibbon(s *State, innerW int, p themePalette) string {
-	tabs := []struct {
-		id    TabID
-		num   string
-		label string
-	}{
-		{TabOverview, "1", "Overview"},
-		{TabEnv, "2", ".env Config"},
-		{TabLogs, "3", "Live Logs"},
-		{TabDevices, "4", "Devices"},
-		{TabConsole, "5", "DB & Console"},
-		{TabAddons, "6", "Install & Addons"},
-	}
-	var b strings.Builder
-	b.WriteString(p.bgCanvas + " ")
-	for _, t := range tabs {
-		if t.id == s.ActiveTab {
-			b.WriteString(p.bgActiveTab + p.lime + " ● " + ansiBold + p.fgPrimary + t.num + ":" + t.label + " " + ansiReset + p.bgCanvas + " ")
-		} else {
-			b.WriteString(p.bgCanvas + p.fgSecondary + " " + t.num + ":" + t.label + " " + ansiReset + p.bgCanvas + " ")
-		}
-	}
-	return padVisible(b.String(), innerW, p.bgCanvas)
-}
-
 func renderBottomBar(s *State, innerW int, p themePalette) string {
 	statusText := p.fgSecondary + "● Ready"
 	if s.StatusMsg != "" && time.Now().Before(s.StatusUntil) {
@@ -430,15 +430,15 @@ func renderBottomBar(s *State, innerW int, p themePalette) string {
 	hints := "[←/→] Card  [Enter] Open  [x] Serve  [n] ngrok  [/] Actions  [q] Quit"
 	switch s.ActiveTab {
 	case TabEnv:
-		hints = "[↑/↓] Row  [Enter] Edit  [g] Gen  [v] Reveal  [s] Save  [p] Push"
+		hints = "[Esc] Overview  [↑/↓] Row  [v] Show/Hide  [c] Copy  [Enter] Edit  [g] Gen  [s] Save"
 	case TabLogs:
-		hints = "[↑/↓] Scroll  [f] Mod:" + s.LogModule + "  [l] Lvl:" + s.LogLevel + "  [r] Sync"
+		hints = "[Esc] Overview  [↑/↓] Scroll  [f] Mod:" + s.LogModule + "  [l] Lvl:" + s.LogLevel + "  [r] Sync"
 	case TabDevices:
-		hints = "[↑/↓] Row  [Enter] Toggle  [d] LAN Scan  [y] Cloud  [p] Z2M Join"
+		hints = "[Esc] Overview  [↑/↓] Row  [Enter] Toggle  [d] Scan  [y] Cloud  [p] Z2M Join"
 	case TabConsole:
-		hints = "[Enter] Run Cmd  [t] Table  [s] Status  [h] Help"
+		hints = "[Esc] Overview  [Enter] Run Cmd  [t] Table  [s] Status  [h] Help"
 	case TabAddons:
-		hints = "[↑/↓] Select  [i] Install  [s] Start  [x] Stop  [u] Update  [c] Check"
+		hints = "[Esc] Overview  [↑/↓] Select  [i] Install  [s] Start  [x] Stop  [u] Update"
 	}
 
 	left := p.bgCanvas + " " + statusText + ansiReset
@@ -455,90 +455,84 @@ func renderBottomBar(s *State, innerW int, p themePalette) string {
 
 func renderOverview(s *State, innerW, bodyRows int, p themePalette) []string {
 	var out []string
+	compactHero := bodyRows < 24
 
-	// Compact centered emblem & title
-	if bodyRows >= 23 {
-		out = append(out, centerVisible(p.lime+ansiBold+"▄▄▄▄▄"+ansiReset, innerW, p.bgCanvas))
-		out = append(out, centerVisible(p.lime+ansiBold+"█▀ ▀█"+ansiReset, innerW, p.bgCanvas))
-	} else {
-		out = append(out, centerVisible(p.lime+ansiBold+"▸ RUANGKIT"+ansiReset, innerW, p.bgCanvas))
+	// Neofetch-style multi-tone shaded ASCII RuangKit peak emblem
+	for _, row := range heroAsciiArt(compactHero, p.bgCanvas, p.trueColor) {
+		out = append(out, centerVisible(row, innerW, p.bgCanvas))
 	}
 
 	out = append(out, centerVisible(ansiBold+p.fgPrimary+"Welcome to RuangKitCore Terminal"+ansiReset, innerW, p.bgCanvas))
 
-	sub := "Configure .env, start Core locally, or expose a test URL with free ngrok"
-	if s.CoreOnline {
-		snap := s.Snapshot
-		sub = fmt.Sprintf("v%s · uptime %ds · CoreKey %s · Cloud MQTT %s",
-			fallbackStr(snap.Version, domain.CoreVersion),
-			snap.UptimeSec,
-			fallbackStr(snap.CoreKey, "auto"),
-			fallbackStr(snap.CloudMqttStatus.Status, "idle"),
-		)
-	} else if s.EnvDoc != nil && s.EnvDoc.Exists {
-		sub = fmt.Sprintf(".env ready (%s) · press [x] to serve Core or [n] for free ngrok URL", truncateRunes(s.EnvDoc.Path, 34))
+	if bodyRows >= 22 {
+		sub := "v" + domain.CoreVersion + " · [x] Serve · [n] ngrok"
+		if s.CoreOnline {
+			sub = fmt.Sprintf("v%s · uptime %ds · %s",
+				fallbackStr(s.Snapshot.Version, domain.CoreVersion),
+				s.Snapshot.UptimeSec,
+				fallbackStr(s.Snapshot.CoreKey, "auto"),
+			)
+		} else if s.EnvDoc != nil && s.EnvDoc.Exists {
+			sub = "v" + domain.CoreVersion + " · .env ready"
+		}
+		out = append(out, centerVisible(p.fgSecondary+sub+ansiReset, innerW, p.bgCanvas))
 	}
-	out = append(out, centerVisible(p.fgSecondary+sub+ansiReset, innerW, p.bgCanvas))
-	out = append(out, "")
+	if bodyRows >= 25 {
+		out = append(out, "")
+	}
 
-	// 4 Distinct Bento Cards
+	// 4 Visual-First Bento Cards (Neofetch-style ASCII art + minimal label)
 	cards := buildOverviewCards(s, innerW, bodyRows, p)
 	out = append(out, cards...)
 
-	// Serve & Free ngrok Quick-Control Deck directly under the 4 cards
+	// Minimal Serve & Free ngrok Strip
 	rem := bodyRows - len(out)
 	if rem >= 4 {
-		if rem >= 5 {
+		if rem >= 6 {
 			out = append(out, "")
 			rem--
 		}
 		deckW := min(innerW-2, 118)
 		deckInner := deckW - 2
 
-		serveState := p.amber + "○ STOPPED"
-		serveHint := p.fgSecondary + "press " + p.lime + "[x]" + p.fgSecondary + " to serve Core"
+		serveTxt := p.amber + "○ STOPPED"
 		if s.ServeBusy {
-			serveState = p.amber + "▸ STARTING..."
-			serveHint = p.fgSecondary + "booting local REST + Dual MQTT"
+			serveTxt = p.amber + "▸ STARTING"
 		} else if s.CoreOnline || s.ServeRunning {
-			serveState = p.green + "● SERVING"
-			serveHint = p.fgPrimary + s.CoreURL + p.fgMuted + "  ([x] stop)"
+			serveTxt = p.green + "● SERVING " + p.fgSecondary + truncateRunes(s.CoreURL, 24)
 		}
 
-		ngrokState := p.fgSecondary + "○ INACTIVE"
-		ngrokHint := p.fgSecondary + "press " + p.lime + "[n]" + p.fgSecondary + " for free HTTPS test URL"
+		ngrokTxt := p.fgSecondary + "○ OFF"
 		if s.NgrokBusy {
-			ngrokState = p.amber + "▸ TUNNELING..."
-			ngrokHint = p.fgSecondary + "installing/opening free ngrok edge..."
+			ngrokTxt = p.amber + "▸ TUNNELING"
 		} else if s.NgrokRunning && s.NgrokURL != "" {
-			ngrokState = p.lime + ansiBold + "● LIVE"
-			ngrokHint = p.lime + s.NgrokURL + p.fgMuted + "  ([n] stop)"
+			ngrokTxt = p.lime + ansiBold + "● " + s.NgrokURL
 		} else if s.NgrokError != "" {
-			ngrokState = p.red + "× ERROR"
-			ngrokHint = p.red + truncateRunes(s.NgrokError, max(20, deckInner-22))
+			ngrokTxt = p.red + "× " + truncateRunes(s.NgrokError, max(16, deckInner-38))
 		}
 
-		deckLines := []string{
-			fmt.Sprintf(" %sCore Serve:%s  %s  %s%s", ansiBold+p.fgPrimary, ansiReset, serveState, serveHint, ansiReset),
-			fmt.Sprintf(" %sngrok Free:%s  %s  %s%s", ansiBold+p.fgPrimary, ansiReset, ngrokState, ngrokHint, ansiReset),
-		}
+		statusLine := fmt.Sprintf("%sServe%s %s   %s│%s   %sngrok%s %s%s",
+			ansiBold+p.fgPrimary, ansiReset, serveTxt+ansiReset,
+			p.borderSubtle, ansiReset,
+			ansiBold+p.fgPrimary, ansiReset, ngrokTxt, ansiReset,
+		)
+		deckLines := []string{centerVisible(statusLine, deckInner, p.bgCard)}
 
-		// Quick action buttons bar inside deck when space permits
-		if rem >= 7 {
-			serveBtn := p.bgTile + p.lime + " [x] Serve Core " + ansiReset
+		if rem >= 5 {
+			serveBtn := p.bgTile + p.lime + " [x] Serve " + ansiReset
 			if s.ServeRunning {
-				serveBtn = p.bgTile + p.red + " [x] Stop Serve " + ansiReset
+				serveBtn = p.bgTile + p.red + " [x] Stop " + ansiReset
 			}
-			ngrokBtn := p.bgTile + p.lime + " [n] Start ngrok " + ansiReset
+			ngrokBtn := p.bgTile + p.lime + " [n] ngrok " + ansiReset
 			if s.NgrokRunning {
 				ngrokBtn = p.bgTile + p.red + " [n] Stop ngrok " + ansiReset
 			}
 			envBtn := p.bgTile + p.cyan + " [e] .env " + ansiReset
+			conBtn := p.bgTile + p.fgPrimary + " [5] Console " + ansiReset
 			addBtn := p.bgTile + p.fgPrimary + " [6] Addons " + ansiReset
 			qaBtn := p.bgTile + p.fgSecondary + " [/] Actions " + ansiReset
-			btnBar := " " + serveBtn + p.bgCard + " " + ngrokBtn + p.bgCard + " " + envBtn + p.bgCard + " " + addBtn + p.bgCard + " " + qaBtn
-			deckLines = append(deckLines, p.borderSubtle+strings.Repeat("─", deckInner)+ansiReset)
-			deckLines = append(deckLines, btnBar)
+			btnBar := serveBtn + p.bgCard + " " + ngrokBtn + p.bgCard + " " + envBtn + p.bgCard + " " + conBtn + p.bgCard + " " + addBtn + p.bgCard + " " + qaBtn
+			deckLines = append(deckLines, centerVisible(btnBar, deckInner, p.bgCard))
 		}
 
 		for _, ln := range renderCard(deckLines, deckW, p.bgCard, p.border) {
@@ -546,34 +540,16 @@ func renderOverview(s *State, innerW, bodyRows int, p themePalette) []string {
 				out = append(out, centerVisible(ln, innerW, p.bgCanvas))
 			}
 		}
-	}
-
-	// Recent Live Events below deck if taller terminal & Core online
-	if s.CoreOnline && len(s.Logs) > 0 && len(out) < bodyRows-4 {
-		evW := min(innerW-2, 118)
-		var evLines []string
-		evLines = append(evLines, " "+p.fgSecondary+ansiBold+"RECENT CORE EVENTS"+ansiReset+p.fgMuted+"  ([3] full log stream)"+ansiReset)
-		maxEv := min(2, bodyRows-len(out)-3)
-		for i := 0; i < len(s.Logs) && i < maxEv; i++ {
-			l := s.Logs[i]
-			lvlCol := p.green
-			if l.Level == domain.LogWarn {
-				lvlCol = p.amber
-			} else if l.Level == domain.LogError {
-				lvlCol = p.red
-			}
-			evLines = append(evLines, fmt.Sprintf(" %s%s  %s[%-5s]%s %s%-10s%s  %s",
-				p.fgMuted, shortTS(l.Timestamp),
-				lvlCol, l.Level, ansiReset,
-				p.cyan, l.Module, ansiReset,
-				p.fgPrimary+truncateRunes(l.Message, evW-35)+ansiReset,
-			))
+	} else if rem >= 1 {
+		serveMini := p.amber + "○ Serve"
+		if s.CoreOnline || s.ServeRunning {
+			serveMini = p.green + "● SERVING"
 		}
-		for _, ln := range renderCard(evLines, evW, p.bgCard, p.borderSubtle) {
-			if len(out) < bodyRows {
-				out = append(out, centerVisible(ln, innerW, p.bgCanvas))
-			}
+		ngrokMini := p.fgMuted + "○ ngrok"
+		if s.NgrokRunning && s.NgrokURL != "" {
+			ngrokMini = p.lime + "● " + truncateRunes(s.NgrokURL, 34)
 		}
+		out = append(out, centerVisible(serveMini+p.fgMuted+"  │  "+ngrokMini+ansiReset, innerW, p.bgCanvas))
 	}
 
 	return out
@@ -595,43 +571,20 @@ func buildOverviewCards(s *State, innerW, bodyRows int, p themePalette) []string
 		cardW = 22
 	}
 	inner := cardW - 2
-	contentW := inner - 2 // 1 char padding on left/right inside card
-	leftHalf := (contentW - 1) / 2
-	rightHalf := contentW - 1 - leftHalf
+	contentW := inner - 2
 
-	// Gather live metrics
-	cloudSt, cloudCol := "idle", p.amber
-	localSt, localCol := "idle", p.amber
-	tuyaN, z2mN := "0 node", "0 dev"
+	// Minimal per-card status
+	teleStat := p.fgSecondary + "○ Standby · " + fallbackStr(portFromURL(s.CoreURL), ":8080")
 	if s.CoreOnline {
-		if s.Snapshot.CloudMqttStatus.Status == "connected" {
-			cloudSt, cloudCol = "live", p.green
-		} else if s.Snapshot.CloudMqttStatus.Status != "" {
-			cloudSt = s.Snapshot.CloudMqttStatus.Status
-		}
-		if s.Snapshot.MqttStatus.Status == "connected" {
-			localSt, localCol = "live", p.green
-		} else if s.Snapshot.MqttStatus.Status != "" {
-			localSt = s.Snapshot.MqttStatus.Status
-		}
-		tuyaN = fmt.Sprintf("%d/%d", s.Snapshot.TuyaLocalOnline, len(s.Snapshot.TuyaDevices)+len(s.Snapshot.TuyaCloudDevices))
-		z2mN = fmt.Sprintf("%d dev", len(s.Snapshot.ZigbeeDevices))
+		teleStat = p.green + fmt.Sprintf("● Online · %d/%d", s.Snapshot.TuyaLocalOnline+len(s.Snapshot.ZigbeeDevices), len(s.Devices))
 	}
 
-	envState, envCol := "new", p.amber
-	if s.EnvDoc != nil && s.EnvDoc.Exists {
-		envState, envCol = "loaded", p.green
-	}
-	if s.EnvDirty {
-		envState, envCol = "unsaved", p.amber
-	}
-	tokSt := "auto"
-	if s.EnvDoc != nil && strings.TrimSpace(s.EnvDoc.Get("CORE_AUTH_TOKEN")) != "" {
-		tokSt = "ready"
-	}
-	portSt := "8080"
-	if s.EnvDoc != nil && strings.TrimSpace(s.EnvDoc.Effective("CORE_PORT")) != "" {
-		portSt = s.EnvDoc.Effective("CORE_PORT")
+	hasToken := s.EnvDoc != nil && strings.TrimSpace(s.EnvDoc.Get("CORE_AUTH_TOKEN")) != ""
+	envStat := p.amber + "○ Unsaved *"
+	if !s.EnvDirty && s.EnvDoc != nil && s.EnvDoc.Exists {
+		envStat = p.green + "● Loaded · " + portFromDoc(s)
+	} else if !s.EnvDirty {
+		envStat = p.cyan + "● Ready · " + portFromDoc(s)
 	}
 
 	onlineDevs := 0
@@ -640,116 +593,26 @@ func buildOverviewCards(s *State, innerW, bodyRows int, p themePalette) []string
 			onlineDevs++
 		}
 	}
-	runningAddons := 0
-	for _, a := range s.Addons {
-		if a.Running {
-			runningAddons++
-		}
+	devStat := p.fgSecondary + "○ 0 paired"
+	if len(s.Devices) > 0 {
+		devStat = p.green + fmt.Sprintf("● %d/%d online", onlineDevs, len(s.Devices))
 	}
 
-	serveBadge, serveCol := "OFF", p.amber
-	if s.CoreOnline || s.ServeRunning {
-		serveBadge, serveCol = "ON", p.green
-	}
-	ngrokBadge, ngrokCol := "OFF", p.fgSecondary
-	if s.NgrokRunning && s.NgrokURL != "" {
-		ngrokBadge, ngrokCol = "LIVE", p.lime
-	}
-
-	tileCentered := func(w int, top, bot, col string) []string {
-		iw := w - 2
-		return renderTile(w, []string{
-			centerVisible(col+truncateRunes(top, iw)+ansiReset, iw, p.bgTile),
-			centerVisible(p.fgSecondary+truncateRunes(bot, iw)+ansiReset, iw, p.bgTile),
-		}, p.bgTile, p.borderSubtle)
+	serveOn := s.CoreOnline || s.ServeRunning
+	ngrokLive := s.NgrokRunning && s.NgrokURL != ""
+	tunnelStat := p.fgSecondary + "○ Ready [x]/[n]"
+	if ngrokLive {
+		tunnelStat = p.lime + "● LIVE Edge"
+	} else if serveOn {
+		tunnelStat = p.green + "● SERVING"
 	}
 
-	// Layout 0: 2x2 symmetric grid (Live Telemetry)
-	var grid0 []string
-	r0Top := joinHorizontal([][]string{
-		tileCentered(leftHalf, "● Cloud", cloudSt, cloudCol),
-		tileCentered(rightHalf, "● Local", localSt, localCol),
-	}, 1, p.bgCard)
-	for _, ln := range r0Top {
-		grid0 = append(grid0, " "+ln)
-	}
-	if !compact {
-		r0Bot := joinHorizontal([][]string{
-			tileCentered(leftHalf, "▪ Tuya", tuyaN, p.cyan),
-			tileCentered(rightHalf, "▪ Z2M", z2mN, p.lime),
-		}, 1, p.bgCard)
-		for _, ln := range r0Bot {
-			grid0 = append(grid0, " "+ln)
-		}
-	}
+	art0 := telemetryAsciiArt(s.CoreOnline, compact, p.bgCard, p.trueColor)
+	art1 := vaultAsciiArt(s.EnvDirty, hasToken, compact, p.bgCard, p.trueColor)
+	art2 := houseAsciiArt(onlineDevs, len(s.Devices), compact, p.bgCard, p.trueColor)
+	art3 := tunnelAsciiArt(serveOn, ngrokLive, compact, p.bgCard, p.trueColor)
 
-	// Layout 1: Wide top banner + 2 bottom tiles (.env & Auth)
-	var grid1 []string
-	topBanner := renderTile(contentW, []string{
-		centerVisible(envCol+"● .env "+envState+ansiReset, contentW-2, p.bgTile),
-		centerVisible(p.fgSecondary+"auto-token · 0600"+ansiReset, contentW-2, p.bgTile),
-	}, p.bgTile, p.borderSubtle)
-	for _, ln := range topBanner {
-		grid1 = append(grid1, " "+ln)
-	}
-	if !compact {
-		r1Bot := joinHorizontal([][]string{
-			tileCentered(leftHalf, "Token", tokSt, p.lime),
-			tileCentered(rightHalf, "Port", ":"+portSt, p.cyan),
-		}, 1, p.bgCard)
-		for _, ln := range r1Bot {
-			grid1 = append(grid1, " "+ln)
-		}
-	}
-
-	// Layout 2: Tall left pane + 2 stacked right panes (Device Matrix)
-	var grid2 []string
-	if compact {
-		r2 := joinHorizontal([][]string{
-			tileCentered(leftHalf, fmt.Sprintf("%d Nodes", len(s.Devices)), fmt.Sprintf("%d online", onlineDevs), p.green),
-			tileCentered(rightHalf, "Z2M", z2mN, p.lime),
-		}, 1, p.bgCard)
-		for _, ln := range r2 {
-			grid2 = append(grid2, " "+ln)
-		}
-	} else {
-		tallLeft := renderTile(leftHalf, []string{
-			"",
-			centerVisible(ansiBold+p.fgPrimary+fmt.Sprintf("%d", len(s.Devices))+ansiReset, leftHalf-2, p.bgTile),
-			centerVisible(p.fgSecondary+"Total Nodes"+ansiReset, leftHalf-2, p.bgTile),
-			centerVisible(p.green+fmt.Sprintf("%d online", onlineDevs)+ansiReset, leftHalf-2, p.bgTile),
-			centerVisible(p.fgMuted+"LAN/Z2M"+ansiReset, leftHalf-2, p.bgTile),
-			"",
-		}, p.bgTile, p.borderSubtle)
-		rightTop := tileCentered(rightHalf, "● LAN", fmt.Sprintf("%d scan", len(s.Snapshot.DiscoveredLan)), p.amber)
-		rightBot := tileCentered(rightHalf, "● Z2M", z2mN, p.lime)
-		rightCol := append(append([]string{}, rightTop...), rightBot...)
-		joined2 := joinHorizontal([][]string{tallLeft, rightCol}, 1, p.bgCard)
-		for _, ln := range joined2 {
-			grid2 = append(grid2, " "+ln)
-		}
-	}
-
-	// Layout 3: 2 top status tiles + 1 wide bottom bar (Serve & Tunnel)
-	var grid3 []string
-	r3Top := joinHorizontal([][]string{
-		tileCentered(leftHalf, "Serve", serveBadge, serveCol),
-		tileCentered(rightHalf, "ngrok", ngrokBadge, ngrokCol),
-	}, 1, p.bgCard)
-	for _, ln := range r3Top {
-		grid3 = append(grid3, " "+ln)
-	}
-	if !compact {
-		botBar := renderTile(contentW, []string{
-			centerVisible(p.cyan+fmt.Sprintf("%d/%d Services", runningAddons, max(1, len(s.Addons)))+ansiReset, contentW-2, p.bgTile),
-			centerVisible(p.fgSecondary+fallbackStr(s.Layout.OS, "os")+"/"+fallbackStr(s.Layout.Arch, "arch")+ansiReset, contentW-2, p.bgTile),
-		}, p.bgTile, p.borderSubtle)
-		for _, ln := range botBar {
-			grid3 = append(grid3, " "+ln)
-		}
-	}
-
-	buildCard := func(idx int, grid []string, title, desc, tag, tagCol string) []string {
+	buildCard := func(idx int, art []string, title, statLine, tag, tagCol string) []string {
 		selected := s.OverviewCard == idx
 		bCol := p.border
 		ctaCol := p.fgSecondary
@@ -758,10 +621,16 @@ func buildOverviewCards(s *State, innerW, bodyRows int, p themePalette) []string
 			ctaCol = p.lime + ansiBold
 		}
 		var body []string
-		body = append(body, grid...)
+		for _, row := range art {
+			body = append(body, " "+centerVisible(row, contentW, p.bgCard))
+		}
+		if !compact {
+			body = append(body, " "+p.borderSubtle+strings.Repeat("─", contentW)+ansiReset)
+		}
 		body = append(body, " "+ansiBold+p.fgPrimary+truncateRunes(title, contentW)+ansiReset)
-		body = append(body, " "+p.fgSecondary+truncateRunes(desc, contentW)+ansiReset)
-
+		if !compact {
+			body = append(body, " "+truncateVisible(statLine, contentW)+ansiReset)
+		}
 		badge := p.bgTile + tagCol + " " + tag + " " + ansiReset
 		cta := ctaCol + "Open >" + ansiReset
 		sp := max(1, contentW-visWidth(badge)-visWidth(cta))
@@ -769,10 +638,10 @@ func buildOverviewCards(s *State, innerW, bodyRows int, p themePalette) []string
 		return renderCard(body, cardW, p.bgCard, bCol)
 	}
 
-	c0 := buildCard(0, grid0, "Live Telemetry", "Brokers & core logs", "● Gateway", p.lime)
-	c1 := buildCard(1, grid1, ".env & Auth", "Secrets, MQTT & Tuya", "● Config", p.cyan)
-	c2 := buildCard(2, grid2, "Device Matrix", "Tuya & Zigbee nodes", "● Control", p.green)
-	c3 := buildCard(3, grid3, "Serve & Tunnel", "Core, ngrok & addons", "▸ Runtime", p.amber)
+	c0 := buildCard(0, art0, "Live Telemetry", teleStat, "● Stream", p.lime)
+	c1 := buildCard(1, art1, ".env & Auth", envStat, "● Vault", p.cyan)
+	c2 := buildCard(2, art2, "Device Matrix", devStat, "● Nodes", p.green)
+	c3 := buildCard(3, art3, "Serve & ngrok", tunnelStat, "▸ Tunnel", p.amber)
 
 	var out []string
 	if cols == 4 {
@@ -791,6 +660,22 @@ func buildOverviewCards(s *State, innerW, bodyRows int, p themePalette) []string
 		}
 	}
 	return out
+}
+
+func portFromURL(raw string) string {
+	if idx := strings.LastIndex(raw, ":"); idx > 4 {
+		return raw[idx:]
+	}
+	return ":8080"
+}
+
+func portFromDoc(s *State) string {
+	if s.EnvDoc != nil {
+		if p := strings.TrimSpace(s.EnvDoc.Effective("CORE_PORT")); p != "" {
+			return ":" + p
+		}
+	}
+	return ":8080"
 }
 
 func renderEnv(s *State, innerW, bodyRows int, p themePalette) []string {
@@ -812,13 +697,13 @@ func renderEnv(s *State, innerW, bodyRows int, p themePalette) []string {
 	}
 	hdrMeta := fmt.Sprintf(" %s.env Configurator%s   %s%s   %s   %s",
 		ansiBold+p.fgPrimary, ansiReset,
-		p.fgSecondary, truncateRunes(envPath, max(16, inner-56)),
+		p.fgSecondary, truncateRunes(envPath, max(14, inner-52)),
 		savePill,
 		secretLabel,
 	)
 	out = append(out, centerVisible(hdrMeta+ansiReset, innerW, p.bgCanvas))
 
-	listRows := bodyRows - 7
+	listRows := bodyRows - 10
 	if listRows < 4 {
 		listRows = 4
 	}
@@ -880,15 +765,50 @@ func renderEnv(s *State, innerW, bodyRows int, p themePalette) []string {
 		out = append(out, centerVisible(ln, innerW, p.bgCanvas))
 	}
 
-	if s.EnvCursor >= 0 && s.EnvCursor < len(s.EnvFields) && len(out) < bodyRows-2 {
+	if s.EnvCursor >= 0 && s.EnvCursor < len(s.EnvFields) && len(out) < bodyRows-3 {
 		spec := s.EnvFields[s.EnvCursor]
-		genTag := ""
+		rawVal := ""
+		if s.EnvDoc != nil {
+			rawVal = s.EnvDoc.Get(spec.Key)
+		}
+
+		badges := "  " + p.bgTile + p.cyan + " [c] Copy " + ansiReset
+		if spec.Secret {
+			if s.RevealSecrets {
+				badges = "  " + p.bgTile + p.amber + " [v] Hide " + ansiReset + badges
+			} else {
+				badges = "  " + p.bgTile + p.lime + " [v] Show " + ansiReset + badges
+			}
+		}
 		if spec.Generatable {
-			genTag = "  " + p.bgTile + p.lime + " [g] Auto-Generate " + ansiReset
+			badges += "  " + p.bgTile + p.lime + " [g] Gen " + ansiReset
 		}
+		descBudget := max(10, inner-len(spec.Key)-visWidth(badges)-7)
 		insp := []string{
-			" " + p.lime + "▸ " + ansiBold + p.fgPrimary + spec.Key + ansiReset + p.fgSecondary + " — " + truncateRunes(spec.Description, max(12, inner-len(spec.Key)-28)) + genTag,
+			" " + p.lime + "▸ " + ansiBold + p.fgPrimary + spec.Key + ansiReset + p.fgSecondary + " — " + truncateRunes(spec.Description, descBudget) + badges,
 		}
+
+		if rawVal == "" {
+			insp = append(insp, " "+p.fgMuted+"Value: (empty — press [Enter] to set)"+ansiReset)
+		} else if spec.Secret && !s.RevealSecrets {
+			masked := envfile.MaskValue(rawVal, true)
+			insp = append(insp, fmt.Sprintf(" %sValue:%s %s%s%s  %s(%d chars — press [v] to read full text or [c] to copy)%s",
+				p.fgSecondary, ansiReset,
+				p.cyan, masked, ansiReset,
+				p.fgMuted, len([]rune(rawVal)), ansiReset,
+			))
+		} else {
+			lineBudget := max(18, inner-9)
+			chunks := wrapRunesChunks(rawVal, lineBudget, 2)
+			for idx, chunk := range chunks {
+				if idx == 0 {
+					insp = append(insp, " "+p.fgSecondary+"Value:"+ansiReset+" "+ansiBold+p.lime+chunk+ansiReset)
+				} else {
+					insp = append(insp, "        "+ansiBold+p.lime+chunk+ansiReset)
+				}
+			}
+		}
+
 		for _, ln := range renderCard(insp, cardW, p.bgCard, p.borderSubtle) {
 			if len(out) < bodyRows {
 				out = append(out, centerVisible(ln, innerW, p.bgCanvas))
@@ -896,6 +816,24 @@ func renderEnv(s *State, innerW, bodyRows int, p themePalette) []string {
 		}
 	}
 	return out
+}
+
+func wrapRunesChunks(s string, width, maxLines int) []string {
+	r := []rune(s)
+	if width <= 0 || len(r) == 0 {
+		return []string{""}
+	}
+	var chunks []string
+	for len(r) > 0 {
+		if len(chunks) == maxLines-1 && len(r) > width {
+			chunks = append(chunks, truncateRunes(string(r), width))
+			break
+		}
+		n := min(width, len(r))
+		chunks = append(chunks, string(r[:n]))
+		r = r[n:]
+	}
+	return chunks
 }
 
 func renderLogs(s *State, innerW, bodyRows int, p themePalette) []string {
@@ -977,7 +915,7 @@ func renderDevices(s *State, innerW, bodyRows int, p themePalette) []string {
 			onlineN++
 		}
 	}
-	bar := fmt.Sprintf(" %sDevice Matrix%s   %s %d total %s  %s %d online %s  %s[d] Tuya LAN  [y] Tuya Cloud  [p] Z2M Join%s",
+	bar := fmt.Sprintf(" %sDevice Matrix%s   %s %d total %s  %s %d online %s  %s[d] Scan  [y] Cloud  [p] Z2M%s",
 		ansiBold+p.fgPrimary, ansiReset,
 		p.bgTile+p.fgSecondary, len(s.Devices), ansiReset,
 		p.bgTile+p.green, onlineN, ansiReset,
@@ -1130,11 +1068,11 @@ func renderAddons(s *State, innerW, bodyRows int, p themePalette) []string {
 	if len(s.SerialPorts) > 0 {
 		usbText = strings.Join(s.SerialPorts, ", ")
 	}
-	hdr := fmt.Sprintf(" %sSystem & Native Addons%s   %s%s/%s%s  %sUSB: %s%s  %s%s",
+	hdr := fmt.Sprintf(" %sSystem & Addons%s   %s%s/%s%s  %sUSB: %s%s  %s%s",
 		ansiBold+p.fgPrimary, ansiReset,
 		p.bgTile+p.cyan+" ", s.Layout.OS, s.Layout.Arch, " "+ansiReset,
-		p.fgSecondary, truncateRunes(usbText, 18), ansiReset,
-		p.fgMuted, truncateRunes(s.UpdateStatus, max(16, inner-64)),
+		p.fgSecondary, truncateRunes(usbText, 16), ansiReset,
+		p.fgMuted, truncateRunes(s.UpdateStatus, max(12, inner-58)),
 	)
 	out = append(out, centerVisible(hdr+ansiReset, innerW, p.bgCanvas))
 
@@ -1216,19 +1154,40 @@ func renderPromptOverlay(pState PromptState, width, height int, p themePalette) 
 		boxW = 42
 	}
 	inner := boxW - 2
+	charCount := len(pState.Buffer)
 	valStr := string(pState.Buffer)
-	if pState.Secret && len(valStr) > 0 {
-		valStr = strings.Repeat("•", utf8.RuneCountInString(valStr))
+	if pState.Secret && charCount > 0 {
+		valStr = strings.Repeat("•", charCount)
 	}
-	inputStr := truncateRunes(valStr, inner-8)
+	maxDisplay := max(10, inner-9)
+	inputStr := valStr
+	if runes := []rune(valStr); len(runes) > maxDisplay {
+		inputStr = "…" + string(runes[len(runes)-(maxDisplay-1):])
+	}
+
+	countBadge := ""
+	titleBudget := inner - 4
+	if pState.Secret || pState.CanToggleSecret {
+		countBadge = fmt.Sprintf("  %s(%d chars)%s", p.cyan, charCount, ansiReset)
+		titleBudget = max(12, inner-18)
+	}
+
+	footerHints := "[Enter] Confirm   [Esc] Cancel   [Backspace] Delete"
+	if pState.CanToggleSecret {
+		toggleLbl := "[Tab] Show"
+		if !pState.Secret {
+			toggleLbl = "[Tab] Hide"
+		}
+		footerHints = "[Enter] Confirm  " + toggleLbl + "  [Ctrl+Y] Copy  [Esc] Cancel"
+	}
 
 	lines := []string{
-		" " + p.lime + "▸ " + ansiBold + p.fgPrimary + truncateRunes(pState.Title, inner-4) + ansiReset,
+		" " + p.lime + "▸ " + ansiBold + p.fgPrimary + truncateRunes(pState.Title, titleBudget) + ansiReset + countBadge,
 		" " + p.fgSecondary + truncateRunes(pState.Hint, inner-2) + ansiReset,
 		"",
 		" " + p.bgTile + p.lime + " > " + p.fgPrimary + padRightRunes(inputStr+"_", inner-6) + " " + ansiReset,
 		"",
-		" " + p.fgMuted + "[Enter] Confirm   [Esc] Cancel   [Backspace] Delete" + ansiReset,
+		" " + p.fgMuted + footerHints + ansiReset,
 	}
 	card := renderCard(lines, boxW, p.bgCard, p.borderLime)
 

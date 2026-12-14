@@ -89,11 +89,19 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 		resolvedURL = "http://127.0.0.1:" + resolvedPort
 	}
 
+	layout := sysmgr.ResolveLayout(opts.EnvPath)
+	sysmgr.MigrateLegacyDBIfNeeded(layout)
 	if strings.TrimSpace(doc.Get("CORE_AUTH_TOKEN")) == "" || doc.Get("CORE_AUTH_TOKEN") == "replace-with-strong-random-token" {
 		_ = doc.Set("CORE_AUTH_TOKEN", envfile.GenerateAuthToken())
 		if strings.TrimSpace(doc.Get("CLOUD_MQTT_CORE_KEY")) == "" {
 			_ = doc.Set("CLOUD_MQTT_CORE_KEY", envfile.GenerateCoreKey())
 		}
+		if strings.TrimSpace(doc.Get("CORE_DB_PATH")) == "" || doc.Get("CORE_DB_PATH") == "./data/ruangkit-core.db" {
+			_ = doc.Set("CORE_DB_PATH", layout.DBPath)
+		}
+		_ = doc.Save()
+	} else if strings.TrimSpace(doc.Get("CORE_DB_PATH")) == "" || doc.Get("CORE_DB_PATH") == "./data/ruangkit-core.db" {
+		_ = doc.Set("CORE_DB_PATH", layout.DBPath)
 		_ = doc.Save()
 	}
 
@@ -110,12 +118,12 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 		return fmt.Errorf("enter raw terminal mode: %w", err)
 	}
 	defer func() {
-		_, _ = fmt.Fprint(stdout, "\x1b[?25h\x1b[?1049l")
+		_, _ = fmt.Fprint(stdout, "\x1b[?2004l\x1b[?25h\x1b[?1049l")
 		_ = term.Restore(fd, oldState)
 	}()
 
-	// Switch to alternate screen & hide cursor
-	_, _ = fmt.Fprint(stdout, "\x1b[?1049h\x1b[?25l")
+	// Switch to alternate screen, hide cursor, and enable bracketed paste mode
+	_, _ = fmt.Fprint(stdout, "\x1b[?1049h\x1b[?25l\x1b[?2004h")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -123,7 +131,7 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 	state := NewState(doc, resolvedURL, resolvedToken)
 	api := client.New(resolvedURL, resolvedToken)
 
-	keyCh := make(chan KeyEvent, 32)
+	keyCh := make(chan KeyEvent, 1024)
 	go readKeyLoop(ctx, keyCh)
 
 	resizeCh, stopResize := watchResize()
@@ -382,7 +390,7 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 		case OpCoreCheckUpdate:
 			updateURL := strings.TrimSpace(doc.Effective("RUANGKIT_UPDATE_URL"))
 			state.AddonBusy = true
-			state.SetStatus("Checking RuangKit Cloud for updates...", false)
+			state.SetStatus("Checking RuangKitCore updates...", false)
 			go func() {
 				uCtx, uCancel := context.WithTimeout(ctx, 15*time.Second)
 				defer uCancel()
@@ -399,18 +407,23 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 					} else {
 						state.UpdateStatus = fmt.Sprintf("Up to date (v%s)", res.CurrentVersion)
 					}
-					state.AddonOutput = fmt.Sprintf("Current: v%s\nLatest:  v%s\nPrebuilt binary: %v", res.CurrentVersion, res.LatestVersion, res.BinaryAvailable)
+					state.AddonOutput = fmt.Sprintf("Current: v%s\nLatest:  v%s\nSource:  %s\nPrebuilt binary: %v", res.CurrentVersion, res.LatestVersion, res.SourceURL, res.BinaryAvailable)
 					state.SetStatus(state.UpdateStatus, false)
 				}}
 			}()
 		case OpCoreSelfUpdate:
-			updateURL := strings.TrimSpace(doc.Effective("RUANGKIT_UPDATE_URL"))
+			rawUpdateURL := strings.TrimSpace(doc.Effective("RUANGKIT_UPDATE_URL"))
+			resolvedURL, rErr := sysmgr.ResolveUpdateBaseURL(rawUpdateURL)
+			displayURL := resolvedURL
+			if rErr != nil || displayURL == "" {
+				displayURL = rawUpdateURL
+			}
 			layout := state.Layout
 			state.AddonBusy = true
-			state.AddonOutput = "Downloading & applying RuangKitCore update from " + updateURL + "..."
+			state.AddonOutput = "Downloading & applying RuangKitCore update from auto (" + displayURL + ")..."
 			state.SetStatus("Updating RuangKitCore...", false)
 			go func() {
-				msg, err := sysmgr.SelfUpdate(ctx, layout, updateURL)
+				msg, err := sysmgr.SelfUpdate(ctx, layout, rawUpdateURL)
 				items := sysmgr.ListAddons(ctx, layout)
 				asyncCh <- asyncDone{fn: func() {
 					state.AddonBusy = false
@@ -521,11 +534,12 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 						if errors.Is(err, sysmgr.ErrNgrokAuthRequired) {
 							state.NgrokError = "NGROK_AUTHTOKEN required"
 							state.Prompt = PromptState{
-								Kind:   PromptNgrokToken,
-								Title:  "Free ngrok Authtoken Required",
-								Hint:   "Paste free token from dashboard.ngrok.com/get-started/your-authtoken",
-								Buffer: []rune(doc.Get("NGROK_AUTHTOKEN")),
-								Secret: true,
+								Kind:            PromptNgrokToken,
+								Title:           "Free ngrok Authtoken Required",
+								Hint:            "Paste free token from dashboard.ngrok.com/get-started/your-authtoken",
+								Buffer:          []rune(doc.Get("NGROK_AUTHTOKEN")),
+								Secret:          true,
+								CanToggleSecret: true,
 							}
 							state.SetStatus("Enter free NGROK_AUTHTOKEN to get instant URL", true)
 							return
@@ -539,6 +553,24 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 					state.NgrokURL = sess.PublicURL
 					state.NgrokError = ""
 					state.SetStatus("ngrok LIVE: "+sess.PublicURL, false)
+				}}
+			}()
+		case OpCopyClipboard:
+			val := req.Arg
+			label := fallbackStr(req.Label, "value")
+			if val == "" {
+				state.SetStatus(label+" is empty — nothing to copy", true)
+				return
+			}
+			_, _ = fmt.Fprint(stdout, sysmgr.OSC52Sequence(val))
+			go func() {
+				method, err := sysmgr.CopyToClipboard(ctx, val)
+				asyncCh <- asyncDone{fn: func() {
+					if err != nil {
+						state.SetStatus("Copy failed: "+err.Error(), true)
+						return
+					}
+					state.SetStatus(fmt.Sprintf("Copied %s (%d chars via %s)", label, len([]rune(val)), method), false)
 				}}
 			}()
 		}
@@ -566,8 +598,19 @@ func Run(opts Options, stdout, stderr io.Writer) error {
 			if err != nil || h <= 0 {
 				h = 30
 			}
-			req := state.HandleKey(ev, h-10)
-			handleAsync(req)
+			for {
+				req := state.HandleKey(ev, h-10)
+				handleAsync(req)
+				if state.ShouldQuit {
+					break
+				}
+				select {
+				case ev = <-keyCh:
+				default:
+					goto doneDrain
+				}
+			}
+		doneDrain:
 			draw()
 		case <-resizeCh:
 			draw()

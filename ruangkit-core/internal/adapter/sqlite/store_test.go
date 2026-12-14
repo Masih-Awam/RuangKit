@@ -10,18 +10,41 @@ import (
 func TestStorePersistenceAcrossReopen(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbFile := filepath.Join(tmpDir, "core-test.db")
-	// Use relative-safe test with :memory: first and file path containment check
+	// Traversal & non-SQLite filenames must still be blocked
 	if got := ResolveSafeDBPath("../../etc/passwd"); filepath.Base(got) != "ruangkit-core.db" {
 		t.Fatalf("expected path traversal blocked, got %s", got)
 	}
+	if got := ResolveSafeDBPath("/tmp/not-a-db.txt"); filepath.Base(got) != "ruangkit-core.db" {
+		t.Fatalf("expected non-db extension blocked, got %s", got)
+	}
+	if got := ResolveSafeDBPath(dbFile); got != filepath.Clean(dbFile) {
+		t.Fatalf("expected persistent absolute DB path %s, got %s", dbFile, got)
+	}
+
+	diskStore, err := NewStore(dbFile)
+	if err != nil {
+		t.Fatalf("NewStore(diskFile) failed: %v", err)
+	}
+	if err := diskStore.SaveMqttConfig(domain.MqttConfigRecord{BrokerURL: "mqtt://127.0.0.1:1883"}); err != nil {
+		t.Fatalf("disk SaveMqttConfig failed: %v", err)
+	}
+	_ = diskStore.Close()
+
+	reopened, err := NewStore(dbFile)
+	if err != nil {
+		t.Fatalf("reopen NewStore(diskFile) failed: %v", err)
+	}
+	reloadedCfg, err := reopened.GetMqttConfig()
+	if err != nil || reloadedCfg == nil || reloadedCfg.BrokerURL != "mqtt://127.0.0.1:1883" {
+		t.Fatalf("expected persisted config after reopen, got %+v err=%v", reloadedCfg, err)
+	}
+	_ = reopened.Close()
 
 	store, err := NewStore(":memory:")
 	if err != nil {
 		t.Fatalf("NewStore(:memory:) failed: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-
-	_ = dbFile
 
 	if err := store.SaveMqttConfig(domain.MqttConfigRecord{
 		BrokerURL: "mqtt://mosquitto:1883",

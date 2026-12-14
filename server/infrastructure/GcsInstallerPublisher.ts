@@ -157,22 +157,34 @@ export class GcsInstallerPublisher {
     relName: string,
     body: Buffer | string,
     contentType: string,
-    cacheControl = 'public, max-age=60'
+    cacheControl = 'no-cache, max-age=0'
   ): Promise<string> {
     const fullName = this.objectName(relName);
     const url =
       `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(this.bucket)}/o` +
-      `?uploadType=media&name=${encodeURIComponent(fullName)}&predefinedAcl=publicRead`;
+      `?uploadType=multipart&predefinedAcl=publicRead`;
 
     const bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
+    const boundary = `rk_gcs_${crypto.randomBytes(12).toString('hex')}`;
+    const metadataPart = Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${JSON.stringify({ name: fullName, contentType, cacheControl })}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Type: ${contentType}\r\n\r\n`,
+      'utf8'
+    );
+    const endPart = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const multipartBody = Buffer.concat([metadataPart, bytes, endPart]);
+
     const resp = await fetch(url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
-        'Content-Type': contentType,
-        'Cache-Control': cacheControl,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+        'Content-Length': String(multipartBody.length),
       },
-      body: new Uint8Array(bytes),
+      body: new Uint8Array(multipartBody),
     });
 
     if (!resp.ok) {
@@ -198,22 +210,22 @@ export class GcsInstallerPublisher {
 
     const zipBundle = installer.buildCoreBundle('zip');
     uploadedObjects.push(
-      await this.uploadPublicObject(token, zipBundle.filename, zipBundle.buffer, zipBundle.contentType, 'public, max-age=300')
+      await this.uploadPublicObject(token, zipBundle.filename, zipBundle.buffer, zipBundle.contentType, 'no-cache, max-age=0')
     );
 
     const tgzBundle = installer.buildCoreBundle('tar.gz');
     uploadedObjects.push(
-      await this.uploadPublicObject(token, tgzBundle.filename, tgzBundle.buffer, tgzBundle.contentType, 'public, max-age=300')
+      await this.uploadPublicObject(token, tgzBundle.filename, tgzBundle.buffer, tgzBundle.contentType, 'no-cache, max-age=0')
     );
 
     const ps1 = installer.renderInstallScript('ps1', cloudUrl, cloudMqttUrl, publicBaseUrl);
     uploadedObjects.push(
-      await this.uploadPublicObject(token, 'install.ps1', ps1, 'text/plain; charset=utf-8', 'no-cache')
+      await this.uploadPublicObject(token, 'install.ps1', ps1, 'text/plain; charset=utf-8', 'no-cache, max-age=0')
     );
 
     const sh = installer.renderInstallScript('sh', cloudUrl, cloudMqttUrl, publicBaseUrl);
     uploadedObjects.push(
-      await this.uploadPublicObject(token, 'install.sh', sh, 'text/x-shellscript; charset=utf-8', 'no-cache')
+      await this.uploadPublicObject(token, 'install.sh', sh, 'text/x-shellscript; charset=utf-8', 'no-cache, max-age=0')
     );
 
     for (const bin of manifest.binaries) {
@@ -226,7 +238,7 @@ export class GcsInstallerPublisher {
           `binaries/${bin.filename}`,
           fs.readFileSync(resolved),
           'application/octet-stream',
-          'public, max-age=300'
+          'no-cache, max-age=0'
         )
       );
     }
@@ -242,7 +254,7 @@ export class GcsInstallerPublisher {
           `packages/${built.filename}`,
           payload,
           built.contentType,
-          'public, max-age=300'
+          'no-cache, max-age=0'
         )
       );
     }
@@ -253,7 +265,7 @@ export class GcsInstallerPublisher {
         'manifest.json',
         JSON.stringify(manifest, null, 2),
         'application/json; charset=utf-8',
-        'no-cache'
+        'no-cache, max-age=0'
       )
     );
 

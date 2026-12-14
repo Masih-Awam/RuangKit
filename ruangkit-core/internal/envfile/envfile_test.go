@@ -104,3 +104,27 @@ func TestRunCLISubcommandsAndMasking(t *testing.T) {
 		t.Fatalf("expected masked secret and updated port in list output:\n%s", out.String())
 	}
 }
+
+func TestResolveEnvPathPersistentOutsideRepo(t *testing.T) {
+	persistentHome := t.TempDir()
+	t.Setenv("RUANGKIT_HOME", persistentHome)
+
+	otherCwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(otherCwd, ".env"), []byte("CORE_PORT=9999\n"), 0o600); err != nil {
+		t.Fatalf("write stray env: %v", err)
+	}
+	prevCwd, _ := os.Getwd()
+	if err := os.Chdir(otherCwd); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	defer func() { _ = os.Chdir(prevCwd) }()
+
+	got := ResolveEnvPath("")
+	want := filepath.Join(persistentHome, ".env")
+	if got != want {
+		t.Fatalf("expected persistent env path %s, got %s", want, got)
+	}
+	if gotDB := DefaultDBPath(); gotDB != filepath.Join(persistentHome, "data", "ruangkit-core.db") {
+		t.Fatalf("unexpected DefaultDBPath: %s", gotDB)
+	}
+}

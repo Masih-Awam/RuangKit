@@ -15,6 +15,7 @@ import { CloudMqttClient } from './server/infrastructure/CloudMqttClient.ts';
 import { CoreInstallerService, sanitizeOrigin } from './server/infrastructure/CoreInstallerService.ts';
 import { loadServerEnv } from './server/infrastructure/envConfig.ts';
 import { GcsInstallerPublisher } from './server/infrastructure/GcsInstallerPublisher.ts';
+import { GcsSqliteSync } from './server/infrastructure/GcsSqliteSync.ts';
 import { JwksService } from './server/infrastructure/JwksService.ts';
 import { buildCloudOpenApiSpec } from './server/infrastructure/openApiSpec.ts';
 import {
@@ -71,8 +72,12 @@ async function startServer(): Promise<void> {
   const app = express();
   const httpServer = http.createServer(app);
 
-  // Composition Root (Dual-Broker SQLite Persistence + Multi-Core Gateway: RuangKit Cloud -> Cloud MQTT / HTTP -> RuangKitCore -> Local MQTT / Device)
+  // Composition Root (Dual-Broker SQLite Persistence + Private GCS Cloud Backup + Multi-Core Gateway)
+  const gcsSqliteSync = new GcsSqliteSync({ workspaceRoot: __dirname });
+  await gcsSqliteSync.restoreIfMissing(env.dbPath);
+
   const db = openSqliteDatabase(env.dbPath);
+  gcsSqliteSync.startSyncLoop(db, env.dbPath, 5000);
   const traceLogger = new TraceErrorLogger(db);
   const userRepo = new SqliteUserRepository(db);
   const sessionRepo = new SqliteSessionRepository(db);
@@ -150,8 +155,15 @@ async function startServer(): Promise<void> {
     next();
   });
 
-  // RFC 9110 Content-Type 415 enforcement on API mutation routes with bodies
+  // Schedule fast Cloud SQLite snapshot after API mutations + RFC 9110 Content-Type 415 enforcement
   app.use('/api', (req: TracedRequest, res: Response, next: NextFunction) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      res.on('finish', () => {
+        if (res.statusCode < 500) {
+          gcsSqliteSync.scheduleSync(db, env.dbPath, 1000);
+        }
+      });
+    }
     if (!['POST', 'PUT', 'PATCH'].includes(req.method)) {
       next();
       return;
@@ -540,14 +552,23 @@ async function startServer(): Promise<void> {
 
   const shutdown = () => {
     cloudMqttClient.close();
-    httpServer.close(() => {
+    const finish = () => {
       try {
         db.close();
       } catch {
         // ignore
       }
       process.exit(0);
+    };
+    const safetyTimer = setTimeout(finish, 4000);
+    safetyTimer.unref?.();
+    httpServer.close(() => {
+      void gcsSqliteSync
+        .stopAndFlush(db, env.dbPath)
+        .catch(() => {})
+        .finally(finish);
     });
+    httpServer.closeAllConnections?.();
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);

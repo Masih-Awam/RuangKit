@@ -9,6 +9,10 @@ import (
 
 const CoreVersion = "1.3.0"
 
+// DefaultUpdateURL is the built-in public RuangKitCore release bucket/manifest base URL
+// so `ruangkit-core update` and TUI self-update work automatically without configuring .env.
+const DefaultUpdateURL = "https://storage.googleapis.com/farismnrr-storage/ruangkit-core"
+
 // NowISO returns an ISO 8601 UTC timestamp with millisecond precision.
 func NowISO() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
