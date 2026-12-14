@@ -146,6 +146,7 @@ func runServer() {
 	seedProcessEnvFromDotEnv()
 
 	layout := sysmgr.ResolveLayout("")
+	sysmgr.MigrateLegacyDBIfNeeded(layout)
 	port := envOr("PORT", envOr("CORE_PORT", "8080"))
 	authToken := strings.TrimSpace(os.Getenv("CORE_AUTH_TOKEN"))
 	if authToken == "" || authToken == "replace-with-strong-random-token" {
@@ -178,7 +179,10 @@ func runServer() {
 		log.Printf("CORE_AUTH_TOKEN=%s", authToken)
 	}
 
-	dbPath := envOr("CORE_DB_PATH", layout.DBPath)
+	dbPath := strings.TrimSpace(os.Getenv("CORE_DB_PATH"))
+	if dbPath == "" || dbPath == "./data/ruangkit-core.db" {
+		dbPath = layout.DBPath
+	}
 	store, err := sqlitestore.NewStore(dbPath)
 	if err != nil {
 		log.Fatalf("sqlite store init failed: %v", err)

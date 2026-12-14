@@ -263,9 +263,18 @@ fi
 mkdir -p "$BIN_DIR"
 TARGET_BIN="${BIN_DIR}/ruangkit-core"
 
+WAS_RUNNING=0
+if [ -x "$TARGET_BIN" ]; then
+  if "$TARGET_BIN" service status 2>/dev/null | grep -q "Running:[[:space:]]*true"; then
+    WAS_RUNNING=1
+    log "Stopping active RuangKitCore service before binary update (preserving existing SQLite & .env)..."
+    "$TARGET_BIN" service stop >/dev/null 2>&1 || true
+  fi
+fi
+
 mv -f "$STAGED_BIN" "$TARGET_BIN"
 chmod 0755 "$TARGET_BIN"
-ok "Installed binary to ${TARGET_BIN}"
+ok "Installed binary to ${TARGET_BIN} (existing DataDir/SQLite & .env preserved)"
 
 # Ensure BIN_DIR is on PATH for future shells
 case ":${PATH}:" in
@@ -304,6 +313,10 @@ if [ "$WITH_Z2M" -eq 1 ]; then
 fi
 
 "$TARGET_BIN" "$@"
+if [ "$WAS_RUNNING" -eq 1 ] && [ "$WITH_SERVICE" -eq 0 ]; then
+  "$TARGET_BIN" service start >/dev/null 2>&1 || true
+  ok "Restarted existing RuangKitCore background service"
+fi
 ok "Random CORE_AUTH_TOKEN auto-generated. View anytime via: ruangkit-core env get --reveal CORE_AUTH_TOKEN"
 
 if [ "$RUANGKIT_NO_TUI" = "1" ]; then

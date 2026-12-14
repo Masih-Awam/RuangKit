@@ -137,7 +137,7 @@ func RunUpdateCLI(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	checkOnly := fs.Bool("check", false, "Only check if a newer version is available")
-	updateURL := fs.String("url", "", "RuangKit Cloud base URL (defaults to RUANGKIT_UPDATE_URL)")
+	updateURL := fs.String("url", "", "Optional custom update URL (built-in auto-update URL is used by default)")
 	envPath := fs.String("env", "", "Path to .env file")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -161,8 +161,8 @@ func RunUpdateCLI(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "update check failed: %v\n", err)
 			return 1
 		}
-		_, _ = fmt.Fprintf(stdout, "Current: v%s | Latest: v%s | Update available: %v | Prebuilt binary: %v\n",
-			res.CurrentVersion, res.LatestVersion, res.UpdateAvailable, res.BinaryAvailable)
+		_, _ = fmt.Fprintf(stdout, "Current: v%s | Latest: v%s | Update available: %v | Prebuilt binary: %v | Source: %s\n",
+			res.CurrentVersion, res.LatestVersion, res.UpdateAvailable, res.BinaryAvailable, res.SourceURL)
 		return 0
 	}
 
@@ -180,7 +180,7 @@ func RunSetupCLI(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	envPath := fs.String("env", "", "Path to .env file")
-	cloudURL := fs.String("cloud-url", "", "RuangKit Cloud URL for direct updates")
+	cloudURL := fs.String("cloud-url", "", "Optional RuangKit Cloud URL (accepted for compatibility; updates use built-in URL)")
 	cloudMqtt := fs.String("cloud-mqtt", "", "Cloud MQTT Broker URL (e.g. mqtts://broker.example.com:8883)")
 	installSvc := fs.Bool("service", false, "Install and start native OS background service")
 	withMosquitto := fs.Bool("mosquitto", false, "Also install native Mosquitto local broker (127.0.0.1:1883)")
@@ -188,12 +188,14 @@ func RunSetupCLI(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	_ = cloudURL
 
 	layout := ResolveLayout(*envPath)
 	if err := layout.EnsureDirs(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "setup dir error: %v\n", err)
 		return 1
 	}
+	MigrateLegacyDBIfNeeded(layout)
 
 	doc, err := envfile.Load(layout.EnvPath)
 	if err != nil {
@@ -215,9 +217,6 @@ func RunSetupCLI(args []string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(doc.Get("ZIGBEE_MQTT_URL")) == "" || doc.Get("ZIGBEE_MQTT_URL") == "mqtt://mosquitto:1883" {
 		_ = doc.Set("ZIGBEE_MQTT_URL", "mqtt://127.0.0.1:1883")
 	}
-	if strings.TrimSpace(*cloudURL) != "" {
-		_ = doc.Set("RUANGKIT_UPDATE_URL", strings.TrimSpace(*cloudURL))
-	}
 	if strings.TrimSpace(*cloudMqtt) != "" {
 		_ = doc.Set("CLOUD_MQTT_URL", strings.TrimSpace(*cloudMqtt))
 	}
@@ -229,6 +228,7 @@ func RunSetupCLI(args []string, stdout, stderr io.Writer) int {
 	_, _ = fmt.Fprintf(stdout, "RuangKitCore v%s native setup ready (%s/%s)\n", domain.CoreVersion, layout.OS, layout.Arch)
 	_, _ = fmt.Fprintf(stdout, "  DataDir:   %s\n", layout.DataDir)
 	_, _ = fmt.Fprintf(stdout, "  EnvFile:   %s (mode 0600)\n", doc.Path)
+	_, _ = fmt.Fprintf(stdout, "  DBFile:    %s\n", doc.Get("CORE_DB_PATH"))
 	_, _ = fmt.Fprintf(stdout, "  CoreKey:   %s\n", doc.Get("CLOUD_MQTT_CORE_KEY"))
 	_, _ = fmt.Fprintf(stdout, "  AuthToken: %s\n", doc.Get("CORE_AUTH_TOKEN"))
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -64,9 +65,6 @@ var managedSchema = []FieldSpec{
 
 	// Tunnel & Expose
 	{Key: "NGROK_AUTHTOKEN", Category: "Tunnel & Expose", Default: "", Description: "Free ngrok authtoken (dashboard.ngrok.com) for instant test URL", Secret: true},
-
-	// Installer & Self-Update
-	{Key: "RUANGKIT_UPDATE_URL", Category: "Installer & Updates", Default: "", Description: "RuangKit Cloud base URL for `ruangkit-core update`"},
 }
 
 var managedByKey = func() map[string]FieldSpec {
@@ -96,19 +94,72 @@ type Document struct {
 	ExtraOrder []string
 }
 
-// ResolveEnvPath returns an explicit path or locates .env in the current working directory.
+// DefaultDataDir returns the persistent OS-specific RuangKitCore data directory
+// so config (.env) and SQLite survive terminal CWD changes and binary updates.
+func DefaultDataDir() string {
+	if override := strings.TrimSpace(os.Getenv("RUANGKIT_HOME")); override != "" {
+		return filepath.Clean(override)
+	}
+	home, _ := os.UserHomeDir()
+	isRoot := runtime.GOOS != "windows" && os.Geteuid() == 0
+
+	switch runtime.GOOS {
+	case "windows":
+		localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+		if localApp == "" && home != "" {
+			localApp = filepath.Join(home, "AppData", "Local")
+		}
+		if localApp == "" {
+			localApp = "."
+		}
+		return filepath.Join(localApp, "RuangKitCore")
+	case "darwin":
+		if isRoot {
+			return "/Library/Application Support/RuangKitCore"
+		}
+		return filepath.Join(home, "Library", "Application Support", "RuangKitCore")
+	default:
+		if isRoot {
+			return "/var/lib/ruangkit-core"
+		}
+		xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
+		if xdg == "" {
+			xdg = filepath.Join(home, ".local", "share")
+		}
+		return filepath.Join(xdg, "ruangkit-core")
+	}
+}
+
+// DefaultEnvPath returns the canonical persistent .env path inside DefaultDataDir().
+func DefaultEnvPath() string {
+	return filepath.Join(DefaultDataDir(), ".env")
+}
+
+// DefaultDBPath returns the canonical persistent SQLite path inside DefaultDataDir().
+func DefaultDBPath() string {
+	return filepath.Join(DefaultDataDir(), "data", "ruangkit-core.db")
+}
+
+func isRepoLocalEnv(dir string) bool {
+	_, modErr := os.Stat(filepath.Join(dir, "go.mod"))
+	_, envErr := os.Stat(filepath.Join(dir, ".env"))
+	return modErr == nil && envErr == nil
+}
+
+// ResolveEnvPath returns an explicit path, a repo-local .env when running inside source,
+// or the canonical OS DataDir .env so config is preserved across working directories and updates.
 func ResolveEnvPath(explicit string) string {
 	trimmed := strings.TrimSpace(explicit)
 	if trimmed != "" {
 		return filepath.Clean(trimmed)
 	}
-	if _, err := os.Stat(".env"); err == nil {
+	if isRepoLocalEnv(".") {
 		return ".env"
 	}
-	if _, err := os.Stat(filepath.Join("ruangkit-core", ".env")); err == nil {
+	if isRepoLocalEnv("ruangkit-core") {
 		return filepath.Join("ruangkit-core", ".env")
 	}
-	return ".env"
+	return DefaultEnvPath()
 }
 
 func Load(path string) (*Document, error) {
@@ -121,6 +172,7 @@ func Load(path string) (*Document, error) {
 	for _, spec := range managedSchema {
 		doc.Values[spec.Key] = spec.Default
 	}
+	doc.Values["CORE_DB_PATH"] = DefaultDBPath()
 
 	raw, err := os.ReadFile(cleanPath)
 	if err != nil {
@@ -490,6 +542,9 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 				val = MaskValue(val, true)
 			}
 			_, _ = fmt.Fprintf(stdout, "  %-24s = %s\n", spec.Key, val)
+		}
+		if !*reveal {
+			_, _ = fmt.Fprintln(stdout, "\n# Tip: run `ruangkit-core env list --reveal` or press [v]/[c] in TUI to read & copy full passwords/tokens.")
 		}
 		return 0
 	case "help", "-h", "--help":

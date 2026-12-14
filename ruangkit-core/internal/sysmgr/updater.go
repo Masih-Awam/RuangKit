@@ -49,12 +49,14 @@ type UpdateCheckResult struct {
 	DownloadURL     string
 	ExpectedSHA256  string
 	BundleTarGzURL  string
+	SourceURL       string
 }
 
-func validateUpdateBaseURL(raw string) (string, error) {
+// ResolveUpdateBaseURL resolves an explicit override URL or falls back to the built-in DefaultUpdateURL.
+func ResolveUpdateBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", errors.New("update server URL required (set RUANGKIT_UPDATE_URL or pass --url https://your-ruangkit-cloud)")
+		return strings.TrimRight(domain.DefaultUpdateURL, "/"), nil
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" {
@@ -67,49 +69,106 @@ func validateUpdateBaseURL(raw string) (string, error) {
 	return strings.TrimRight(trimmed, "/"), nil
 }
 
-// CheckForUpdate queries RuangKit Cloud /api/installer/core/manifest for the latest version.
+func buildManifestCandidates(cleanBase string) []string {
+	lower := strings.ToLower(cleanBase)
+	if strings.HasSuffix(lower, ".json") {
+		return []string{cleanBase}
+	}
+	if strings.Contains(lower, "storage.googleapis.com") {
+		return []string{
+			cleanBase + "/manifest.json",
+			cleanBase + "/api/installer/core/manifest",
+		}
+	}
+	return []string{
+		cleanBase + "/api/installer/core/manifest",
+		cleanBase + "/manifest.json",
+	}
+}
+
+func manifestBaseURL(manifestURL string) string {
+	u, err := url.Parse(manifestURL)
+	if err != nil {
+		return strings.TrimRight(manifestURL, "/")
+	}
+	if idx := strings.LastIndex(u.Path, "/"); idx > 0 {
+		u.Path = u.Path[:idx]
+	} else {
+		u.Path = ""
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/")
+}
+
+// CheckForUpdate queries the built-in RuangKitCore manifest (or optional custom URL override) for the latest version.
 func CheckForUpdate(ctx context.Context, baseURL string) (UpdateCheckResult, error) {
-	cleanBase, err := validateUpdateBaseURL(baseURL)
+	cleanBase, err := ResolveUpdateBaseURL(baseURL)
 	if err != nil {
 		return UpdateCheckResult{}, err
 	}
-	manifestURL := cleanBase + "/api/installer/core/manifest"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
-	if err != nil {
-		return UpdateCheckResult{}, err
+
+	candidates := buildManifestCandidates(cleanBase)
+	defaultBase := strings.TrimRight(domain.DefaultUpdateURL, "/")
+	if cleanBase != defaultBase {
+		candidates = append(candidates, defaultBase+"/manifest.json")
 	}
-	req.Header.Set("Accept", "application/json")
 
 	client := &http.Client{Timeout: 15 * time.Second}
+	var lastErr error
+	for _, manifestURL := range candidates {
+		manifest, err := fetchManifest(ctx, client, manifestURL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		relBase := manifestBaseURL(manifestURL)
+		res := UpdateCheckResult{
+			CurrentVersion:  domain.CoreVersion,
+			LatestVersion:   manifest.Version,
+			UpdateAvailable: manifest.Version != "" && manifest.Version != domain.CoreVersion,
+			BundleTarGzURL:  resolveManifestURL(relBase, manifest.BundleTarGzURL),
+			SourceURL:       manifestURL,
+		}
+		for _, b := range manifest.Binaries {
+			if b.OS == runtime.GOOS && b.Arch == runtime.GOARCH && b.Available && b.URL != "" {
+				res.BinaryAvailable = true
+				res.DownloadURL = resolveManifestURL(relBase, b.URL)
+				res.ExpectedSHA256 = b.SHA256
+				break
+			}
+		}
+		return res, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no manifest endpoints available")
+	}
+	return UpdateCheckResult{}, lastErr
+}
+
+func fetchManifest(ctx context.Context, client *http.Client, manifestURL string) (InstallerManifest, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return InstallerManifest{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("Pragma", "no-cache")
+
 	resp, err := client.Do(req)
 	if err != nil {
-		return UpdateCheckResult{}, fmt.Errorf("fetch manifest: %w", err)
+		return InstallerManifest{}, fmt.Errorf("fetch manifest (%s): %w", manifestURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return UpdateCheckResult{}, fmt.Errorf("manifest endpoint returned HTTP %d", resp.StatusCode)
+		return InstallerManifest{}, fmt.Errorf("manifest endpoint %s returned HTTP %d", manifestURL, resp.StatusCode)
 	}
 
 	var manifest InstallerManifest
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&manifest); err != nil {
-		return UpdateCheckResult{}, fmt.Errorf("decode manifest: %w", err)
+		return InstallerManifest{}, fmt.Errorf("decode manifest (%s): %w", manifestURL, err)
 	}
-
-	res := UpdateCheckResult{
-		CurrentVersion:  domain.CoreVersion,
-		LatestVersion:   manifest.Version,
-		UpdateAvailable: manifest.Version != "" && manifest.Version != domain.CoreVersion,
-		BundleTarGzURL:  resolveManifestURL(cleanBase, manifest.BundleTarGzURL),
-	}
-	for _, b := range manifest.Binaries {
-		if b.OS == runtime.GOOS && b.Arch == runtime.GOARCH && b.Available && b.URL != "" {
-			res.BinaryAvailable = true
-			res.DownloadURL = resolveManifestURL(cleanBase, b.URL)
-			res.ExpectedSHA256 = b.SHA256
-			break
-		}
-	}
-	return res, nil
+	return manifest, nil
 }
 
 func resolveManifestURL(base, maybeRel string) string {
@@ -126,8 +185,8 @@ func resolveManifestURL(base, maybeRel string) string {
 	return base + "/" + trimmed
 }
 
-// SelfUpdate downloads the latest RuangKitCore binary (or rebuilds from the Cloud source bundle if Go is available),
-// atomically swaps the installed binary, and restarts the native OS service if active.
+// SelfUpdate downloads the latest RuangKitCore binary (or rebuilds from the source bundle if Go is available),
+// cleanly stops/restarts any active OS service so SQLite WAL flushes safely, and atomically swaps the binary.
 func SelfUpdate(ctx context.Context, layout Layout, baseURL string) (string, error) {
 	check, err := CheckForUpdate(ctx, baseURL)
 	if err != nil {
@@ -157,7 +216,7 @@ func SelfUpdate(ctx context.Context, layout Layout, baseURL string) (string, err
 		}
 	} else if check.BundleTarGzURL != "" {
 		if _, err := exec.LookPath("go"); err != nil {
-			return "", fmt.Errorf("no prebuilt binary for %s/%s and Go toolchain not found; publish release binaries in ruangkit-core/dist or install Go 1.22+", runtime.GOOS, runtime.GOARCH)
+			return "", fmt.Errorf("no prebuilt binary for %s/%s and Go toolchain not found; publish release binaries or install Go 1.22+", runtime.GOOS, runtime.GOARCH)
 		}
 		if err := buildFromTarGzBundle(ctx, check.BundleTarGzURL, stagedBin); err != nil {
 			return "", err
@@ -166,23 +225,34 @@ func SelfUpdate(ctx context.Context, layout Layout, baseURL string) (string, err
 		return "", errors.New("manifest did not provide a binary or source bundle URL")
 	}
 
+	svc := GetServiceStatus(ctx, layout, "ruangkit-core")
+	wasRunning := svc.Installed && svc.Running
+	if wasRunning {
+		_, _ = ControlService(ctx, layout, "ruangkit-core", "stop")
+	}
+
 	// Atomically replace target binary (Windows requires renaming running .exe aside first).
 	backupBin := targetBin + ".old"
 	_ = os.Remove(backupBin)
 	if _, err := os.Stat(targetBin); err == nil {
 		if err := os.Rename(targetBin, backupBin); err != nil {
+			if wasRunning {
+				_, _ = ControlService(ctx, layout, "ruangkit-core", "start")
+			}
 			return "", fmt.Errorf("backup current binary: %w", err)
 		}
 	}
 	if err := os.Rename(stagedBin, targetBin); err != nil {
 		_ = os.Rename(backupBin, targetBin)
+		if wasRunning {
+			_, _ = ControlService(ctx, layout, "ruangkit-core", "start")
+		}
 		return "", fmt.Errorf("activate new binary: %w", err)
 	}
 	_ = os.Remove(backupBin)
 
-	svc := GetServiceStatus(ctx, layout, "ruangkit-core")
-	if svc.Installed && svc.Running {
-		_, _ = ControlService(ctx, layout, "ruangkit-core", "restart")
+	if wasRunning {
+		_, _ = ControlService(ctx, layout, "ruangkit-core", "start")
 		return fmt.Sprintf("Updated RuangKitCore to v%s (%s) and restarted service", check.LatestVersion, targetBin), nil
 	}
 	return fmt.Sprintf("Updated RuangKitCore to v%s (%s)", check.LatestVersion, targetBin), nil

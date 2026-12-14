@@ -57,7 +57,7 @@ func RunInstallerWizard(args []string, stdin io.Reader, stdout, stderr io.Writer
 
 	layout := ResolveLayout("")
 	seed := loadSeedConfig(*configPathFlag)
-	cloudURL := firstNonEmpty(strings.TrimSpace(*cloudURLFlag), seed.CloudBaseURL, os.Getenv("RUANGKIT_UPDATE_URL"))
+	_ = firstNonEmpty(strings.TrimSpace(*cloudURLFlag), seed.CloudBaseURL)
 	cloudMqtt := firstNonEmpty(strings.TrimSpace(*cloudMqttFlag), seed.CloudMqttURL, os.Getenv("CLOUD_MQTT_URL"))
 
 	_, _ = fmt.Fprintln(stdout, "")
@@ -70,6 +70,7 @@ func RunInstallerWizard(args []string, stdin io.Reader, stdout, stderr io.Writer
 		_, _ = fmt.Fprintf(stderr, "[ERROR] Failed creating data directory: %v\n", err)
 		return InstallerWizardResult{ExitCode: 1}
 	}
+	MigrateLegacyDBIfNeeded(layout)
 
 	// Step 1: Install binary into native bin dir
 	if err := installSelfBinary(layout); err != nil {
@@ -108,9 +109,6 @@ func RunInstallerWizard(args []string, stdin io.Reader, stdout, stderr io.Writer
 	}
 	if strings.TrimSpace(doc.Get("ZIGBEE_MQTT_URL")) == "" || doc.Get("ZIGBEE_MQTT_URL") == "mqtt://mosquitto:1883" {
 		_ = doc.Set("ZIGBEE_MQTT_URL", "mqtt://127.0.0.1:1883")
-	}
-	if cloudURL != "" {
-		_ = doc.Set("RUANGKIT_UPDATE_URL", cloudURL)
 	}
 	if cloudMqtt != "" {
 		_ = doc.Set("CLOUD_MQTT_URL", cloudMqtt)

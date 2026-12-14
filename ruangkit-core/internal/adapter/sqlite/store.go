@@ -11,6 +11,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/ruangkit/core/internal/domain"
+	"github.com/ruangkit/core/internal/envfile"
 )
 
 const maxStoredLogs = 500
@@ -21,38 +22,50 @@ type Store struct {
 	dbPath string
 }
 
-// ResolveSafeDBPath confines file DB paths under the current working directory (or allows :memory: for tests).
+func hasDotDotSegment(raw string) bool {
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveSafeDBPath validates SQLite DB paths (allowing persistent OS DataDir paths and :memory:)
+// while rejecting path-traversal segments or non-SQLite filenames.
 func ResolveSafeDBPath(rawPath string) string {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == ":memory:" {
 		return ":memory:"
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = "."
-	}
-	cwdAbs, err := filepath.Abs(cwd)
-	if err != nil {
-		cwdAbs = cwd
-	}
-	fallback := filepath.Join(cwdAbs, "data", "ruangkit-core.db")
-
-	if trimmed == "" {
+	fallback := envfile.DefaultDBPath()
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') || hasDotDotSegment(trimmed) {
 		return fallback
 	}
 
 	candidate := trimmed
 	if !filepath.IsAbs(candidate) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			cwd = "."
+		}
+		cwdAbs, err := filepath.Abs(cwd)
+		if err != nil {
+			cwdAbs = cwd
+		}
 		candidate = filepath.Join(cwdAbs, candidate)
 	}
 	candidate = filepath.Clean(candidate)
 
-	rel, err := filepath.Rel(cwdAbs, candidate)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	ext := strings.ToLower(filepath.Ext(candidate))
+	switch ext {
+	case ".db", ".sqlite", ".sqlite3":
+		return candidate
+	default:
 		return fallback
 	}
-	return candidate
 }
 
 // NewStore opens SQLite at dbPath (creating parent directory if needed) and applies schema migrations.

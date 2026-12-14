@@ -167,6 +167,18 @@ try {
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
 
     $TargetBin = Join-Path $BinDir "ruangkit-core.exe"
+    $WasRunning = $false
+    if (Test-Path $TargetBin) {
+        try {
+            $SvcOut = & $TargetBin service status 2>$null | Out-String
+            if ($SvcOut -match "Running:\s*true") {
+                $WasRunning = $true
+                Write-Host "[RuangKitCore] Pausing active service before update (preserving existing SQLite & .env)..." -ForegroundColor Cyan
+                & $TargetBin service stop 2>$null | Out-Null
+            }
+        } catch {}
+    }
+
     $BackupBin = "$TargetBin.old"
     if (Test-Path $BackupBin) {
         Remove-Item -Path $BackupBin -Force -ErrorAction SilentlyContinue
@@ -178,7 +190,7 @@ try {
     if (Test-Path $BackupBin) {
         Remove-Item -Path $BackupBin -Force -ErrorAction SilentlyContinue
     }
-    Write-Host "[OK] Installed to $TargetBin" -ForegroundColor Green
+    Write-Host "[OK] Installed to $TargetBin (existing DataDir/SQLite & .env preserved)" -ForegroundColor Green
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if ([string]::IsNullOrWhiteSpace($UserPath) -or ($UserPath -split ";" | Where-Object { $_ -eq $BinDir }).Count -eq 0) {
@@ -200,6 +212,12 @@ try {
     if ($WithZ2M)       { $SetupArgs += "--zigbee2mqtt" }
 
     & $TargetBin @SetupArgs
+    if ($WasRunning -and -not $WithService) {
+        try {
+            & $TargetBin service start 2>$null | Out-Null
+            Write-Host "[OK] Restarted existing RuangKitCore background service." -ForegroundColor Green
+        } catch {}
+    }
     Write-Host "[OK] Random CORE_AUTH_TOKEN auto-generated. View anytime via: ruangkit-core env get --reveal CORE_AUTH_TOKEN" -ForegroundColor Green
 
     if ($NoTui -or $env:RUANGKIT_NO_TUI -eq "1") {
