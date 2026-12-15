@@ -14,7 +14,11 @@ import type {
 } from '../domain/ports.ts';
 
 export class SqliteUserRepository implements IUserRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   findByEmail(email: string): StoredUserRecord | undefined {
     const row = this.db
@@ -66,7 +70,11 @@ export class SqliteUserRepository implements IUserRepository {
 }
 
 export class SqliteSessionRepository implements ISessionRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   save(session: StoredSessionRecord): void {
     this.db
@@ -106,7 +114,11 @@ export class SqliteSessionRepository implements ISessionRepository {
 }
 
 export class SqliteWorkspaceRepository implements IWorkspaceRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   get(userId: string): AppState | undefined {
     const row = this.db
@@ -154,7 +166,11 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
 }
 
 export class SqliteCloudMqttRepository implements ICloudMqttRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   get(): StoredCloudMqttConfig | undefined {
     const row = this.db
@@ -213,7 +229,11 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
 }
 
 export class SqliteCoreRepository implements ICoreRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   list(): StoredCoreRecord[] {
     const rows = this.db

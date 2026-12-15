@@ -25,11 +25,19 @@ export type AuthOutcome =
     };
 
 export class AuthUseCases {
+  private readonly userRepo: IUserRepository;
+  private readonly sessionRepo: ISessionRepository;
+  private readonly jwks: JwksService;
+
   constructor(
-    private readonly userRepo: IUserRepository,
-    private readonly sessionRepo: ISessionRepository,
-    private readonly jwks: JwksService = new JwksService()
-  ) {}
+    userRepo: IUserRepository,
+    sessionRepo: ISessionRepository,
+    jwks: JwksService = new JwksService()
+  ) {
+    this.userRepo = userRepo;
+    this.sessionRepo = sessionRepo;
+    this.jwks = jwks;
+  }
 
   getJwks(): JwksDocument {
     return this.jwks.getJwks();

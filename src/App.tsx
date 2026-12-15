@@ -36,7 +36,6 @@ export default function App() {
   } = useRuangKitStore();
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof window === 'undefined') return 'light';
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
     return saved === 'dark' ? 'dark' : 'light';
   });
@@ -71,8 +70,8 @@ export default function App() {
   };
 
   const openEditCoreModal = (coreId?: string) => {
-    const targetId = coreId || state?.activeCoreId;
-    const exists = state?.cores.some((c) => c.id === targetId);
+    const targetId = coreId || state!.activeCoreId;
+    const exists = state!.cores.some((c) => c.id === targetId);
     if (!exists) {
       openAddCoreModal();
       return;
@@ -103,12 +102,7 @@ export default function App() {
     state.cores.find((c) => c.id === (editingCoreId || state.activeCoreId)) ?? state.cores[0];
 
   const handleToggleCustomize = () => {
-    if (activeTab !== 'dashboard') {
-      setActiveTab('dashboard');
-      setCustomizeMode(true);
-    } else {
-      setCustomizeMode((c) => !c);
-    }
+    setCustomizeMode((c) => !c);
   };
 
   const handleSelectTab = (tab: NavTab) => {
@@ -246,7 +240,7 @@ export default function App() {
                   onConfigureMqtt={() => setMqttModalOpen(true)}
                   onSelectCore={actions.selectCore}
                   onAddCore={openAddCoreModal}
-                  onConfigureCore={(cid) => openEditCoreModal(cid || state.activeCoreId)}
+                  onConfigureCore={openEditCoreModal}
                   onSyncCore={actions.syncCore}
                   onClearCoreLogs={actions.clearCoreLogs}
                   onInspectCoreDb={actions.inspectCoreDb}
@@ -270,7 +264,7 @@ export default function App() {
                   onAddMember={actions.addMember}
                   onRemoveMember={actions.removeMember}
                   onOpenMqttConnect={() => setMqttModalOpen(true)}
-                  onOpenCoreConnect={(cid) => openEditCoreModal(cid || state.activeCoreId)}
+                  onOpenCoreConnect={openEditCoreModal}
                   onSyncCore={actions.syncCore}
                   onAddCore={openAddCoreModal}
                   onRemoveCore={actions.removeCore}

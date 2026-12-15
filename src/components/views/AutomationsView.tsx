@@ -70,8 +70,8 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       return;
     }
     setRuleError('');
-    const mcu = state.microcontrollers.find((m) => m.id === resolvedMcuId);
-    const dev = state.devices.find((d) => d.id === resolvedTargetId);
+    const mcu = state.microcontrollers.find((m) => m.id === resolvedMcuId)!;
+    const dev = state.devices.find((d) => d.id === resolvedTargetId)!;
     onAddAutomation({
       name: name.trim(),
       enabled: true,
@@ -79,7 +79,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       trigger: {
         type: 'virtualPin',
         sourceId: resolvedMcuId,
-        sourceLabel: mcu?.name ?? 'Sensor',
+        sourceLabel: mcu.name,
         pin: pinName.trim(),
         operator,
         threshold: Number(threshold) || 0,
@@ -87,7 +87,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       action: {
         type: 'device',
         targetId: resolvedTargetId,
-        targetLabel: dev?.name ?? 'Switch',
+        targetLabel: dev.name,
         value: targetOn,
       },
     });

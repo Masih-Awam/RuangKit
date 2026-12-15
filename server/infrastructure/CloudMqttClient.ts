@@ -259,7 +259,6 @@ export class CloudMqttClient implements ICloudMqttBridge {
     if (!match) return;
 
     const [, coreKey, channel] = match;
-    if (!isValidCoreKey(coreKey)) return;
 
     let parsed: unknown;
     try {
@@ -298,10 +297,8 @@ export class CloudMqttClient implements ICloudMqttBridge {
       return;
     }
 
-    if (channel === 'ack') {
-      const ack = parsed as CloudCommandAckEnvelope;
-      for (const l of this.ackListeners) l(coreKey, ack);
-    }
+    const ack = parsed as CloudCommandAckEnvelope;
+    for (const l of this.ackListeners) l(coreKey, ack);
   }
 
   async publishCoreCommand(

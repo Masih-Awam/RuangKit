@@ -1370,6 +1370,256 @@ describe('server/application/WorkspaceUseCases', () => {
     });
     await s2.uc.executeCommand('u1', 'core:remove', { coreId: 'core-http' });
 
+    // Cover remaining branch edge cases:
+    // - device:delete with rejecting disconnectTuyaLocal
+    // - device:toggle zigbee OFF without ieeeAddress
+    // - scene:run with non-matching scene & missing/non-bool actions
+    // - scene:add without actions array
+    // - room:delete with unrelated deviceGroup and widget
+    // - group:toggle with missing deviceId
+    // - tuya:cloud:configure with non-string clientId/uid & missing clientSecret
+    // - tuya:local:connect with non-string dpCode
+    // - executeAutomationRule when core client is missing
+    const edgeClient = makeMockCoreClient('core-edge', 'key_edge', true);
+    vi.mocked(edgeClient.disconnectTuyaLocal).mockRejectedValue(new Error('disc-fail'));
+    vi.mocked(edgeClient.getNodeSummary).mockReturnValue({
+      id: 'core-edge',
+      name: '',
+      coreKey: 'key_edge',
+      transportMode: 'http',
+      status: 'connected',
+      urlSet: true,
+      tokenSet: true,
+      mqttStatus: { ...DEFAULT_MQTT_STATUS },
+      tuyaStatus: { ...DEFAULT_TUYA_STATUS },
+      zigbeeOnline: false,
+      zigbeePermitJoinSeconds: 0,
+      deviceCount: 0,
+    });
+    const s3 = setup([edgeClient], false);
+    const base3 = s3.uc.getOrCreateWorkspace('u1');
+    s3.wsRepo.set('u1', {
+      ...base3,
+      homes: [],
+      rooms: [
+        { id: 'rm-del', homeId: 'h', name: 'Del', floor: 'F1', targetTemp: 24, icon: 'cpu', mapX: 1, mapY: 1 },
+        { id: 'rm-keep', homeId: 'h', name: 'Keep', floor: 'F1', targetTemp: 24, icon: 'cpu', mapX: 2, mapY: 2 },
+      ],
+      devices: [
+        {
+          id: 'dev-tl-del',
+          name: 'TL Del',
+          roomId: 'rm-keep',
+          category: 'switches',
+          protocol: 'tuya_local',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          wattage: 5,
+          signalStrength: -50,
+          lastSeen: '2026',
+          tuyaDeviceId: 'tl-1',
+          tuyaMode: 'local',
+          coreId: '',
+        },
+        {
+          id: 'dev-zb-off',
+          name: 'ZB Off',
+          roomId: 'rm-keep',
+          category: 'lights',
+          protocol: 'zigbee2mqtt',
+          isOn: true,
+          isFavorite: false,
+          online: true,
+          wattage: 9,
+          signalStrength: -40,
+          lastSeen: '2026',
+          coreId: 'core-edge',
+        },
+        {
+          id: 'dev-auto-nocore',
+          name: 'AutoNoCore',
+          roomId: 'rm-keep',
+          category: 'switches',
+          protocol: 'mqtt',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          wattage: 0,
+          signalStrength: -50,
+          lastSeen: '2026',
+          coreId: 'missing-core-id',
+        },
+      ],
+      deviceGroups: [
+        { id: 'grp-keep', name: 'GKeep', roomId: 'rm-keep', deviceIds: ['nonexistent-dev', 'dev-zb-off'], icon: 'cpu' },
+      ],
+      widgets: [
+        { id: 'w-keep', title: 'WKeep', type: 'value', mcuId: 'm', virtualPin: 'P', roomId: 'rm-keep', accent: 'blue' },
+      ],
+      scenes: [
+        {
+          id: 'sc-edge',
+          name: 'Edge Scene',
+          accent: 'blue',
+          icon: 'sun',
+          actions: [
+            { targetType: 'virtualPin', targetId: 'm1', value: true },
+            { targetType: 'device', targetId: 'missing-dev', value: true },
+            { targetType: 'device', targetId: 'dev-zb-off', value: 'bad-val' as unknown as boolean },
+            { targetType: 'device', targetId: 'dev-zb-off', value: false },
+          ],
+        },
+        {
+          id: 'sc-other',
+          name: 'Other Scene',
+          accent: 'amber',
+          icon: 'moon',
+          actions: [],
+        },
+      ],
+      automations: [
+        {
+          id: 'auto-nocore-dev',
+          name: 'Auto No Core',
+          enabled: true,
+          trigger: { type: 'virtualPin', sourceId: 'm', sourceLabel: 'm', pin: 'P', operator: '>', threshold: 1 },
+          action: { type: 'device', targetId: 'dev-auto-nocore', targetLabel: 'AutoNoCore', value: true },
+        },
+      ],
+    });
+    await s3.uc.executeCommand('u1', 'device:delete', { deviceId: 'dev-tl-del' });
+    await s3.uc.executeCommand('u1', 'scene:run', { sceneId: 'sc-edge' });
+    await s3.uc.executeCommand('u1', 'scene:add', { name: 'NoActionsScene' });
+    await s3.uc.executeCommand('u1', 'room:delete', { roomId: 'rm-del' });
+    await s3.uc.executeCommand('u1', 'group:toggle', { groupId: 'grp-keep' });
+    await s3.uc.executeCommand('u1', 'member:add', { name: 'PlainHome' });
+    await s3.uc.executeCommand('u1', 'security:set', { mode: 'Disarmed' });
+    await expect(s3.uc.executeCommand('u1', 'tuya:cloud:configure', { clientId: 123, clientSecret: 'sec' })).rejects.toThrow();
+    await s3.uc.executeCommand('u1', 'tuya:cloud:configure', { clientId: 'id', clientSecret: 'sec', uid: 123 });
+    await s3.uc.executeCommand('u1', 'tuya:cloud:configure', { clientId: 'id', clientSecret: 'sec', uid: 'uid-str' });
+    await s3.uc.executeCommand('u1', 'tuya:local:connect', { deviceId: 'tl-dp', dpCode: 123 });
+    await s3.uc.executeCommand('u1', 'tuya:local:connect', { deviceId: 'tl-dp2', dpCode: 'switch_2' });
+    await s3.uc.executeCommand('u1', 'automation:test', { ruleId: 'auto-nocore-dev' });
+
+    // Cover pin.commandKey truthy, security:set home name fallback, scene:run & group:toggle coreId fallback
+    const cur3 = s3.uc.getOrCreateWorkspace('u1');
+    s3.wsRepo.set('u1', {
+      ...cur3,
+      homes: [{ id: 'h-v', name: 'Villa', address: 'Addr', active: true }],
+      devices: [
+        ...cur3.devices,
+        {
+          id: 'dev-empty-core',
+          name: 'EmptyCoreDev',
+          roomId: 'rm-keep',
+          category: 'switches',
+          protocol: 'mqtt',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          wattage: 10,
+          signalStrength: -40,
+          lastSeen: '2026',
+          commandTopic: 'cmd/empty',
+          coreId: '',
+        },
+      ],
+      microcontrollers: [
+        ...cur3.microcontrollers,
+        {
+          id: 'mcu-cmdkey',
+          name: 'CmdKey',
+          boardModel: 'ESP32',
+          roomId: 'rm-keep',
+          firmware: '1.0',
+          ipAddress: '10.0.0.9',
+          macAddress: 'AA:BB:CC:DD:EE:09',
+          authToken: 't',
+          online: true,
+          rssi: -45,
+          uptime: '1d',
+          freeHeapKb: 100,
+          mqttTopic: 'm/t',
+          commandTopic: 'm/cmd',
+          coreId: 'core-edge',
+          mapX: 1,
+          mapY: 1,
+          pins: [
+            {
+              pin: 'V1',
+              label: 'V1',
+              direction: 'output',
+              dataType: 'boolean',
+              value: false,
+              commandTopic: 'pin/cmd',
+              commandKey: 'relay1',
+              lastUpdated: '2026',
+            },
+            {
+              pin: 'V3',
+              label: 'V3',
+              direction: 'output',
+              dataType: 'boolean',
+              value: false,
+              commandTopic: 'pin/cmd3',
+              lastUpdated: '2026',
+            },
+          ],
+        },
+        {
+          id: 'mcu-notopic',
+          name: 'NoTopic',
+          boardModel: 'ESP32',
+          roomId: 'rm-keep',
+          firmware: '1.0',
+          ipAddress: '10.0.0.10',
+          macAddress: 'AA:BB:CC:DD:EE:10',
+          authToken: 't',
+          online: true,
+          rssi: -45,
+          uptime: '1d',
+          freeHeapKb: 100,
+          mqttTopic: '',
+          commandTopic: '',
+          coreId: 'core-edge',
+          mapX: 1,
+          mapY: 1,
+          pins: [
+            {
+              pin: 'V2',
+              label: 'V2',
+              direction: 'output',
+              dataType: 'boolean',
+              value: false,
+              lastUpdated: '2026',
+            },
+          ],
+        },
+      ],
+      scenes: [
+        ...cur3.scenes,
+        {
+          id: 'sc-empty-core',
+          name: 'EmptyCoreScene',
+          accent: 'blue',
+          icon: 'sun',
+          actions: [{ targetType: 'device', targetId: 'dev-empty-core', value: true }],
+        },
+      ],
+      deviceGroups: [
+        ...cur3.deviceGroups,
+        { id: 'grp-empty-core', name: 'EmptyCoreGrp', roomId: 'rm-keep', deviceIds: ['dev-empty-core'], icon: 'cpu' },
+      ],
+    });
+    await s3.uc.executeCommand('u1', 'security:set', { mode: 'Armed Away' });
+    await s3.uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'mcu-cmdkey', pinName: 'V1', value: true });
+    await s3.uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'mcu-cmdkey', pinName: 'V3', value: true });
+    await s3.uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'mcu-notopic', pinName: 'V2', value: true });
+    await s3.uc.executeCommand('u1', 'scene:run', { sceneId: 'sc-empty-core' });
+    await s3.uc.executeCommand('u1', 'group:toggle', { groupId: 'grp-empty-core' });
+
+    s3.db.close();
     s2.db.close();
   });
 });

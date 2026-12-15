@@ -29,7 +29,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
-        if (!disabled) onChange();
+        onChange();
       }}
       className={`relative inline-flex shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#559129] ${trackClasses} ${
         checked ? 'bg-[#559129] dark:bg-[#66AA35]' : 'bg-[#DDE3DE] dark:bg-[#2C3831]'

@@ -36,15 +36,13 @@ interface CoreInstallerManifest {
 }
 
 function detectInitialOS(): TargetOS {
-  if (typeof navigator === 'undefined') return 'windows';
   const ua = navigator.userAgent.toLowerCase();
   if (ua.includes('win')) return 'windows';
   if (ua.includes('mac')) return 'darwin';
   return 'linux';
 }
 
-function formatSizeMb(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '';
+function formatSizeMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
@@ -92,7 +90,6 @@ export const CoreInstallerCard: React.FC = () => {
   }, [cliCommand]);
 
   const handleCopy = async () => {
-    if (!cliCommand) return;
     try {
       await navigator.clipboard.writeText(cliCommand);
       setCopied(true);

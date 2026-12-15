@@ -166,6 +166,29 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       url: 'http://127.0.0.1:8080',
       token: 'tok',
     });
+    const emptyRegistry = new RuangKitCoreRegistry({
+      coreRepo: new SqliteCoreRepository(openSqliteDatabase(':memory:')),
+    });
+    expect(emptyRegistry.getDefaultCoreId()).toBe('');
+
+    const syncSpy = vi.spyOn(addedHttp.client, 'syncState').mockResolvedValue({
+      version: '1.3.0',
+      coreName: 'HTTP Core',
+      uptimeSec: 14,
+      tuyaLocalOnline: 0,
+      discoveredLan: [],
+      tuyaDevices: [],
+      zigbeeOnline: false,
+      zigbeePermitJoinSeconds: 0,
+      zigbeeDevices: [],
+      logs: undefined as unknown as [],
+    });
+    await registry.addOrConfigureCore({
+      id: 'http-core',
+      url: 'http://127.0.0.1:8080',
+      token: 'tok',
+    });
+    syncSpy.mockRestore();
     getKeySpy.mockRestore();
     expect(reconf.client.id).toBe('http-core');
 
