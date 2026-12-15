@@ -168,7 +168,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                   onChange={(e) => setVirtualPin(e.target.value)}
                   className={`${selectCls} font-mono`}
                 >
-                  {(selectedMcu?.pins ?? []).map((p) => (
+                  {selectedMcu!.pins.map((p) => (
                     <option key={p.pin} value={p.pin}>
                       {p.pin} — {p.label}
                     </option>

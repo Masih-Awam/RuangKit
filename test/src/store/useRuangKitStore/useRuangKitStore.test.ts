@@ -1,0 +1,288 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { renderHook, act } from '@testing-library/react';
+import type { AppState } from '../../../../src/types/iot';
+import type { WsClientCallbacks } from '../../../../src/infrastructure/wsClient';
+
+const mockState = {
+  wsCallbacks: null as WsClientCallbacks | null,
+  connectSpy: vi.fn(),
+  disconnectSpy: vi.fn(),
+  sendCommandSpy: vi.fn(),
+  loginRequestSpy: vi.fn(),
+  registerRequestSpy: vi.fn(),
+  logoutRequestSpy: vi.fn(async () => {}),
+  inspectCoreDbSpy: vi.fn(),
+  runCoreConsoleSpy: vi.fn(),
+};
+
+vi.mock('../../../../src/infrastructure/wsClient', () => ({
+  RuangKitWsClient: class {
+    constructor(callbacks: WsClientCallbacks) {
+      mockState.wsCallbacks = callbacks;
+    }
+    connect(token: string) {
+      mockState.connectSpy(token);
+    }
+    disconnect() {
+      mockState.disconnectSpy();
+    }
+    sendCommand(action: string, data?: Record<string, unknown>) {
+      mockState.sendCommandSpy(action, data);
+    }
+  },
+}));
+
+vi.mock('../../../../src/infrastructure/authClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/infrastructure/authClient')>();
+  return {
+    ...actual,
+    loginRequest: (...args: unknown[]) => mockState.loginRequestSpy(...args),
+    registerRequest: (...args: unknown[]) => mockState.registerRequestSpy(...args),
+    logoutRequest: (...args: unknown[]) => mockState.logoutRequestSpy(...args),
+    inspectCoreDbRequest: (...args: unknown[]) => mockState.inspectCoreDbSpy(...args),
+    runCoreConsoleRequest: (...args: unknown[]) => mockState.runCoreConsoleSpy(...args),
+  };
+});
+
+import { ApiProblemError } from '../../../../src/infrastructure/authClient';
+import { useRuangKitStore } from '../../../../src/store/useRuangKitStore';
+
+describe('src/store/useRuangKitStore', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('handles login, register, logout, toast lifecycle, WS callbacks, core inspection, and all actions', async () => {
+    vi.useFakeTimers();
+    const { result, unmount } = renderHook(() => useRuangKitStore());
+
+    expect(result.current.user).toBeNull();
+    expect(result.current.state).toBeNull();
+
+    // Unauthenticated inspectCoreDb / runCoreConsole return null
+    expect(await result.current.actions.inspectCoreDb('c1')).toBeNull();
+    expect(await result.current.actions.runCoreConsole('c1', 'ping')).toBeNull();
+
+    // Logout without token
+    await act(async () => {
+      await result.current.authActions.logout();
+    });
+    expect(mockState.logoutRequestSpy).not.toHaveBeenCalled();
+
+    // notifyFormError & manual dismissToast + auto-dismiss timeout
+    act(() => {
+      result.current.notifyFormError('Bad Input', 'Check fields');
+    });
+    expect(result.current.toasts.length).toBeGreaterThan(0);
+    const toastId = result.current.toasts[0].id;
+    act(() => {
+      result.current.dismissToast(toastId);
+    });
+    act(() => {
+      result.current.notifyFormError('Auto Dismiss');
+    });
+    act(() => {
+      vi.advanceTimersByTime(4600);
+    });
+
+    // Login failures: ApiProblemError (4xx & 5xx), Error, non-Error
+    mockState.loginRequestSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Invalid', status: 401, detail: 'bad pass', traceId: 't1' })
+    );
+    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
+    expect(result.current.authProblem?.status).toBe(401);
+
+    mockState.loginRequestSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Server', status: 500, detail: 'secret', traceId: 't2' })
+    );
+    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
+
+    mockState.loginRequestSpy.mockRejectedValueOnce(new Error('network down'));
+    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
+
+    mockState.loginRequestSpy.mockRejectedValueOnce('raw-err');
+    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
+
+    act(() => {
+      result.current.authActions.clearAuthError();
+    });
+    expect(result.current.authProblem).toBeNull();
+
+    // Register failures: ApiProblemError (4xx & 5xx), Error, non-Error
+    mockState.registerRequestSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Conflict', status: 409, detail: 'exists' })
+    );
+    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
+
+    mockState.registerRequestSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Err', status: 503, detail: 'down' })
+    );
+    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
+
+    mockState.registerRequestSpy.mockRejectedValueOnce(new Error('reg net'));
+    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
+
+    mockState.registerRequestSpy.mockRejectedValueOnce('reg-str');
+    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
+
+    // Register success
+    const fakeState = { activeCoreId: 'c1' } as AppState;
+    mockState.registerRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-reg',
+      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Administrator' },
+      state: fakeState,
+    });
+    expect(await act(async () => result.current.authActions.register('Alice', 'a@b.c', 'pw'))).toBe(true);
+    expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-reg');
+
+    // Login success
+    mockState.loginRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-login',
+      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Administrator' },
+      state: fakeState,
+    });
+    expect(await act(async () => result.current.authActions.login('a@b.c', 'pw'))).toBe(true);
+    expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-login');
+
+    // WS callbacks
+    act(() => {
+      mockState.wsCallbacks!.onStatus('open');
+      mockState.wsCallbacks!.onState(fakeState);
+      mockState.wsCallbacks!.onCommandOk?.('core:add', 'tp');
+      mockState.wsCallbacks!.onCommandOk?.('device:toggle', 'tp'); // unmapped toast
+      mockState.wsCallbacks!.onProblem({ type: 't', title: 'Bad', status: 422, detail: 'err', traceId: 't3' });
+      mockState.wsCallbacks!.onProblem({ type: 't', title: 'Crash', status: 500, detail: 'secret', traceId: 't4' });
+      result.current.clearProblem();
+    });
+    expect(result.current.wsStatus).toBe('open');
+    expect(result.current.lastProblem).toBeNull();
+
+    // Authenticated inspectCoreDb & runCoreConsole (success, ApiProblemError 4xx/5xx, generic error)
+    mockState.inspectCoreDbSpy.mockResolvedValueOnce({ table: 'core_logs', columns: [], rows: [], total: 0 });
+    expect(await result.current.actions.inspectCoreDb('c1')).toMatchObject({ table: 'core_logs' });
+
+    mockState.inspectCoreDbSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'NotFound', status: 404, detail: 'missing' })
+    );
+    expect(await result.current.actions.inspectCoreDb('c1')).toBeNull();
+
+    mockState.inspectCoreDbSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Server', status: 500, detail: 'down' })
+    );
+    expect(await result.current.actions.inspectCoreDb('c1')).toBeNull();
+
+    mockState.inspectCoreDbSpy.mockRejectedValueOnce(new Error('net'));
+    expect(await result.current.actions.inspectCoreDb('c1')).toBeNull();
+
+    mockState.runCoreConsoleSpy.mockResolvedValueOnce({ ok: true, command: 'ping', output: 'pong' });
+    expect(await result.current.actions.runCoreConsole('c1', 'ping')).toMatchObject({ ok: true });
+
+    mockState.runCoreConsoleSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Bad', status: 400, detail: 'invalid' })
+    );
+    expect(await result.current.actions.runCoreConsole('c1', 'ping')).toBeNull();
+
+    mockState.runCoreConsoleSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Err', status: 502, detail: 'bad gw' })
+    );
+    expect(await result.current.actions.runCoreConsole('c1', 'ping')).toBeNull();
+
+    mockState.runCoreConsoleSpy.mockRejectedValueOnce(new Error('net'));
+    expect(await result.current.actions.runCoreConsole('c1', 'ping')).toBeNull();
+
+    // Every single action wrapper
+    act(() => {
+      result.current.actions.setActiveHome('h1');
+      result.current.actions.selectCore('c1');
+      result.current.actions.addCore({ name: 'C', transportMode: 'http', url: 'https://x.io', token: 't' });
+      result.current.actions.configureCore({ coreId: 'c1', transportMode: 'cloud-mqtt', coreKey: 'k' });
+      result.current.actions.removeCore('c1');
+      result.current.actions.syncCore('c1');
+      result.current.actions.clearCoreLogs('c1');
+      result.current.actions.toggleDevice('d1', 'Dashboard');
+      result.current.actions.setDeviceLevel('d1', 50);
+      result.current.actions.toggleFavoriteDevice('d1');
+      result.current.actions.deleteDevice('d1');
+      result.current.actions.provisionDevice({
+        name: 'Lamp',
+        roomId: 'r1',
+        category: 'lights',
+        protocol: 'mqtt',
+      });
+      result.current.actions.toggleGroup('g1');
+      result.current.actions.addDeviceGroup({ name: 'G', roomId: 'r1', deviceIds: [], icon: 'cpu' });
+      result.current.actions.deleteDeviceGroup('g1');
+      result.current.actions.adjustThermostat(22, true);
+      result.current.actions.adjustThermostat(1);
+      result.current.actions.toggleThermostat();
+      result.current.actions.setSecurityMode('Armed Home');
+      result.current.actions.updateVirtualPin('m1', 'V1', true);
+      result.current.actions.publishMqtt('t/1', { on: true }, 'c1');
+      result.current.actions.configureCloudMqtt({ brokerUrl: 'mqtts://b.io:8883' });
+      result.current.actions.syncCloudMqtt('k');
+      result.current.actions.addWidget({
+        title: 'W',
+        type: 'value',
+        mcuId: 'm1',
+        virtualPin: 'V1',
+        roomId: 'r1',
+        accent: 'blue',
+      });
+      result.current.actions.removeWidget('w1');
+      result.current.actions.runScene('s1');
+      result.current.actions.addScene({ name: 'S', accent: 'blue', icon: 'sun', actions: [] });
+      result.current.actions.deleteScene('s1');
+      result.current.actions.toggleAutomation('a1');
+      result.current.actions.testRunAutomation('a1');
+      result.current.actions.addAutomation({
+        name: 'A',
+        enabled: true,
+        trigger: { type: 'virtualPin', sourceId: 'm1', sourceLabel: 'M', pin: 'V1', operator: '>', threshold: 1 },
+        action: { type: 'device', targetId: 'd1', targetLabel: 'D', value: true },
+      });
+      result.current.actions.deleteAutomation('a1');
+      result.current.actions.startZigbeePermitJoin('c1');
+      result.current.actions.switchTuyaMode('d1', 'local');
+      result.current.actions.addRoom({ name: 'Study', floor: 'F1', targetTemp: 23, icon: 'cpu' });
+      result.current.actions.deleteRoom('r1');
+      result.current.actions.addMember({
+        name: 'Nadia',
+        email: 'n@b.c',
+        role: 'Member',
+        avatarVariant: 'nadia',
+        locationLabel: 'Home',
+        atHome: true,
+      });
+      result.current.actions.removeMember('mem1');
+      result.current.actions.updateProfile({ name: 'Alice 2' });
+      result.current.actions.markAllNotificationsRead();
+      result.current.actions.resetWorkspace();
+    });
+    expect(mockState.sendCommandSpy).toHaveBeenCalledWith('workspace:reset', {});
+
+    // onUnauthorized clears session
+    act(() => {
+      mockState.wsCallbacks!.onUnauthorized();
+    });
+    expect(result.current.user).toBeNull();
+
+    // Login again and logout with active token
+    mockState.loginRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-2',
+      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Administrator' },
+      state: fakeState,
+    });
+    await act(async () => {
+      await result.current.authActions.login('a@b.c', 'pw');
+    });
+    await act(async () => {
+      await result.current.authActions.logout();
+    });
+    expect(mockState.logoutRequestSpy).toHaveBeenCalledWith('jwt-2');
+
+    unmount();
+    expect(mockState.disconnectSpy).toHaveBeenCalled();
+  });
+});

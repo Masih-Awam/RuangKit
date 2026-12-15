@@ -49,7 +49,7 @@ function upsertDevice(devices: Device[], incoming: Device): Device[] {
     ...incoming,
     isFavorite: prev.isFavorite,
     roomId: prev.roomId || incoming.roomId,
-    metrics: { ...(prev.metrics ?? {}), ...(incoming.metrics ?? {}) },
+    metrics: { ...(prev.metrics ?? {}), ...incoming.metrics },
   };
   return next;
 }
@@ -449,7 +449,7 @@ const PlcControlMapper: TelemetryMapperStrategy = {
 const ZigbeeSensorMapper: TelemetryMapperStrategy = {
   matches: (topic) => /\/0x[0-9a-f]+\/data$/i.test(topic),
   apply: (state, topic, payload, traceparent, timestamp) => {
-    const ieee = topic.split('/').find((seg) => /^0x[0-9a-f]+$/i.test(seg)) || '0xsensor';
+    const ieee = topic.split('/').find((seg) => /^0x[0-9a-f]+$/i.test(seg))!;
     const shortId = ieee.slice(-4).toUpperCase();
     const id = `mqtt-zigbee-${ieee.toLowerCase()}`;
     const mcuId = `mcu-zigbee-${ieee.toLowerCase()}`;
@@ -611,7 +611,7 @@ export function ingestMqttPacketIntoState(
   const coreId = packet.coreId || state.activeCoreId || 'core-primary';
   const traceparent = extractTraceparentFromPayload(parsed);
   const timestamp = packet.receivedAtIso || nowIso();
-  const mapper = MAPPERS.find((m) => m.matches(packet.topic, parsed)) ?? GenericJsonMapper;
+  const mapper = MAPPERS.find((m) => m.matches(packet.topic, parsed))!;
   const { nextState: mappedState, deviceId, summary, metrics } = mapper.apply(
     state,
     packet.topic,

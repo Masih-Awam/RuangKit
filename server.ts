@@ -67,7 +67,7 @@ function sendProblem(
     );
 }
 
-async function startServer(): Promise<void> {
+export async function startServer() {
   const env = loadServerEnv();
   const app = express();
   const httpServer = http.createServer(app);
@@ -324,7 +324,7 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/installer/core/binary/:asset', (req: TracedRequest, res: Response) => {
-    const asset = String(req.params.asset || '').trim();
+    const asset = String(req.params.asset).trim();
     const resolved = coreInstaller.resolveBinaryAsset(asset);
     if (!resolved) {
       sendProblem(
@@ -345,7 +345,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/installer/core/package/:packageId', (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
-      const packageId = String(req.params.packageId || '').trim();
+      const packageId = String(req.params.packageId).trim();
       const origin = getRequestOrigin(req);
       const brokerUrl = cloudMqttClient.getStatus().brokerUrl;
       const pkg = coreInstaller.buildClickablePackage(packageId, origin, brokerUrl);
@@ -453,7 +453,7 @@ async function startServer(): Promise<void> {
       sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
       return;
     }
-    const trace = traceLogger.getByTraceId(String(req.params.traceId || ''));
+    const trace = traceLogger.getByTraceId(String(req.params.traceId));
     if (!trace) {
       sendProblem(req, res, 404, 'Not Found', 'Trace ID not found.', 'trace-not-found');
       return;
@@ -469,7 +469,7 @@ async function startServer(): Promise<void> {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
       }
-      const coreId = String(req.params.coreId || '').trim();
+      const coreId = String(req.params.coreId).trim();
       const client = coreRegistry.getClient(coreId);
       if (!client) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
@@ -477,7 +477,7 @@ async function startServer(): Promise<void> {
       }
       const table = typeof req.query.table === 'string' ? req.query.table : 'core_logs';
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
-      const data = await client.inspectDatabase(table, limit, req.traceparent || createTraceparent());
+      const data = await client.inspectDatabase(table, limit, req.traceparent!);
       res.json(data);
     } catch (err) {
       next(err);
@@ -491,7 +491,7 @@ async function startServer(): Promise<void> {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
       }
-      const coreId = String(req.params.coreId || '').trim();
+      const coreId = String(req.params.coreId).trim();
       const client = coreRegistry.getClient(coreId);
       if (!client) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
@@ -505,7 +505,7 @@ async function startServer(): Promise<void> {
         });
         return;
       }
-      const result = await client.runConsoleCommand(command, req.traceparent || createTraceparent());
+      const result = await client.runConsoleCommand(command, req.traceparent!);
       res.json(result);
     } catch (err) {
       next(err);
@@ -514,7 +514,7 @@ async function startServer(): Promise<void> {
 
   // Central HTTP 5xx Error Masker + W3C Trace Recorder
   app.use((err: unknown, req: TracedRequest, res: Response, _next: NextFunction) => {
-    const tp = req.traceparent || createTraceparent();
+    const tp = req.traceparent!;
     if (err instanceof AppError && err.status < 500) {
       sendProblem(req, res, err.status, err.title, err.detail, err.slug, err.fieldErrors);
       return;
@@ -572,6 +572,19 @@ async function startServer(): Promise<void> {
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
+
+  return {
+    app,
+    httpServer,
+    db,
+    coreRegistry,
+    cloudMqttClient,
+    workspaceUseCases,
+    traceLogger,
+    shutdown,
+  };
 }
 
-void startServer();
+if (!process.env.VITEST) {
+  void startServer();
+}

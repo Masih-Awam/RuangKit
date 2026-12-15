@@ -1,13 +1,24 @@
 export class AppError extends Error {
+  public readonly status: number;
+  public readonly title: string;
+  public readonly detail: string;
+  public readonly slug: string;
+  public readonly fieldErrors?: Record<string, string>;
+
   constructor(
-    public readonly status: number,
-    public readonly title: string,
-    public readonly detail: string,
-    public readonly slug: string = 'request-error',
-    public readonly fieldErrors?: Record<string, string>
+    status: number,
+    title: string,
+    detail: string,
+    slug: string = 'request-error',
+    fieldErrors?: Record<string, string>
   ) {
     super(detail);
     this.name = 'AppError';
+    this.status = status;
+    this.title = title;
+    this.detail = detail;
+    this.slug = slug;
+    this.fieldErrors = fieldErrors;
   }
 }
 

@@ -116,7 +116,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
     }
 
     if (Object.keys(errs).length > 0 || !parsedObj) {
-      const msg = Object.values(errs)[0] || 'Invalid publish input.';
+      const msg = Object.values(errs)[0];
       setPubErrors(errs);
       onNotifyError('Invalid MQTT form', msg);
       return;
@@ -534,7 +534,6 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     type="button"
                     disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || consoleRunning}
                     onClick={async () => {
-                      if (!state.activeCoreId) return;
                       setConsoleCmd(preset);
                       setConsoleError('');
                       setConsoleRunning(true);
@@ -630,7 +629,6 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                         type="button"
                         disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || dbLoading}
                         onClick={async () => {
-                          if (!state.activeCoreId) return;
                           setDbTable(tbl.name);
                           setDbLoading(true);
                           const data = await onInspectCoreDb(state.activeCoreId, tbl.name, 25);
@@ -657,7 +655,6 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   type="button"
                   disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || dbLoading}
                   onClick={async () => {
-                    if (!state.activeCoreId) return;
                     setDbLoading(true);
                     const data = await onInspectCoreDb(state.activeCoreId, dbTable, 25);
                     if (data) setDbSnapshot(data);

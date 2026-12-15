@@ -171,13 +171,22 @@ function countDevicesByCore(devices: Device[]): Record<string, number> {
 
 export class WorkspaceUseCases {
   private hub: IRealtimeHub | null = null;
+  private readonly workspaceRepo: IWorkspaceRepository;
+  private readonly userRepo: IUserRepository;
+  private readonly coreRegistry: ICoreRegistry;
+  private readonly cloudMqttBridge?: ICloudMqttBridge;
 
   constructor(
-    private readonly workspaceRepo: IWorkspaceRepository,
-    private readonly userRepo: IUserRepository,
-    private readonly coreRegistry: ICoreRegistry,
-    private readonly cloudMqttBridge?: ICloudMqttBridge
-  ) {}
+    workspaceRepo: IWorkspaceRepository,
+    userRepo: IUserRepository,
+    coreRegistry: ICoreRegistry,
+    cloudMqttBridge?: ICloudMqttBridge
+  ) {
+    this.workspaceRepo = workspaceRepo;
+    this.userRepo = userRepo;
+    this.coreRegistry = coreRegistry;
+    this.cloudMqttBridge = cloudMqttBridge;
+  }
 
   attachRealtimeHub(hub: IRealtimeHub): void {
     this.hub = hub;
@@ -212,8 +221,7 @@ export class WorkspaceUseCases {
 
     const mqttStatus = activeNode?.mqttStatus ?? { ...DEFAULT_MQTT_STATUS };
     const tuyaStatus = activeNode?.tuyaStatus ?? { ...DEFAULT_TUYA_STATUS };
-    const cloudMqtt =
-      this.cloudMqttBridge?.getStatus() ?? state.cloudMqtt ?? { ...DEFAULT_CLOUD_MQTT_STATUS };
+    const cloudMqtt = this.cloudMqttBridge?.getStatus() ?? state.cloudMqtt;
 
     return {
       ...state,

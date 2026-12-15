@@ -171,7 +171,7 @@ export class GcsSqliteSync {
       return this.syncInFlight;
     }
 
-    this.syncInFlight = (async () => {
+    const task = (async () => {
       const snapPath = path.join(os.tmpdir(), `ruangkit-cloud-snap-${process.pid}-${Date.now()}.db`);
       try {
         const escapedSnap = snapPath.replace(/'/g, "''");
@@ -210,11 +210,17 @@ export class GcsSqliteSync {
         } catch {
           // ignore cleanup
         }
-        this.syncInFlight = null;
       }
     })();
 
-    return this.syncInFlight;
+    this.syncInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.syncInFlight === task) {
+        this.syncInFlight = null;
+      }
+    }
   }
 
   scheduleSync(db: DatabaseSync, dbPath: string, delayMs = 1500): void {

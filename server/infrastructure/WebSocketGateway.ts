@@ -28,13 +28,19 @@ export class WebSocketGateway implements IRealtimeHub {
   private readonly wss: WebSocketServer;
   private readonly clients = new Map<string, ClientSession>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private readonly authUseCases: AuthUseCases;
+  private readonly workspaceUseCases: WorkspaceUseCases;
+  private readonly traceLogger: TraceErrorLogger;
 
   constructor(
     httpServer: HttpServer,
-    private readonly authUseCases: AuthUseCases,
-    private readonly workspaceUseCases: WorkspaceUseCases,
-    private readonly traceLogger: TraceErrorLogger = new TraceErrorLogger()
+    authUseCases: AuthUseCases,
+    workspaceUseCases: WorkspaceUseCases,
+    traceLogger: TraceErrorLogger = new TraceErrorLogger()
   ) {
+    this.authUseCases = authUseCases;
+    this.workspaceUseCases = workspaceUseCases;
+    this.traceLogger = traceLogger;
     this.wss = new WebSocketServer({ noServer: true });
     this.workspaceUseCases.attachRealtimeHub(this);
 
