@@ -263,6 +263,8 @@ jobs:
           set -euo pipefail
           cp ruangkit-core/installer/install.sh dist/install.sh
           cp ruangkit-core/installer/install.ps1 dist/install.ps1
+          printf '%s\n' "$RELEASE_TAG" > dist/VERSION
+          test "$(cat dist/VERSION)" = "$RELEASE_TAG"
           cd dist
           find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name SHA256SUMS.sig ! -name SHA256SUMS.cosign.bundle -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
 
