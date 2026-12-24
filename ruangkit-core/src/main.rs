@@ -340,7 +340,7 @@ fn install_command_at(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    install_command_at_inner(&data_dir, &bin_dir, options, stdout, stderr)
+    install_command_at_inner(data_dir, bin_dir, options, stdout, stderr)
 }
 
 fn install_command_at_inner(
