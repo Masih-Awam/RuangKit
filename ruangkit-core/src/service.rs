@@ -32,7 +32,10 @@ pub fn run_service_action(action: &str) -> Result<String, String> {
     } else if cfg!(target_os = "macos") {
         Platform::MacOS
     } else {
-        return Err("native service management is supported on Linux/systemd, macOS/launchd, and Windows".into());
+        return Err(
+            "native service management is supported on Linux/systemd, macOS/launchd, and Windows"
+                .into(),
+        );
     };
     let runner = NativeRunner;
     service_action(platform, action, &runner)
@@ -229,10 +232,12 @@ fn linux_service(
     env_path: &Path,
     runner: &dyn CommandRunner,
 ) -> Result<String, String> {
+    validate_unit_values(&[exe, env_path])?;
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .ok_or("HOME/XDG_CONFIG_HOME is required for user service")?;
+    validate_unit_values(&[&config_home])?;
     let unit_dir = config_home.join("systemd/user");
     let unit_file = unit_dir.join("ruangkit-core.service");
     if action == "install" {
@@ -334,11 +339,11 @@ fn windows_service(
     let args = match action {
         "uninstall" => vec!["delete".into(), service.into()],
         "status" => vec!["query".into(), service.into()],
-        "start" | "stop" | "restart" => {
-            if action == "restart" {
-                run_ok(runner, "sc.exe", &["stop".into(), service.into()])?;
-            }
-            vec![action.into(), service.into()]
+        "start" | "stop" => vec![action.into(), service.into()],
+        "restart" => {
+            run_ok(runner, "sc.exe", &["stop".into(), service.into()])?;
+            run_ok(runner, "sc.exe", &["start".into(), service.into()])?;
+            return Ok("Service restart complete".into());
         }
         _ => unreachable!(),
     };
@@ -359,6 +364,7 @@ fn macos_service(
     home: &Path,
     runner: &dyn CommandRunner,
 ) -> Result<String, String> {
+    validate_unit_values(&[exe, env_path, home])?;
     let label = "io.ruangkit.ruangkit-core";
     let plist = home.join("Library/LaunchAgents/ruangkit-core.plist");
     if action == "install" {
@@ -412,6 +418,16 @@ fn macos_service(
     }
     checked_output(output, "launchctl")?;
     Ok(format!("Service {action} complete"))
+}
+
+fn validate_unit_values(paths: &[&Path]) -> Result<(), String> {
+    if paths
+        .iter()
+        .any(|path| path.to_string_lossy().chars().any(char::is_control))
+    {
+        return Err("service unit paths must not contain control characters".into());
+    }
+    Ok(())
 }
 
 fn xml_escape(value: &str) -> String {
@@ -526,5 +542,18 @@ mod tests {
         assert_eq!(calls.lock().unwrap()[0].0, "launchctl");
         assert_eq!(calls.lock().unwrap()[0].1[0..2], ["load", "-w"]);
         assert!(macos_service("status", exe, &env_path, directory.path(), &runner).is_ok());
+    }
+
+    #[test]
+    fn service_unit_paths_reject_controls_and_windows_restart_uses_stop_then_start() {
+        let invalid = Path::new("/tmp/ruangkit\nInjected=1");
+        assert!(validate_unit_values(&[invalid]).is_err());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let runner = MockRunner(calls.clone());
+        windows_service("restart", Path::new("core.exe"), Path::new(".env"), &runner).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1, ["stop", "RuangKitCore"]);
+        assert_eq!(calls[1].1, ["start", "RuangKitCore"]);
     }
 }

@@ -7,6 +7,7 @@ import {
   CoreInstallerService,
   sanitizeOrigin,
   sanitizePublicMqttUrl,
+  parseCargoPackageVersion,
 } from '../../../../server/infrastructure/CoreInstallerService.ts';
 
 describe('server/infrastructure/CoreInstallerService', () => {
@@ -107,6 +108,15 @@ describe('server/infrastructure/CoreInstallerService', () => {
     );
     expect(sanitizePublicMqttUrl('mqtts://broker.test:8883')).toBe('');
     vi.stubGlobal('URL', RealUrl);
+  });
+
+  it('reads the package version only inside the Cargo package table', () => {
+    expect(
+      parseCargoPackageVersion(
+        '[package]\nname="ruangkit-core"\nversion = "2.4.1"\n\n[dependencies]\nversion = "99.0.0"\n'
+      )
+    ).toBe('2.4.1');
+    expect(parseCargoPackageVersion('[dependencies]\nversion = "99.0.0"')).toBeNull();
   });
 
   it('generates manifest, hashes, install scripts, packages, tar.gz/zip bundles, and blocks traversal', async () => {

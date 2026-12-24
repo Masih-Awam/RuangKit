@@ -12,6 +12,7 @@ pub mod tuya_local;
 pub mod updater;
 
 use axum::Router;
+use secrecy::ExposeSecret;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -41,7 +42,8 @@ pub async fn router(
         )
         .map_err(std::io::Error::other)?,
     );
-    let db = persistence::open_with_secrets(&config.db_path, &secrets)?;
+    let mut db = persistence::open_with_secrets(&config.db_path, &secrets)?;
+    seed_environment_config(&mut db, &config, &secrets)?;
     let core_key = resolve_core_key(
         &db,
         &secrets,
@@ -62,6 +64,77 @@ pub async fn router(
     };
     api::restore_saved_sessions(&state).await;
     Ok(api::router(state))
+}
+
+fn seed_environment_config(
+    db: &mut rusqlite::Connection,
+    config: &config::CoreConfig,
+    secrets: &secret_store::SecretStore,
+) -> rusqlite::Result<()> {
+    seed_environment_config_from(db, config, secrets, crate::envfile::read())
+}
+
+fn seed_environment_config_from(
+    db: &mut rusqlite::Connection,
+    config: &config::CoreConfig,
+    secrets: &secret_store::SecretStore,
+    env: std::collections::BTreeMap<String, String>,
+) -> rusqlite::Result<()> {
+    let encrypt = |value: &str| {
+        secrets
+            .encrypt(value)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+    };
+    let local_url = env.get("LOCAL_MQTT_URL").cloned().unwrap_or_default();
+    if !local_url.is_empty() {
+        let user = encrypt(env.get("LOCAL_MQTT_USER").map(String::as_str).unwrap_or(""))?;
+        let pass = encrypt(env.get("LOCAL_MQTT_PASS").map(String::as_str).unwrap_or(""))?;
+        db.execute("INSERT OR IGNORE INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default',?1,?2,?3,?4)", rusqlite::params![local_url,user,pass,chrono::Utc::now().to_rfc3339()])?;
+    }
+    let zigbee_url = env.get("ZIGBEE_MQTT_URL").cloned().unwrap_or_default();
+    if !zigbee_url.is_empty() {
+        let user = encrypt(
+            env.get("ZIGBEE_MQTT_USER")
+                .map(String::as_str)
+                .unwrap_or(""),
+        )?;
+        let pass = encrypt(
+            env.get("ZIGBEE_MQTT_PASS")
+                .map(String::as_str)
+                .unwrap_or(""),
+        )?;
+        let topic = env
+            .get("ZIGBEE_BASE_TOPIC")
+            .map(String::as_str)
+            .unwrap_or("zigbee2mqtt");
+        db.execute("INSERT OR IGNORE INTO zigbee_config(id,broker_url,username,password,base_topic,updated_at) VALUES('default',?1,?2,?3,?4,?5)", rusqlite::params![zigbee_url,user,pass,topic,chrono::Utc::now().to_rfc3339()])?;
+    }
+    if let Some(url) = config
+        .cloud_mqtt_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+    {
+        let username = encrypt(config.cloud_mqtt_username.as_deref().unwrap_or(""))?;
+        let password = encrypt(
+            config
+                .cloud_mqtt_password
+                .as_ref()
+                .map(|secret| secret.expose_secret())
+                .unwrap_or(""),
+        )?;
+        let key = encrypt(config.cloud_mqtt_core_key.as_deref().unwrap_or(""))?;
+        db.execute("INSERT OR IGNORE INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default',?1,?2,?3,?4,?5,?6)", rusqlite::params![url,username,password,key,config.coalesce_ms,chrono::Utc::now().to_rfc3339()])?;
+    }
+    let client_id = env.get("TUYA_CLIENT_ID").map(String::as_str).unwrap_or("");
+    let client_secret = env
+        .get("TUYA_CLIENT_SECRET")
+        .map(String::as_str)
+        .unwrap_or("");
+    if !client_id.is_empty() && !client_secret.is_empty() {
+        let encrypted = encrypt(client_secret)?;
+        db.execute("INSERT OR IGNORE INTO tuya_cloud_config(id,region,client_id,client_secret,uid,updated_at) VALUES('default',?1,?2,?3,?4,?5)", rusqlite::params![env.get("TUYA_REGION").map(String::as_str).unwrap_or("sg"),client_id,encrypted,env.get("TUYA_UID").map(String::as_str).unwrap_or(""),chrono::Utc::now().to_rfc3339()])?;
+    }
+    Ok(())
 }
 
 fn resolve_core_key(
@@ -153,5 +226,75 @@ mod tests {
                 std::env::remove_var("RUANGKIT_ENV_PATH");
             }
         }
+    }
+
+    #[test]
+    fn environment_seed_is_idempotent_and_keeps_secrets_encrypted() {
+        let secrets = secret_store::SecretStore::from_environment(true).unwrap();
+        let mut db =
+            persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
+        let config = config::CoreConfig {
+            bind_host: "127.0.0.1".into(),
+            port: 0,
+            token: secrecy::SecretString::new("test-token".into()),
+            name: "test-core".into(),
+            db_path: std::path::PathBuf::from(":memory:"),
+            cloud_mqtt_url: Some("mqtts://cloud.example:8883".into()),
+            cloud_mqtt_username: Some("cloud-user".into()),
+            cloud_mqtt_password: Some(secrecy::SecretString::new("cloud-pass".into())),
+            cloud_mqtt_core_key: Some("core_0123456789abcdef0123456789abcdef".into()),
+            coalesce_ms: 120,
+        };
+        let first = std::collections::BTreeMap::from([
+            ("LOCAL_MQTT_URL".into(), "mqtt://127.0.0.1:1883".into()),
+            ("LOCAL_MQTT_USER".into(), "seed-user".into()),
+            ("LOCAL_MQTT_PASS".into(), "seed-pass".into()),
+            ("ZIGBEE_MQTT_URL".into(), "mqtt://127.0.0.1:1884".into()),
+            ("ZIGBEE_MQTT_USER".into(), "zigbee-user".into()),
+            ("ZIGBEE_MQTT_PASS".into(), "zigbee-pass".into()),
+            ("ZIGBEE_BASE_TOPIC".into(), "zigbee2mqtt".into()),
+            ("TUYA_CLIENT_ID".into(), "client-1".into()),
+            ("TUYA_CLIENT_SECRET".into(), "tuya-secret".into()),
+        ]);
+        seed_environment_config_from(&mut db, &config, &secrets, first).unwrap();
+        let changed = std::collections::BTreeMap::from([
+            ("LOCAL_MQTT_URL".into(), "mqtt://changed:1883".into()),
+            ("LOCAL_MQTT_USER".into(), "new-user".into()),
+            ("LOCAL_MQTT_PASS".into(), "new-pass".into()),
+        ]);
+        seed_environment_config_from(&mut db, &config, &secrets, changed).unwrap();
+        let local: (String, String, String) = db
+            .query_row(
+                "SELECT broker_url,username,password FROM mqtt_config WHERE id='default'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(local.0, "mqtt://127.0.0.1:1883");
+        assert_ne!(local.1, "seed-user");
+        assert_eq!(secrets.decrypt(&local.1).unwrap(), "seed-user");
+        assert_eq!(secrets.decrypt(&local.2).unwrap(), "seed-pass");
+        let tuya: String = db
+            .query_row(
+                "SELECT client_secret FROM tuya_cloud_config WHERE id='default'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(secrets.decrypt(&tuya).unwrap(), "tuya-secret");
+        let cloud: (String, String, String, String) = db
+            .query_row(
+                "SELECT broker_url,username,password,core_key FROM cloud_mqtt_config WHERE id='default'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(cloud.0, "mqtts://cloud.example:8883");
+        assert_eq!(secrets.decrypt(&cloud.1).unwrap(), "cloud-user");
+        assert_eq!(secrets.decrypt(&cloud.2).unwrap(), "cloud-pass");
+        assert_eq!(
+            secrets.decrypt(&cloud.3).unwrap(),
+            "core_0123456789abcdef0123456789abcdef"
+        );
     }
 }

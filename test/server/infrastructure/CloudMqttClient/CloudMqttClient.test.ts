@@ -59,11 +59,12 @@ describe('server/infrastructure/CloudMqttClient', () => {
       signCloudCommand(
         '0123456789abcdef0123456789abcdef',
         'req-1',
+        'core_0123456789abcdef0123456789abcdef',
         'state:sync',
         { z: 'x', a: 1 },
         '2025-01-02T03:04:05Z'
       )
-    ).toBe('982b089a3103b9dfa36b93b3e3528c6b47ae39fa13ef33b9d3d7ef10f5ad15d1');
+    ).toBe('d9b42b3eb83bb523fd6eeb58ae416256225becdb61c800d675bcb3e5399c9a5b');
     expect(buildCloudMqttSubscriptions('invalid group!', true)).toHaveLength(3);
     expect(buildCloudMqttSubscriptions('my-grp', true)[0]).toBe(
       '$share/my-grp/ruangkit/v1/cores/+/telemetry'
@@ -261,7 +262,7 @@ describe('server/infrastructure/CloudMqttClient', () => {
     expect(signed.signature).toBe(
       crypto
         .createHmac('sha256', process.env.CLOUD_MQTT_COMMAND_KEY)
-        .update(`${signed.requestId}\nact\n{"nested":{"x":3,"y":2},"z":1}\n${signed.sentAtIso}`)
+        .update(`${signed.requestId}\ncore_2\nact\n{"nested":{"x":3,"y":2},"z":1}\n${signed.sentAtIso}`)
         .digest('hex')
     );
 
