@@ -139,12 +139,14 @@ impl TuyaCloudClient {
         sign_request(
             &self.client_id,
             self.client_secret.expose_secret(),
-            method,
-            path_and_query,
-            body,
-            timestamp,
-            token,
-            nonce,
+            SignatureInput {
+                method,
+                path: path_and_query,
+                body,
+                timestamp,
+                token,
+                nonce,
+            },
         )
     }
 
@@ -365,24 +367,29 @@ impl TuyaCloudClient {
     }
 }
 
-fn sign_request(
-    client_id: &str,
-    secret: &str,
-    method: &str,
-    path: &str,
-    body: &[u8],
-    timestamp: &str,
-    token: Option<&str>,
-    nonce: &str,
-) -> String {
-    let digest = format!("{:x}", Sha256::digest(body));
-    let string_to_sign = format!("{}\n{}\n\n{}", method.to_ascii_uppercase(), digest, path);
+struct SignatureInput<'a> {
+    method: &'a str,
+    path: &'a str,
+    body: &'a [u8],
+    timestamp: &'a str,
+    token: Option<&'a str>,
+    nonce: &'a str,
+}
+
+fn sign_request(client_id: &str, secret: &str, input: SignatureInput<'_>) -> String {
+    let digest = format!("{:x}", Sha256::digest(input.body));
+    let string_to_sign = format!(
+        "{}\n{}\n\n{}",
+        input.method.to_ascii_uppercase(),
+        digest,
+        input.path
+    );
     let message = format!(
         "{}{}{}{}{}",
         client_id,
-        token.unwrap_or(""),
-        timestamp,
-        nonce,
+        input.token.unwrap_or(""),
+        input.timestamp,
+        input.nonce,
         string_to_sign
     );
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
