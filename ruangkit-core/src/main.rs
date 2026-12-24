@@ -315,30 +315,44 @@ fn install_command(
     stderr: &mut dyn Write,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (data_dir, bin_dir) = native_paths()?;
-    install_command_at(
-        &data_dir,
-        &bin_dir,
+    let options = InstallOptions {
         cloud_url,
         cloud_mqtt,
         seed_config,
         no_tui,
         yes,
-        stdout,
-        stderr,
-    )
+    };
+    install_command_at(&data_dir, &bin_dir, &options, stdout, stderr)
+}
+
+struct InstallOptions<'a> {
+    cloud_url: Option<&'a str>,
+    cloud_mqtt: Option<&'a str>,
+    seed_config: Option<&'a Path>,
+    no_tui: bool,
+    yes: bool,
 }
 
 fn install_command_at(
     data_dir: &Path,
     bin_dir: &Path,
-    cloud_url: Option<&str>,
-    cloud_mqtt: Option<&str>,
-    seed_config: Option<&Path>,
-    no_tui: bool,
-    yes: bool,
+    options: &InstallOptions<'_>,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    install_command_at_inner(&data_dir, &bin_dir, options, stdout, stderr)
+}
+
+fn install_command_at_inner(
+    data_dir: &Path,
+    bin_dir: &Path,
+    options: &InstallOptions<'_>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let cloud_url = options.cloud_url;
+    let cloud_mqtt = options.cloud_mqtt;
+    let seed_config = options.seed_config;
     let env_path = data_dir.join(".env");
     std::fs::create_dir_all(data_dir)?;
     std::fs::create_dir_all(bin_dir)?;
@@ -400,7 +414,7 @@ fn install_command_at(
         "Installed RuangKitCore binary at {}",
         target.display()
     )?;
-    if yes {
+    if options.yes {
         if cfg!(target_os = "macos") {
             writeln!(stderr, "Service registration is unavailable on macOS in this Rust build; binary and configuration are installed.")?;
         } else {
@@ -418,7 +432,7 @@ fn install_command_at(
             stdout.write_all(&output.stdout)?;
         }
     }
-    if !no_tui {
+    if !options.no_tui {
         tui_command()?;
     }
     Ok(())
@@ -749,6 +763,34 @@ fn dashboard_lines(
 }
 
 #[cfg(test)]
+struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+#[cfg(test)]
+impl RestoreEnv {
+    fn capture(keys: &[&'static str]) -> Self {
+        Self(
+            keys.iter()
+                .map(|key| (*key, std::env::var_os(key)))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+impl Drop for RestoreEnv {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod cli_tests {
     use super::*;
     use std::sync::Mutex;
@@ -954,18 +996,14 @@ mod cli_tests {
         let data = dir.path().join("data");
         let bin = dir.path().join("bin");
         let mut output = Vec::new();
-        install_command_at(
-            &data,
-            &bin,
-            None,
-            None,
-            None,
-            true,
-            false,
-            &mut output,
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let options = InstallOptions {
+            cloud_url: None,
+            cloud_mqtt: None,
+            seed_config: None,
+            no_tui: true,
+            yes: false,
+        };
+        install_command_at(&data, &bin, &options, &mut output, &mut Vec::new()).unwrap();
         assert!(bin
             .join(if cfg!(windows) {
                 "ruangkit-core.exe"
@@ -978,45 +1016,20 @@ mod cli_tests {
         assert!(env_text.contains("CORE_AUTH_TOKEN="));
         assert!(!String::from_utf8(output).unwrap().contains("rkc_"));
         let invalid_dir = dir.path().join("invalid-install");
+        let invalid_options = InstallOptions {
+            cloud_url: None,
+            cloud_mqtt: Some("mqtt://not-tls.test"),
+            seed_config: None,
+            no_tui: true,
+            yes: false,
+        };
         assert!(install_command_at(
             &invalid_dir,
             &invalid_dir.join("bin"),
-            None,
-            Some("mqtt://not-tls.test"),
-            None,
-            true,
-            false,
+            &invalid_options,
             &mut Vec::new(),
             &mut Vec::new(),
         )
         .is_err());
-    }
-}
-
-#[cfg(test)]
-struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-#[cfg(test)]
-impl RestoreEnv {
-    fn capture(keys: &[&'static str]) -> Self {
-        Self(
-            keys.iter()
-                .map(|key| (*key, std::env::var_os(key)))
-                .collect(),
-        )
-    }
-}
-
-#[cfg(test)]
-impl Drop for RestoreEnv {
-    fn drop(&mut self) {
-        for (key, value) in self.0.drain(..) {
-            unsafe {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
     }
 }
