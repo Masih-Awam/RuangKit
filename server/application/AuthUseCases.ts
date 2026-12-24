@@ -43,6 +43,27 @@ export class AuthUseCases {
     return this.jwks.getJwks();
   }
 
+  bootstrapAdministrator(input: { name: string; email: string; password: string }): boolean {
+    const cleanName = input.name.trim();
+    const cleanEmail = input.email.trim().toLowerCase();
+    const password = input.password;
+    if (
+      !cleanName || cleanName.length < 2 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ||
+      password.length < 12 || password.length > 128 ||
+      this.userRepo.hasAdministrator() || this.userRepo.findByEmail(cleanEmail)
+    ) {
+      return false;
+    }
+    return this.userRepo.createAdministratorIfNone({
+      id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+      name: cleanName,
+      email: cleanEmail,
+      passwordHash: this.hashPassword(password),
+      role: 'Administrator',
+    });
+  }
+
   register(input: { name: string; email: string; password: string }): AuthOutcome {
     const cleanName = input.name.trim();
     const cleanEmail = input.email.trim().toLowerCase();
@@ -85,7 +106,7 @@ export class AuthUseCases {
       name: cleanName,
       email: cleanEmail,
       passwordHash: this.hashPassword(password),
-      role: 'Administrator',
+      role: 'Member',
     };
 
     this.userRepo.save(record);

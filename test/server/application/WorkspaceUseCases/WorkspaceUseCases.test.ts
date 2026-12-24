@@ -136,11 +136,18 @@ function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet = true):
 
 function makeRegistry(clients: IRuangKitCoreClient[] = []): ICoreRegistry {
   const map = new Map<string, IRuangKitCoreClient>(clients.map((c) => [c.id, c]));
+  const owners = new Map<string, string>(clients.map((c) => [c.id, 'u1']));
   return {
     listNodes: vi.fn((counts = {}) =>
       Array.from(map.values()).map((c) => c.getNodeSummary(counts[c.id] ?? 0))
     ),
     getClient: vi.fn((id) => map.get(id)),
+    getOwnerId: vi.fn((id) => owners.get(id)),
+    listNodesForOwner: vi.fn((ownerId, counts = {}) =>
+      Array.from(map.values())
+        .filter((c) => owners.get(c.id) === ownerId)
+        .map((c) => c.getNodeSummary(counts[c.id] ?? 0))
+    ),
     findClientByCoreKey: vi.fn((key) =>
       Array.from(map.values()).find((c) => c.getCoreKey() === key)
     ),
@@ -152,10 +159,14 @@ function makeRegistry(clients: IRuangKitCoreClient[] = []): ICoreRegistry {
         client = makeMockCoreClient(id, input.coreKey || 'core_new', Boolean(input.url));
         map.set(id, client);
       }
+      if (input.ownerId) owners.set(id, input.ownerId);
       const snapshot = input.url ? await client.syncState(createTraceparent()) : undefined;
       return { client, snapshot };
     }),
-    removeCore: vi.fn((id) => map.delete(id)),
+    removeCore: vi.fn((id) => {
+      owners.delete(id);
+      return map.delete(id);
+    }),
     getAllCachedLogs: vi.fn(() => []),
     clearAllCachedLogs: vi.fn(),
     onStatus: vi.fn(() => () => {}),
@@ -181,6 +192,7 @@ function makeBridge(): ICloudMqttBridge {
       messageCount: 1,
     })),
     getPersistedConfig: vi.fn(() => ({
+      ownerId: 'u1',
       brokerUrl: 'mqtts://b.test:8883',
       username: 'u',
       password: 'p',
@@ -884,6 +896,94 @@ describe('server/application/WorkspaceUseCases', () => {
     await uc.executeCommand('u1', 'unknown:action' as never, {});
     const resetState = await uc.executeCommand('u1', 'workspace:reset', {});
     expect(resetState.devices).toEqual([]);
+    db.close();
+  });
+
+  it('keeps Core data out of Member workspaces and rejects their infrastructure commands', async () => {
+    const { uc, userRepo, db } = setup();
+    userRepo.save({
+      id: 'member-1',
+      name: 'Member',
+      email: 'member@ruangkit.io',
+      passwordHash: 'x:y',
+      role: 'Member',
+    });
+    const state = uc.getOrCreateWorkspace('member-1');
+    expect(state.cores).toEqual([]);
+    expect(state.coreLogs).toEqual([]);
+    await expect(uc.executeCommand('member-1', 'core:remove', { coreId: 'core-1' })).rejects.toMatchObject({
+      status: 403,
+      slug: 'forbidden',
+    });
+    uc.handleCoreLog('core-1', {
+      id: 'private-core-log',
+      timestamp: '2026-01-01T00:00:00Z',
+      level: 'info',
+      module: 'system',
+      message: 'private',
+    });
+    expect(uc.getOrCreateWorkspace('member-1').coreLogs).toEqual([]);
+    db.close();
+  });
+
+  it('isolates Core nodes between Administrator accounts', async () => {
+    const { uc, userRepo, registry, db } = setup();
+    userRepo.save({
+      id: 'admin-2',
+      name: 'Second Admin',
+      email: 'admin2@ruangkit.io',
+      passwordHash: 'x:y',
+      role: 'Administrator',
+    });
+    expect(uc.getOrCreateWorkspace('admin-2').cores).toEqual([]);
+    await expect(uc.executeCommand('admin-2', 'core:remove', { coreId: 'core-1' })).rejects.toMatchObject({
+      status: 404,
+      slug: 'core-not-found',
+    });
+    uc.handleCoreLog('core-1', {
+      id: 'owner-only-log',
+      timestamp: '2026-01-01T00:00:00Z',
+      level: 'info',
+      module: 'system',
+      message: 'owner only',
+    });
+    expect(uc.getOrCreateWorkspace('admin-2').coreLogs).toEqual([]);
+    expect(registry.removeCore).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('prevents an Administrator from reconfiguring another account’s Cloud MQTT broker', async () => {
+    const { uc, userRepo, bridge, db } = setup();
+    userRepo.save({
+      id: 'admin-2',
+      name: 'Second Admin',
+      email: 'admin2@ruangkit.io',
+      passwordHash: 'x:y',
+      role: 'Administrator',
+    });
+    vi.spyOn(bridge!, 'getPersistedConfig').mockReturnValue({
+      ownerId: 'u1',
+      brokerUrl: 'mqtts://owned.example',
+      username: 'u',
+      password: 'p',
+      clientGroup: 'group',
+      useSharedSub: true,
+      updatedAt: '2026-01-01',
+    });
+    await expect(
+      uc.executeCommand('admin-2', 'cloud-mqtt:configure', { brokerUrl: 'mqtts://other.example' })
+    ).rejects.toMatchObject({ status: 403, slug: 'forbidden' });
+    expect(bridge?.configure).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('rejects malformed automation rules before they can be persisted', async () => {
+    const { uc, wsRepo, db } = setup();
+    uc.getOrCreateWorkspace('u1');
+    await expect(
+      uc.executeCommand('u1', 'automation:add', { name: 'missing trigger', enabled: true })
+    ).rejects.toMatchObject({ status: 422, slug: 'validation-error' });
+    expect(wsRepo.get('u1')?.automations.some((rule) => rule.name === 'missing trigger')).toBe(false);
     db.close();
   });
 

@@ -140,6 +140,16 @@ describe('server/infrastructure/CloudMqttClient', () => {
     });
     fakeMqtt.emit('connect');
 
+    await bridge.configure({
+      brokerUrl: 'mqtts://another-broker.example.com:8883',
+      useSharedSub: false,
+    });
+    expect(bridge.getPersistedConfig()?.username).toBe('');
+    expect(bridge.getPersistedConfig()?.password).toBe('');
+    const brokerChangeOptions = connectSpy.mock.calls.at(-1)?.[1];
+    expect(brokerChangeOptions).not.toHaveProperty('username');
+    expect(brokerChangeOptions).not.toHaveProperty('password');
+
     // Reconfigure with blank repo persistence and empty existing creds on separate client
     connectSpy.mockReturnValueOnce(new FakeMqttClient() as unknown as mqtt.MqttClient);
     await bareBridge.configure({ brokerUrl: 'mqtts://public2.broker.example:8883' });

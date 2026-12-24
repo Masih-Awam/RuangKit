@@ -72,7 +72,8 @@ describe('server/infrastructure/repositories', () => {
       updatedAt: '2026',
     });
     const gotMqtt = mqttRepo.get()!;
-    expect(gotMqtt.username).toBe('u');
+    expect(gotMqtt.username).toBe('');
+    expect(gotMqtt.password).toBe('');
     expect(gotMqtt.useSharedSub).toBe(false);
     mqttRepo.clear();
     expect(mqttRepo.get()).toBeUndefined();
@@ -81,6 +82,7 @@ describe('server/infrastructure/repositories', () => {
     expect(coreRepo.delete('missing')).toBe(false);
     coreRepo.upsert({
       id: 'c1',
+      ownerId: 'owner-a',
       name: 'C1',
       url: 'https://c1.test',
       token: 'tok',
@@ -110,6 +112,9 @@ describe('server/infrastructure/repositories', () => {
       updatedAt: '2026-01-03',
     });
     expect(coreRepo.list()).toHaveLength(3);
+    expect(coreRepo.listByOwner('owner-a').map((core) => core.id)).toEqual(['c1']);
+    expect(coreRepo.findByIdForOwner('c1', 'owner-b')).toBeUndefined();
+    expect(coreRepo.findByIdForOwner('c1', 'owner-a')?.ownerId).toBe('owner-a');
     expect(coreRepo.findById('c1')?.transportMode).toBe('http');
     expect(coreRepo.findById('c2')?.transportMode).toBe('cloud-mqtt');
     expect(coreRepo.findById('c3')?.transportMode).toBe('hybrid');
@@ -122,6 +127,9 @@ describe('server/infrastructure/repositories', () => {
       module: 'system',
       message: 'msg1',
     });
+    expect(
+      (db.prepare("SELECT owner_id FROM core_logs WHERE core_id = 'c1'").get() as { owner_id: string }).owner_id
+    ).toBe('owner-a');
     coreRepo.appendLog('c2', {
       id: 'log-explicit',
       coreId: 'c2',

@@ -28,12 +28,18 @@ describe('server/infrastructure/envConfig', () => {
     vi.stubEnv('CLOUD_MQTT_URL', ' mqtt://broker.hivemq.com:1883 ');
     vi.stubEnv('CLOUD_MQTT_USER', ' user1 ');
     vi.stubEnv('CLOUD_MQTT_PASS', 'pass1');
+    vi.stubEnv('BOOTSTRAP_ADMIN_NAME', 'First Admin');
+    vi.stubEnv('BOOTSTRAP_ADMIN_EMAIL', 'admin@example.com');
+    vi.stubEnv('BOOTSTRAP_ADMIN_PASSWORD', 'bootstrap-secret');
     expect(loadServerEnv()).toEqual({
       port: 4567,
       dbPath: ':memory:',
       cloudMqttUrl: 'mqtt://broker.hivemq.com:1883',
       cloudMqttUsername: 'user1',
       cloudMqttPassword: 'pass1',
+      bootstrapAdminName: 'First Admin',
+      bootstrapAdminEmail: 'admin@example.com',
+      bootstrapAdminPassword: 'bootstrap-secret',
     });
 
     vi.stubEnv('PORT', 'invalid');

@@ -8,6 +8,9 @@ export interface ServerEnvConfig {
   cloudMqttUrl: string;
   cloudMqttUsername: string;
   cloudMqttPassword: string;
+  bootstrapAdminName: string;
+  bootstrapAdminEmail: string;
+  bootstrapAdminPassword: string;
 }
 
 export function resolveSafeDbPath(rawPath?: string): string {
@@ -28,6 +31,9 @@ export function loadServerEnv(): ServerEnvConfig {
     cloudMqttUrl: process.env.CLOUD_MQTT_URL?.trim() || '',
     cloudMqttUsername: process.env.CLOUD_MQTT_USER?.trim() || '',
     cloudMqttPassword: process.env.CLOUD_MQTT_PASS || '',
+    bootstrapAdminName: process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'RuangKit Administrator',
+    bootstrapAdminEmail: process.env.BOOTSTRAP_ADMIN_EMAIL?.trim() || '',
+    bootstrapAdminPassword: process.env.BOOTSTRAP_ADMIN_PASSWORD || '',
   };
 }
 

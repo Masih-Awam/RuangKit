@@ -148,8 +148,8 @@ describe('server.ts', () => {
     ]);
     const health = await fetch(`${baseUrl}/api/health`);
     expect(health.status).toBe(200);
-    const healthJson = (await health.json()) as { coreCount: number };
-    expect(healthJson.coreCount).toBe(1);
+    const healthJson = (await health.json()) as Record<string, unknown>;
+    expect(healthJson).toEqual({ status: 'ok', timestamp: expect.any(String) });
 
     // Installer endpoints
     const manifest = await fetch(`${baseUrl}/api/installer/core/manifest`);
@@ -268,7 +268,9 @@ describe('server.ts', () => {
       body: JSON.stringify({ name: 'Alice', email: 'alice@ruangkit.io', password: 'password123' }),
     });
     expect(regOk.status).toBe(201);
-    const { token } = (await regOk.json()) as { token: string };
+    const registration = (await regOk.json()) as { token: string; user: { id: string; role: string } };
+    const { token } = registration;
+    expect(registration.user.role).toBe('Member');
 
     expect(
       (
@@ -301,11 +303,11 @@ describe('server.ts', () => {
     expect((await fetch(`${baseUrl}/api/auth/me`)).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
 
-    // Admin trace lookup
+    // Public registration never grants admin access.
     expect((await fetch(`${baseUrl}/api/admin/traces/abc`)).status).toBe(401);
     expect(
       (await fetch(`${baseUrl}/api/admin/traces/missing`, { headers: { Authorization: `Bearer ${token}` } })).status
-    ).toBe(404);
+    ).toBe(403);
 
     const recordedTrace = srv.traceLogger.record({
       status: 500,
@@ -320,10 +322,21 @@ describe('server.ts', () => {
           headers: { Authorization: `Bearer ${token}` },
         })
       ).status
+    ).toBe(403);
+
+    const memberRow = srv.db.prepare("SELECT id FROM users WHERE email = 'alice@ruangkit.io'").get() as { id: string };
+    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(memberRow.id);
+    srv.db.prepare(
+      `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
+       VALUES ('c1', ?, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026', '2026')`
+    ).run(memberRow.id);
+    expect(
+      (await fetch(`${baseUrl}/api/admin/traces/${recordedTrace.traceId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })).status
     ).toBe(200);
 
-    // Non-admin 403
-    const memberRow = srv.db.prepare("SELECT id FROM users WHERE email = 'alice@ruangkit.io'").get() as { id: string };
+    // Non-admin cannot inspect or control Core infrastructure.
     srv.db.prepare("UPDATE users SET role = 'Member' WHERE id = ?").run(memberRow.id);
     expect(
       (
@@ -337,6 +350,21 @@ describe('server.ts', () => {
     expect((await fetch(`${baseUrl}/api/cores/c1/db`)).status).toBe(401);
     expect(
       (await fetch(`${baseUrl}/api/cores/missing/db`, { headers: { Authorization: `Bearer ${token}` } })).status
+    ).toBe(403);
+
+    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(memberRow.id);
+
+    const otherRegistration = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bob', email: 'bob@ruangkit.io', password: 'password123' }),
+    });
+    const otherAuth = (await otherRegistration.json()) as { token: string; user: { id: string } };
+    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(otherAuth.user.id);
+    expect(
+      (await fetch(`${baseUrl}/api/cores/c1/db`, {
+        headers: { Authorization: `Bearer ${otherAuth.token}` },
+      })).status
     ).toBe(404);
 
     const mockCoreClient = {
@@ -369,7 +397,6 @@ describe('server.ts', () => {
         })
       ).status
     ).toBe(401);
-    vi.spyOn(srv.coreRegistry, 'getClient').mockReturnValueOnce(undefined);
     expect(
       (
         await fetch(`${baseUrl}/api/cores/missing/console`, {

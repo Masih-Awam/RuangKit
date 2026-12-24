@@ -9,6 +9,26 @@ import { JwksService } from '../../../../server/infrastructure/JwksService.ts';
 import { AuthUseCases } from '../../../../server/application/AuthUseCases.ts';
 
 describe('server/application/AuthUseCases', () => {
+  it('seeds at most one Administrator through the explicit bootstrap path', () => {
+    const db = openSqliteDatabase(':memory:');
+    const users = new SqliteUserRepository(db);
+    const auth = new AuthUseCases(users, new SqliteSessionRepository(db), new JwksService(undefined, db));
+    expect(auth.bootstrapAdministrator({
+      name: 'Initial Admin',
+      email: 'admin@example.com',
+      password: 'a-very-long-bootstrap-secret',
+    })).toBe(true);
+    expect(users.findByEmail('admin@example.com')?.role).toBe('Administrator');
+    expect(auth.bootstrapAdministrator({
+      name: 'Second Admin',
+      email: 'second@example.com',
+      password: 'another-long-bootstrap-secret',
+    })).toBe(false);
+    const member = auth.register({ name: 'Member', email: 'member@example.com', password: 'password123' });
+    expect(member.ok && member.user.role).toBe('Member');
+    db.close();
+  });
+
   it('supports default JwksService, ES256 JWKS JWTs, registration, login, session checks, and logout', () => {
     const db = openSqliteDatabase(':memory:');
     const userRepo = new SqliteUserRepository(db);
@@ -43,6 +63,7 @@ describe('server/application/AuthUseCases', () => {
     if (!rOk.ok) throw new Error('register failed');
     expect(rOk.tokenType).toBe('Bearer');
     expect(rOk.jwksUri).toBe('/.well-known/jwks.json');
+    expect(rOk.user.role).toBe('Member');
 
     // Duplicate email conflict
     const rDup = auth.register({

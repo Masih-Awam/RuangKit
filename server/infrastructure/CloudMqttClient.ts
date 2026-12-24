@@ -181,10 +181,12 @@ export class CloudMqttClient implements ICloudMqttBridge {
     const useSharedSub = config.useSharedSub !== false;
 
     const existing = this.persisted;
+    const brokerChanged = Boolean(existing?.brokerUrl && existing.brokerUrl !== rawUrl);
     const nextRecord: StoredCloudMqttConfig = {
+      ownerId: config.ownerId || existing?.ownerId,
       brokerUrl: rawUrl,
-      username: config.username !== undefined ? config.username.trim() : existing?.username || '',
-      password: config.password !== undefined && config.password !== '' ? config.password : existing?.password || '',
+      username: config.username !== undefined ? config.username.trim() : brokerChanged ? '' : existing?.username || '',
+      password: config.password !== undefined && config.password !== '' ? config.password : brokerChanged ? '' : existing?.password || '',
       clientGroup,
       useSharedSub,
       updatedAt: nowIso(),

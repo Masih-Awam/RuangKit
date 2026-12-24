@@ -69,6 +69,8 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     expect(registry.findClientByCoreKey('nope')).toBeUndefined();
     expect(registry.getDefaultCoreId()).toBe('pre-saved');
     expect(registry.listNodes()).toHaveLength(1);
+    expect(registry.getOwnerId('pre-saved')).toBeUndefined();
+    expect(registry.listNodesForOwner('some-admin')).toEqual([]);
 
     // Trigger status listener with changed coreKey so existing record is updated in repo
     registry.getClient('pre-saved')?.setCoreKey('pre_key_v2');
@@ -251,6 +253,26 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     expect(registry.removeCore('missing')).toBe(false);
     expect(registry.removeCore('http-core')).toBe(true);
     for (const u of uList) u();
+    db.close();
+  });
+
+  it('requires a fresh bearer token when the configured Core origin changes', async () => {
+    const db = openSqliteDatabase(':memory:');
+    const coreRepo = new SqliteCoreRepository(db);
+    coreRepo.upsert({
+      id: 'owned-core',
+      name: 'Owned Core',
+      url: 'https://trusted.example',
+      token: 'old-token',
+      coreKey: '',
+      transportMode: 'http',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    });
+    const registry = new RuangKitCoreRegistry({ coreRepo, allowLoopbackForTest: true });
+    await expect(
+      registry.addOrConfigureCore({ id: 'owned-core', url: 'https://attacker.example', token: '' })
+    ).rejects.toThrow('A new Core token is required when the Core URL changes.');
     db.close();
   });
 });

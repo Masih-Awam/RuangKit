@@ -192,12 +192,38 @@ export class WorkspaceUseCases {
     this.hub = hub;
   }
 
+  private isWorkspaceAdmin(userId: string): boolean {
+    return this.userRepo.findById(userId)?.role === 'Administrator';
+  }
+
+  private ownsCore(userId: string, coreId: string): boolean {
+    const ownerId = this.coreRegistry.getOwnerId?.(coreId);
+    return ownerId !== undefined ? ownerId === userId : !this.coreRegistry.getOwnerId && this.isWorkspaceAdmin(userId);
+  }
+
+  private getOwnedCoreClient(userId: string, coreId: string): IRuangKitCoreClient | undefined {
+    if (!this.ownsCore(userId, coreId)) return undefined;
+    return this.coreRegistry.getClient(coreId);
+  }
+
   private syncCoreMirrors(state: AppState): AppState {
     const counts = countDevicesByCore(state.devices);
-    const cores = this.coreRegistry.listNodes(counts);
+    const isAdmin = this.userRepo.findByEmail(state.profile.email)?.role === 'Administrator';
+    const ownerId = this.userRepo.findByEmail(state.profile.email)?.id;
+    const cores = isAdmin
+      ? this.coreRegistry.listNodesForOwner?.(ownerId || '', counts) ?? this.coreRegistry.listNodes(counts)
+      : [];
+    const ownedCoreIds = new Set(cores.map((core) => core.id));
+    const scopedDevices = state.devices.filter((device) => !device.coreId || ownedCoreIds.has(device.coreId));
+    const scopedState: AppState = {
+      ...state,
+      devices: scopedDevices,
+      microcontrollers: state.microcontrollers.filter((mcu) => !mcu.coreId || ownedCoreIds.has(mcu.coreId)),
+      coreLogs: state.coreLogs.filter((entry) => entry.coreId && ownedCoreIds.has(entry.coreId)),
+    };
     const activeCoreId = cores.some((c) => c.id === state.activeCoreId)
       ? state.activeCoreId
-      : this.coreRegistry.getDefaultCoreId();
+      : cores[0]?.id ?? '';
     const activeNode: CoreNode | undefined =
       cores.find((c) => c.id === activeCoreId) ?? cores[0];
 
@@ -221,10 +247,13 @@ export class WorkspaceUseCases {
 
     const mqttStatus = activeNode?.mqttStatus ?? { ...DEFAULT_MQTT_STATUS };
     const tuyaStatus = activeNode?.tuyaStatus ?? { ...DEFAULT_TUYA_STATUS };
-    const cloudMqtt = this.cloudMqttBridge?.getStatus() ?? state.cloudMqtt;
+    const persistedCloudMqtt = this.cloudMqttBridge?.getPersistedConfig();
+    const cloudMqtt = isAdmin && persistedCloudMqtt?.ownerId === ownerId
+      ? this.cloudMqttBridge?.getStatus() ?? state.cloudMqtt
+      : { ...DEFAULT_CLOUD_MQTT_STATUS };
 
     return {
-      ...state,
+      ...scopedState,
       activeCoreId,
       cores,
       coreStatus,
@@ -245,10 +274,14 @@ export class WorkspaceUseCases {
     };
   }
 
-  private requireCoreClient(coreId: string): IRuangKitCoreClient {
+  private requireCoreClient(userId: string, coreId: string): IRuangKitCoreClient {
     const client =
-      (coreId ? this.coreRegistry.getClient(coreId) : undefined) ??
-      this.coreRegistry.getClient(this.coreRegistry.getDefaultCoreId());
+      (coreId ? this.getOwnedCoreClient(userId, coreId) : undefined) ??
+      this.getOwnedCoreClient(
+        userId,
+        this.coreRegistry.listNodesForOwner?.(userId)[0]?.id ??
+          (this.coreRegistry.listNodesForOwner ? '' : this.coreRegistry.getDefaultCoreId())
+      );
     if (!client) {
       throw new AppError(400, 'Core Unavailable', 'Add a RuangKitCore node first.', 'core-missing');
     }
@@ -259,8 +292,11 @@ export class WorkspaceUseCases {
     let state = this.workspaceRepo.get(userId);
     if (!state) {
       const user = this.userRepo.findById(userId);
-      const cores = this.coreRegistry.listNodes({});
-      const defaultCoreId = this.coreRegistry.getDefaultCoreId();
+      const isAdmin = user?.role === 'Administrator';
+      const cores = isAdmin
+        ? this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes({})
+        : [];
+      const defaultCoreId = cores[0]?.id ?? '';
       state = createInitialAppState(
         {
           name: user?.name ?? 'User',
@@ -271,7 +307,9 @@ export class WorkspaceUseCases {
       );
       state = {
         ...state,
-        coreLogs: this.coreRegistry.getAllCachedLogs(),
+        coreLogs: isAdmin
+          ? this.coreRegistry.getAllCachedLogs().filter((entry) => cores.some((core) => core.id === entry.coreId))
+          : [],
       };
       state = this.syncCoreMirrors(state);
       this.workspaceRepo.set(userId, state);
@@ -284,11 +322,14 @@ export class WorkspaceUseCases {
       this.workspaceRepo.set(userId, synced);
       return synced;
     }
-    return state;
+    const synced = this.syncCoreMirrors(state);
+    if (JSON.stringify(synced) !== JSON.stringify(state)) this.workspaceRepo.set(userId, synced);
+    return synced;
   }
 
-  handleCoreStatusUpdate(_coreId: string, _status: CoreConnectionState): void {
+  handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): void {
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const next = this.syncCoreMirrors(state);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
@@ -298,6 +339,7 @@ export class WorkspaceUseCases {
   handleCoreLog(coreId: string, entry: CoreLogEntry): void {
     const tagged = { ...entry, coreId };
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const next = this.syncCoreMirrors({
         ...state,
         coreLogs: [tagged, ...state.coreLogs].slice(0, 160),
@@ -310,6 +352,7 @@ export class WorkspaceUseCases {
   handleCoreSnapshot(coreId: string, snapshot: CoreStateSnapshot): void {
     const traceparent = createTraceparent();
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const merged = applyCoreSnapshotToState(state, snapshot, traceparent, coreId);
       const next = this.syncCoreMirrors(merged);
       this.workspaceRepo.set(userId, next);
@@ -320,6 +363,7 @@ export class WorkspaceUseCases {
   handleCoreZigbeeData(coreId: string, event: CoreZigbeeDeviceEvent): void {
     const traceparent = createTraceparent();
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const { nextState, eventLog } = applyCoreZigbeeDataToState(
         state,
         { ...event, coreId },
@@ -334,6 +378,7 @@ export class WorkspaceUseCases {
   handleTuyaLocalData(coreId: string, event: TuyaLocalDataEvent): void {
     const traceparent = createTraceparent();
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const { nextState, eventLog } = applyTuyaLocalDataToState(
         state,
         { ...event, coreId },
@@ -348,6 +393,7 @@ export class WorkspaceUseCases {
 
   handleTuyaLocalConnectionChange(coreId: string, deviceId: string, online: boolean): void {
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const next = this.syncCoreMirrors({
         ...state,
         devices: state.devices.map((d) =>
@@ -361,8 +407,9 @@ export class WorkspaceUseCases {
     }
   }
 
-  handleMqttStatusUpdate(_coreId: string): void {
+  handleMqttStatusUpdate(coreId: string): void {
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const next = this.syncCoreMirrors(state);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
@@ -370,7 +417,10 @@ export class WorkspaceUseCases {
   }
 
   handleCloudMqttStatus(): void {
+    const ownerId = this.cloudMqttBridge?.getPersistedConfig()?.ownerId;
+    if (!ownerId) return;
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (userId !== ownerId) continue;
       const next = this.syncCoreMirrors(state);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
@@ -381,8 +431,10 @@ export class WorkspaceUseCases {
     const client = this.coreRegistry.findClientByCoreKey(coreKey);
     const traceparent = createTraceparent();
     const snapshot = client?.ingestCloudMqttState(envelope);
+    if (!client) return;
 
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, client.id)) continue;
       const base =
         client && snapshot
           ? applyCoreSnapshotToState(state, snapshot, traceparent, client.id)
@@ -405,6 +457,7 @@ export class WorkspaceUseCases {
     if (entries.length === 0) return;
 
     for (const { userId, state: initialState } of entries) {
+      if (!this.ownsCore(userId, client.id)) continue;
       let currentState = initialState;
       let lastDeltaLog: MqttPacketLog | null = null;
       let mutated = false;
@@ -436,7 +489,7 @@ export class WorkspaceUseCases {
               (op === '<' && pin.value < rule.trigger.threshold) ||
               (op === '==' && pin.value === rule.trigger.threshold);
             if (triggered) {
-              currentState = await this.executeAutomationRule(currentState, rule, result.traceparent);
+              currentState = await this.executeAutomationRule(userId, currentState, rule, result.traceparent);
             }
           }
         } else if (pkt.kind === 'zigbee' && pkt.ieeeAddress) {
@@ -506,6 +559,7 @@ export class WorkspaceUseCases {
 
   async handleIncomingMqttPacket(coreId: string, packet: IncomingMqttPacket): Promise<void> {
     for (const { userId, state } of this.workspaceRepo.entries()) {
+      if (!this.ownsCore(userId, coreId)) continue;
       const result = ingestMqttPacketIntoState(state, { ...packet, coreId });
       if (!result) continue;
 
@@ -524,7 +578,7 @@ export class WorkspaceUseCases {
           (op === '<' && pin.value < rule.trigger.threshold) ||
           (op === '==' && pin.value === rule.trigger.threshold);
         if (triggered) {
-          nextState = await this.executeAutomationRule(nextState, rule, result.traceparent);
+          nextState = await this.executeAutomationRule(userId, nextState, rule, result.traceparent);
         }
       }
 
@@ -540,6 +594,17 @@ export class WorkspaceUseCases {
     traceparent = createTraceparent()
   ): Promise<AppState> {
     let state = this.getOrCreateWorkspace(userId);
+    const user = this.userRepo.findById(userId);
+    const adminOnlyActions = new Set<string>([
+      'core:select', 'core:add', 'core:configure', 'core:remove', 'core:sync', 'core:logs:clear',
+      'cloud-mqtt:configure', 'cloud-mqtt:sync', 'mqtt:publish',
+      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:local:connect', 'tuya:local:discover',
+      'tuya:mode:switch', 'zigbee:permit-join',
+      'device:toggle', 'device:level', 'scene:run', 'automation:test',
+    ]);
+    if (adminOnlyActions.has(action) && user?.role !== 'Administrator') {
+      throw new AppError(403, 'Forbidden', 'Administrator role required for Core infrastructure operations.', 'forbidden');
+    }
     const requestedCoreId =
       typeof data.coreId === 'string' && data.coreId.trim()
         ? data.coreId.trim()
@@ -556,7 +621,7 @@ export class WorkspaceUseCases {
 
       case 'core:select': {
         const coreId = String(data.coreId ?? '').trim();
-        const client = this.coreRegistry.getClient(coreId);
+        const client = this.getOwnedCoreClient(userId, coreId);
         if (!client) {
           throw validationError('Core node not found.', { coreId: 'Select a valid Core node.' });
         }
@@ -594,25 +659,10 @@ export class WorkspaceUseCases {
             token: token || undefined,
             coreKey: coreKey || undefined,
             transportMode,
+            ownerId: userId,
           },
           traceparent
         );
-        if (url && this.cloudMqttBridge) {
-          const persistedBroker = this.cloudMqttBridge.getPersistedConfig();
-          if (persistedBroker?.brokerUrl) {
-            await client
-              .configureCloudMqtt(
-                {
-                  brokerUrl: persistedBroker.brokerUrl,
-                  username: persistedBroker.username,
-                  password: persistedBroker.password,
-                  coreKey: client.getCoreKey() || coreKey || undefined,
-                },
-                traceparent
-              )
-              .catch(() => {});
-          }
-        }
         if (snapshot) {
           state = applyCoreSnapshotToState(state, snapshot, traceparent, client.id);
         }
@@ -666,25 +716,10 @@ export class WorkspaceUseCases {
             token: url ? token : undefined,
             coreKey: coreKey || undefined,
             transportMode,
+            ownerId: userId,
           },
           traceparent
         );
-        if (url && this.cloudMqttBridge) {
-          const persistedBroker = this.cloudMqttBridge.getPersistedConfig();
-          if (persistedBroker?.brokerUrl) {
-            await client
-              .configureCloudMqtt(
-                {
-                  brokerUrl: persistedBroker.brokerUrl,
-                  username: persistedBroker.username,
-                  password: persistedBroker.password,
-                  coreKey: client.getCoreKey() || coreKey || undefined,
-                },
-                traceparent
-              )
-              .catch(() => {});
-          }
-        }
         if (snapshot) {
           state = applyCoreSnapshotToState(state, snapshot, traceparent, client.id);
         }
@@ -709,11 +744,14 @@ export class WorkspaceUseCases {
 
       case 'core:remove': {
         const coreId = String(data.coreId ?? '').trim();
+        if (!this.ownsCore(userId, coreId)) {
+          throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
+        }
         const removed = this.coreRegistry.removeCore(coreId);
         if (!removed) {
           throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
         }
-        const defaultId = this.coreRegistry.getDefaultCoreId();
+        const defaultId = this.coreRegistry.listNodesForOwner?.(userId)[0]?.id ?? '';
         const keptDevices = state.devices.filter((d) => d.coreId !== coreId);
         const keptDeviceIds = new Set(keptDevices.map((d) => d.id));
         state = {
@@ -731,7 +769,7 @@ export class WorkspaceUseCases {
       }
 
       case 'core:sync': {
-        const client = this.requireCoreClient(requestedCoreId);
+        const client = this.requireCoreClient(userId, requestedCoreId);
         const snap = await client.syncState(traceparent);
         state = applyCoreSnapshotToState(state, snap, traceparent, client.id);
         break;
@@ -739,7 +777,15 @@ export class WorkspaceUseCases {
 
       case 'core:logs:clear': {
         const target = typeof data.coreId === 'string' && data.coreId ? data.coreId : undefined;
-        this.coreRegistry.clearAllCachedLogs(target);
+        if (target && !this.ownsCore(userId, target)) {
+          throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
+        }
+        if (target) this.coreRegistry.clearAllCachedLogs(target);
+        else {
+          for (const node of this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes()) {
+            this.coreRegistry.clearAllCachedLogs(node.id);
+          }
+        }
         state = {
           ...state,
           coreLogs: target ? state.coreLogs.filter((l) => l.coreId !== target) : [],
@@ -753,7 +799,7 @@ export class WorkspaceUseCases {
         const dev = state.devices.find((d) => d.id === deviceId);
         if (!dev) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
 
-        const core = this.requireCoreClient(dev.coreId || state.activeCoreId);
+        const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
         const nextOn = !dev.isOn;
 
         await this.dispatchDeviceSwitch(core, dev, nextOn, traceparent);
@@ -770,7 +816,7 @@ export class WorkspaceUseCases {
         const dev = state.devices.find((d) => d.id === deviceId);
         if (!dev) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
 
-        const core = this.requireCoreClient(dev.coreId || state.activeCoreId);
+        const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
 
         if ((dev.protocol === 'tuya_local' || dev.tuyaMode === 'local') && dev.tuyaDeviceId) {
           await core.setTuyaLocalDps(dev.tuyaDeviceId, 2, level, traceparent);
@@ -820,7 +866,7 @@ export class WorkspaceUseCases {
         const deviceId = String(data.deviceId ?? '');
         const target = state.devices.find((d) => d.id === deviceId);
         if (target?.tuyaDeviceId && target.tuyaMode === 'local') {
-          const core = this.coreRegistry.getClient(target.coreId || state.activeCoreId);
+          const core = this.getOwnedCoreClient(userId, target.coreId || state.activeCoreId);
           await core?.disconnectTuyaLocal(target.tuyaDeviceId, traceparent).catch(() => {});
         }
         state = {
@@ -841,7 +887,7 @@ export class WorkspaceUseCases {
             name: 'Device name min 2 characters.',
           });
         }
-        const core = this.requireCoreClient(requestedCoreId);
+        const core = this.requireCoreClient(userId, requestedCoreId);
         const roomId = String(data.roomId ?? state.rooms[0]?.id ?? '');
         const category = (data.category as Device['category']) || 'switches';
         const protocol = (data.protocol as Device['protocol']) || 'mqtt';
@@ -903,7 +949,7 @@ export class WorkspaceUseCases {
           throw new AppError(404, 'Not Found', 'Node or pin not found.', 'pin-not-found');
         }
 
-        const core = this.requireCoreClient(mcu.coreId || state.activeCoreId);
+        const core = this.requireCoreClient(userId, mcu.coreId || state.activeCoreId);
         const targetTopic = pin.commandTopic || mcu.commandTopic;
         if (targetTopic) {
           const key = pin.commandKey || pin.pin;
@@ -977,7 +1023,7 @@ export class WorkspaceUseCases {
           });
         }
 
-        const core = this.requireCoreClient(requestedCoreId);
+        const core = this.requireCoreClient(userId, requestedCoreId);
         await core.publishMqtt(topic, parsed, traceparent);
         state = {
           ...state,
@@ -1015,15 +1061,19 @@ export class WorkspaceUseCases {
             : 'ruangkit-cloud';
         const useSharedSub = data.useSharedSub !== false;
         const coalesceMs = Number(data.coalesceMs) || 120;
+        const existingBroker = this.cloudMqttBridge.getPersistedConfig();
+        if (existingBroker?.brokerUrl && existingBroker.ownerId !== userId) {
+          throw new AppError(403, 'Forbidden', 'Cloud MQTT configuration belongs to another account.', 'forbidden');
+        }
 
         const nextBroker = await this.cloudMqttBridge.configure(
-          { brokerUrl, username, password, clientGroup, useSharedSub },
+          { brokerUrl, username, password, clientGroup, useSharedSub, ownerId: userId },
           traceparent
         );
 
         // Auto-sync Cloud MQTT config down to any direct HTTP-connected Cores
-        for (const node of this.coreRegistry.listNodes()) {
-          const client = this.coreRegistry.getClient(node.id);
+        for (const node of this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes()) {
+          const client = this.getOwnedCoreClient(userId, node.id);
           if (client && node.urlSet && node.status === 'connected') {
             await client
               .configureCloudMqtt(
@@ -1061,13 +1111,18 @@ export class WorkspaceUseCases {
 
       case 'cloud-mqtt:sync': {
         if (!this.cloudMqttBridge) break;
+        const existingBroker = this.cloudMqttBridge.getPersistedConfig();
+        if (existingBroker?.ownerId !== userId) {
+          throw new AppError(403, 'Forbidden', 'Cloud MQTT configuration belongs to another account.', 'forbidden');
+        }
         const requestedKey = typeof data.coreKey === 'string' ? data.coreKey.trim() : '';
-        const targets = requestedKey
-          ? [requestedKey]
-          : this.coreRegistry
-              .listNodes()
-              .map((n) => n.coreKey)
-              .filter((k): k is string => Boolean(k));
+        const ownKeys = (this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes())
+          .map((n) => n.coreKey)
+          .filter((k): k is string => Boolean(k));
+        if (requestedKey && !ownKeys.includes(requestedKey)) {
+          throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
+        }
+        const targets = requestedKey ? [requestedKey] : ownKeys;
         for (const k of targets) {
           await this.cloudMqttBridge.publishCoreCommand(k, 'state:sync', {}, traceparent).catch(() => {});
         }
@@ -1134,7 +1189,7 @@ export class WorkspaceUseCases {
           if (act.targetType === 'device') {
             const dev = state.devices.find((d) => d.id === act.targetId);
             if (dev && typeof act.value === 'boolean') {
-              const core = this.requireCoreClient(dev.coreId || state.activeCoreId);
+              const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
               await this.dispatchDeviceSwitch(core, dev, act.value, traceparent);
               state = this.applyDevicePower(state, dev, act.value, 'Scene', traceparent);
             }
@@ -1255,7 +1310,7 @@ export class WorkspaceUseCases {
         const ruleId = String(data.ruleId ?? '');
         const rule = state.automations.find((a) => a.id === ruleId);
         if (rule) {
-          state = await this.executeAutomationRule(state, rule, traceparent);
+          state = await this.executeAutomationRule(userId, state, rule, traceparent);
         }
         break;
       }
@@ -1264,6 +1319,25 @@ export class WorkspaceUseCases {
         const name = String(data.name ?? '').trim();
         if (!name) {
           throw validationError('Rule name required.', { name: 'Rule name required.' });
+        }
+        const trigger = data.trigger;
+        const actionData = data.action;
+        const triggerTypes = new Set(['virtualPin', 'device', 'schedule']);
+        const actionTypes = new Set(['device', 'virtualPin', 'scene']);
+        const validScalar = (value: unknown) =>
+          typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+        if (
+          typeof trigger !== 'object' || trigger === null || Array.isArray(trigger) ||
+          !triggerTypes.has(String((trigger as Record<string, unknown>).type)) ||
+          typeof actionData !== 'object' || actionData === null || Array.isArray(actionData) ||
+          !actionTypes.has(String((actionData as Record<string, unknown>).type)) ||
+          typeof (actionData as Record<string, unknown>).targetId !== 'string' ||
+          !validScalar((actionData as Record<string, unknown>).value)
+        ) {
+          throw validationError('Automation trigger and action are required and must be valid.', {
+            trigger: 'Choose a valid trigger.',
+            action: 'Choose a valid action.',
+          });
         }
         const rule = data as unknown as Omit<AutomationRule, 'id'>;
         state = {
@@ -1372,7 +1446,7 @@ export class WorkspaceUseCases {
         for (const devId of group.deviceIds) {
           const dev = state.devices.find((d) => d.id === devId);
           if (dev) {
-            const core = this.requireCoreClient(dev.coreId || state.activeCoreId);
+            const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
             await this.dispatchDeviceSwitch(core, dev, targetOn, traceparent);
             state = this.applyDevicePower(state, dev, targetOn, 'Group', traceparent);
           }
@@ -1448,7 +1522,7 @@ export class WorkspaceUseCases {
       }
 
       case 'zigbee:permit-join': {
-        const core = this.requireCoreClient(requestedCoreId);
+        const core = this.requireCoreClient(userId, requestedCoreId);
         await core.permitZigbeeJoin(60, traceparent);
         state = {
           ...state,
@@ -1470,7 +1544,7 @@ export class WorkspaceUseCases {
           throw validationError(Object.values(fieldErrors)[0], fieldErrors);
         }
 
-        const core = this.requireCoreClient(requestedCoreId);
+        const core = this.requireCoreClient(userId, requestedCoreId);
         const snapshots = await core.configureTuyaCloud(
           { region, clientId, clientSecret, uid },
           traceparent
@@ -1501,14 +1575,14 @@ export class WorkspaceUseCases {
       }
 
       case 'tuya:cloud:sync': {
-        const core = this.requireCoreClient(requestedCoreId);
+        const core = this.requireCoreClient(userId, requestedCoreId);
         const snapshots = await core.syncTuyaCloud(traceparent);
         state = upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
         break;
       }
 
       case 'tuya:local:discover': {
-        const core = this.requireCoreClient(requestedCoreId);
+        const core = this.requireCoreClient(userId, requestedCoreId);
         const discovered = await core.discoverTuyaLan(traceparent);
         state = {
           ...state,
@@ -1521,7 +1595,7 @@ export class WorkspaceUseCases {
       }
 
       case 'tuya:local:connect': {
-        const core = this.requireCoreClient(requestedCoreId);
+        const core = this.requireCoreClient(userId, requestedCoreId);
         const deviceId = String(data.deviceId ?? '').trim();
         const localKey = typeof data.localKey === 'string' ? data.localKey.trim() : '';
         const ip = typeof data.ip === 'string' ? data.ip.trim() : undefined;
@@ -1582,7 +1656,7 @@ export class WorkspaceUseCases {
         if (!dev || !dev.tuyaDeviceId) {
           throw new AppError(404, 'Not Found', 'Tuya device not found.', 'device-not-found');
         }
-        const core = this.requireCoreClient(dev.coreId || state.activeCoreId);
+        const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
 
         if (nextMode === 'local') {
           const providedKey = typeof data.localKey === 'string' ? data.localKey.trim() : '';
@@ -1620,8 +1694,8 @@ export class WorkspaceUseCases {
         const user = this.userRepo.findById(userId);
         state = createInitialAppState(
           { name: user?.name ?? 'User', email: user?.email ?? 'user@ruangkit.io' },
-          this.coreRegistry.listNodes({}),
-          this.coreRegistry.getDefaultCoreId()
+          this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes({}),
+          this.coreRegistry.listNodesForOwner?.(userId)[0]?.id ?? ''
         );
         break;
       }
@@ -1712,6 +1786,7 @@ export class WorkspaceUseCases {
   }
 
   private async executeAutomationRule(
+    userId: string,
     state: AppState,
     rule: AutomationRule,
     traceparent: string
@@ -1719,7 +1794,7 @@ export class WorkspaceUseCases {
     if (rule.action.type === 'device') {
       const dev = state.devices.find((d) => d.id === rule.action.targetId);
       if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value) {
-        const core = this.coreRegistry.getClient(dev.coreId || state.activeCoreId);
+        const core = this.getOwnedCoreClient(userId, dev.coreId || state.activeCoreId);
         if (core) {
           await this.dispatchDeviceSwitch(core, dev, rule.action.value, traceparent).catch(() => {});
         }
