@@ -8,9 +8,13 @@ use secrecy::{ExposeSecret, SecretString};
 use sha2::Sha256;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
@@ -107,6 +111,120 @@ pub struct TelemetryCoalescer {
     dropped: u64,
 }
 
+const TELEMETRY_MAX_PACKET_BYTES: usize = 64 * 1024;
+const TELEMETRY_MAX_BATCH_BYTES: usize = 1024 * 1024;
+const TELEMETRY_MAX_BATCH_PACKETS: usize = 16;
+const TELEMETRY_QUEUE_CAPACITY: usize = 1024;
+
+#[derive(Clone)]
+pub struct TelemetrySender {
+    tx: mpsc::Sender<TelemetryInput>,
+    dropped: Arc<AtomicU64>,
+}
+
+struct TelemetryInput {
+    key: String,
+    packet: serde_json::Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TelemetrySendError {
+    InvalidKey,
+    PacketTooLarge,
+    Full,
+    Closed,
+}
+
+impl std::fmt::Display for TelemetrySendError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self {
+            Self::InvalidKey => "telemetry coalescing key is invalid",
+            Self::PacketTooLarge => "telemetry packet exceeds 64 KiB",
+            Self::Full => "telemetry queue is full",
+            Self::Closed => "telemetry publisher is closed",
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for TelemetrySendError {}
+
+impl TelemetrySender {
+    fn validate(key: &str, packet: &serde_json::Value) -> Result<(), TelemetrySendError> {
+        if key.is_empty() || key.len() > 256 {
+            return Err(TelemetrySendError::InvalidKey);
+        }
+        if packet.to_string().len() > TELEMETRY_MAX_PACKET_BYTES {
+            return Err(TelemetrySendError::PacketTooLarge);
+        }
+        Ok(())
+    }
+
+    /// Enqueue with backpressure. Returns when the bounded queue accepts the
+    /// packet; caller cancellation remains available through the async future.
+    pub async fn send(
+        &self,
+        key: String,
+        packet: serde_json::Value,
+    ) -> Result<(), TelemetrySendError> {
+        Self::validate(&key, &packet)?;
+        self.tx
+            .send(TelemetryInput { key, packet })
+            .await
+            .map_err(|_| TelemetrySendError::Closed)
+    }
+
+    /// Non-blocking enqueue for producers that prefer explicit drop handling.
+    pub fn try_send(
+        &self,
+        key: String,
+        packet: serde_json::Value,
+    ) -> Result<(), TelemetrySendError> {
+        Self::validate(&key, &packet)?;
+        match self.tx.try_send(TelemetryInput { key, packet }) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                Err(TelemetrySendError::Full)
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(TelemetrySendError::Closed),
+        }
+    }
+
+    /// Count of packets dropped through coalescer eviction, failed MQTT
+    /// publication, or cancellation while buffered.
+    pub fn dropped_packets(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// Starts a bounded, coalescing Cloud MQTT telemetry publisher. Telemetry uses
+/// QoS 0, matching the Go implementation; queue saturation is observable via
+/// `try_send` and `dropped_packets`.
+pub fn start_telemetry_publisher(
+    client: AsyncClient,
+    core_key: String,
+    stop: CancellationToken,
+    queue_capacity: usize,
+    coalesce_interval: Duration,
+) -> TelemetrySender {
+    let (tx, rx) = mpsc::channel(queue_capacity.clamp(1, TELEMETRY_QUEUE_CAPACITY));
+    let dropped = Arc::new(AtomicU64::new(0));
+    tokio::spawn(run_telemetry_publisher(
+        client,
+        core_key,
+        stop,
+        rx,
+        bounded_coalesce_interval(coalesce_interval),
+        dropped.clone(),
+    ));
+    TelemetrySender { tx, dropped }
+}
+
+fn bounded_coalesce_interval(value: Duration) -> Duration {
+    value.clamp(Duration::from_millis(10), Duration::from_secs(5))
+}
+
 impl Default for TelemetryCoalescer {
     fn default() -> Self {
         Self::new(4096)
@@ -147,6 +265,131 @@ impl TelemetryCoalescer {
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
+}
+
+async fn run_telemetry_publisher(
+    client: AsyncClient,
+    core_key: String,
+    stop: CancellationToken,
+    mut rx: mpsc::Receiver<TelemetryInput>,
+    coalesce_interval: Duration,
+    dropped: Arc<AtomicU64>,
+) {
+    let Ok(topics) = core_topics(&core_key) else {
+        dropped.fetch_add(rx.len() as u64, Ordering::Relaxed);
+        return;
+    };
+    let mut coalescer = TelemetryCoalescer::default();
+    let mut reported_evictions = 0;
+    let mut ticker = tokio::time::interval_at(
+        tokio::time::Instant::now() + coalesce_interval,
+        coalesce_interval,
+    );
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => {
+                dropped.fetch_add((coalescer.order.len() + rx.len()) as u64, Ordering::Relaxed);
+                return;
+            }
+            input = rx.recv() => match input {
+                Some(input) => {
+                    coalescer.push(input.key, input.packet);
+                    let evictions = coalescer.dropped();
+                    dropped.fetch_add(evictions - reported_evictions, Ordering::Relaxed);
+                    reported_evictions = evictions;
+                    if coalescer.order.len() >= TELEMETRY_MAX_BATCH_PACKETS
+                        && !publish_telemetry_pending(&client, &topics[1], &core_key, &stop, &mut coalescer, &dropped).await
+                    {
+                        dropped.fetch_add((coalescer.order.len() + rx.len()) as u64, Ordering::Relaxed);
+                        return;
+                    }
+                }
+                None => {
+                    if !publish_telemetry_pending(&client, &topics[1], &core_key, &stop, &mut coalescer, &dropped).await {
+                        dropped.fetch_add(coalescer.order.len() as u64, Ordering::Relaxed);
+                    }
+                    return;
+                }
+            },
+            _ = ticker.tick() => {
+                if !publish_telemetry_pending(&client, &topics[1], &core_key, &stop, &mut coalescer, &dropped).await {
+                    dropped.fetch_add((coalescer.order.len() + rx.len()) as u64, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn publish_telemetry_pending(
+    client: &AsyncClient,
+    topic: &str,
+    core_key: &str,
+    stop: &CancellationToken,
+    coalescer: &mut TelemetryCoalescer,
+    dropped: &AtomicU64,
+) -> bool {
+    while !coalescer.order.is_empty() {
+        let packets = coalescer.drain_batch(TELEMETRY_MAX_BATCH_PACKETS);
+        let batches = telemetry_batch_payloads(core_key, packets);
+        for batch in batches {
+            let count = serde_json::from_slice::<serde_json::Value>(&batch)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("packets")
+                        .and_then(serde_json::Value::as_array)
+                        .map(Vec::len)
+                })
+                .unwrap_or(0) as u64;
+            let result = tokio::select! {
+                _ = stop.cancelled() => {
+                    dropped.fetch_add(count, Ordering::Relaxed);
+                    return false;
+                }
+                result = client.publish(topic, QoS::AtMostOnce, false, batch) => result,
+            };
+            if result.is_err() {
+                dropped.fetch_add(count, Ordering::Relaxed);
+            }
+        }
+    }
+    !stop.is_cancelled()
+}
+
+fn telemetry_batch_payloads(core_key: &str, packets: Vec<serde_json::Value>) -> Vec<Vec<u8>> {
+    let sent_at = chrono::Utc::now().to_rfc3339();
+    let mut result = Vec::new();
+    let mut current = Vec::new();
+    for packet in packets {
+        let mut candidate = current.clone();
+        candidate.push(packet.clone());
+        let encoded =
+            serde_json::json!({"coreKey":core_key,"sentAtIso":sent_at,"packets":candidate})
+                .to_string();
+        if !current.is_empty()
+            && (candidate.len() > TELEMETRY_MAX_BATCH_PACKETS
+                || encoded.len() > TELEMETRY_MAX_BATCH_BYTES)
+        {
+            result.push(
+                serde_json::json!({"coreKey":core_key,"sentAtIso":sent_at,"packets":current})
+                    .to_string()
+                    .into_bytes(),
+            );
+            current = vec![packet];
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() {
+        result.push(
+            serde_json::json!({"coreKey":core_key,"sentAtIso":sent_at,"packets":current})
+                .to_string()
+                .into_bytes(),
+        );
+    }
+    result
 }
 
 pub fn parse_cloud_broker(url: &str) -> Result<BrokerSettings, String> {
@@ -762,6 +1005,101 @@ mod tests {
         assert_eq!(queue.dropped(), 1);
         assert_eq!(queue.drain_batch(1), vec![serde_json::json!({"v":3})]);
         assert_eq!(queue.drain_batch(10), vec![serde_json::json!({"v":4})]);
+    }
+
+    #[test]
+    fn telemetry_batches_preserve_order_and_obey_packet_and_byte_caps() {
+        let key = "core_0123456789abcdef0123456789abcdef";
+        let packets: Vec<_> = (0..34).map(|seq| serde_json::json!({"seq":seq})).collect();
+        let batches = telemetry_batch_payloads(key, packets);
+        assert_eq!(batches.len(), 3);
+        let mut sequences = Vec::new();
+        for bytes in batches {
+            assert!(bytes.len() <= TELEMETRY_MAX_BATCH_BYTES);
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["coreKey"], key);
+            assert!(body["sentAtIso"].as_str().is_some());
+            let packets = body["packets"].as_array().unwrap();
+            assert!(packets.len() <= TELEMETRY_MAX_BATCH_PACKETS);
+            sequences.extend(packets.iter().map(|packet| packet["seq"].as_u64().unwrap()));
+        }
+        assert_eq!(sequences, (0..34).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn telemetry_batch_byte_cap_splits_large_payloads() {
+        let key = "core_0123456789abcdef0123456789abcdef";
+        let large = serde_json::json!({"data":"x".repeat(600_000)});
+        let batches = telemetry_batch_payloads(key, vec![large.clone(), large.clone(), large]);
+        assert_eq!(batches.len(), 3);
+        assert!(batches
+            .iter()
+            .all(|batch| batch.len() <= TELEMETRY_MAX_BATCH_BYTES));
+    }
+
+    #[test]
+    fn telemetry_coalescing_time_is_bounded() {
+        assert_eq!(
+            bounded_coalesce_interval(Duration::ZERO),
+            Duration::from_millis(10)
+        );
+        assert_eq!(
+            bounded_coalesce_interval(Duration::from_secs(60)),
+            Duration::from_secs(5)
+        );
+    }
+
+    #[test]
+    fn telemetry_try_send_reports_full_queue_and_counts_drop() {
+        let (tx, _rx) = mpsc::channel(1);
+        let sender = TelemetrySender {
+            tx,
+            dropped: Arc::new(AtomicU64::new(0)),
+        };
+        sender
+            .try_send("mqtt:a".into(), serde_json::json!({"n":1}))
+            .unwrap();
+        assert_eq!(
+            sender.try_send("mqtt:b".into(), serde_json::json!({"n":2})),
+            Err(TelemetrySendError::Full)
+        );
+        assert_eq!(sender.dropped_packets(), 1);
+    }
+
+    #[tokio::test]
+    async fn telemetry_publisher_cancellation_discards_buffered_packets_promptly() {
+        let settings = BrokerSettings {
+            host: "127.0.0.1".into(),
+            port: 1,
+            tls: false,
+            client_id: "telemetry-cancel-test".into(),
+        };
+        let (client, _event_loop) = client(
+            &settings,
+            None,
+            None,
+            "core_0123456789abcdef0123456789abcdef",
+        );
+        let stop = CancellationToken::new();
+        let sender = start_telemetry_publisher(
+            client,
+            "core_0123456789abcdef0123456789abcdef".into(),
+            stop.clone(),
+            1,
+            Duration::from_secs(5),
+        );
+        sender
+            .send("test".into(), serde_json::json!({"value":1}))
+            .await
+            .unwrap();
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while sender.dropped_packets() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("publisher should account for buffered telemetry on cancellation");
     }
 
     #[tokio::test]
