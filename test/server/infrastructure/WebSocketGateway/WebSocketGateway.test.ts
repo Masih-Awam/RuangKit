@@ -113,6 +113,7 @@ describe('server/infrastructure/WebSocketGateway', () => {
     // Client 1: invalid JSON, ping, unauth command, bad auth
     const c1 = await connectWs();
     c1.ws.send('null');
+    c1.ws.send('[]');
     c1.ws.send('not-json');
     c1.ws.send(JSON.stringify({ id: 'p1', type: 'ping', traceparent: 'invalid' }));
     c1.ws.send(JSON.stringify({ id: 's1', type: 'state:sync', traceparent: createTraceparent() }));

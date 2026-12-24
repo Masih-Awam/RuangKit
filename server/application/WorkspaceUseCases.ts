@@ -79,6 +79,22 @@ const LEGACY_SEED_WIDGET_IDS = new Set(['wgt-shelly-watt', 'wgt-plc-p1']);
 const LEGACY_SEED_SCENE_IDS = new Set(['scene-all-off', 'scene-p1-on']);
 const LEGACY_SEED_AUTOMATION_IDS = new Set(['auto-co2-alert']);
 
+function isSafeAutomationRule(value: unknown): value is AutomationRule {
+  if (typeof value !== 'object' || value === null) return false;
+  const rule = value as Partial<AutomationRule>;
+  return (
+    typeof rule.id === 'string' &&
+    typeof rule.enabled === 'boolean' &&
+    typeof rule.trigger === 'object' &&
+    rule.trigger !== null &&
+    typeof rule.trigger.type === 'string' &&
+    typeof rule.action === 'object' &&
+    rule.action !== null &&
+    typeof rule.action.type === 'string' &&
+    typeof rule.action.targetId === 'string'
+  );
+}
+
 function pruneLegacyFactorySeeds(state: AppState): { nextState: AppState; changed: boolean } {
   let changed = false;
 
@@ -206,10 +222,11 @@ export class WorkspaceUseCases {
     return this.coreRegistry.getClient(coreId);
   }
 
-  private syncCoreMirrors(state: AppState): AppState {
+  private syncCoreMirrors(state: AppState, userId: string): AppState {
     const counts = countDevicesByCore(state.devices);
-    const isAdmin = this.userRepo.findByEmail(state.profile.email)?.role === 'Administrator';
-    const ownerId = this.userRepo.findByEmail(state.profile.email)?.id;
+    const persistedUser = this.userRepo.findById(userId);
+    const isAdmin = persistedUser?.role === 'Administrator';
+    const ownerId = persistedUser?.id;
     const cores = isAdmin
       ? this.coreRegistry.listNodesForOwner?.(ownerId || '', counts) ?? this.coreRegistry.listNodes(counts)
       : [];
@@ -311,18 +328,18 @@ export class WorkspaceUseCases {
           ? this.coreRegistry.getAllCachedLogs().filter((entry) => cores.some((core) => core.id === entry.coreId))
           : [],
       };
-      state = this.syncCoreMirrors(state);
+      state = this.syncCoreMirrors(state, userId);
       this.workspaceRepo.set(userId, state);
       return state;
     }
 
     const pruned = pruneLegacyFactorySeeds(state);
     if (pruned.changed) {
-      const synced = this.syncCoreMirrors(pruned.nextState);
+      const synced = this.syncCoreMirrors(pruned.nextState, userId);
       this.workspaceRepo.set(userId, synced);
       return synced;
     }
-    const synced = this.syncCoreMirrors(state);
+    const synced = this.syncCoreMirrors(state, userId);
     if (JSON.stringify(synced) !== JSON.stringify(state)) this.workspaceRepo.set(userId, synced);
     return synced;
   }
@@ -330,7 +347,7 @@ export class WorkspaceUseCases {
   handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): void {
     for (const { userId, state } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const next = this.syncCoreMirrors(state);
+      const next = this.syncCoreMirrors(state, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
     }
@@ -343,7 +360,7 @@ export class WorkspaceUseCases {
       const next = this.syncCoreMirrors({
         ...state,
         coreLogs: [tagged, ...state.coreLogs].slice(0, 160),
-      });
+      }, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
     }
@@ -354,7 +371,7 @@ export class WorkspaceUseCases {
     for (const { userId, state } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
       const merged = applyCoreSnapshotToState(state, snapshot, traceparent, coreId);
-      const next = this.syncCoreMirrors(merged);
+      const next = this.syncCoreMirrors(merged, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next, traceparent);
     }
@@ -369,7 +386,7 @@ export class WorkspaceUseCases {
         { ...event, coreId },
         traceparent
       );
-      const next = this.syncCoreMirrors(nextState);
+      const next = this.syncCoreMirrors(nextState, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
     }
@@ -385,7 +402,7 @@ export class WorkspaceUseCases {
         undefined,
         traceparent
       );
-      const next = this.syncCoreMirrors(nextState);
+      const next = this.syncCoreMirrors(nextState, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
     }
@@ -401,7 +418,7 @@ export class WorkspaceUseCases {
             ? { ...d, online }
             : d
         ),
-      });
+      }, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
     }
@@ -410,7 +427,7 @@ export class WorkspaceUseCases {
   handleMqttStatusUpdate(coreId: string): void {
     for (const { userId, state } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const next = this.syncCoreMirrors(state);
+      const next = this.syncCoreMirrors(state, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
     }
@@ -421,7 +438,7 @@ export class WorkspaceUseCases {
     if (!ownerId) return;
     for (const { userId, state } of this.workspaceRepo.entries()) {
       if (userId !== ownerId) continue;
-      const next = this.syncCoreMirrors(state);
+      const next = this.syncCoreMirrors(state, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next);
     }
@@ -439,7 +456,7 @@ export class WorkspaceUseCases {
         client && snapshot
           ? applyCoreSnapshotToState(state, snapshot, traceparent, client.id)
           : state;
-      const next = this.syncCoreMirrors(base);
+      const next = this.syncCoreMirrors(base, userId);
       this.workspaceRepo.set(userId, next);
       this.hub?.broadcastWorkspaceState(userId, next, traceparent);
     }
@@ -477,6 +494,7 @@ export class WorkspaceUseCases {
           mutated = true;
 
           for (const rule of currentState.automations) {
+            if (!isSafeAutomationRule(rule)) continue;
             if (!rule.enabled || rule.trigger.type !== 'virtualPin' || !rule.trigger.pin) continue;
             const mcu = currentState.microcontrollers.find((m) => m.id === rule.trigger.sourceId);
             const pin = mcu?.pins.find((p) => p.pin === rule.trigger.pin);
@@ -547,7 +565,7 @@ export class WorkspaceUseCases {
       }
 
       if (!mutated) continue;
-      const finalized = this.syncCoreMirrors(currentState);
+      const finalized = this.syncCoreMirrors(currentState, userId);
       this.workspaceRepo.set(userId, finalized);
       if (lastDeltaLog) {
         this.hub?.broadcastTelemetryDelta(userId, lastDeltaLog, finalized);
@@ -563,9 +581,10 @@ export class WorkspaceUseCases {
       const result = ingestMqttPacketIntoState(state, { ...packet, coreId });
       if (!result) continue;
 
-      let nextState = this.syncCoreMirrors(result.nextState);
+      let nextState = this.syncCoreMirrors(result.nextState, userId);
 
       for (const rule of nextState.automations) {
+        if (!isSafeAutomationRule(rule)) continue;
         if (!rule.enabled || rule.trigger.type !== 'virtualPin' || !rule.trigger.pin) continue;
         const mcu = nextState.microcontrollers.find((m) => m.id === rule.trigger.sourceId);
         const pin = mcu?.pins.find((p) => p.pin === rule.trigger.pin);
@@ -1704,7 +1723,7 @@ export class WorkspaceUseCases {
         break;
     }
 
-    state = this.syncCoreMirrors(state);
+    state = this.syncCoreMirrors(state, userId);
     this.workspaceRepo.set(userId, state);
     this.hub?.broadcastWorkspaceState(userId, state, traceparent);
     return state;
@@ -1791,6 +1810,7 @@ export class WorkspaceUseCases {
     rule: AutomationRule,
     traceparent: string
   ): Promise<AppState> {
+    if (!isSafeAutomationRule(rule)) return state;
     if (rule.action.type === 'device') {
       const dev = state.devices.find((d) => d.id === rule.action.targetId);
       if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value) {
