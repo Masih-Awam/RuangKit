@@ -9,7 +9,8 @@ param(
     [switch]$NoTui,
     [switch]$WithService,
     [switch]$WithMosquitto,
-    [switch]$WithZ2M
+    [switch]$WithZ2M,
+    [switch]$BuildFromSource
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,6 +21,9 @@ try {
 $DefaultCloudUrl = "__RUANGKIT_CLOUD_URL__"
 $DefaultCloudMqttUrl = "__RUANGKIT_CLOUD_MQTT_URL__"
 $DefaultAssetBaseUrl = "__RUANGKIT_ASSET_BASE_URL__"
+# This raw 32-byte Ed25519 public key is pinned by a trusted source change.
+# It is intentionally never fetched from the release being verified.
+$CoreSigningPublicKeyB64 = "__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__"
 
 if ([string]::IsNullOrWhiteSpace($CloudUrl)) {
     if (-not [string]::IsNullOrWhiteSpace($env:RUANGKIT_CLOUD_URL)) {
@@ -46,21 +50,32 @@ if ([string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
 $CloudUrl = $CloudUrl.TrimEnd('/')
 $AssetBaseUrl = $AssetBaseUrl.TrimEnd('/')
 
-$LocalSourceDir = $null
-$CandidateDirs = @()
-if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
-    $CandidateDirs += (Join-Path $PSScriptRoot "..")
-}
-$CandidateDirs += (Get-Location).Path
-$CandidateDirs += (Join-Path (Get-Location).Path "ruangkit-core")
-foreach ($Candidate in $CandidateDirs) {
-    if (Test-Path (Join-Path $Candidate "go.mod")) {
-        $LocalSourceDir = (Resolve-Path $Candidate).Path
-        break
+foreach ($ConfiguredUrl in @($CloudUrl, $AssetBaseUrl)) {
+    if (-not [string]::IsNullOrWhiteSpace($ConfiguredUrl) -and $ConfiguredUrl -notmatch '^https://') {
+        throw "Remote installer URLs must use HTTPS."
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($AssetBaseUrl) -and [string]::IsNullOrWhiteSpace($CloudUrl) -and $null -eq $LocalSourceDir) {
+$LocalSourceDir = $null
+if ($BuildFromSource) {
+    $CandidateDirs = @()
+    if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $CandidateDirs += (Join-Path $PSScriptRoot "..")
+    }
+    $CandidateDirs += (Get-Location).Path
+    $CandidateDirs += (Join-Path (Get-Location).Path "ruangkit-core")
+    foreach ($Candidate in $CandidateDirs) {
+        if (Test-Path (Join-Path $Candidate "Cargo.toml")) {
+            $LocalSourceDir = (Resolve-Path $Candidate).Path
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($LocalSourceDir)) {
+        throw "-BuildFromSource requires a local ruangkit-core/Cargo.toml."
+    }
+}
+
+if (-not $BuildFromSource -and [string]::IsNullOrWhiteSpace($AssetBaseUrl) -and [string]::IsNullOrWhiteSpace($CloudUrl)) {
     throw "AssetBaseUrl or CloudUrl is required when installing remotely."
 }
 
@@ -78,89 +93,142 @@ New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
 try {
     $StagedBin = Join-Path $TempDir "ruangkit-core.exe"
-    $Manifest = $null
-    $ManifestUrl = if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) { "$AssetBaseUrl/manifest.json" } elseif (-not [string]::IsNullOrWhiteSpace($CloudUrl)) { "$CloudUrl/api/installer/core/manifest" } else { "" }
-    if (-not [string]::IsNullOrWhiteSpace($ManifestUrl)) {
-        try {
-            $Manifest = Invoke-RestMethod -Uri $ManifestUrl -Method Get -TimeoutSec 20
-        } catch {
-            Write-Host "[WARN] Could not read manifest, continuing with fallback..." -ForegroundColor Yellow
-        }
-    }
-
     $BinaryReady = $false
-    if ($null -ne $Manifest -and $null -ne $Manifest.binaries) {
-        $Match = $Manifest.binaries | Where-Object { $_.os -eq "windows" -and $_.arch -eq $Arch -and $_.available -eq $true } | Select-Object -First 1
-        if ($null -ne $Match -and -not [string]::IsNullOrWhiteSpace($Match.url)) {
-            $BaseForRel = if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) { $AssetBaseUrl } else { $CloudUrl }
-            $DownloadUrl = if ($Match.url -match "^https?://") { $Match.url } else { "$BaseForRel$($Match.url)" }
-            Write-Host "[RuangKitCore] Downloading prebuilt $AssetName..." -ForegroundColor Cyan
-            Invoke-WebRequest -Uri $DownloadUrl -OutFile $StagedBin -UseBasicParsing
-            if (-not [string]::IsNullOrWhiteSpace($Match.sha256)) {
-                $GotHash = (Get-FileHash -Path $StagedBin -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($GotHash -ne $Match.sha256.ToLowerInvariant()) {
-                    throw "SHA-256 checksum mismatch for $AssetName (got $GotHash, want $($Match.sha256))"
-                }
-                Write-Host "[OK] Verified SHA-256 checksum." -ForegroundColor Green
-            }
-            $BinaryReady = $true
-        }
-    }
-
-    if (-not $BinaryReady) {
-        $GoCmd = Get-Command go -ErrorAction SilentlyContinue
-        if ($null -eq $GoCmd) {
-            throw "Go 1.22+ is required when no prebuilt binary is hosted. Run 'winget install GoLang.Go' then re-run this installer."
-        }
-
-        if ($null -ne $LocalSourceDir) {
-            Write-Host "[RuangKitCore] Building from local source directory: $LocalSourceDir" -ForegroundColor Cyan
-            $BuildDir = $LocalSourceDir
-        } else {
-            Write-Host "[WARN] Prebuilt Windows binary not hosted yet — downloading source bundle and compiling locally..." -ForegroundColor Yellow
-            $ZipPath = Join-Path $TempDir "ruangkit-core.zip"
-            $SrcDir = Join-Path $TempDir "src"
-            $BundleUrl = ""
-            if ($null -ne $Manifest -and -not [string]::IsNullOrWhiteSpace($Manifest.bundleZipUrl)) {
-                if ($Manifest.bundleZipUrl -match "^https?://") {
-                    $BundleUrl = $Manifest.bundleZipUrl
-                } elseif (-not [string]::IsNullOrWhiteSpace($CloudUrl)) {
-                    $BundleUrl = "$CloudUrl$($Manifest.bundleZipUrl)"
-                }
-            }
-            if ([string]::IsNullOrWhiteSpace($BundleUrl)) {
-                if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
-                    $Ver = if ($null -ne $Manifest -and -not [string]::IsNullOrWhiteSpace($Manifest.version)) { $Manifest.version } else { "1.3.0" }
-                    $BundleUrl = "$AssetBaseUrl/ruangkit-core-v$Ver.zip"
-                } else {
-                    $BundleUrl = "$CloudUrl/api/installer/core/bundle?format=zip"
-                }
-            }
-            Invoke-WebRequest -Uri $BundleUrl -OutFile $ZipPath -UseBasicParsing
-            $HeaderBytes = [System.IO.File]::ReadAllBytes($ZipPath) | Select-Object -First 2
-            if ($HeaderBytes.Count -lt 2 -or $HeaderBytes[0] -ne 0x50 -or $HeaderBytes[1] -ne 0x4B) {
-                throw "Download from $BundleUrl did not return a valid ZIP bundle."
-            }
-            Expand-Archive -Path $ZipPath -DestinationPath $SrcDir -Force
-            $BuildDir = $SrcDir
-            if (Test-Path (Join-Path $SrcDir "ruangkit-core\go.mod")) {
-                $BuildDir = Join-Path $SrcDir "ruangkit-core"
-            }
-        }
-
-        Write-Host "[RuangKitCore] Compiling native Windows binary (CGO_ENABLED=0)..." -ForegroundColor Cyan
-        Push-Location $BuildDir
+    if ($BuildFromSource) {
+        $CargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
+        if ($null -eq $CargoCmd) { throw "Cargo is required for -BuildFromSource." }
+        Write-Host "[RuangKitCore] Building explicit local developer source: $LocalSourceDir" -ForegroundColor Cyan
+        Push-Location $LocalSourceDir
         try {
-            $env:CGO_ENABLED = "0"
-            & go build -trimpath "-ldflags=-s -w" -o $StagedBin ./cmd/ruangkit-core
-            if ($LASTEXITCODE -ne 0) {
-                throw "go build failed with exit code $LASTEXITCODE"
-            }
+            & cargo build --locked --release --bin ruangkit-core
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+            Copy-Item -LiteralPath (Join-Path $LocalSourceDir "target\release\ruangkit-core.exe") -Destination $StagedBin -Force
         } finally {
             Pop-Location
         }
-        Write-Host "[OK] Compiled ruangkit-core.exe successfully." -ForegroundColor Green
+        $BinaryReady = $true
+    } else {
+        if ($CoreSigningPublicKeyB64 -eq "__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__" -or [string]::IsNullOrWhiteSpace($CoreSigningPublicKeyB64)) {
+            throw "Installer signing key is not configured. Maintainers must pin CORE_SIGNING_PUBLIC_KEY_B64 in this script."
+        }
+        $OpenSsl = Get-Command openssl -ErrorAction SilentlyContinue
+        if ($null -eq $OpenSsl) { throw "OpenSSL 3 is required to verify signed release checksums." }
+        $OpenSslVersion = (& $OpenSsl.Source version 2>$null | Out-String).Trim()
+        if ($OpenSslVersion -notmatch '^OpenSSL 3\.') { throw "OpenSSL 3 is required to verify signed release checksums." }
+
+        $AssetName = "ruangkit-core-windows-$Arch.exe"
+        if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
+            $ReleaseBase = $AssetBaseUrl
+            $SumsUrl = "$ReleaseBase/SHA256SUMS"
+            $SignatureUrl = "$ReleaseBase/SHA256SUMS.sig"
+            $BinaryUrl = "$ReleaseBase/$AssetName"
+        } else {
+            $ReleaseBase = "$CloudUrl/api/installer/core"
+            $SumsUrl = "$ReleaseBase/SHA256SUMS"
+            $SignatureUrl = "$ReleaseBase/SHA256SUMS.sig"
+            $BinaryUrl = "$ReleaseBase/binary/$AssetName"
+        }
+
+        function Download-HttpsFile {
+            param(
+                [Parameter(Mandatory = $true)][string]$Url,
+                [Parameter(Mandatory = $true)][string]$Destination,
+                [long]$MaxBytes = 268435456
+            )
+            Add-Type -AssemblyName System.Net.Http
+            $Handler = [System.Net.Http.HttpClientHandler]::new()
+            $Handler.AllowAutoRedirect = $false
+            $Client = [System.Net.Http.HttpClient]::new($Handler)
+            $Client.Timeout = [TimeSpan]::FromSeconds(60)
+            $CurrentUri = [Uri]$Url
+            try {
+                for ($RedirectCount = 0; $RedirectCount -le 5; $RedirectCount++) {
+                    if ($CurrentUri.Scheme -ne 'https') { throw "Refusing non-HTTPS download or redirect URL." }
+                    $Response = $Client.GetAsync($CurrentUri, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+                    if ([int]$Response.StatusCode -ge 300 -and [int]$Response.StatusCode -lt 400) {
+                        if ($RedirectCount -ge 5 -or $null -eq $Response.Headers.Location) {
+                            $Response.Dispose()
+                            throw "Release download exceeded the HTTPS redirect limit."
+                        }
+                        $CurrentUri = [Uri]::new($CurrentUri, $Response.Headers.Location)
+                        $Response.Dispose()
+                        continue
+                    }
+                    if (-not $Response.IsSuccessStatusCode) {
+                        $Status = [int]$Response.StatusCode
+                        $Response.Dispose()
+                        throw "Release download failed with HTTP $Status."
+                    }
+                    if ($null -ne $Response.Content.Headers.ContentLength -and $Response.Content.Headers.ContentLength -gt $MaxBytes) {
+                        $Response.Dispose()
+                        throw "Release download exceeds the configured size limit."
+                    }
+                    $InputStream = $Response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                    $OutputStream = [System.IO.FileStream]::new($Destination, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                    try {
+                        $Buffer = [byte[]]::new(65536)
+                        [long]$Total = 0
+                        while (($Read = $InputStream.Read($Buffer, 0, $Buffer.Length)) -gt 0) {
+                            $Total += $Read
+                            if ($Total -gt $MaxBytes) { throw "Release download exceeds the configured size limit." }
+                            $OutputStream.Write($Buffer, 0, $Read)
+                        }
+                    } finally {
+                        $OutputStream.Dispose()
+                        $InputStream.Dispose()
+                        $Response.Dispose()
+                    }
+                    return
+                }
+                throw "Release download exceeded the HTTPS redirect limit."
+            } finally {
+                $Client.Dispose()
+                $Handler.Dispose()
+            }
+        }
+
+        $SumsPath = Join-Path $TempDir "SHA256SUMS"
+        $SignaturePath = Join-Path $TempDir "SHA256SUMS.sig"
+        $PublicDerPath = Join-Path $TempDir "signing-public.der"
+        $PublicPemPath = Join-Path $TempDir "signing-public.pem"
+        $SignatureRawPath = Join-Path $TempDir "SHA256SUMS.sig.raw"
+
+        Write-Host "[RuangKitCore] Downloading signed release checksums for $AssetName..." -ForegroundColor Cyan
+        Download-HttpsFile $SumsUrl $SumsPath 1048576
+        Download-HttpsFile $SignatureUrl $SignaturePath 4096
+
+        try {
+            $PublicRaw = [Convert]::FromBase64String($CoreSigningPublicKeyB64)
+            $SignatureRaw = [Convert]::FromBase64String(([System.IO.File]::ReadAllText($SignaturePath)).Trim())
+        } catch {
+            throw "Invalid base64 Ed25519 public key or release signature."
+        }
+        if ($PublicRaw.Length -ne 32) { throw "Pinned Ed25519 public key must be exactly 32 bytes." }
+        if ($SignatureRaw.Length -ne 64) { throw "SHA256SUMS signature must be exactly 64 bytes." }
+        [System.IO.File]::WriteAllBytes($PublicDerPath, [byte[]](@(0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00) + $PublicRaw))
+        [System.IO.File]::WriteAllBytes($SignatureRawPath, $SignatureRaw)
+        & $OpenSsl.Source pkey -pubin -inform DER -in $PublicDerPath -out $PublicPemPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Pinned Ed25519 public key is not valid." }
+        & $OpenSsl.Source pkeyutl -verify -pubin -inkey $PublicPemPath -rawin -sigfile $SignatureRawPath -in $SumsPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Release SHA256SUMS Ed25519 signature is invalid." }
+
+        $SumMatches = @()
+        foreach ($Line in Get-Content -LiteralPath $SumsPath) {
+            if ($Line -match '^([a-fA-F0-9]{64})[ \t]+\*?([^ \t]+)$' -and $Matches[2] -ceq $AssetName) {
+                $SumMatches += $Matches[1].ToLowerInvariant()
+            }
+        }
+        if ($SumMatches.Count -ne 1) { throw "Signed SHA256SUMS must contain exactly one valid entry for $AssetName." }
+
+        Write-Host "[RuangKitCore] Downloading verified release binary $AssetName..." -ForegroundColor Cyan
+        Download-HttpsFile $BinaryUrl $StagedBin 268435456
+        $GotHash = (Get-FileHash -LiteralPath $StagedBin -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($GotHash -ne $SumMatches[0]) { throw "SHA-256 checksum mismatch for $AssetName." }
+        Write-Host "[OK] Verified Ed25519 signature and SHA-256 checksum." -ForegroundColor Green
+        $BinaryReady = $true
     }
+
+    if (-not $BinaryReady) { throw "No verified RuangKitCore binary is available." }
 
     $BaseDir = Join-Path $env:LOCALAPPDATA "RuangKitCore"
     $BinDir = Join-Path $BaseDir "bin"
