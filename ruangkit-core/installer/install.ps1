@@ -6,6 +6,7 @@ param(
     [string]$CloudUrl = "",
     [string]$CloudMqttUrl = "",
     [string]$AssetBaseUrl = "",
+    [string]$Version = "",
     [switch]$NoTui,
     [switch]$WithService,
     [switch]$WithMosquitto,
@@ -20,7 +21,6 @@ try {
 
 $DefaultCloudUrl = "__RUANGKIT_CLOUD_URL__"
 $DefaultCloudMqttUrl = "__RUANGKIT_CLOUD_MQTT_URL__"
-$DefaultAssetBaseUrl = "__RUANGKIT_ASSET_BASE_URL__"
 # This raw 32-byte Ed25519 public key is pinned by a trusted source change.
 # It is intentionally never fetched from the release being verified.
 $CoreSigningPublicKeyB64 = "__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__"
@@ -39,16 +39,7 @@ if ([string]::IsNullOrWhiteSpace($CloudMqttUrl)) {
         $CloudMqttUrl = $DefaultCloudMqttUrl
     }
 }
-if ([string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
-    if (-not [string]::IsNullOrWhiteSpace($env:RUANGKIT_ASSET_BASE_URL)) {
-        $AssetBaseUrl = $env:RUANGKIT_ASSET_BASE_URL
-    } elseif ($DefaultAssetBaseUrl -notmatch "^__RUANGKIT_") {
-        $AssetBaseUrl = $DefaultAssetBaseUrl
-    }
-}
-
 $CloudUrl = $CloudUrl.TrimEnd('/')
-$AssetBaseUrl = $AssetBaseUrl.TrimEnd('/')
 
 foreach ($ConfiguredUrl in @($CloudUrl, $AssetBaseUrl)) {
     if (-not [string]::IsNullOrWhiteSpace($ConfiguredUrl) -and $ConfiguredUrl -notmatch '^https://') {
@@ -75,9 +66,10 @@ if ($BuildFromSource) {
     }
 }
 
-if (-not $BuildFromSource -and [string]::IsNullOrWhiteSpace($AssetBaseUrl) -and [string]::IsNullOrWhiteSpace($CloudUrl)) {
-    throw "AssetBaseUrl or CloudUrl is required when installing remotely."
+if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
+    throw "Custom asset URLs are no longer supported; releases use versioned GitHub Releases assets."
 }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $env:RUANGKIT_CORE_VERSION }
 
 $Arch = "amd64"
 if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") {
@@ -85,7 +77,7 @@ if ($env:PROCESSOR_ARCHITECTURE -match "ARM64") {
 }
 $AssetName = "ruangkit-core-windows-$Arch.exe"
 
-$SourceLabel = if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) { $AssetBaseUrl } elseif (-not [string]::IsNullOrWhiteSpace($CloudUrl)) { $CloudUrl } else { $LocalSourceDir }
+$SourceLabel = if ($BuildFromSource) { $LocalSourceDir } else { "versioned GitHub Releases assets" }
 Write-Host "[RuangKitCore] Installing native Windows binary (windows/$Arch, zero Docker) from $SourceLabel" -ForegroundColor Cyan
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ruangkit-core-install-" + [Guid]::NewGuid().ToString("N"))
@@ -117,17 +109,21 @@ try {
         if ($OpenSslVersion -notmatch '^OpenSSL 3\.') { throw "OpenSSL 3 is required to verify signed release checksums." }
 
         $AssetName = "ruangkit-core-windows-$Arch.exe"
-        if (-not [string]::IsNullOrWhiteSpace($AssetBaseUrl)) {
-            $ReleaseBase = $AssetBaseUrl
-            $SumsUrl = "$ReleaseBase/SHA256SUMS"
-            $SignatureUrl = "$ReleaseBase/SHA256SUMS.sig"
-            $BinaryUrl = "$ReleaseBase/$AssetName"
-        } else {
-            $ReleaseBase = "$CloudUrl/api/installer/core"
-            $SumsUrl = "$ReleaseBase/SHA256SUMS"
-            $SignatureUrl = "$ReleaseBase/SHA256SUMS.sig"
-            $BinaryUrl = "$ReleaseBase/binary/$AssetName"
+        if ([string]::IsNullOrWhiteSpace($Version)) {
+            try {
+                $LatestRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/farismnrr/RuangKit/releases/latest" -Headers @{ Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28" } -TimeoutSec 30
+                $Version = [string]$LatestRelease.tag_name
+            } catch {
+                throw "Could not resolve the latest GitHub Release over HTTPS. Set RUANGKIT_CORE_VERSION to a v-prefixed release tag."
+            }
         }
+        if ($Version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$') {
+            throw "Release version must be a v-prefixed SemVer tag (vX.Y.Z)."
+        }
+        $ReleaseBase = "https://github.com/farismnrr/RuangKit/releases/download/$Version"
+        $SumsUrl = "$ReleaseBase/SHA256SUMS"
+        $SignatureUrl = "$ReleaseBase/SHA256SUMS.sig"
+        $BinaryUrl = "$ReleaseBase/$AssetName"
 
         function Download-HttpsFile {
             param(
