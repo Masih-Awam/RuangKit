@@ -222,7 +222,11 @@ fn tui_command() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 fn dashboard_lines(
     config: &CoreConfig,
 ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
-    let db = ruangkit_core::persistence::open(&config.db_path)?;
+    let secrets = ruangkit_core::secret_store::SecretStore::from_environment(
+        config.db_path == std::path::Path::new(":memory:"),
+    )
+    .map_err(std::io::Error::other)?;
+    let db = ruangkit_core::persistence::open_with_secrets(&config.db_path, &secrets)?;
     let count = |table: &str| -> i64 {
         let sql = format!("SELECT COUNT(*) FROM {table}");
         db.query_row(&sql, [], |row| row.get(0)).unwrap_or(0)

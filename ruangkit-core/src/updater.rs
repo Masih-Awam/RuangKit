@@ -131,7 +131,7 @@ pub async fn check_release_update(api_url: Option<&str>) -> Result<ReleaseUpdate
     require_https_url(url)?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(github_release_redirect_policy())
         .user_agent("RuangKitCore updater")
         .build()
         .map_err(|_| UpdateError::InsecureUrl)?;
@@ -181,7 +181,7 @@ pub async fn install_release_update(update: &ReleaseUpdate) -> Result<String, Up
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(github_release_redirect_policy())
         .user_agent("RuangKitCore updater")
         .build()
         .map_err(|_| UpdateError::InsecureUrl)?;
@@ -444,6 +444,44 @@ fn require_https_url(raw: &str) -> Result<(), UpdateError> {
     Ok(())
 }
 
+fn github_release_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error("release redirect limit exceeded");
+        }
+        let url = attempt.url();
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let allowed_host = matches!(
+            host.as_str(),
+            "api.github.com"
+                | "github.com"
+                | "release-assets.githubusercontent.com"
+                | "objects.githubusercontent.com"
+        );
+        if url.scheme() == "https" && allowed_host {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+#[cfg(test)]
+fn is_allowed_release_redirect(url: &str) -> bool {
+    reqwest::Url::parse(url).ok().is_some_and(|url| {
+        url.scheme() == "https"
+            && matches!(
+                url.host_str(),
+                Some(
+                    "api.github.com"
+                        | "github.com"
+                        | "release-assets.githubusercontent.com"
+                        | "objects.githubusercontent.com"
+                )
+            )
+    })
+}
+
 async fn fetch_bounded(
     client: &reqwest::Client,
     url: &str,
@@ -518,5 +556,27 @@ mod tests {
         assert!(require_secure_update_url("http://example.test").is_err());
         assert!(require_https_url("https://example.test/releases").is_ok());
         assert!(require_https_url("http://example.test/releases").is_err());
+    }
+
+    #[test]
+    fn release_redirects_are_https_and_allowlisted() {
+        assert!(is_allowed_release_redirect(
+            "https://github.com/farismnrr/RuangKit/releases/download/v1/SHA256SUMS"
+        ));
+        assert!(is_allowed_release_redirect(
+            "https://release-assets.githubusercontent.com/asset"
+        ));
+        assert!(is_allowed_release_redirect(
+            "https://objects.githubusercontent.com/asset"
+        ));
+        assert!(!is_allowed_release_redirect(
+            "http://release-assets.githubusercontent.com/asset"
+        ));
+        assert!(!is_allowed_release_redirect(
+            "https://attacker.example/asset"
+        ));
+        assert!(!is_allowed_release_redirect(
+            "https://github.com.attacker.example/asset"
+        ));
     }
 }

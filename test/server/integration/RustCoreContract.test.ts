@@ -40,7 +40,7 @@ describe('Node RuangKitCoreClient ↔ Rust binary contract', () => {
       : path.join(root, 'target');
     child = spawn(path.join(targetDir, 'debug', process.platform === 'win32' ? 'ruangkit-core.exe' : 'ruangkit-core'), [], {
       cwd: root,
-      env: { ...process.env, PORT: String(port), CORE_BIND_HOST: '127.0.0.1', CORE_AUTH_TOKEN: token, CORE_DB_PATH: path.join(tempDir, 'core.db'), RUANGKIT_ENV_PATH: path.join(tempDir, '.env') },
+      env: { ...process.env, PORT: String(port), CORE_BIND_HOST: '127.0.0.1', CORE_AUTH_TOKEN: token, CORE_DB_PATH: path.join(tempDir, 'core.db'), RUANGKIT_ENV_PATH: path.join(tempDir, '.env'), RUANGKIT_SECRET_KEY: Buffer.alloc(32, 11).toString('base64') },
       stdio: 'ignore',
     });
     const baseUrl = `http://127.0.0.1:${port}`;
@@ -73,6 +73,20 @@ describe('Node RuangKitCoreClient ↔ Rust binary contract', () => {
     expect((await client.syncState()).cloudMqttStatus?.brokerUrl).toBe('mqtts://8.8.8.8:8883');
     expect((await client.fetchLogs({ limit: 10 })).length).toBe(0);
     expect((await client.inspectDatabase('cloud_mqtt_config')).rows[0]?.password).toBe('[REDACTED]');
+    const invalidDiscovery = await fetch(`${baseUrl}/api/v1/tuya/discover`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ subnet: '8.8.8.0/24' }),
+    });
+    expect(invalidDiscovery.status).toBe(400);
+    expect((await invalidDiscovery.json()).ok).toBe(false);
+    const publishWithoutBroker = await fetch(`${baseUrl}/api/v1/mqtt/publish`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ topic: 'test/topic', payload: { value: 1 } }),
+    });
+    expect(publishWithoutBroker.status).toBe(502);
+    expect((await publishWithoutBroker.json()).ok).toBe(false);
     client.disconnect();
   }, 120_000);
 });

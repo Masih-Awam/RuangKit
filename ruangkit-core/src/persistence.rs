@@ -4,15 +4,25 @@ use std::os::unix::fs::PermissionsExt;
 use std::{fs, path::Path};
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let store = crate::secret_store::SecretStore::from_environment(path == Path::new(":memory:"))
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    open_with_secrets(path, &store)
+}
+
+pub fn open_with_secrets(
+    path: &Path,
+    secrets: &crate::secret_store::SecretStore,
+) -> rusqlite::Result<Connection> {
     if path != Path::new(":memory:") {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
     }
-    let db = Connection::open(path)?;
+    let mut db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
     db.execute_batch(SCHEMA)?;
+    secrets.migrate_database(&mut db)?;
     #[cfg(unix)]
     if path != Path::new(":memory:") {
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));

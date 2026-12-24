@@ -62,6 +62,20 @@ impl CoreConfig {
                 base64::Engine::encode(&base64::engine::general_purpose::STANDARD, broker_pass),
             ));
         }
+        if env::var("RUANGKIT_SECRET_KEY")
+            .unwrap_or_default()
+            .is_empty()
+        {
+            let mut secret_key = [0u8; 32];
+            use rand::{rngs::OsRng, RngCore};
+            OsRng
+                .try_fill_bytes(&mut secret_key)
+                .map_err(|_| "secure at-rest key generation failed")?;
+            setup_values.push((
+                "RUANGKIT_SECRET_KEY".into(),
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, secret_key),
+            ));
+        }
         if !setup_values.is_empty() {
             crate::envfile::set_many(&setup_values)
                 .map_err(|_| "could not securely persist generated Core credentials")?;
