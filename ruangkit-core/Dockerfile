@@ -1,29 +1,42 @@
-# Multi-stage build for RuangKitCore (Go 1.22 — Pure Go SQLite, zero CGO)
-FROM golang:1.22-alpine AS builder
+# Build an x86_64 GNU/Linux binary for a minimal distroless C/C++ runtime.
+# Release assets remain static musl binaries; Docker uses glibc because this
+# runtime image already contains exactly the ELF loader and libc the image needs.
+# Image digests are pinned; update tags and digests through a reviewed change.
+ARG RUST_IMAGE=rust:1.90.0-slim-bookworm@sha256:64232e656c058f4468e8d024e990acff04f0fd5a5c0a88a574dc37773d7325c9
+ARG CC_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+ARG MOSQUITTO_IMAGE=eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+
+FROM ${RUST_IMAGE} AS builder
 WORKDIR /src
-RUN apk add --no-cache ca-certificates git
-COPY go.mod ./
-COPY . .
-RUN go mod tidy && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ruangkit-core ./cmd/ruangkit-core
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends build-essential ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+ARG CORE_SIGNING_PUBLIC_KEY=""
+RUN CORE_SIGNING_PUBLIC_KEY="${CORE_SIGNING_PUBLIC_KEY}" \
+  cargo build --locked --release --bin ruangkit-core \
+  && mkdir -p /out/data \
+  && chown 65532:65532 /out/data
 
-FROM alpine:3.20
-RUN apk add --no-cache ca-certificates tzdata wget \
-  && addgroup -S ruangkit \
-  && adduser -S -G ruangkit ruangkit \
-  && mkdir -p /app/data \
-  && chown -R ruangkit:ruangkit /app
-
+FROM ${CC_IMAGE} AS runtime
 WORKDIR /app
-USER ruangkit
-
+COPY --from=builder --chown=65532:65532 /src/target/release/ruangkit-core /app/ruangkit-core
+COPY --from=builder --chown=65532:65532 /out/data /app/data
 ENV PORT=8080
+ENV CORE_BIND_ADDR=0.0.0.0
 ENV CORE_DB_PATH=/app/data/ruangkit-core.db
 VOLUME ["/app/data"]
-
-COPY --from=builder /out/ruangkit-core /app/ruangkit-core
-
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD wget -qO- "http://127.0.0.1:${PORT:-8080}/health" >/dev/null || exit 1
-
+USER 65532:65532
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["/app/ruangkit-core", "healthcheck"]
 ENTRYPOINT ["/app/ruangkit-core"]
+
+# Compose builds this target locally from the same immutable Mosquitto base.
+# The data directory starts owned by the unprivileged Mosquitto account so a
+# named volume can be used without granting the service root or CAP_CHOWN.
+FROM ${MOSQUITTO_IMAGE} AS mosquitto
+USER root
+RUN mkdir -p /mosquitto/data && chown 1883:1883 /mosquitto/data
+USER 1883:1883
