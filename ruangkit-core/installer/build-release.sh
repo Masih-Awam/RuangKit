@@ -1,81 +1,95 @@
 #!/usr/bin/env sh
-# Cross-compiles zero-CGO RuangKitCore release binaries for Linux, macOS, and Windows
-# and builds Debian/Ubuntu/Raspberry Pi .deb packages into ruangkit-core/dist/.
-
+# Build Cargo release binaries and Debian packages, then sign SHA256SUMS.
+# Cross targets need `cross` (preferred) or a configured native Rust linker.
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 CORE_DIR="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
 DIST_DIR="${CORE_DIR}/dist"
+CARGO_TOML="${CORE_DIR}/Cargo.toml"
 
-VERSION="$(sed -n 's/.*CoreVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${CORE_DIR}/internal/domain/models.go" | head -n 1)"
-VERSION="${VERSION:-1.3.0}"
+command -v cargo >/dev/null 2>&1 || { echo "cargo is required" >&2; exit 1; }
+command -v rustup >/dev/null 2>&1 || { echo "rustup is required to install Rust target libraries" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "node is required to sign SHA256SUMS" >&2; exit 1; }
+command -v dpkg-deb >/dev/null 2>&1 || { echo "dpkg-deb is required to package Debian assets" >&2; exit 1; }
+command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum is required to create and verify SHA256SUMS" >&2; exit 1; }
+[ -n "${CORE_SIGNING_KEY:-}" ] || { echo "CORE_SIGNING_KEY must contain the base64 Ed25519 32-byte seed" >&2; exit 1; }
+VERSION="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' "$CARGO_TOML" | head -n 1)"
+[ -n "$VERSION" ] || { echo "Could not read package version from Cargo.toml" >&2; exit 1; }
+
+CORE_SIGNING_PUBLIC_KEY="$(CORE_SIGNING_KEY="$CORE_SIGNING_KEY" node <<'NODE'
+const c = require('node:crypto');
+const seed = Buffer.from(process.env.CORE_SIGNING_KEY, 'base64');
+if (seed.length !== 32) throw new Error('CORE_SIGNING_KEY must decode to exactly 32 bytes');
+const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+const privateKey = c.createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
+const publicDer = c.createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
+process.stdout.write(publicDer.subarray(publicDer.length - 32).toString('base64'));
+NODE
+)"
+SH_KEY="$(sed -n 's/^CORE_SIGNING_PUBLIC_KEY_B64="\([^"]*\)"$/\1/p' "${SCRIPT_DIR}/install.sh")"
+PS_KEY="$(sed -n 's/^\$CoreSigningPublicKeyB64 = "\([^"]*\)"$/\1/p' "${SCRIPT_DIR}/install.ps1")"
+[ "$CORE_SIGNING_PUBLIC_KEY" = "$SH_KEY" ] && [ "$CORE_SIGNING_PUBLIC_KEY" = "$PS_KEY" ] \
+  || { echo "CORE_SIGNING_KEY does not match both pinned installer public keys" >&2; exit 1; }
+export CORE_SIGNING_PUBLIC_KEY
 
 mkdir -p "$DIST_DIR"
-rm -f "${DIST_DIR}/SHA256SUMS" "${DIST_DIR}"/*.deb
+export DIST_DIR
+# Remove obsolete Go outputs and previous manifests so they cannot be signed accidentally.
+rm -f "$DIST_DIR"/ruangkit-core-* "$DIST_DIR"/ruangkit-core_*.deb \
+  "$DIST_DIR"/SHA256SUMS "$DIST_DIR"/SHA256SUMS.sig "$DIST_DIR"/SHA256SUMS.pub
 
-TARGETS="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
-
-echo "Building RuangKitCore v${VERSION} static binaries (CGO_ENABLED=0) into ${DIST_DIR}..."
-cd "$CORE_DIR"
-
-for target in $TARGETS; do
-  GOOS="${target%/*}"
-  GOARCH="${target#*/}"
-  EXT=""
-  if [ "$GOOS" = "windows" ]; then
-    EXT=".exe"
+build_target() {
+  OS="$1" ARCH="$2" TARGET="$3"
+  rustup target add "$TARGET"
+  if command -v cross >/dev/null 2>&1; then
+    cross build --locked --release --manifest-path "$CARGO_TOML" --target "$TARGET" --bin ruangkit-core
+  else
+    cargo build --locked --release --manifest-path "$CARGO_TOML" --target "$TARGET" --bin ruangkit-core
   fi
-  OUT="${DIST_DIR}/ruangkit-core-${GOOS}-${GOARCH}${EXT}"
-  echo "  -> ${GOOS}/${GOARCH} (${OUT})"
-  CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$OUT" ./cmd/ruangkit-core
-done
+  EXT=""
+  [ "$OS" != windows ] || EXT=".exe"
+  install -m 0755 "${CORE_DIR}/target/${TARGET}/release/ruangkit-core${EXT}" \
+    "${DIST_DIR}/ruangkit-core-${OS}-${ARCH}${EXT}"
+}
 
-if command -v dpkg-deb >/dev/null 2>&1; then
-  echo "Packaging Debian/Ubuntu/Raspberry Pi .deb installers..."
-  TMP_DEB="$(mktemp -d)"
-  trap 'rm -rf "$TMP_DEB"' EXIT INT TERM
-  for ARCH in amd64 arm64; do
-    PKG_ROOT="${TMP_DEB}/pkg-${ARCH}"
-    mkdir -p "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/usr/bin" "${PKG_ROOT}/usr/share/applications"
-    cp "${DIST_DIR}/ruangkit-core-linux-${ARCH}" "${PKG_ROOT}/usr/bin/ruangkit-core"
-    chmod 0755 "${PKG_ROOT}/usr/bin/ruangkit-core"
+build_target linux amd64 x86_64-unknown-linux-musl
+build_target linux arm64 aarch64-unknown-linux-musl
+build_target darwin amd64 x86_64-apple-darwin
+build_target darwin arm64 aarch64-apple-darwin
+build_target windows amd64 x86_64-pc-windows-gnu
+build_target windows arm64 aarch64-pc-windows-gnullvm
 
-    cat > "${PKG_ROOT}/usr/share/applications/ruangkit-core.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=RuangKitCore
-Comment=RuangKitCore Edge IoT Gateway & Addon TUI
-Exec=/usr/bin/ruangkit-core tui
-Terminal=true
-Categories=Utility;Network;
-EOF
-    chmod 0644 "${PKG_ROOT}/usr/share/applications/ruangkit-core.desktop"
-
-    cat > "${PKG_ROOT}/DEBIAN/control" <<EOF
+TMP_DEB="$(mktemp -d)"
+trap 'rm -rf "$TMP_DEB"' EXIT INT TERM
+for ARCH in amd64 arm64; do
+  PKG_ROOT="${TMP_DEB}/pkg-${ARCH}"
+  mkdir -p "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/usr/bin"
+  install -m 0755 "${DIST_DIR}/ruangkit-core-linux-${ARCH}" "${PKG_ROOT}/usr/bin/ruangkit-core"
+  cat > "${PKG_ROOT}/DEBIAN/control" <<EOF
 Package: ruangkit-core
 Version: ${VERSION}
-Section: net
-Priority: optional
 Architecture: ${ARCH}
-Maintainer: RuangKit <support@ruangkit.io>
-Description: RuangKitCore Native Edge IoT Gateway & TUI (Zero Docker)
- Headless Dual-MQTT, Tuya Local/Cloud, and native Zigbee2MQTT/Mosquitto
- edge controller with interactive Terminal UI (ruangkit-core tui).
+Maintainer: RuangKit maintainers
+Description: RuangKit Rust edge IoT core
 EOF
-    chmod 0644 "${PKG_ROOT}/DEBIAN/control"
+  dpkg-deb --build --root-owner-group "$PKG_ROOT" "${DIST_DIR}/ruangkit-core_${VERSION}_${ARCH}.deb" >/dev/null
+done
 
-    DEB_OUT="${DIST_DIR}/ruangkit-core_${VERSION}_${ARCH}.deb"
-    dpkg-deb --build --root-owner-group "$PKG_ROOT" "$DEB_OUT" >/dev/null
-    echo "  -> ${DEB_OUT}"
-  done
-fi
-
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$DIST_DIR" && sha256sum ruangkit-core-* ruangkit-core_*.deb 2>/dev/null > SHA256SUMS || sha256sum ruangkit-core-* > SHA256SUMS)
-elif command -v shasum >/dev/null 2>&1; then
-  (cd "$DIST_DIR" && shasum -a 256 ruangkit-core-* ruangkit-core_*.deb 2>/dev/null > SHA256SUMS || shasum -a 256 ruangkit-core-* > SHA256SUMS)
-fi
-
-echo "Done! Artifacts ready in ${DIST_DIR}:"
-ls -lh "$DIST_DIR"
+(cd "$DIST_DIR" && sha256sum ruangkit-core-* ruangkit-core_*.deb > SHA256SUMS)
+CORE_SIGNING_KEY="$CORE_SIGNING_KEY" node <<'NODE'
+const c = require('node:crypto');
+const fs = require('node:fs');
+const seed = Buffer.from(process.env.CORE_SIGNING_KEY, 'base64');
+const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+const key = c.createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
+const sums = fs.readFileSync(`${process.env.DIST_DIR}/SHA256SUMS`);
+const signature = c.sign(null, sums, key);
+const publicDer = c.createPublicKey(key).export({ format: 'der', type: 'spki' });
+if (!c.verify(null, sums, c.createPublicKey({ key: publicDer, format: 'der', type: 'spki' }), signature)) {
+  throw new Error('SHA256SUMS signature self-verification failed');
+}
+fs.writeFileSync(`${process.env.DIST_DIR}/SHA256SUMS.sig`, signature.toString('base64') + '\n', { mode: 0o600 });
+NODE
+(cd "$DIST_DIR" && sha256sum --check SHA256SUMS)
+echo "Built and signed Rust artifacts for v${VERSION} in ${DIST_DIR}."

@@ -137,9 +137,13 @@ try {
             $Client = [System.Net.Http.HttpClient]::new($Handler)
             $Client.Timeout = [TimeSpan]::FromSeconds(60)
             $CurrentUri = [Uri]$Url
+            $AllowedHosts = @("github.com", "api.github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
             try {
                 for ($RedirectCount = 0; $RedirectCount -le 5; $RedirectCount++) {
                     if ($CurrentUri.Scheme -ne 'https') { throw "Refusing non-HTTPS download or redirect URL." }
+                    if ($AllowedHosts -cnotcontains $CurrentUri.DnsSafeHost.ToLowerInvariant()) {
+                        throw "Refusing release download from untrusted HTTPS host: $($CurrentUri.DnsSafeHost)"
+                    }
                     $Response = $Client.GetAsync($CurrentUri, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
                     if ([int]$Response.StatusCode -ge 300 -and [int]$Response.StatusCode -lt 400) {
                         if ($RedirectCount -ge 5 -or $null -eq $Response.Headers.Location) {

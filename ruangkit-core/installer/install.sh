@@ -122,26 +122,39 @@ case "$RAW_ARCH" in
   *)              fail "Unsupported CPU architecture: $RAW_ARCH" ;;
 esac
 
-if command -v curl >/dev/null 2>&1; then
-  DOWNLOADER="curl"
-elif command -v wget >/dev/null 2>&1; then
-  DOWNLOADER="wget"
-else
-  fail "Neither curl nor wget is installed. Please install curl first."
-fi
+command -v curl >/dev/null 2>&1 || fail "curl is required for HTTPS-only downloads with a GitHub host allowlist."
+
+assert_release_host() {
+  case "$1" in https://*) ;; *) fail "Refusing non-HTTPS download URL." ;; esac
+  HOST="${1#https://}"
+  HOST="${HOST%%/*}"
+  case "$HOST" in
+    github.com|api.github.com|release-assets.githubusercontent.com|objects.githubusercontent.com) ;;
+    *) fail "Refusing release download from untrusted HTTPS host: ${HOST}" ;;
+  esac
+}
 
 fetch_to() {
   URL="$1"
   DEST="$2"
-  case "$URL" in
-    https://*) ;;
-    *) fail "Refusing non-HTTPS download URL." ;;
-  esac
-  if [ "$DOWNLOADER" = "curl" ]; then
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 -fsSL "$URL" -o "$DEST"
-  else
-    wget --https-only --secure-protocol=TLSv1_2 --max-redirect=5 -qO "$DEST" "$URL"
-  fi
+  HEADERS="${TMP_DIR}/download-headers"
+  REDIRECT_COUNT=0
+  while [ "$REDIRECT_COUNT" -le 5 ]; do
+    assert_release_host "$URL"
+    STATUS="$(curl --proto '=https' --tlsv1.2 --max-time 60 --max-redirs 0 -sS -D "$HEADERS" -o "$DEST" -w '%{http_code}' "$URL")" \
+      || fail "HTTPS release download failed."
+    case "$STATUS" in
+      2??) return 0 ;;
+      3??)
+        [ "$REDIRECT_COUNT" -lt 5 ] || fail "Release download exceeded the HTTPS redirect limit."
+        URL="$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); location=$2 } END { print location }' "$HEADERS")"
+        [ -n "$URL" ] || fail "Release redirect did not include a Location header."
+        REDIRECT_COUNT=$((REDIRECT_COUNT + 1))
+        ;;
+      *) fail "Release download returned HTTP ${STATUS}." ;;
+    esac
+  done
+  fail "Release download exceeded the HTTPS redirect limit."
 }
 
 sha256_file() {
