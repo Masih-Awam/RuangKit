@@ -18,6 +18,7 @@ import type { ProblemDetail } from '../../src/domain/standards.ts';
 
 export interface CloudMqttConnectConfig {
   brokerUrl: string;
+  ownerId?: string;
   username?: string;
   password?: string;
   clientGroup?: string;
@@ -271,7 +272,9 @@ export interface IRuangKitCoreClient {
 
 export interface ICoreRegistry {
   listNodes(deviceCountByCore?: Record<string, number>): CoreNode[];
+  listNodesForOwner?(ownerId: string, deviceCountByCore?: Record<string, number>): CoreNode[];
   getClient(coreId: string): IRuangKitCoreClient | undefined;
+  getOwnerId?(coreId: string): string | undefined;
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined;
   getDefaultCoreId(): string;
   addOrConfigureCore(
@@ -282,6 +285,7 @@ export interface ICoreRegistry {
       token?: string;
       coreKey?: string;
       transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+      ownerId?: string;
     },
     traceparent: string
   ): Promise<{ client: IRuangKitCoreClient; snapshot?: CoreStateSnapshot }>;
@@ -334,6 +338,8 @@ export interface IRealtimeHub {
 export interface IUserRepository {
   findByEmail(email: string): StoredUserRecord | undefined;
   findById(id: string): StoredUserRecord | undefined;
+  hasAdministrator(): boolean;
+  createAdministratorIfNone(user: StoredUserRecord): boolean;
   save(user: StoredUserRecord): void;
 }
 
@@ -360,6 +366,7 @@ export interface ISessionRepository {
 }
 
 export interface StoredCloudMqttConfig {
+  ownerId?: string;
   brokerUrl: string;
   username: string;
   password: string;
@@ -376,6 +383,7 @@ export interface ICloudMqttRepository {
 
 export interface StoredCoreRecord {
   id: string;
+  ownerId?: string;
   name: string;
   url: string;
   token: string;
@@ -387,7 +395,9 @@ export interface StoredCoreRecord {
 
 export interface ICoreRepository {
   list(): StoredCoreRecord[];
+  listByOwner(ownerId: string): StoredCoreRecord[];
   findById(id: string): StoredCoreRecord | undefined;
+  findByIdForOwner(id: string, ownerId: string): StoredCoreRecord | undefined;
   upsert(core: StoredCoreRecord): void;
   delete(id: string): boolean;
   appendLog(coreId: string, entry: CoreLogEntry): void;

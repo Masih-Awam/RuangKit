@@ -101,6 +101,13 @@ export async function startServer() {
 
   const jwksService = new JwksService(process.env.AUTH_JWKS_PRIVATE_JWK, db);
   const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService);
+  if (env.bootstrapAdminEmail && env.bootstrapAdminPassword) {
+    authUseCases.bootstrapAdministrator({
+      name: env.bootstrapAdminName,
+      email: env.bootstrapAdminEmail,
+      password: env.bootstrapAdminPassword,
+    });
+  }
   const workspaceUseCases = new WorkspaceUseCases(
     workspaceRepo,
     userRepo,
@@ -117,7 +124,9 @@ export async function startServer() {
     workspaceUseCases.handleCloudCoreState(coreKey, envelope);
   });
   cloudMqttClient.onTelemetry((coreKey, batch) => {
-    void workspaceUseCases.handleCloudTelemetryBatch(coreKey, batch);
+    void workspaceUseCases.handleCloudTelemetryBatch(coreKey, batch).catch(() => {
+      console.error('Cloud MQTT telemetry batch processing failed.');
+    });
   });
 
   // Bridge multi-Core HTTP/WS streams -> WorkspaceUseCases -> WebSocketGateway
@@ -131,7 +140,9 @@ export async function startServer() {
     workspaceUseCases.handleCoreSnapshot(coreId, snap);
   });
   coreRegistry.onMqttPacket((coreId, packet) => {
-    void workspaceUseCases.handleIncomingMqttPacket(coreId, packet);
+    void workspaceUseCases.handleIncomingMqttPacket(coreId, packet).catch(() => {
+      console.error('Core MQTT packet processing failed.');
+    });
   });
   coreRegistry.onMqttStatus((coreId) => {
     workspaceUseCases.handleMqttStatusUpdate(coreId);
@@ -225,32 +236,9 @@ export async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    const nodes = coreRegistry.listNodes();
-    const cm = cloudMqttClient.getStatus();
     res.json({
       status: 'ok',
-      service: 'ruangkit-gateway',
       timestamp: nowIso(),
-      openapi: '/api/openapi.json',
-      jwksUri: '/.well-known/jwks.json',
-      cloudMqtt: {
-        status: cm.status,
-        clientGroup: cm.clientGroup,
-        useSharedSub: cm.useSharedSub,
-        connectedCores: cm.connectedCoreKeys.length,
-      },
-      coreCount: nodes.length,
-      cores: nodes.map((n) => ({
-        id: n.id,
-        name: n.name,
-        coreKey: n.coreKey,
-        transportMode: n.transportMode,
-        status: n.status,
-        mqtt: n.mqttStatus.status,
-        tuyaCloud: n.tuyaStatus.cloudStatus,
-        tuyaLocalOnline: n.tuyaStatus.localDevicesOnline,
-        zigbeeOnline: n.zigbeeOnline,
-      })),
     });
   });
 
@@ -469,7 +457,15 @@ export async function startServer() {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
       }
+      if (user.role !== 'Administrator') {
+        sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
+        return;
+      }
       const coreId = String(req.params.coreId).trim();
+      if (coreRegistry.getOwnerId(coreId) !== user.id) {
+        sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+        return;
+      }
       const client = coreRegistry.getClient(coreId);
       if (!client) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
@@ -491,7 +487,15 @@ export async function startServer() {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
       }
+      if (user.role !== 'Administrator') {
+        sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
+        return;
+      }
       const coreId = String(req.params.coreId).trim();
+      if (coreRegistry.getOwnerId(coreId) !== user.id) {
+        sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+        return;
+      }
       const client = coreRegistry.getClient(coreId);
       if (!client) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');

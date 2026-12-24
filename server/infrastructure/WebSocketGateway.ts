@@ -42,6 +42,7 @@ export class WebSocketGateway implements IRealtimeHub {
     this.workspaceUseCases = workspaceUseCases;
     this.traceLogger = traceLogger;
     this.wss = new WebSocketServer({ noServer: true });
+    this.wss.on('error', () => {});
     this.workspaceUseCases.attachRealtimeHub(this);
 
     httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
@@ -96,11 +97,14 @@ export class WebSocketGateway implements IRealtimeHub {
     ws.on('pong', () => {
       session.alive = true;
     });
+    ws.on('error', () => {});
 
     ws.on('message', async (raw) => {
-      let frame: WsClientFrame;
       try {
-        frame = JSON.parse(raw.toString('utf8')) as WsClientFrame;
+      let frame: WsClientFrame;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw.toString('utf8'));
       } catch {
         this.sendProblem(
           clientId,
@@ -108,6 +112,14 @@ export class WebSocketGateway implements IRealtimeHub {
         );
         return;
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { type?: unknown }).type !== 'string') {
+        this.sendProblem(
+          clientId,
+          createProblem(400, 'Invalid Frame', 'WebSocket payload must be an object with a string type.', 'invalid-frame')
+        );
+        return;
+      }
+      frame = parsed as WsClientFrame;
 
       const traceparent = isValidTraceparent(frame.traceparent)
         ? frame.traceparent
@@ -125,7 +137,10 @@ export class WebSocketGateway implements IRealtimeHub {
       }
 
       if (frame.type === 'auth') {
-        const user = this.authUseCases.authenticateBearer(frame.payload?.token);
+        const token = frame.payload && typeof frame.payload === 'object'
+          ? (frame.payload as { token?: unknown }).token
+          : undefined;
+        const user = typeof token === 'string' ? this.authUseCases.authenticateBearer(token) : null;
         if (!user) {
           this.sendProblem(
             clientId,
@@ -221,6 +236,12 @@ export class WebSocketGateway implements IRealtimeHub {
             traceparent
           );
         }
+      }
+      } catch {
+        this.sendProblem(
+          clientId,
+          createProblem(400, 'Invalid Frame', 'WebSocket frame could not be processed.', 'invalid-frame')
+        );
       }
     });
 

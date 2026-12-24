@@ -41,6 +41,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS cloud_mqtt_config (
       id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
       broker_url TEXT NOT NULL,
       username TEXT NOT NULL DEFAULT '',
       password TEXT NOT NULL DEFAULT '',
@@ -51,6 +52,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS core_nodes (
       id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
       name TEXT NOT NULL,
       url TEXT NOT NULL DEFAULT '',
       token TEXT NOT NULL DEFAULT '',
@@ -62,6 +64,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS core_logs (
       id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
       core_id TEXT NOT NULL REFERENCES core_nodes(id) ON DELETE CASCADE,
       timestamp TEXT NOT NULL,
       level TEXT NOT NULL,
@@ -96,6 +99,9 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
   // Safe schema upgrades for existing SQLite files
   const safeMigrations = [
+    `ALTER TABLE core_nodes ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE cloud_mqtt_config ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE core_logs ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE core_nodes ADD COLUMN core_key TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE core_nodes ADD COLUMN transport_mode TEXT NOT NULL DEFAULT 'http'`,
   ];

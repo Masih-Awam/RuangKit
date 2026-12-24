@@ -54,6 +54,22 @@ export class SqliteUserRepository implements IUserRepository {
     };
   }
 
+  hasAdministrator(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM users WHERE role = 'Administrator' LIMIT 1").get());
+  }
+
+  createAdministratorIfNone(user: StoredUserRecord): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO users (id, name, email, password_hash, role, created_at)
+         SELECT ?, ?, ?, ?, 'Administrator', ?
+         WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'Administrator')
+         ON CONFLICT(email) DO NOTHING`
+      )
+      .run(user.id, user.name, user.email.toLowerCase(), user.passwordHash, nowIso());
+    return Number(result.changes) === 1;
+  }
+
   save(user: StoredUserRecord): void {
     this.db
       .prepare(
@@ -175,12 +191,13 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
   get(): StoredCloudMqttConfig | undefined {
     const row = this.db
       .prepare(
-        `SELECT broker_url, username, password, client_group, use_shared_sub, updated_at
+        `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
          FROM cloud_mqtt_config WHERE id = 'default' LIMIT 1`
       )
       .get() as
       | {
           broker_url: string;
+        owner_id: string;
           username: string;
           password: string;
           client_group: string;
@@ -191,6 +208,7 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
 
     if (!row) return undefined;
     return {
+      ownerId: row.owner_id || undefined,
       brokerUrl: row.broker_url,
       username: row.username,
       password: row.password,
@@ -203,17 +221,21 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
   save(config: StoredCloudMqttConfig): void {
     this.db
       .prepare(
-        `INSERT INTO cloud_mqtt_config (id, broker_url, username, password, client_group, use_shared_sub, updated_at)
-         VALUES ('default', ?, ?, ?, ?, ?, ?)
+        `INSERT INTO cloud_mqtt_config (id, owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at)
+         VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           owner_id = CASE WHEN excluded.owner_id != '' THEN excluded.owner_id ELSE cloud_mqtt_config.owner_id END,
            broker_url = excluded.broker_url,
-           username = CASE WHEN excluded.username != '' THEN excluded.username ELSE cloud_mqtt_config.username END,
-           password = CASE WHEN excluded.password != '' THEN excluded.password ELSE cloud_mqtt_config.password END,
+           username = CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.username
+                           WHEN excluded.username != '' THEN excluded.username ELSE cloud_mqtt_config.username END,
+           password = CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.password
+                           WHEN excluded.password != '' THEN excluded.password ELSE cloud_mqtt_config.password END,
            client_group = excluded.client_group,
            use_shared_sub = excluded.use_shared_sub,
            updated_at = excluded.updated_at`
       )
       .run(
+        config.ownerId || '',
         config.brokerUrl.trim(),
         config.username,
         config.password,
@@ -238,10 +260,11 @@ export class SqliteCoreRepository implements ICoreRepository {
   list(): StoredCoreRecord[] {
     const rows = this.db
       .prepare(
-        'SELECT id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes ORDER BY created_at ASC'
+        'SELECT id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes ORDER BY created_at ASC'
       )
       .all() as Array<{
       id: string;
+      owner_id: string;
       name: string;
       url: string;
       token: string;
@@ -253,6 +276,7 @@ export class SqliteCoreRepository implements ICoreRepository {
 
     return rows.map((r) => ({
       id: r.id,
+      ownerId: r.owner_id || '',
       name: r.name,
       url: r.url,
       token: r.token,
@@ -266,14 +290,19 @@ export class SqliteCoreRepository implements ICoreRepository {
     }));
   }
 
+  listByOwner(ownerId: string): StoredCoreRecord[] {
+    return this.list().filter((record) => record.ownerId === ownerId);
+  }
+
   findById(id: string): StoredCoreRecord | undefined {
     const row = this.db
       .prepare(
-        'SELECT id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes WHERE id = ? LIMIT 1'
+        'SELECT id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes WHERE id = ? LIMIT 1'
       )
       .get(id) as
       | {
           id: string;
+          owner_id: string;
           name: string;
           url: string;
           token: string;
@@ -287,6 +316,7 @@ export class SqliteCoreRepository implements ICoreRepository {
     if (!row) return undefined;
     return {
       id: row.id,
+      ownerId: row.owner_id || '',
       name: row.name,
       url: row.url,
       token: row.token,
@@ -300,12 +330,18 @@ export class SqliteCoreRepository implements ICoreRepository {
     };
   }
 
+  findByIdForOwner(id: string, ownerId: string): StoredCoreRecord | undefined {
+    const record = this.findById(id);
+    return record?.ownerId === ownerId ? record : undefined;
+  }
+
   upsert(core: StoredCoreRecord): void {
     this.db
       .prepare(
-        `INSERT INTO core_nodes (id, name, url, token, core_key, transport_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           owner_id = CASE WHEN excluded.owner_id != '' THEN excluded.owner_id ELSE core_nodes.owner_id END,
            name = excluded.name,
            url = excluded.url,
            token = excluded.token,
@@ -315,6 +351,7 @@ export class SqliteCoreRepository implements ICoreRepository {
       )
       .run(
         core.id,
+        core.ownerId || '',
         core.name,
         core.url,
         core.token,
@@ -332,13 +369,15 @@ export class SqliteCoreRepository implements ICoreRepository {
 
   appendLog(coreId: string, entry: CoreLogEntry): void {
     const logId = entry.id || `cl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const ownerId = this.findById(coreId)?.ownerId || '';
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO core_logs (id, core_id, timestamp, level, module, device_id, message, traceparent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO core_logs (id, owner_id, core_id, timestamp, level, module, device_id, message, traceparent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         logId,
+        ownerId,
         coreId,
         entry.timestamp,
         entry.level,

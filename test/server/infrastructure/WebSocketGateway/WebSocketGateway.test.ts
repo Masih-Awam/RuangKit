@@ -112,6 +112,7 @@ describe('server/infrastructure/WebSocketGateway', () => {
 
     // Client 1: invalid JSON, ping, unauth command, bad auth
     const c1 = await connectWs();
+    c1.ws.send('null');
     c1.ws.send('not-json');
     c1.ws.send(JSON.stringify({ id: 'p1', type: 'ping', traceparent: 'invalid' }));
     c1.ws.send(JSON.stringify({ id: 's1', type: 'state:sync', traceparent: createTraceparent() }));
@@ -130,10 +131,16 @@ describe('server/infrastructure/WebSocketGateway', () => {
           (f) => f.type === 'problem' && (f.payload as { status?: number }).status === 401
         )
     );
+    expect(c1.frames.some((f) => f.type === 'problem' && (f.payload as { title?: string }).title === 'Invalid Frame')).toBe(true);
     if (c1.ws.readyState !== WebSocket.CLOSED) {
       await new Promise<void>((resolve) => c1.ws.once('close', () => resolve()));
     }
     expect(c1.frames.some((f) => f.type === 'pong')).toBe(true);
+
+    const cInvalidToken = await connectWs();
+    cInvalidToken.ws.send(JSON.stringify({ type: 'auth', payload: { token: 123 } }));
+    await waitFor(() => cInvalidToken.ws.readyState === WebSocket.CLOSED || cInvalidToken.frames.length > 0);
+    expect(cInvalidToken.frames.some((f) => f.type === 'problem' && (f.payload as { status?: number }).status === 401)).toBe(true);
 
     // Client 2: valid auth, state:sync, unknown type, missing action, 4xx, 5xx AppError, non-AppError throw, command:ok, broadcasts
     const c2 = await connectWs();
