@@ -12,6 +12,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends build-essential ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
+COPY vendor/rumqttc ./vendor/rumqttc
 COPY src ./src
 ARG CORE_SIGNING_PUBLIC_KEY=""
 RUN CORE_SIGNING_PUBLIC_KEY="${CORE_SIGNING_PUBLIC_KEY}" \
@@ -24,8 +25,9 @@ WORKDIR /app
 COPY --from=builder --chown=65532:65532 /src/target/release/ruangkit-core /app/ruangkit-core
 COPY --from=builder --chown=65532:65532 /out/data /app/data
 ENV PORT=8080
-ENV CORE_BIND_ADDR=0.0.0.0
+ENV CORE_BIND_HOST=0.0.0.0
 ENV CORE_DB_PATH=/app/data/ruangkit-core.db
+ENV RUANGKIT_ENV_PATH=/app/data/.env
 VOLUME ["/app/data"]
 EXPOSE 8080
 USER 65532:65532
