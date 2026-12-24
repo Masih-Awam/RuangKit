@@ -396,6 +396,8 @@ export class CoreInstallerService {
   private readonly hashCache = new Map<string, { mtimeMs: number; size: number; sha256: string }>();
   private readonly bundleCache = new Map<string, { signature: string; result: { filename: string; contentType: string; buffer: Buffer } }>();
   private readonly packageCache = new Map<string, { signature: string; result: ClickablePackageResult }>();
+  private readonly bundleBuilds = new Map<string, Promise<{ filename: string; contentType: string; buffer: Buffer }>>();
+  private readonly packageBuilds = new Map<string, Promise<ClickablePackageResult | null>>();
 
   constructor(workspaceRoot: string, options: { publicAssetBaseUrl?: string } = {}) {
     this.coreDir = path.resolve(workspaceRoot, 'ruangkit-core');
@@ -621,12 +623,16 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
     const signature = `${stat.size}:${stat.mtimeMs}:${version}`;
     const cached = this.packageCache.get(key);
     if (cached?.signature === signature) return cached.result;
-    const binBytes = await fs.promises.readFile(binPath);
-    const nowSec = Math.floor(Date.now() / 1000);
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+    const buildKey = `${key}|${signature}`;
+    const existingBuild = this.packageBuilds.get(buildKey);
+    if (existingBuild) return existingBuild;
+    const build = (async (): Promise<ClickablePackageResult> => {
+      const binBytes = await fs.promises.readFile(binPath);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleName</key><string>Install RuangKitCore</string><key>CFBundleDisplayName</key><string>Install RuangKitCore</string><key>CFBundleIdentifier</key><string>io.ruangkit.core.installer</string><key>CFBundleVersion</key><string>${version}</string><key>CFBundleShortVersionString</key><string>${version}</string><key>CFBundleExecutable</key><string>InstallRuangKitCore</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`;
-    const launcher = `#!/bin/sh
+      const launcher = `#!/bin/sh
 set -eu
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 RES="$(CDPATH= cd -- "$DIR/../Resources" && pwd)"
@@ -636,16 +642,23 @@ chmod +x "$BIN" 2>/dev/null || true
 CMD="\\\"$BIN\\\" install --config \\\"$CFG\\\""
 osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 'tell application "Terminal" to activate'
 `;
-    const config = Buffer.from(JSON.stringify({ cloudBaseUrl: cleanOrigin, cloudMqttUrl: cleanMqtt }, null, 2));
-    const buffer = await createZipAsync([
-      { relPath: 'Install RuangKitCore.app/Contents/Info.plist', content: Buffer.from(plist), mode: 0o644, mtimeSec: nowSec },
-      { relPath: 'Install RuangKitCore.app/Contents/MacOS/InstallRuangKitCore', content: Buffer.from(launcher), mode: 0o755, mtimeSec: nowSec },
-      { relPath: 'Install RuangKitCore.app/Contents/Resources/installer-config.json', content: config, mode: 0o644, mtimeSec: nowSec },
-      { relPath: 'Install RuangKitCore.app/Contents/Resources/ruangkit-core', content: binBytes, mode: 0o755, mtimeSec: nowSec },
-    ]);
-    const result: ClickablePackageResult = { kind: 'buffer', buffer, filename, contentType: 'application/zip' };
-    this.packageCache.set(key, { signature, result });
-    return result;
+      const config = Buffer.from(JSON.stringify({ cloudBaseUrl: cleanOrigin, cloudMqttUrl: cleanMqtt }, null, 2));
+      const buffer = await createZipAsync([
+        { relPath: 'Install RuangKitCore.app/Contents/Info.plist', content: Buffer.from(plist), mode: 0o644, mtimeSec: nowSec },
+        { relPath: 'Install RuangKitCore.app/Contents/MacOS/InstallRuangKitCore', content: Buffer.from(launcher), mode: 0o755, mtimeSec: nowSec },
+        { relPath: 'Install RuangKitCore.app/Contents/Resources/installer-config.json', content: config, mode: 0o644, mtimeSec: nowSec },
+        { relPath: 'Install RuangKitCore.app/Contents/Resources/ruangkit-core', content: binBytes, mode: 0o755, mtimeSec: nowSec },
+      ]);
+      const result: ClickablePackageResult = { kind: 'buffer', buffer, filename, contentType: 'application/zip' };
+      this.packageCache.set(key, { signature, result });
+      return result;
+    })();
+    this.packageBuilds.set(buildKey, build);
+    try {
+      return await build;
+    } finally {
+      if (this.packageBuilds.get(buildKey) === build) this.packageBuilds.delete(buildKey);
+    }
   }
 
   getManifest(origin: string, cloudMqttBrokerUrl?: string, assetBaseUrlOverride?: string): CoreInstallerManifest {
@@ -849,13 +862,24 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
     const signature = await this.getCoreFilesSignatureAsync();
     const cached = this.bundleCache.get(format);
     if (cached?.signature === signature) return cached.result;
-    const version = this.getCoreVersion();
-    const entries = await this.collectCoreFilesAsync();
-    const result = format === 'zip'
-      ? { filename: `ruangkit-core-v${version}.zip`, contentType: 'application/zip', buffer: await createZipAsync(entries) }
-      : { filename: `ruangkit-core-v${version}.tar.gz`, contentType: 'application/gzip', buffer: await createTarGzAsync(entries) };
-    this.bundleCache.set(format, { signature, result });
-    return result;
+    const buildKey = `${format}|${signature}`;
+    const existingBuild = this.bundleBuilds.get(buildKey);
+    if (existingBuild) return existingBuild;
+    const build = (async () => {
+      const version = this.getCoreVersion();
+      const entries = await this.collectCoreFilesAsync();
+      const result = format === 'zip'
+        ? { filename: `ruangkit-core-v${version}.zip`, contentType: 'application/zip', buffer: await createZipAsync(entries) }
+        : { filename: `ruangkit-core-v${version}.tar.gz`, contentType: 'application/gzip', buffer: await createTarGzAsync(entries) };
+      this.bundleCache.set(format, { signature, result });
+      return result;
+    })();
+    this.bundleBuilds.set(buildKey, build);
+    try {
+      return await build;
+    } finally {
+      if (this.bundleBuilds.get(buildKey) === build) this.bundleBuilds.delete(buildKey);
+    }
   }
 
   private getCoreFilesSignature(): string {
