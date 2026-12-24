@@ -524,3 +524,132 @@ mod pinned_address_tests {
         assert!(options.pinned_broker_addrs().is_none());
     }
 }
+
+#[cfg(all(test, feature = "websocket", feature = "use-rustls"))]
+mod pinned_wss_tests {
+    use super::*;
+    use crate::TlsConfiguration;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use sha1::{Digest, Sha1};
+    use std::io::Cursor;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio_rustls::{rustls, TlsAcceptor};
+
+    const CA_CERT: &[u8] = include_bytes!("../tests/certs/test-ca.crt");
+    const SERVER_CERT: &[u8] = include_bytes!("../tests/certs/broker.example.crt");
+    const KEY: &[u8] = include_bytes!("../tests/certs/broker.example.key");
+
+    fn server_acceptor() -> TlsAcceptor {
+        let certificates = rustls_pemfile::certs(&mut Cursor::new(SERVER_CERT))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pemfile::private_key(&mut Cursor::new(KEY))
+            .unwrap()
+            .unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certificates, key)
+            .unwrap();
+        TlsAcceptor::from(Arc::new(config))
+    }
+
+    fn client_tls() -> TlsConfiguration {
+        let certificates = rustls_pemfile::certs(&mut Cursor::new(CA_CERT))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certificates[0].clone()).unwrap();
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        TlsConfiguration::Rustls(Arc::new(config))
+    }
+
+    async fn serve_upgrade(listener: TcpListener, redirect: bool) -> String {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = server_acceptor().accept(tcp).await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "websocket client closed before HTTP upgrade");
+            request.extend_from_slice(&chunk[..read]);
+            assert!(request.len() < 16 * 1024);
+        }
+        let request_text = String::from_utf8(request).unwrap();
+        if redirect {
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            return request_text;
+        }
+        let key = request_text
+            .lines()
+            .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+            .or_else(|| {
+                request_text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("sec-websocket-key: "))
+            })
+            .expect("client must send websocket key")
+            .trim();
+        let digest = Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+        let accept = STANDARD.encode(digest);
+        let response = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        request_text
+    }
+
+    fn wss_options(address: SocketAddr) -> MqttOptions {
+        let url = format!(
+            "wss://broker.example:{}/custom/mqtt?tenant=room",
+            address.port()
+        );
+        let mut options = MqttOptions::new("wss-pinned-test", url, address.port());
+        options.set_transport(Transport::Wss(client_tls()));
+        options.set_pinned_broker_addrs(vec![address]).unwrap();
+        options
+    }
+
+    #[tokio::test]
+    async fn pinned_wss_uses_original_tls_hostname_and_preserves_path() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_upgrade(listener, false));
+        let network = network_connect(&wss_options(address), NetworkOptions::new()).await;
+        assert!(
+            network.is_ok(),
+            "TLS must validate the original broker.example name"
+        );
+        let request = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.starts_with("GET /custom/mqtt?tenant=room HTTP/1.1\r\n"));
+        assert!(request.contains(&format!("Host: broker.example:{}\r\n", address.port())));
+    }
+
+    #[tokio::test]
+    async fn pinned_wss_rejects_redirect_without_following_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_upgrade(listener, true));
+        assert!(
+            network_connect(&wss_options(address), NetworkOptions::new())
+                .await
+                .is_err()
+        );
+        let request = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.starts_with("GET /custom/mqtt?tenant=room HTTP/1.1\r\n"));
+    }
+}
