@@ -203,7 +203,7 @@ pub fn encode_application_payload(
             }
         }
         TuyaProtocolVersion::V34 => {
-            if plaintext.is_empty() || version.is_headerless_command(command) {
+            if version.is_headerless_command(command) {
                 return aes128_ecb_encrypt_padded(key, plaintext);
             }
             let mut data = version_header(version).to_vec();
@@ -211,7 +211,7 @@ pub fn encode_application_payload(
             aes128_ecb_encrypt_padded(key, &data)
         }
         TuyaProtocolVersion::V35 => {
-            if plaintext.is_empty() || version.is_headerless_command(command) {
+            if version.is_headerless_command(command) {
                 return Ok(plaintext.to_vec());
             }
             let mut data = version_header(version).to_vec();
@@ -240,17 +240,11 @@ pub fn decode_application_payload(
             } else {
                 payload
             };
-            if ciphertext.starts_with(b"{") || ciphertext.starts_with(b"[") {
-                return Err(invalid_data("plaintext rejected on encrypted Tuya session"));
-            }
             aes128_ecb_decrypt_padded(key, ciphertext)
         }
         TuyaProtocolVersion::V34 => {
             if payload.is_empty() {
                 return Ok(Vec::new());
-            }
-            if payload.starts_with(b"{") || payload.starts_with(b"[") {
-                return Err(invalid_data("plaintext rejected on encrypted Tuya session"));
             }
             let mut plaintext = aes128_ecb_decrypt_padded(key, payload)?;
             strip_encrypted_version_header(&mut plaintext, version, command)?;
@@ -388,22 +382,22 @@ pub fn derive_session_key(
 }
 
 pub fn aes128_ecb_encrypt(key: &[u8; 16], input: &mut [u8]) -> io::Result<()> {
-    if input.len() % 16 != 0 {
+    if !input.len().is_multiple_of(16) {
         return Err(invalid_input("AES ECB input must be block aligned"));
     }
     let cipher = Aes128::new(GenericArray::from_slice(key));
-    for block in input.chunks_exact_mut(16) {
+    for block in input.as_chunks_mut::<16>().0 {
         cipher.encrypt_block(GenericArray::from_mut_slice(block));
     }
     Ok(())
 }
 
 pub fn aes128_ecb_decrypt(key: &[u8; 16], input: &mut [u8]) -> io::Result<()> {
-    if input.is_empty() || input.len() % 16 != 0 {
+    if input.is_empty() || !input.len().is_multiple_of(16) {
         return Err(invalid_input("AES ECB input must contain complete blocks"));
     }
     let cipher = Aes128::new(GenericArray::from_slice(key));
-    for block in input.chunks_exact_mut(16) {
+    for block in input.as_chunks_mut::<16>().0 {
         cipher.decrypt_block(GenericArray::from_mut_slice(block));
     }
     Ok(())
@@ -419,7 +413,7 @@ pub fn aes128_ecb_encrypt_padded(key: &[u8; 16], input: &[u8]) -> io::Result<Vec
 }
 
 pub fn aes128_ecb_decrypt_padded(key: &[u8; 16], input: &[u8]) -> io::Result<Vec<u8>> {
-    if input.is_empty() || input.len() % 16 != 0 {
+    if input.is_empty() || !input.len().is_multiple_of(16) {
         return Err(invalid_data("invalid AES-ECB ciphertext length"));
     }
     let mut output = input.to_vec();
@@ -876,7 +870,35 @@ mod tests {
             )
             .unwrap()
         );
+        assert!(
+            client.accept_response(&response).is_err(),
+            "session replay must fail closed"
+        );
         assert!(TuyaSessionNegotiator::new(TuyaProtocolVersion::V33, local, client_nonce).is_err());
+    }
+
+    #[test]
+    fn ecb_ciphertext_may_begin_with_json_delimiters_and_empty_control_keeps_header() {
+        let k = key();
+        let mut found = None;
+        for value in 0u8..=u8::MAX {
+            let encrypted = aes128_ecb_encrypt_padded(&k, &[value; 16]).unwrap();
+            if encrypted.starts_with(b"{") || encrypted.starts_with(b"[") {
+                found = Some(encrypted);
+                break;
+            }
+        }
+        let cipher = found.expect("find ciphertext beginning with a JSON delimiter");
+        assert!(decode_application_payload(TuyaProtocolVersion::V33, 0x0a, &cipher, &k).is_ok());
+
+        for version in [TuyaProtocolVersion::V34, TuyaProtocolVersion::V35] {
+            let encoded = encode_application_payload(version, 7, b"", &k).unwrap();
+            assert!(!encoded.is_empty());
+            assert_eq!(
+                decode_application_payload(version, 7, &encoded, &k).unwrap(),
+                b""
+            );
+        }
     }
 
     #[test]
@@ -886,5 +908,22 @@ mod tests {
         assert_eq!(aes128_ecb_decrypt_padded(&k, &cipher).unwrap(), b"hello");
         assert!(aes128_ecb_decrypt_padded(&k, &[0; 15]).is_err());
         assert!(aes128_ecb_encrypt(&k, &mut [1; 15]).is_err());
+    }
+
+    #[test]
+    fn aes_ecb_matches_fips_197_known_answer_vector() {
+        let key: [u8; 16] = hex_array("000102030405060708090a0b0c0d0e0f");
+        let mut block: [u8; 16] = hex_array("00112233445566778899aabbccddeeff");
+        aes128_ecb_encrypt(&key, &mut block).unwrap();
+        assert_eq!(block, hex_array("69c4e0d86a7b0430d8cdb78070b4c55a"));
+        aes128_ecb_decrypt(&key, &mut block).unwrap();
+        assert_eq!(block, hex_array("00112233445566778899aabbccddeeff"));
+    }
+
+    fn hex_array<const N: usize>(value: &str) -> [u8; N] {
+        let bytes = (0..N)
+            .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        bytes.try_into().ok().unwrap()
     }
 }

@@ -155,7 +155,7 @@ const SAFE_BINARY_NAME_RE = /^ruangkit-core-(?:(linux|darwin)-(amd64|arm64)|(win
 const SAFE_DEB_NAME_RE = /^ruangkit-core_[0-9]+\.[0-9]+\.[0-9]+_(amd64|arm64)\.deb$/;
 const SAFE_MQTT_URL_RE = /^[a-zA-Z0-9:/.?&=%_-]+$/;
 
-const EXCLUDED_DIR_NAMES = new Set(['dist', 'bin', '.git', 'node_modules', 'data', '.idea', '.vscode']);
+const EXCLUDED_DIR_NAMES = new Set(['dist', 'bin', '.git', 'node_modules', 'data', 'target', '.idea', '.vscode']);
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -465,6 +465,15 @@ export class CoreInstallerService {
   }
 
   getCoreVersion(): string {
+    try {
+      const cargoPath = path.resolve(this.coreDir, 'Cargo.toml');
+      const cargoText = fs.readFileSync(cargoPath, 'utf8');
+      const packageBlock = /^\[package\]([\s\S]*?)(?:^\[|$)/m.exec(cargoText)?.[1] || '';
+      const cargoMatch = /^version\s*=\s*"([^\"]+)"/m.exec(packageBlock);
+      if (cargoMatch?.[1]) return cargoMatch[1].trim();
+    } catch {
+      // Go fixture/version fallback for legacy installer tests only.
+    }
     try {
       const modelsPath = path.resolve(this.coreDir, 'internal', 'domain', 'models.go');
       const text = fs.readFileSync(modelsPath, 'utf8');
