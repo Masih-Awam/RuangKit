@@ -17,12 +17,29 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BrokerSettings {
     pub host: String,
     pub port: u16,
     pub tls: bool,
     pub client_id: String,
+    pub websocket_path: Option<String>,
+}
+
+impl std::fmt::Debug for BrokerSettings {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrokerSettings")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .field("client_id", &self.client_id)
+            .field(
+                "websocket_path",
+                &self.websocket_path.as_ref().map(|_| "[set]"),
+            )
+            .finish()
+    }
 }
 
 pub struct CloudMqttSession {
@@ -395,13 +412,20 @@ fn telemetry_batch_payloads(core_key: &str, packets: Vec<serde_json::Value>) -> 
 
 pub fn parse_cloud_broker(url: &str) -> Result<BrokerSettings, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "invalid broker URL")?;
-    if parsed.scheme() == "wss" {
-        return Err("wss:// brokers are not supported by this MQTT transport; use mqtts://".into());
-    }
-    if parsed.scheme() != "mqtts" {
-        return Err("cloud broker requires mqtts:// TLS transport".into());
+    if parsed.scheme() != "mqtts" && parsed.scheme() != "wss" {
+        return Err("cloud broker requires mqtts:// or wss:// TLS transport".into());
     }
     let host = parsed.host_str().ok_or("missing broker host")?.to_owned();
+    let websocket_path = if parsed.scheme() == "wss" {
+        let mut path = parsed.path().to_owned();
+        if let Some(query) = parsed.query() {
+            path.push('?');
+            path.push_str(query);
+        }
+        Some(path)
+    } else {
+        None
+    };
     let private_literal = host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
         std::net::IpAddr::V4(v) => {
             v.is_private()
@@ -430,6 +454,7 @@ pub fn parse_cloud_broker(url: &str) -> Result<BrokerSettings, String> {
         }),
         tls: true,
         client_id: format!("ruangkit-{}", uuid::Uuid::new_v4()),
+        websocket_path,
     })
 }
 
@@ -520,7 +545,17 @@ fn client_inner(
     core_key: &str,
     pinned_addresses: Option<&[std::net::SocketAddr]>,
 ) -> Result<(AsyncClient, EventLoop), String> {
-    let mut options = MqttOptions::new(&settings.client_id, &settings.host, settings.port);
+    let broker_address = if let Some(path) = &settings.websocket_path {
+        let host = if settings.host.contains(':') {
+            format!("[{}]", settings.host)
+        } else {
+            settings.host.clone()
+        };
+        format!("wss://{host}:{}{path}", settings.port)
+    } else {
+        settings.host.clone()
+    };
+    let mut options = MqttOptions::new(&settings.client_id, broker_address, settings.port);
     if let Some(addresses) = pinned_addresses {
         options
             .set_pinned_broker_addrs(addresses.to_vec())
@@ -529,7 +564,9 @@ fn client_inner(
     if let Some(user) = username {
         options.set_credentials(user, password.unwrap_or(""));
     }
-    if settings.tls {
+    if settings.websocket_path.is_some() {
+        options.set_transport(Transport::Wss(TlsConfiguration::default()));
+    } else if settings.tls {
         options.set_transport(Transport::Tls(TlsConfiguration::default()));
     }
     if let Ok(topics) = core_topics(core_key) {
@@ -881,10 +918,23 @@ mod tests {
     fn cloud_mqtt_rejects_plaintext_and_private_targets() {
         assert!(parse_cloud_broker("mqtt://broker.example:1883").is_err());
         assert!(parse_cloud_broker("mqtts://127.0.0.1:8883").is_err());
+        assert!(parse_cloud_broker("wss://[").is_err());
         assert!(parse_cloud_broker("mqtts://broker.example:8883").is_ok());
-        assert!(parse_cloud_broker("wss://broker.example/mqtt")
-            .unwrap_err()
-            .contains("not supported"));
+        assert!(parse_cloud_broker("wss://broker.example/mqtt").is_ok());
+    }
+
+    #[test]
+    fn wss_broker_settings_preserve_path_without_userinfo() {
+        let settings =
+            parse_cloud_broker("wss://user:password@broker.example:9443/mqtt/edge?tenant=room")
+                .unwrap();
+        assert_eq!(settings.host, "broker.example");
+        assert_eq!(settings.port, 9443);
+        assert_eq!(
+            settings.websocket_path.as_deref(),
+            Some("/mqtt/edge?tenant=room")
+        );
+        assert!(!format!("{settings:?}").contains("password"));
     }
 
     #[test]
@@ -911,6 +961,7 @@ mod tests {
             port: 8883,
             tls: true,
             client_id: "pin-test".into(),
+            websocket_path: None,
         };
         assert!(client_with_pinned_addresses(
             &settings,
@@ -1233,6 +1284,7 @@ mod tests {
             port: 1,
             tls: false,
             client_id: "telemetry-cancel-test".into(),
+            websocket_path: None,
         };
         let (client, _event_loop) = client(
             &settings,
@@ -1269,6 +1321,7 @@ mod tests {
             port: 1,
             tls: false,
             client_id: "mqtt-cancel-test".into(),
+            websocket_path: None,
         };
         let (client, event_loop) = client(
             &settings,
