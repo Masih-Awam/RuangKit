@@ -20,6 +20,15 @@ RUN CORE_SIGNING_PUBLIC_KEY="${CORE_SIGNING_PUBLIC_KEY}" \
   && mkdir -p /out/data \
   && chown 65532:65532 /out/data
 
+# Compose builds this target locally from the same immutable Mosquitto base.
+# The data directory starts owned by the unprivileged Mosquitto account so a
+# named volume can be used without granting the service root or CAP_CHOWN.
+FROM ${MOSQUITTO_IMAGE} AS mosquitto
+USER root
+RUN mkdir -p /mosquitto/data && chown 1883:1883 /mosquitto/data
+USER 1883:1883
+
+# Keep the RuangKit Core image as the final/default Docker build target.
 FROM ${CC_IMAGE} AS runtime
 WORKDIR /app
 COPY --from=builder --chown=65532:65532 /src/target/release/ruangkit-core /app/ruangkit-core
@@ -34,11 +43,3 @@ USER 65532:65532
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["/app/ruangkit-core", "healthcheck"]
 ENTRYPOINT ["/app/ruangkit-core"]
-
-# Compose builds this target locally from the same immutable Mosquitto base.
-# The data directory starts owned by the unprivileged Mosquitto account so a
-# named volume can be used without granting the service root or CAP_CHOWN.
-FROM ${MOSQUITTO_IMAGE} AS mosquitto
-USER root
-RUN mkdir -p /mosquitto/data && chown 1883:1883 /mosquitto/data
-USER 1883:1883
