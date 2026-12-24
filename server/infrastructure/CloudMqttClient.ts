@@ -28,6 +28,30 @@ interface CloudMqttBridgeOptions {
 
 const GROUP_RE = /^[a-zA-Z0-9_-]{2,32}$/;
 
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+export function signCloudCommand(
+  key: string,
+  requestId: string,
+  action: string,
+  payload: Record<string, unknown>,
+  sentAtIso: string
+): string {
+  return crypto
+    .createHmac('sha256', key)
+    .update(`${requestId}\n${action}\n${canonicalJson(payload)}\n${sentAtIso}`)
+    .digest('hex');
+}
+
 export function buildCloudMqttSubscriptions(clientGroup: string, useSharedSub: boolean): string[] {
   const baseTopics = [
     'ruangkit/v1/cores/+/telemetry',
@@ -339,14 +363,23 @@ export class CloudMqttClient implements ICloudMqttBridge {
     if (!this.client || !this.client.connected) {
       throw badGatewayError('Cloud MQTT Broker not connected.');
     }
+    const signingKey = process.env.CLOUD_MQTT_COMMAND_KEY;
+    if (!signingKey) {
+      throw badGatewayError('Cloud MQTT command signing is not configured.');
+    }
 
     const topic = `ruangkit/v1/cores/${coreKey}/cmd`;
+    const requestId = `cmd-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const sentAtIso = nowIso();
+    const signature = signCloudCommand(signingKey, requestId, action, payload, sentAtIso);
     const envelope = {
-      requestId: `cmd-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      requestId,
+      coreKey,
       action,
       payload,
       traceparent,
-      sentAtIso: nowIso(),
+      sentAtIso,
+      signature,
     };
 
     await new Promise<void>((resolve, reject) => {

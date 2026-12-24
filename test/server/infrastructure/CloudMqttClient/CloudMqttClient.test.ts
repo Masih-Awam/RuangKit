@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import crypto from 'node:crypto';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import mqtt from 'mqtt';
 import { openSqliteDatabase } from '../../../../server/infrastructure/SqliteDatabase.ts';
@@ -6,6 +7,7 @@ import { SqliteCloudMqttRepository } from '../../../../server/infrastructure/rep
 import {
   CloudMqttClient,
   buildCloudMqttSubscriptions,
+  signCloudCommand,
 } from '../../../../server/infrastructure/CloudMqttClient.ts';
 import { createTraceparent } from '../../../../src/domain/standards.ts';
 
@@ -45,11 +47,23 @@ class FakeMqttClient extends EventEmitter {
 }
 
 describe('server/infrastructure/CloudMqttClient', () => {
+  const originalCommandKey = process.env.CLOUD_MQTT_COMMAND_KEY;
   afterEach(() => {
+    if (originalCommandKey === undefined) delete process.env.CLOUD_MQTT_COMMAND_KEY;
+    else process.env.CLOUD_MQTT_COMMAND_KEY = originalCommandKey;
     vi.restoreAllMocks();
   });
 
   it('covers buildCloudMqttSubscriptions and CloudMqttClient lifecycle, validation, and handlers', async () => {
+    expect(
+      signCloudCommand(
+        '0123456789abcdef0123456789abcdef',
+        'req-1',
+        'state:sync',
+        { z: 'x', a: 1 },
+        '2025-01-02T03:04:05Z'
+      )
+    ).toBe('982b089a3103b9dfa36b93b3e3528c6b47ae39fa13ef33b9d3d7ef10f5ad15d1');
     expect(buildCloudMqttSubscriptions('invalid group!', true)).toHaveLength(3);
     expect(buildCloudMqttSubscriptions('my-grp', true)[0]).toBe(
       '$share/my-grp/ruangkit/v1/cores/+/telemetry'
@@ -219,13 +233,37 @@ describe('server/infrastructure/CloudMqttClient', () => {
     expect(acks).toEqual(['core_2']);
 
     // publishCoreCommand paths
+    fakeMqtt.connected = true;
+    delete process.env.CLOUD_MQTT_COMMAND_KEY;
+    await expect(
+      bridge.publishCoreCommand('core_2', 'act', {}, createTraceparent())
+    ).rejects.toThrow('signing is not configured');
+    process.env.CLOUD_MQTT_COMMAND_KEY = 'test-command-key-for-cross-language-signing';
     await expect(bridge.publishCoreCommand('x', 'act', {}, createTraceparent())).rejects.toThrow(
       'Invalid coreKey'
     );
     fakeMqtt.connected = true;
+    let published = '';
+    fakeMqtt.publishImpl = (_topic, payload, _opts, cb) => {
+      published = payload;
+      cb?.(null);
+    };
     await expect(
-      bridge.publishCoreCommand('core_2', 'act', { a: 1 }, createTraceparent())
+      bridge.publishCoreCommand('core_2', 'act', { z: 1, nested: { y: 2, x: 3 } }, createTraceparent())
     ).resolves.toBeUndefined();
+    const signed = JSON.parse(published) as {
+      requestId: string;
+      sentAtIso: string;
+      signature: string;
+      coreKey: string;
+    };
+    expect(signed.coreKey).toBe('core_2');
+    expect(signed.signature).toBe(
+      crypto
+        .createHmac('sha256', process.env.CLOUD_MQTT_COMMAND_KEY)
+        .update(`${signed.requestId}\nact\n{"nested":{"x":3,"y":2},"z":1}\n${signed.sentAtIso}`)
+        .digest('hex')
+    );
 
     fakeMqtt.publishImpl = (_t, _p, _o, cb) => cb?.(new Error('pub fail'));
     await expect(
