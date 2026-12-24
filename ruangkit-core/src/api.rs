@@ -216,6 +216,47 @@ async fn get_state(State(state): State<AppState>) -> Json<Value> {
     let cloud_key = cloud
         .as_ref()
         .and_then(|value| state.secrets.decrypt(&value.2).ok());
+    let tuya_config = db
+        .query_row(
+            "SELECT region,client_id FROM tuya_cloud_config WHERE id='default'",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    !row.get::<_, String>(1)?.is_empty(),
+                ))
+            },
+        )
+        .ok();
+    let tuya_cloud_devices = db
+        .prepare("SELECT id,name,category,product_name,online,ip,local_key,status_json,updated_at FROM tuya_cloud_devices ORDER BY name LIMIT 1000")
+        .and_then(|mut stmt| stmt.query_map([], |row| {
+            let status: String = row.get(7)?;
+            Ok(json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"category":row.get::<_,String>(2)?,"productName":row.get::<_,String>(3)?,"online":row.get::<_,i64>(4)?!=0,"ip":row.get::<_,String>(5)?,"hasLocalKey":!row.get::<_,String>(6)?.is_empty(),"status":serde_json::from_str::<Value>(&status).unwrap_or_else(|_| json!([])),"updatedAtIso":row.get::<_,String>(8)?}))
+        }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
+        .unwrap_or_default();
+    let tuya_devices = db
+        .prepare("SELECT device_id,name,ip,version,dp_index,dp_code,dps_json,online FROM tuya_local_devices ORDER BY name LIMIT 1000")
+        .and_then(|mut stmt| stmt.query_map([], |row| {
+            let dps: String = row.get(6)?;
+            Ok(json!({"deviceId":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"ip":row.get::<_,String>(2)?,"version":row.get::<_,String>(3)?,"dpIndex":row.get::<_,i64>(4)?,"dpCode":row.get::<_,String>(5)?,"dps":serde_json::from_str::<Value>(&dps).unwrap_or_else(|_| json!({})),"online":row.get::<_,i64>(7)?!=0}))
+        }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
+        .unwrap_or_default();
+    let tuya_local_online = tuya_devices
+        .iter()
+        .filter(|device| device["online"] == true)
+        .count();
+    let zigbee_devices = db
+        .prepare("SELECT ieee_address,friendly_name,online,metrics_json,model,updated_at FROM zigbee_devices ORDER BY friendly_name LIMIT 1000")
+        .and_then(|mut stmt| stmt.query_map([], |row| {
+            let metrics: String = row.get(3)?;
+            Ok(json!({"ieeeAddress":row.get::<_,String>(0)?,"friendlyName":row.get::<_,String>(1)?,"online":row.get::<_,i64>(2)?!=0,"metrics":serde_json::from_str::<Value>(&metrics).unwrap_or_else(|_| json!({})),"model":row.get::<_,String>(4)?,"receivedAtIso":row.get::<_,String>(5)?}))
+        }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
+        .unwrap_or_default();
+    let logs = db
+        .prepare("SELECT id,timestamp,level,module,device_id,message,traceparent FROM core_logs ORDER BY seq DESC LIMIT 120")
+        .and_then(|mut stmt| stmt.query_map([], |row| Ok(json!({"id":row.get::<_,String>(0)?,"timestamp":row.get::<_,String>(1)?,"level":row.get::<_,String>(2)?,"module":row.get::<_,String>(3)?,"deviceId":row.get::<_,String>(4)?,"message":row.get::<_,String>(5)?,"traceparent":row.get::<_,String>(6)?}))).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
+        .unwrap_or_default();
     let local_status = state.local_status.lock().await;
     let mqtt_state = local_status
         .get("mqtt")
@@ -234,7 +275,7 @@ async fn get_state(State(state): State<AppState>) -> Json<Value> {
         "coreKey": cloud_key.as_deref(),
         "mqttStatus": {"status":mqtt_state,"brokerUrl":mqtt.as_ref().map(|v|v.0.as_str()).unwrap_or(""),"usernameSet":mqtt.as_ref().is_some_and(|v|v.1),"protocolVersion":5,"messageCount":0,"topicsSeen":[]},
         "cloudMqttStatus":{"status":if cloud.is_some(){"connecting"}else{"disconnected"},"brokerUrl":cloud.as_ref().map(|v|v.0.as_str()).unwrap_or(""),"coreKey":cloud_key.as_deref().unwrap_or(""),"usernameSet":cloud.as_ref().is_some_and(|v|v.1),"coalesceMs":cloud.as_ref().map(|v|v.3).unwrap_or(120),"bridgedCount":0,"droppedCount":0,"commandsCount":0},
-        "tuyaCloudStatus":{"cloudStatus":"needs_credentials","region":"sg","pulsarStatus":"disconnected","clientIdSet":false},"tuyaCloudDevices":[],"tuyaLocalOnline":0,"discoveredLan":[],"tuyaDevices":[],"zigbeeOnline":zigbee_state=="connected","zigbeePermitJoinSeconds":0,"zigbeeDevices":[],"logs":[]
+        "tuyaCloudStatus":{"cloudStatus":if tuya_config.as_ref().is_some_and(|config| config.1){"configured"}else{"needs_credentials"},"region":tuya_config.as_ref().map(|config|config.0.as_str()).unwrap_or("sg"),"pulsarStatus":"disconnected","clientIdSet":tuya_config.as_ref().is_some_and(|config|config.1)},"tuyaCloudDevices":tuya_cloud_devices,"tuyaLocalOnline":tuya_local_online,"discoveredLan":[],"tuyaDevices":tuya_devices,"zigbeeOnline":zigbee_state=="connected","zigbeePermitJoinSeconds":0,"zigbeeDevices":zigbee_devices,"logs":logs
     }))
 }
 
@@ -355,48 +396,75 @@ async fn configure(
     State(state): State<AppState>,
     OriginalUri(uri): OriginalUri,
     Json(body): Json<Value>,
-) -> Json<Value> {
+) -> Response {
     let broker = body
         .get("brokerUrl")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
     if broker.is_empty() || !(broker.starts_with("mqtt://") || broker.starts_with("mqtts://")) {
-        return Json(json!({"ok":false,"error":"Valid MQTT broker URL required"}));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":"Valid MQTT broker URL required"})),
+        )
+            .into_response();
     }
     let Ok(parsed_broker) = reqwest::Url::parse(broker) else {
-        return Json(json!({"ok":false,"error":"Valid MQTT broker URL required"}));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":"Valid MQTT broker URL required"})),
+        )
+            .into_response();
     };
     if parsed_broker.host_str().is_none()
         || !matches!(parsed_broker.scheme(), "mqtt" | "mqtts")
         || !parsed_broker.username().is_empty()
         || parsed_broker.password().is_some()
     {
-        return Json(
+        return (StatusCode::BAD_REQUEST, Json(
             json!({"ok":false,"error":"MQTT broker URL must contain a host and no embedded credentials"}),
-        );
+        )).into_response();
     }
     let username = body.get("username").and_then(Value::as_str).unwrap_or("");
     let password = body.get("password").and_then(Value::as_str).unwrap_or("");
     let encrypted_username = match state.secrets.encrypt(username) {
         Ok(v) => v,
-        Err(_) => return Json(json!({"ok":false,"error":"Could not protect MQTT credentials"})),
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Could not protect MQTT credentials"})),
+            )
+                .into_response()
+        }
     };
     let encrypted_password = match state.secrets.encrypt(password) {
         Ok(v) => v,
-        Err(_) => return Json(json!({"ok":false,"error":"Could not protect MQTT credentials"})),
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Could not protect MQTT credentials"})),
+            )
+                .into_response()
+        }
     };
     let now = now_iso();
     let db = state.db.lock().await;
     let is_zigbee = uri.path().contains("zigbee");
-    if is_zigbee {
+    let persist_result = if is_zigbee {
         let topic = body
             .get("baseTopic")
             .and_then(Value::as_str)
             .unwrap_or("zigbee2mqtt");
-        let _=db.execute("INSERT INTO zigbee_config(id,broker_url,username,password,base_topic,updated_at) VALUES('default',?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != zigbee_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE zigbee_config.username END,password=CASE WHEN excluded.broker_url != zigbee_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE zigbee_config.password END,broker_url=excluded.broker_url,base_topic=excluded.base_topic,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,topic,now]);
+        db.execute("INSERT INTO zigbee_config(id,broker_url,username,password,base_topic,updated_at) VALUES('default',?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != zigbee_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE zigbee_config.username END,password=CASE WHEN excluded.broker_url != zigbee_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE zigbee_config.password END,broker_url=excluded.broker_url,base_topic=excluded.base_topic,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,topic,now])
     } else {
-        let _=db.execute("INSERT INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default',?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != mqtt_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE mqtt_config.username END,password=CASE WHEN excluded.broker_url != mqtt_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE mqtt_config.password END,broker_url=excluded.broker_url,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,now]);
+        db.execute("INSERT INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default',?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != mqtt_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE mqtt_config.username END,password=CASE WHEN excluded.broker_url != mqtt_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE mqtt_config.password END,broker_url=excluded.broker_url,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,now])
+    };
+    if persist_result.is_err() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":"Could not persist broker configuration"})),
+        )
+            .into_response();
     }
     drop(db);
     let zigbee_filter = if is_zigbee {
@@ -412,11 +480,11 @@ async fn configure(
     if is_zigbee {
         Json(
             json!({"ok":true,"zigbeeStatus":{"status":"connecting","brokerUrl":broker,"baseTopic":body.get("baseTopic").and_then(Value::as_str).unwrap_or("zigbee2mqtt")}}),
-        )
+        ).into_response()
     } else {
         Json(
             json!({"ok":true,"mqttStatus":{"status":"connecting","brokerUrl":broker,"usernameSet":!username.is_empty(),"protocolVersion":5,"messageCount":0,"topicsSeen":[]}}),
-        )
+        ).into_response()
     }
 }
 
@@ -549,59 +617,199 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
             .insert(status_key, "disconnected".into());
     });
 }
-async fn cloud_configure(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
+
+pub(crate) async fn restore_saved_sessions(state: &AppState) {
+    let (mqtt_configured, zigbee_base, cloud) = {
+        let db = state.db.lock().await;
+        let mqtt = db
+            .query_row(
+                "SELECT broker_url FROM mqtt_config WHERE id='default'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok();
+        let zigbee = db
+            .query_row(
+                "SELECT broker_url,base_topic FROM zigbee_config WHERE id='default'",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .ok();
+        let cloud = db.query_row("SELECT broker_url,username,password,core_key,coalesce_ms FROM cloud_mqtt_config WHERE id='default'", [], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,i64>(4)?))).ok();
+        (mqtt, zigbee, cloud)
+    };
+    if mqtt_configured
+        .as_deref()
+        .is_some_and(|url| !url.is_empty())
+    {
+        start_local_telemetry(state, false, "#").await;
+    }
+    if let Some((url, base)) = zigbee_base.filter(|(url, _)| !url.is_empty()) {
+        let _ = url;
+        start_local_telemetry(state, true, &format!("{base}/#")).await;
+    }
+    if let Some((broker, username, password, stored_key, coalesce)) =
+        cloud.filter(|(url, ..)| !url.is_empty())
+    {
+        let (Ok(username), Ok(password), Ok(key)) = (
+            state.secrets.decrypt(&username),
+            state.secrets.decrypt(&password),
+            state.secrets.decrypt(&stored_key),
+        ) else {
+            return;
+        };
+        let _ = cloud_configure(State(state.clone()), Json(json!({"brokerUrl":broker,"username":username,"password":password,"coreKey":key,"coalesceMs":coalesce}))).await;
+    }
+    let devices = {
+        let db = state.db.lock().await;
+        let mut stmt = match db.prepare(
+            "SELECT device_id,local_key,ip,version FROM tuya_local_devices WHERE online!=0",
+        ) {
+            Ok(stmt) => stmt,
+            Err(_) => return,
+        };
+        let mapped = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        });
+        match mapped {
+            Ok(rows) => rows.flatten().collect::<Vec<_>>(),
+            Err(_) => return,
+        }
+    };
+    for (device_id, encrypted_key, ip, version) in devices {
+        let (Ok(key_text), Ok(version)) = (
+            state.secrets.decrypt(&encrypted_key),
+            crate::tuya_local::parse_version(&version),
+        ) else {
+            continue;
+        };
+        if let Some(key) = decode_tuya_local_key(&key_text) {
+            start_tuya_session(state, device_id, ip, key, version).await;
+        }
+    }
+}
+
+async fn cloud_configure(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
     let broker = body.get("brokerUrl").and_then(Value::as_str).unwrap_or("");
     let broker_settings = match crate::mqtt::parse_cloud_broker(broker) {
         Ok(settings) => settings,
-        Err(error) => {
-            return Json(json!({"cloudMqttStatus":{"status":"error","error":error,"coreKey":""}}))
-        }
+        Err(error) => return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"ok":false,"cloudMqttStatus":{"status":"error","error":error,"coreKey":""}}),
+            ),
+        )
+            .into_response(),
     };
-    if let Err(error) = crate::mqtt::validate_public_broker(&broker_settings).await {
-        return Json(json!({"cloudMqttStatus":{"status":"error","error":error,"coreKey":""}}));
-    }
+    let approved_addresses = match crate::mqtt::validate_public_broker(&broker_settings).await {
+        Ok(addresses) => addresses,
+        Err(error) => return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"ok":false,"cloudMqttStatus":{"status":"error","error":error,"coreKey":""}}),
+            ),
+        )
+            .into_response(),
+    };
     let key = body
         .get("coreKey")
         .and_then(Value::as_str)
         .filter(|s| s.len() >= 32)
         .map(str::to_owned)
         .unwrap_or_else(|| state.core_key.clone());
-    let status = json!({"status":"connecting","brokerUrl":broker,"coreKey":key,"usernameSet":body.get("username").and_then(Value::as_str).is_some_and(|v|!v.is_empty()),"coalesceMs":body.get("coalesceMs").and_then(Value::as_u64).unwrap_or(120).clamp(20,5000),"bridgedCount":0,"droppedCount":0,"commandsCount":0});
-    let username = body.get("username").and_then(Value::as_str).unwrap_or("");
-    let password = body.get("password").and_then(Value::as_str).unwrap_or("");
-    let encrypted_username = match state.secrets.encrypt(username) {
-        Ok(v) => v,
-        Err(_) => {
-            return Json(
-                json!({"cloudMqttStatus":{"status":"error","error":"Could not protect broker credentials","coreKey":""}}),
+    let requested_username = body.get("username").and_then(Value::as_str).unwrap_or("");
+    let requested_password = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let previous = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT broker_url,username,password FROM cloud_mqtt_config WHERE id='default'",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .ok()
+    };
+    let same_broker = previous.as_ref().is_some_and(|row| row.0 == broker);
+    let (username, password) = match resolve_cloud_credentials(
+        same_broker,
+        previous
+            .as_ref()
+            .map(|row| (row.1.as_str(), row.2.as_str())),
+        requested_username,
+        requested_password,
+        &state.secrets,
+    ) {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":error})),
             )
+                .into_response()
         }
     };
-    let encrypted_password = match state.secrets.encrypt(password) {
+    let status = json!({"status":"connecting","brokerUrl":broker,"coreKey":key,"usernameSet":!username.is_empty(),"coalesceMs":body.get("coalesceMs").and_then(Value::as_u64).unwrap_or(120).clamp(20,5000),"bridgedCount":0,"droppedCount":0,"commandsCount":0});
+    let encrypted_username = match state.secrets.encrypt(&username) {
         Ok(v) => v,
         Err(_) => {
-            return Json(
-                json!({"cloudMqttStatus":{"status":"error","error":"Could not protect broker credentials","coreKey":""}}),
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Could not protect broker credentials"})),
             )
+                .into_response()
+        }
+    };
+    let encrypted_password = match state.secrets.encrypt(&password) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Could not protect broker credentials"})),
+            )
+                .into_response()
         }
     };
     let encrypted_key = match state.secrets.encrypt(&key) {
         Ok(v) => v,
         Err(_) => {
-            return Json(
-                json!({"cloudMqttStatus":{"status":"error","error":"Could not protect core key","coreKey":""}}),
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Could not protect core key"})),
             )
+                .into_response()
         }
     };
     let db = state.db.lock().await;
-    let _=db.execute("INSERT INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default',?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE cloud_mqtt_config.username END,password=CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE cloud_mqtt_config.password END,broker_url=excluded.broker_url,core_key=excluded.core_key,coalesce_ms=excluded.coalesce_ms,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,encrypted_key,body.get("coalesceMs").and_then(Value::as_i64).unwrap_or(120),now_iso()]);
+    if db.execute("INSERT INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default',?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE cloud_mqtt_config.username END,password=CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE cloud_mqtt_config.password END,broker_url=excluded.broker_url,core_key=excluded.core_key,coalesce_ms=excluded.coalesce_ms,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,encrypted_key,body.get("coalesceMs").and_then(Value::as_i64).unwrap_or(120),now_iso()]).is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":"Could not persist Cloud MQTT configuration"}))).into_response();
+    }
     drop(db);
-    let (client, event_loop) = crate::mqtt::client(
+    let (client, event_loop) = match crate::mqtt::client_with_pinned_addresses(
         &broker_settings,
-        body.get("username").and_then(Value::as_str),
-        body.get("password").and_then(Value::as_str),
+        &approved_addresses,
+        (!username.is_empty()).then_some(username.as_str()),
+        (!password.is_empty()).then_some(password.as_str()),
         &key,
-    );
+    ) {
+        Ok(connection) => connection,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"ok":false,"error":error})),
+            )
+                .into_response()
+        }
+    };
     let stop = tokio_util::sync::CancellationToken::new();
     let command_key = std::env::var("CLOUD_MQTT_COMMAND_KEY")
         .ok()
@@ -642,12 +850,9 @@ async fn cloud_configure(State(state): State<AppState>, Json(body): Json<Value>)
         let _ = previous.client.disconnect().await;
     }
     *session = Some(crate::mqtt::CloudMqttSession { client, stop });
-    Json(json!({"ok":true,"cloudMqttStatus":status}))
+    Json(json!({"ok":true,"cloudMqttStatus":status})).into_response()
 }
-async fn tuya_cloud_configure(
-    State(state): State<AppState>,
-    Json(body): Json<Value>,
-) -> Json<Value> {
+async fn tuya_cloud_configure(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
     let region = body.get("region").and_then(Value::as_str).unwrap_or("sg");
     let client_id = body
         .get("clientId")
@@ -659,9 +864,9 @@ async fn tuya_cloud_configure(
         .and_then(Value::as_str)
         .unwrap_or("");
     if client_id.is_empty() || client_secret.is_empty() {
-        return Json(
+        return (StatusCode::BAD_REQUEST, Json(
             json!({"ok":false,"devices":[],"error":"Tuya Access ID and Secret are required","tuyaCloudStatus":{"cloudStatus":"needs_credentials","region":region,"pulsarStatus":"disconnected","clientIdSet":false}}),
-        );
+        )).into_response();
     }
     if crate::tuya_cloud::TuyaCloudClient::new(
         region,
@@ -670,19 +875,27 @@ async fn tuya_cloud_configure(
     )
     .is_err()
     {
-        return Json(
+        return (StatusCode::BAD_REQUEST, Json(
             json!({"ok":false,"devices":[],"error":"Unsupported Tuya region","tuyaCloudStatus":{"cloudStatus":"error","region":region,"pulsarStatus":"disconnected","clientIdSet":false}}),
-        );
+        )).into_response();
     }
     let encrypted_secret = match state.secrets.encrypt(client_secret) {
         Ok(secret) => secret,
-        Err(_) => return Json(json!({"ok":false,"error":"Could not protect Tuya credentials"})),
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Could not protect Tuya credentials"})),
+            )
+                .into_response()
+        }
     };
     let db = state.db.lock().await;
-    let _=db.execute("INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,updated_at) VALUES('default',?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,updated_at=excluded.updated_at",rusqlite::params![region,client_id,encrypted_secret,body.get("uid").and_then(Value::as_str).unwrap_or(""),now_iso()]);
+    if db.execute("INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,updated_at) VALUES('default',?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,updated_at=excluded.updated_at",rusqlite::params![region,client_id,encrypted_secret,body.get("uid").and_then(Value::as_str).unwrap_or(""),now_iso()]).is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":"Could not persist Tuya Cloud configuration"}))).into_response();
+    }
     Json(
         json!({"ok":true,"devices":[],"tuyaCloudStatus":{"cloudStatus":"configured","region":region,"pulsarStatus":"disconnected","clientIdSet":true}}),
-    )
+    ).into_response()
 }
 async fn tuya_cloud_sync(State(state): State<AppState>) -> Response {
     let (client, uid, region) = match tuya_cloud_client(&state).await {
@@ -712,7 +925,9 @@ async fn tuya_cloud_sync(State(state): State<AppState>) -> Response {
     let db = state.db.lock().await;
     for device in &devices {
         let status = serde_json::to_string(&device.status).unwrap_or_else(|_| "[]".into());
-        let _ = db.execute("INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,ip,status_json,local_key,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'',?8) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,updated_at=excluded.updated_at", rusqlite::params![device.id,device.name,device.category,device.product_name,device.online as i64,device.ip,status,now]);
+        if db.execute("INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,ip,status_json,local_key,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'',?8) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,updated_at=excluded.updated_at", rusqlite::params![device.id,device.name,device.category,device.product_name,device.online as i64,device.ip,status,now]).is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":"Could not persist Tuya Cloud devices"}))).into_response();
+        }
     }
     drop(db);
     if let Some(sender) = state.telemetry.lock().await.clone() {
@@ -901,6 +1116,21 @@ async fn connect(State(state): State<AppState>, Json(body): Json<Value>) -> Json
                 .and_then(Value::as_str)
                 .unwrap_or(ip)
                 .to_owned();
+            let encrypted_key = match state.secrets.encrypt(key_text) {
+                Ok(value) => value,
+                Err(_) => {
+                    return Json(json!({"dps":{} ,"error":"Could not protect Tuya local key"}))
+                }
+            };
+            let dps_json = serde_json::to_string(&dps).unwrap_or_else(|_| "{}".to_owned());
+            let db = state.db.lock().await;
+            if db.execute(
+                "INSERT INTO tuya_local_devices(device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9) ON CONFLICT(device_id) DO UPDATE SET local_key=excluded.local_key,ip=excluded.ip,version=excluded.version,name=excluded.name,dp_index=excluded.dp_index,dp_code=excluded.dp_code,dps_json=excluded.dps_json,online=1,updated_at=excluded.updated_at",
+                rusqlite::params![device_id, encrypted_key, ip, body.get("version").and_then(Value::as_str).unwrap_or(""), body.get("name").and_then(Value::as_str).unwrap_or(""), body.get("dpIndex").and_then(Value::as_i64).unwrap_or(1), body.get("dpCode").and_then(Value::as_str).unwrap_or(""), dps_json, now_iso()],
+            ).is_err() {
+                return Json(json!({"dps":{} ,"error":"Could not persist Tuya local session"}));
+            }
+            drop(db);
             start_tuya_session(&state, device_id.clone(), ip.to_owned(), local_key, version).await;
             if let Some(sender) = state.telemetry.lock().await.clone() {
                 let packet = json!({"kind":"tuya_local","deviceId":device_id,"dps":dps,"online":true,"receivedAtIso":now_iso()});
@@ -967,7 +1197,23 @@ async fn disconnect(State(state): State<AppState>, Path(id): Path<String>) -> Re
         cancel_tuya_session(&mut sessions, &id)
     };
     match cancelled {
-        true => Json(json!({"ok":true,"deviceId":id})).into_response(),
+        true => {
+            let db = state.db.lock().await;
+            if db
+                .execute(
+                    "UPDATE tuya_local_devices SET online=0,updated_at=?2 WHERE device_id=?1",
+                    rusqlite::params![id, now_iso()],
+                )
+                .is_err()
+            {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"ok":false,"error":"Could not persist Tuya disconnect"})),
+                )
+                    .into_response();
+            }
+            Json(json!({"ok":true,"deviceId":id})).into_response()
+        }
         false => (
             StatusCode::NOT_FOUND,
             Json(json!({"ok":false,"error":"Tuya session not found"})),
@@ -1236,18 +1482,8 @@ async fn dispatch_cloud_command(
     action: String,
     payload: Value,
 ) -> Result<(), String> {
-    match action.as_str() {
-        "state:sync" => {
-            let state_payload = json!({"online":true,"coreKey":core_key,"coreName":core_name,"timestamp":now_iso(),"snapshot":{"version":env!("CARGO_PKG_VERSION"),"coreName":core_name,"coreKey":core_key,"uptimeSec":0,"logs":[]}});
-            crate::mqtt::publish_core_topic(
-                &client,
-                &core_key,
-                crate::mqtt::CorePublishKind::State,
-                state_payload.to_string().into_bytes(),
-                true,
-            )
-            .await
-        }
+    let result = match action.as_str() {
+        "state:sync" => publish_node_state(&state, &client, &core_key, &core_name).await,
         "mqtt:publish" => {
             let topic = payload
                 .get("topic")
@@ -1314,6 +1550,88 @@ async fn dispatch_cloud_command(
                 .await
                 .map_err(|_| "Tuya Cloud command failed".to_owned())
         }
+        "tuya:cloud:configure" => {
+            let response = tuya_cloud_configure(State(state.clone()), Json(payload.clone())).await;
+            if !response.status().is_success() {
+                Err("Tuya Cloud configuration failed".into())
+            } else {
+                let synced = tuya_cloud_sync(State(state.clone())).await;
+                if synced.status().is_success() {
+                    Ok(())
+                } else {
+                    Err("Tuya Cloud device sync failed".into())
+                }
+            }
+        }
+        "tuya:cloud:sync" => {
+            let response = tuya_cloud_sync(State(state.clone())).await;
+            if response.status().is_success() {
+                Ok(())
+            } else {
+                Err("Tuya Cloud device sync failed".into())
+            }
+        }
+        "tuya:local:discover" => {
+            let subnet = std::env::var("TUYA_LAN_SUBNET").map_err(|_| "TUYA_LAN_SUBNET must specify a private /24-or-smaller LAN for cloud-triggered discovery")?;
+            let response = discover(Json(json!({"subnet":subnet}))).await;
+            if response.status().is_success() {
+                Ok(())
+            } else {
+                Err("Tuya LAN discovery failed".into())
+            }
+        }
+        "tuya:local:connect" => {
+            let device_id = payload
+                .get("deviceId")
+                .and_then(Value::as_str)
+                .ok_or("Tuya device ID is required")?;
+            let mut body = payload.clone();
+            if body.get("ip").and_then(Value::as_str).is_none() {
+                let saved = {
+                    let db = state.db.lock().await;
+                    db.query_row(
+                        "SELECT ip,local_key,version FROM tuya_local_devices WHERE device_id=?1",
+                        [device_id],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .ok()
+                };
+                let Some((ip, key, version)) = saved else {
+                    return Err("Tuya local device IP/key is not configured".into());
+                };
+                let key = state
+                    .secrets
+                    .decrypt(&key)
+                    .map_err(|_| "Tuya local key cannot be decrypted")?;
+                body["ip"] = json!(ip);
+                body["localKey"] = json!(key);
+                body["version"] = json!(version);
+            }
+            let response = connect(State(state.clone()), Json(body)).await;
+            if response.0.get("error").is_some() {
+                Err("Tuya local connect failed".into())
+            } else {
+                Ok(())
+            }
+        }
+        "tuya:local:disconnect" => {
+            let device_id = payload
+                .get("deviceId")
+                .and_then(Value::as_str)
+                .ok_or("Tuya device ID is required")?;
+            let response = disconnect(State(state.clone()), Path(device_id.to_owned())).await;
+            if response.status().is_success() {
+                Ok(())
+            } else {
+                Err("Tuya local session not found".into())
+            }
+        }
         "tuya:dps" => {
             let ip = payload
                 .get("ip")
@@ -1346,7 +1664,29 @@ async fn dispatch_cloud_command(
             Ok(())
         }
         _ => Err(format!("Unsupported cloud command action: {action}")),
+    };
+    if result.is_ok() && action != "state:sync" {
+        publish_node_state(&state, &client, &core_key, &core_name).await?;
     }
+    result
+}
+
+async fn publish_node_state(
+    state: &AppState,
+    client: &rumqttc::AsyncClient,
+    core_key: &str,
+    core_name: &str,
+) -> Result<(), String> {
+    let snapshot = get_state(State(state.clone())).await.0;
+    let payload = json!({"online":true,"coreKey":core_key,"coreName":core_name,"timestamp":now_iso(),"snapshot":snapshot});
+    crate::mqtt::publish_core_topic(
+        client,
+        core_key,
+        crate::mqtt::CorePublishKind::State,
+        payload.to_string().into_bytes(),
+        true,
+    )
+    .await
 }
 
 fn unsupported(message: &str) -> (StatusCode, Json<Value>) {
@@ -1354,6 +1694,36 @@ fn unsupported(message: &str) -> (StatusCode, Json<Value>) {
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({"ok":false,"error":message,"type":"about:blank","status":501})),
     )
+}
+
+fn resolve_cloud_credentials(
+    same_broker: bool,
+    stored: Option<(&str, &str)>,
+    requested_username: &str,
+    requested_password: &str,
+    secrets: &crate::secret_store::SecretStore,
+) -> Result<(String, String), &'static str> {
+    let username = if same_broker && requested_username.is_empty() {
+        match stored {
+            Some((username, _)) => secrets
+                .decrypt(username)
+                .map_err(|_| "Stored Cloud MQTT username cannot be decrypted")?,
+            None => String::new(),
+        }
+    } else {
+        requested_username.to_owned()
+    };
+    let password = if same_broker && requested_password.is_empty() {
+        match stored {
+            Some((_, password)) => secrets
+                .decrypt(password)
+                .map_err(|_| "Stored Cloud MQTT password cannot be decrypted")?,
+            None => String::new(),
+        }
+    } else {
+        requested_password.to_owned()
+    };
+    Ok((username, password))
 }
 
 fn decode_tuya_local_key(value: &str) -> Option<[u8; 16]> {
@@ -1376,6 +1746,31 @@ fn now_iso() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloud_credentials_reuse_only_on_same_broker_and_fail_closed_on_bad_ciphertext() {
+        let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+        let username = secrets.encrypt("broker-user").unwrap();
+        let password = secrets.encrypt("broker-pass").unwrap();
+        assert_eq!(
+            super::resolve_cloud_credentials(true, Some((&username, &password)), "", "", &secrets)
+                .unwrap(),
+            ("broker-user".to_owned(), "broker-pass".to_owned())
+        );
+        assert_eq!(
+            super::resolve_cloud_credentials(false, Some((&username, &password)), "", "", &secrets)
+                .unwrap(),
+            (String::new(), String::new())
+        );
+        assert!(super::resolve_cloud_credentials(
+            true,
+            Some(("rksec:v1:bad", "")),
+            "",
+            "",
+            &secrets
+        )
+        .is_err());
+    }
+
     #[test]
     fn private_ip_guard_rejects_global_tuya_targets() {
         assert!(crate::tuya_local::validate_target("127.0.0.1").is_err());

@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
     Linux,
+    MacOS,
     Windows,
 }
 
@@ -28,8 +29,10 @@ pub fn run_service_action(action: &str) -> Result<String, String> {
         Platform::Windows
     } else if cfg!(target_os = "linux") {
         Platform::Linux
+    } else if cfg!(target_os = "macos") {
+        Platform::MacOS
     } else {
-        return Err("native service management is supported on Linux/systemd and Windows".into());
+        return Err("native service management is supported on Linux/systemd, macOS/launchd, and Windows".into());
     };
     let runner = NativeRunner;
     service_action(platform, action, &runner)
@@ -54,6 +57,12 @@ pub fn service_action(
         .unwrap_or_else(|| PathBuf::from(".env"));
     match platform {
         Platform::Linux => linux_service(action, &exe, &env_path, runner),
+        Platform::MacOS => {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or("HOME is required for launchd user service")?;
+            macos_service(action, &exe, &env_path, &home, runner)
+        }
         Platform::Windows => windows_service(action, &exe, &env_path, runner),
     }
 }
@@ -343,6 +352,77 @@ fn windows_service(
     Ok(format!("Service {action} complete"))
 }
 
+fn macos_service(
+    action: &str,
+    exe: &Path,
+    env_path: &Path,
+    home: &Path,
+    runner: &dyn CommandRunner,
+) -> Result<String, String> {
+    let label = "io.ruangkit.ruangkit-core";
+    let plist = home.join("Library/LaunchAgents/ruangkit-core.plist");
+    if action == "install" {
+        let parent = plist.parent().ok_or("launchd plist has no parent")?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("create LaunchAgents directory: {error}"))?;
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{label}</string>\n<key>ProgramArguments</key><array><string>{}</string><string>serve</string></array>\n<key>WorkingDirectory</key><string>{}</string>\n<key>EnvironmentVariables</key><dict><key>RUANGKIT_ENV_PATH</key><string>{}</string></dict>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\n</dict></plist>\n",
+            xml_escape(&exe.to_string_lossy()), xml_escape(&home.to_string_lossy()), xml_escape(&env_path.to_string_lossy())
+        );
+        write_atomic(&plist, body.as_bytes())
+            .map_err(|error| format!("write launchd plist: {error}"))?;
+        run_ok(
+            runner,
+            "launchctl",
+            &["load".into(), "-w".into(), plist.display().to_string()],
+        )?;
+        return Ok(format!(
+            "Installed and started launchd agent {}",
+            plist.display()
+        ));
+    }
+    if action == "uninstall" {
+        let _ = runner.run(
+            "launchctl",
+            &["unload".into(), "-w".into(), plist.display().to_string()],
+        );
+        match fs::remove_file(&plist) {
+            Ok(()) => return Ok("Removed RuangKit Core launchd agent".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok("RuangKit Core launchd agent was not installed".into())
+            }
+            Err(error) => return Err(format!("remove launchd plist: {error}")),
+        }
+    }
+    let args = match action {
+        "start" => vec!["load".into(), "-w".into(), plist.display().to_string()],
+        "stop" => vec!["unload".into(), "-w".into(), plist.display().to_string()],
+        "restart" => {
+            let _ = runner.run("launchctl", &["unload".into(), plist.display().to_string()]);
+            vec!["load".into(), "-w".into(), plist.display().to_string()]
+        }
+        "status" => vec!["list".into(), label.into()],
+        _ => unreachable!(),
+    };
+    let output = runner
+        .run("launchctl", &args)
+        .map_err(|error| format!("run launchctl: {error}"))?;
+    if action == "status" {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    }
+    checked_output(output, "launchctl")?;
+    Ok(format!("Service {action} complete"))
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 fn systemd_escape(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "\\\\")
@@ -424,5 +504,27 @@ mod tests {
             .any(|arg| arg.contains("Program Files")));
         assert!(service_action(Platform::Windows, "unknown", &runner).is_err());
         assert_eq!(systemd_escape(Path::new("/tmp/a b%")), "/tmp/a\\x20b%%");
+    }
+
+    #[test]
+    fn macos_service_writes_launchd_agent_and_uses_structured_launchctl_args() {
+        let directory = tempfile::tempdir().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let runner = MockRunner(calls.clone());
+        let exe =
+            Path::new("/Applications/RuangKit/Core \"Edge\".app/Contents/MacOS/ruangkit-core");
+        let env_path = directory.path().join(".env");
+        let result = macos_service("install", exe, &env_path, directory.path(), &runner).unwrap();
+        assert!(result.contains("launchd agent"));
+        let plist = directory
+            .path()
+            .join("Library/LaunchAgents/ruangkit-core.plist");
+        let body = fs::read_to_string(plist).unwrap();
+        assert!(body.contains("io.ruangkit.ruangkit-core"));
+        assert!(body.contains("Core &quot;Edge&quot;.app"));
+        assert!(body.contains("RUANGKIT_ENV_PATH"));
+        assert_eq!(calls.lock().unwrap()[0].0, "launchctl");
+        assert_eq!(calls.lock().unwrap()[0].1[0..2], ["load", "-w"]);
+        assert!(macos_service("status", exe, &env_path, directory.path(), &runner).is_ok());
     }
 }
