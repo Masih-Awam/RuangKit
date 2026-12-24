@@ -2,10 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { promisify } from 'node:util';
-
-const gzipAsync = promisify(zlib.gzip);
-const deflateRawAsync = promisify(zlib.deflateRaw);
+import { Readable, Transform, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 export interface CoreBinaryTarget {
   os: 'linux' | 'darwin' | 'windows';
@@ -286,7 +284,62 @@ function createTar(entries: ArchiveEntry[]): Buffer {
 }
 
 function createTarGz(entries: ArchiveEntry[]): Buffer { return zlib.gzipSync(createTar(entries), { level: 6 }); }
-async function createTarGzAsync(entries: ArchiveEntry[]): Promise<Buffer> { return gzipAsync(createTar(entries), { level: 6 }); }
+function* bufferChunks(content: Buffer, chunkSize = 64 * 1024): Iterable<Buffer> {
+  for (let offset = 0; offset < content.length; offset += chunkSize) {
+    yield content.subarray(offset, Math.min(offset + chunkSize, content.length));
+  }
+}
+
+async function compressStream(source: Iterable<Buffer>, compressor: Transform): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      chunks.push(Buffer.from(chunk));
+      callback();
+    },
+  });
+  await pipeline(Readable.from(source), compressor, sink);
+  return Buffer.concat(chunks);
+}
+
+function* createTarChunks(entries: ArchiveEntry[]): Iterable<Buffer> {
+  for (const entry of entries) {
+    const fullName = entry.relPath.replace(/\\/g, '/');
+    let nameField = fullName;
+    let prefixField = '';
+    if (Buffer.byteLength(fullName, 'utf8') > 100) {
+      const idx = fullName.lastIndexOf('/');
+      if (idx > 0 && idx <= 155 && fullName.length - idx - 1 <= 100) {
+        prefixField = fullName.slice(0, idx);
+        nameField = fullName.slice(idx + 1);
+      }
+    }
+    const header = Buffer.alloc(512, 0);
+    header.write(nameField, 0, Math.min(100, Buffer.byteLength(nameField)), 'utf8');
+    header.write(`${entry.mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${entry.content.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write(`${Math.max(0, entry.mtimeSec).toString(8).padStart(11, '0')}\0`, 136, 12, 'ascii');
+    header.fill(0x20, 148, 156);
+    header.write('0', 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    if (prefixField) header.write(prefixField, 345, Math.min(155, Buffer.byteLength(prefixField)), 'utf8');
+    let checksum = 0;
+    for (let i = 0; i < 512; i++) checksum += header[i];
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    yield header;
+    yield* bufferChunks(entry.content);
+    const remainder = entry.content.length % 512;
+    if (remainder !== 0) yield Buffer.alloc(512 - remainder, 0);
+  }
+  yield Buffer.alloc(1024, 0);
+}
+
+async function createTarGzAsync(entries: ArchiveEntry[]): Promise<Buffer> {
+  return compressStream(createTarChunks(entries), zlib.createGzip({ level: 6 }));
+}
 
 function createZip(entries: ArchiveEntry[]): Buffer {
   const localParts: Buffer[] = [];
@@ -356,7 +409,7 @@ async function createZipAsync(entries: ArchiveEntry[]): Promise<Buffer> {
   let offset = 0;
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.relPath.replace(/\\/g, '/'), 'utf8');
-    const compressed = await deflateRawAsync(entry.content, { level: 6 });
+    const compressed = await compressStream(bufferChunks(entry.content), zlib.createDeflateRaw({ level: 6 }));
     const checksum = crc32(entry.content);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
