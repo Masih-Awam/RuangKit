@@ -55,6 +55,20 @@ describe('src/infrastructure/wsClient', () => {
     vi.unstubAllGlobals();
   });
 
+  it('closes authenticated sockets that miss the application pong deadline', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const client = new RuangKitWsClient({ onStatus: vi.fn(), onState: vi.fn(), onProblem: vi.fn(), onUnauthorized: vi.fn() });
+    client.connect('token');
+    const socket = MockWebSocket.instances[0];
+    socket.triggerOpen();
+    socket.triggerMessage({ type: 'auth:ok', payload: {} });
+    vi.advanceTimersByTime(25_000);
+    vi.advanceTimersByTime(10_000);
+    expect(socket.closeCalls).toContainEqual({ code: 4000, reason: 'Pong timeout' });
+    client.disconnect();
+  });
+
   it('covers connect, auth, queued commands, heartbeat ping, frames, reconnect, unauthorized, and disconnect', () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
@@ -105,6 +119,7 @@ describe('src/infrastructure/wsClient', () => {
     // Trigger ping interval while OPEN, and when not OPEN
     vi.advanceTimersByTime(25000);
     expect(ws1.sent.some((s) => s.includes('"ping"'))).toBe(true);
+    ws1.triggerMessage({ type: 'pong', payload: {} });
     const pingCountBefore = ws1.sent.length;
     ws1.readyState = MockWebSocket.CONNECTING;
     vi.advanceTimersByTime(25000);
@@ -139,8 +154,11 @@ describe('src/infrastructure/wsClient', () => {
       configurable: true,
       value: { protocol: 'http:', host: 'localhost:3000' },
     });
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     ws1.triggerClose(1006);
     vi.advanceTimersByTime(1000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    client.connect('jwt-retry');
     expect(MockWebSocket.instances).toHaveLength(2);
     const ws2 = MockWebSocket.instances[1];
     expect(ws2.url).toBe('ws://localhost:3000/ws');

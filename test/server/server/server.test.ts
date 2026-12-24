@@ -21,6 +21,12 @@ describe('server.ts', () => {
     process.env.NODE_ENV = nodeEnv;
     process.env.PORT = String(port);
     process.env.RUANGKIT_DB_PATH = ':memory:';
+    process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 7).toString('base64');
+    process.env.GCS_USE_ADC = 'false';
+    if (nodeEnv === 'production') {
+      process.env.PUBLIC_BASE_URL = 'https://ruangkit.test';
+      process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
+    }
     delete process.env.CLOUD_MQTT_URL;
 
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -157,6 +163,9 @@ describe('server.ts', () => {
 
     const sh1 = await fetch(`${baseUrl}/api/installer/core/install.sh`);
     expect(sh1.status).toBe(200);
+    const poisonedInstaller = await fetch(`${baseUrl}/api/installer/core/install.sh`, { headers: { 'x-forwarded-host': 'evil.example' } });
+    expect(poisonedInstaller.status).toBe(200);
+    expect(await poisonedInstaller.text()).not.toContain('evil.example');
     const sh2 = await fetch(`${baseUrl}/api/installer/core/install.sh?download=1`);
     expect(sh2.headers.get('content-disposition')).toContain('install-ruangkit-core.sh');
     vi.spyOn(CoreInstallerService.prototype, 'renderInstallScript').mockImplementationOnce(() => {
@@ -177,7 +186,7 @@ describe('server.ts', () => {
     expect(bundleTgz.status).toBe(200);
     const bundleZip = await fetch(`${baseUrl}/api/installer/core/bundle?format=zip`);
     expect(bundleZip.status).toBe(200);
-    vi.spyOn(CoreInstallerService.prototype, 'buildCoreBundle').mockImplementationOnce(() => {
+    vi.spyOn(CoreInstallerService.prototype, 'buildCoreBundleAsync').mockImplementationOnce(async () => {
       throw new Error('bundle fail');
     });
     expect((await fetch(`${baseUrl}/api/installer/core/bundle`)).status).toBe(500);
@@ -201,7 +210,7 @@ describe('server.ts', () => {
     expect((await fetch(`${baseUrl}/api/installer/core/package/windows-amd64-exe`)).status).toBe(200);
     fs.rmSync(dummyPkg, { force: true });
 
-    vi.spyOn(CoreInstallerService.prototype, 'buildClickablePackage').mockReturnValueOnce({
+    vi.spyOn(CoreInstallerService.prototype, 'buildClickablePackageAsync').mockResolvedValueOnce({
       kind: 'buffer',
       buffer: Buffer.from('zip'),
       filename: 'p.zip',
@@ -239,7 +248,7 @@ describe('server.ts', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pad: 'a'.repeat(600_000) }),
     });
-    expect(r413.status).toBe(500);
+    expect(r413.status).toBe(413);
 
     // Auth endpoints
     expect(
@@ -265,7 +274,7 @@ describe('server.ts', () => {
     const regOk = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Alice', email: 'alice@ruangkit.io', password: 'password123' }),
+      body: JSON.stringify({ name: 'Alice', email: 'alice@ruangkit.io', password: 'password1234' }),
     });
     expect(regOk.status).toBe(201);
     const registration = (await regOk.json()) as { token: string; user: { id: string; role: string } };
@@ -295,7 +304,7 @@ describe('server.ts', () => {
         await fetch(`${baseUrl}/api/auth/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: 'alice@ruangkit.io', password: 'password123' }),
+          body: JSON.stringify({ email: 'alice@ruangkit.io', password: 'password1234' }),
         })
       ).status
     ).toBe(200);
@@ -357,7 +366,7 @@ describe('server.ts', () => {
     const otherRegistration = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Bob', email: 'bob@ruangkit.io', password: 'password123' }),
+      body: JSON.stringify({ name: 'Bob', email: 'bob@ruangkit.io', password: 'password1234' }),
     });
     const otherAuth = (await otherRegistration.json()) as { token: string; user: { id: string } };
     srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(otherAuth.user.id);
@@ -492,6 +501,27 @@ describe('server.ts', () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
+  it('rate limits repeated authentication attempts by IP and account', async () => {
+    const { baseUrl } = await bootTestServer('production');
+    let lastStatus = 0;
+    for (let i = 0; i < 11; i += 1) {
+      const response = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'rate-test@example.com', password: 'wrong-password' }),
+      });
+      lastStatus = response.status;
+    }
+    expect(lastStatus).toBe(429);
+  });
+
+  it('rate limits public installer bundle downloads', async () => {
+    const { baseUrl } = await bootTestServer('production');
+    let lastStatus = 0;
+    for (let i = 0; i < 21; i += 1) lastStatus = (await fetch(`${baseUrl}/api/installer/core/bundle`)).status;
+    expect(lastStatus).toBe(429);
+  });
+
   it('mounts Vite middleware in development mode', async () => {
     const { baseUrl } = await bootTestServer('development');
     const res = await fetch(`${baseUrl}/api/health`);
@@ -500,7 +530,15 @@ describe('server.ts', () => {
 
   it('auto-starts when imported outside Vitest environment', async () => {
     const origVitest = process.env.VITEST;
+    const origPublicBaseUrl = process.env.PUBLIC_BASE_URL;
+    const origAllowedOrigins = process.env.ALLOWED_ORIGINS;
+    const origSecretKey = process.env.RUANGKIT_SECRET_KEY;
+    const origGcsUseAdc = process.env.GCS_USE_ADC;
     process.env.NODE_ENV = 'production';
+    process.env.PUBLIC_BASE_URL = 'https://ruangkit.test';
+    process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
+    process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 7).toString('base64');
+    process.env.GCS_USE_ADC = 'false';
     process.env.PORT = String(45000 + Math.floor(Math.random() * 4000));
     process.env.RUANGKIT_DB_PATH = ':memory:';
     delete process.env.CLOUD_MQTT_URL;
@@ -535,6 +573,14 @@ describe('server.ts', () => {
       if (origVitest !== undefined) {
         process.env.VITEST = origVitest;
       }
+      if (origPublicBaseUrl === undefined) delete process.env.PUBLIC_BASE_URL;
+      else process.env.PUBLIC_BASE_URL = origPublicBaseUrl;
+      if (origAllowedOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
+      else process.env.ALLOWED_ORIGINS = origAllowedOrigins;
+      if (origSecretKey === undefined) delete process.env.RUANGKIT_SECRET_KEY;
+      else process.env.RUANGKIT_SECRET_KEY = origSecretKey;
+      if (origGcsUseAdc === undefined) delete process.env.GCS_USE_ADC;
+      else process.env.GCS_USE_ADC = origGcsUseAdc;
       createServerSpy.mockRestore();
       autoServer?.closeAllConnections?.();
       await new Promise<void>((resolve) => {

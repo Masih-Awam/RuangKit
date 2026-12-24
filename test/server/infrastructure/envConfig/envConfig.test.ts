@@ -7,6 +7,9 @@ import {
   validateBrokerUrl,
   validateCoreUrl,
   validateTuyaLocalIp,
+  isPrivateOrLoopbackIp,
+  validateResolvedPublicHost,
+  createPinnedPublicDispatcher,
 } from '../../../../server/infrastructure/envConfig.ts';
 
 describe('server/infrastructure/envConfig', () => {
@@ -40,6 +43,8 @@ describe('server/infrastructure/envConfig', () => {
       bootstrapAdminName: 'First Admin',
       bootstrapAdminEmail: 'admin@example.com',
       bootstrapAdminPassword: 'bootstrap-secret',
+      publicBaseUrl: '',
+      allowedOrigins: [],
     });
 
     vi.stubEnv('PORT', 'invalid');
@@ -48,6 +53,19 @@ describe('server/infrastructure/envConfig', () => {
     vi.stubEnv('CLOUD_MQTT_PASS', '');
     expect(loadServerEnv().port).toBe(3000);
     expect(loadServerEnv().cloudMqttUrl).toBe('');
+  });
+
+  it('blocks IPv4-mapped, expanded IPv6, CGNAT, multicast, and private DNS results', async () => {
+    for (const host of ['::ffff:127.0.0.1', '::ffff:169.254.169.254', '0:0:0:0:0:0:0:1', 'fe90::1', '100.64.1.2', '224.0.0.1']) {
+      expect(isPrivateOrLoopbackIp(host), host).toBe(true);
+    }
+    await expect(validateResolvedPublicHost('rebind.example', async () => [
+      { address: '8.8.8.8' }, { address: '::ffff:192.168.1.4' },
+    ])).rejects.toThrow();
+    await expect(validateResolvedPublicHost('public.example', async () => [{ address: '8.8.8.8' }])).resolves.toBeUndefined();
+    const dispatcher = await createPinnedPublicDispatcher('pinned.example', async () => [{ address: '8.8.8.8', family: 4 }]);
+    await expect(dispatcher.close()).resolves.toBeNull();
+    await expect(createPinnedPublicDispatcher('rebind.example', async () => [{ address: '127.0.0.1', family: 4 }])).rejects.toThrow();
   });
 
   it('validates core keys, MQTT broker URLs, Core HTTP URLs, and Tuya LAN IPs with SSRF protection', () => {

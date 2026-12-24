@@ -55,10 +55,10 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const useCases = new WorkspaceUseCases(wsRepo, userRepo, coreRegistry);
     const traceLogger = new TraceErrorLogger(db);
 
-    const regRes = auth.register({
+    const regRes = await auth.register({
       name: 'WS User',
       email: 'ws@test.io',
-      password: 'password123',
+      password: 'password1234',
     });
     if (!regRes.ok) throw new Error('register failed');
     const token = regRes.token;
@@ -70,9 +70,10 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const port = (httpServer.address() as { port: number }).port;
 
     const connectWs = async (
-      reqPath = '/ws'
+      reqPath = '/ws',
+      origin?: string
     ): Promise<{ ws: WebSocket; frames: Array<Record<string, unknown>> }> => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}${reqPath}`);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${reqPath}`, origin ? { headers: { origin } } : {});
       const frames: Array<Record<string, unknown>> = [];
       ws.on('message', (buf) => {
         frames.push(JSON.parse(buf.toString('utf8')) as Record<string, unknown>);
@@ -110,6 +111,12 @@ describe('server/infrastructure/WebSocketGateway', () => {
     await new Promise((r) => setTimeout(r, 30));
     badPathReq.destroy();
 
+    const deniedOrigin = await connectWs('/ws', 'https://attacker.example').then(
+      () => false,
+      () => true
+    );
+    expect(deniedOrigin).toBe(true);
+
     // Client 1: invalid JSON, ping, unauth command, bad auth
     const c1 = await connectWs();
     c1.ws.send('null');
@@ -138,6 +145,12 @@ describe('server/infrastructure/WebSocketGateway', () => {
       await new Promise<void>((resolve) => c1.ws.once('close', () => resolve()));
     }
     expect(c1.frames.some((f) => f.type === 'pong')).toBe(true);
+
+    const idleSockets: WebSocket[] = [];
+    for (let i = 0; i < 10; i += 1) idleSockets.push((await connectWs()).ws);
+    const overLimit = await connectWs().then(() => false, () => true);
+    expect(overLimit).toBe(true);
+    for (const ws of idleSockets) ws.terminate();
 
     const cInvalidToken = await connectWs();
     cInvalidToken.ws.send(JSON.stringify({ type: 'auth', payload: { token: 123 } }));
@@ -237,6 +250,19 @@ describe('server/infrastructure/WebSocketGateway', () => {
     );
     gw.sendProblem('missing-client', { type: 't', title: 't', status: 400, detail: 'd' });
     await waitFor(() => c2.frames.some((f) => f.type === 'telemetry:delta'));
+
+    const rateSocket = await connectWs();
+    rateSocket.ws.send(JSON.stringify({ id: 'rate-auth', type: 'auth', payload: { token } }));
+    await waitFor(() => rateSocket.frames.some((f) => f.type === 'auth:ok'));
+    for (let i = 0; i < 61; i += 1) {
+      rateSocket.ws.send(JSON.stringify({ id: `rate-${i}`, type: 'ping' }));
+    }
+    await new Promise<void>((resolve) => rateSocket.ws.once('close', () => resolve()));
+    expect(rateSocket.ws.readyState).toBe(WebSocket.CLOSED);
+
+    auth.logout(token);
+    c2.ws.send(JSON.stringify({ id: 'after-logout', type: 'state:sync', traceparent: createTraceparent() }));
+    await waitFor(() => c2.frames.some((f) => f.type === 'problem' && (f.payload as { status?: number }).status === 401));
 
     c1.ws.terminate();
     c2.ws.terminate();

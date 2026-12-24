@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Cpu,
   Database,
@@ -79,6 +79,17 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   const [pubPayload, setPubPayload] = useState('');
   const [pubErrors, setPubErrors] = useState<Record<string, string>>({});
   const [selectedMapEntity, setSelectedMapEntity] = useState<string | null>(null);
+  const dbRequestSequence = useRef(0);
+  const consoleRequestSequence = useRef(0);
+
+  useEffect(() => {
+    dbRequestSequence.current += 1;
+    consoleRequestSequence.current += 1;
+    setDbSnapshot(null);
+    setConsoleHistory([]);
+    setDbLoading(false);
+    setConsoleRunning(false);
+  }, [state.activeCoreId]);
 
   const activeCore =
     state.cores.find((c) => c.id === state.activeCoreId) ?? state.cores[0];
@@ -87,6 +98,39 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
     (m) => !m.coreId || m.coreId === state.activeCoreId
   );
   const selectedMcu = scopedMcus.find((m) => m.id === selectedMcuId) ?? scopedMcus[0];
+
+  const runConsole = async (command: string) => {
+    const coreId = state.activeCoreId;
+    if (!coreId || state.coreStatus.status !== 'connected' || consoleRunning) return;
+    const sequence = ++consoleRequestSequence.current;
+    setConsoleRunning(true);
+    setConsoleError('');
+    try {
+      const result = await onRunCoreConsole(coreId, command);
+      if (sequence === consoleRequestSequence.current && coreId === state.activeCoreId && result) {
+        setConsoleHistory((prev) => [result, ...prev].slice(0, 12));
+      }
+    } catch {
+      if (sequence === consoleRequestSequence.current) setConsoleError('Core console request failed.');
+    } finally {
+      if (sequence === consoleRequestSequence.current) setConsoleRunning(false);
+    }
+  };
+
+  const inspectDb = async (table: string) => {
+    const coreId = state.activeCoreId;
+    if (!coreId || state.coreStatus.status !== 'connected' || dbLoading) return;
+    const sequence = ++dbRequestSequence.current;
+    setDbLoading(true);
+    try {
+      const result = await onInspectCoreDb(coreId, table, 25);
+      if (sequence === dbRequestSequence.current && coreId === state.activeCoreId && result) setDbSnapshot(result);
+    } catch {
+      if (sequence === dbRequestSequence.current) onNotifyError('Core database request failed');
+    } finally {
+      if (sequence === dbRequestSequence.current) setDbLoading(false);
+    }
+  };
 
   const scopedPackets = state.mqttEvents.filter(
     (pkt) => !pkt.coreId || pkt.coreId === state.activeCoreId
@@ -410,10 +454,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     onClick={async () => {
                       setCorePane(pane.id);
                       if (pane.id === 'db' && state.activeCoreId && state.coreStatus.status === 'connected') {
-                        setDbLoading(true);
-                        const data = await onInspectCoreDb(state.activeCoreId, dbTable, 25);
-                        if (data) setDbSnapshot(data);
-                        setDbLoading(false);
+                        await inspectDb(dbTable);
                       }
                     }}
                     className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
@@ -535,11 +576,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || consoleRunning}
                     onClick={async () => {
                       setConsoleCmd(preset);
-                      setConsoleError('');
-                      setConsoleRunning(true);
-                      const res = await onRunCoreConsole(state.activeCoreId, preset);
-                      setConsoleRunning(false);
-                      if (res) setConsoleHistory((prev) => [res, ...prev].slice(0, 12));
+                      await runConsole(preset);
                     }}
                     className="px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[11px] font-mono font-semibold text-[#142217] dark:text-[#EEF4EF] hover:bg-[#E1EBE3] dark:hover:bg-[#2A3830] disabled:opacity-40 transition-colors"
                   >
@@ -556,12 +593,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     onNotifyError('Invalid console command', 'Command required.');
                     return;
                   }
-                  if (!state.activeCoreId) return;
-                  setConsoleError('');
-                  setConsoleRunning(true);
-                  const res = await onRunCoreConsole(state.activeCoreId, consoleCmd.trim());
-                  setConsoleRunning(false);
-                  if (res) setConsoleHistory((prev) => [res, ...prev].slice(0, 12));
+                  await runConsole(consoleCmd.trim());
                 }}
                 className="flex flex-col sm:flex-row gap-2"
                 noValidate
@@ -630,10 +662,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                         disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || dbLoading}
                         onClick={async () => {
                           setDbTable(tbl.name);
-                          setDbLoading(true);
-                          const data = await onInspectCoreDb(state.activeCoreId, tbl.name, 25);
-                          if (data) setDbSnapshot(data);
-                          setDbLoading(false);
+                          await inspectDb(tbl.name);
                         }}
                         className={`px-3 py-1 rounded-full text-[11px] font-mono font-semibold disabled:opacity-40 transition-colors ${
                           dbTable === tbl.name
@@ -654,12 +683,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 <button
                   type="button"
                   disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || dbLoading}
-                  onClick={async () => {
-                    setDbLoading(true);
-                    const data = await onInspectCoreDb(state.activeCoreId, dbTable, 25);
-                    if (data) setDbSnapshot(data);
-                    setDbLoading(false);
-                  }}
+                  onClick={() => void inspectDb(dbTable)}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] disabled:opacity-40 transition-colors"
                 >
                   <Database className="w-3.5 h-3.5" /> {dbLoading ? '...' : 'Refresh'}

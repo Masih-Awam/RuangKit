@@ -56,6 +56,7 @@ describe('src/components/modals/CoreConnectModal', () => {
     // Missing token when url set
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Villa Core' } });
     fireEvent.change(screen.getByLabelText('Domain URL'), { target: { value: 'https://core.local' } });
+    fireEvent.change(screen.getByLabelText('Core Key (optional)'), { target: { value: 'rkc-custom-01' } });
     fireEvent.submit(screen.getByRole('button', { name: 'Add Core' }).closest('form')!);
     expect(screen.getByText('Bearer token required for Core Domain URL.')).toBeInTheDocument();
 
@@ -71,9 +72,10 @@ describe('src/components/modals/CoreConnectModal', () => {
 
     expect(onAdd).toHaveBeenCalledWith({
       name: 'Villa Core',
-      transportMode: 'http',
+      transportMode: 'hybrid',
       url: 'https://core.local',
       token: 'rkc_123',
+      coreKey: 'rkc-custom-01',
     });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
@@ -122,9 +124,10 @@ describe('src/components/modals/CoreConnectModal', () => {
     expect(onConfigure).toHaveBeenCalledWith({
       coreId: 'c1',
       name: undefined,
-      transportMode: 'http',
+      transportMode: 'hybrid',
       url: 'https://core.local:8787',
       token: undefined,
+      coreKey: 'rkc-home-01',
     });
 
     // Cloud-mqtt mode without url/latency/version/mqtt connected

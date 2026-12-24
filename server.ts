@@ -2,6 +2,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
 import {
   createProblem,
   createTraceparent,
@@ -69,7 +70,23 @@ function sendProblem(
 
 export async function startServer() {
   const env = loadServerEnv();
+  if (process.env.NODE_ENV === 'production') {
+    if (!env.publicBaseUrl) throw new Error('PUBLIC_BASE_URL must be configured in production.');
+    const configured = new URL(env.publicBaseUrl);
+    if (configured.protocol !== 'https:' || configured.username || configured.password) {
+      throw new Error('PUBLIC_BASE_URL must be an HTTPS origin without credentials in production.');
+    }
+  }
   const app = express();
+  app.disable('x-powered-by');
+  app.use(helmet({
+    contentSecurityPolicy: { directives: {
+      defaultSrc: ["'self'"], frameAncestors: ["'none'"], objectSrc: ["'none'"],
+      scriptSrc: ["'self'", "'unsafe-inline'"], styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:', 'blob:'], connectSrc: ["'self'", 'ws:', 'wss:'],
+      upgradeInsecureRequests: null,
+    } },
+  }));
   const httpServer = http.createServer(app);
 
   // Composition Root (Dual-Broker SQLite Persistence + Private GCS Cloud Backup + Multi-Core Gateway)
@@ -102,7 +119,7 @@ export async function startServer() {
   const jwksService = new JwksService(process.env.AUTH_JWKS_PRIVATE_JWK, db);
   const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService);
   if (env.bootstrapAdminEmail && env.bootstrapAdminPassword) {
-    authUseCases.bootstrapAdministrator({
+    await authUseCases.bootstrapAdministrator({
       name: env.bootstrapAdminName,
       email: env.bootstrapAdminEmail,
       password: env.bootstrapAdminPassword,
@@ -114,7 +131,9 @@ export async function startServer() {
     coreRegistry,
     cloudMqttClient
   );
-  new WebSocketGateway(httpServer, authUseCases, workspaceUseCases, traceLogger);
+  const wsAllowedOrigins = new Set(env.allowedOrigins);
+  try { if (env.publicBaseUrl) wsAllowedOrigins.add(new URL(env.publicBaseUrl).origin); } catch { /* invalid URL is rejected by installer origin handling */ }
+  const webSocketGateway = new WebSocketGateway(httpServer, authUseCases, workspaceUseCases, traceLogger, [...wsAllowedOrigins]);
 
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
   cloudMqttClient.onStatus(() => {
@@ -207,6 +226,10 @@ export async function startServer() {
       sendProblem(req, res, 400, 'Bad Request', 'Malformed JSON body (RFC 8259).', 'malformed-json');
       return;
     }
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      sendProblem(req, res, 413, 'Payload Too Large', 'JSON request body exceeds the 512 KiB limit.', 'payload-too-large');
+      return;
+    }
     next(err);
   });
 
@@ -249,14 +272,53 @@ export async function startServer() {
     next();
   });
 
-  const getRequestOrigin = (req: Request): string =>
-    sanitizeOrigin({
-      forwardedProto: req.headers['x-forwarded-proto'],
-      protocol: req.protocol,
-      forwardedHost: req.headers['x-forwarded-host'],
-      host: req.headers.host,
-      fallbackPort: env.port,
-    });
+  const getRequestOrigin = (req: Request): string => {
+    if (env.publicBaseUrl) {
+      try {
+        const configured = new URL(env.publicBaseUrl);
+        if (['http:', 'https:'].includes(configured.protocol) && !configured.username && !configured.password) return configured.origin;
+      } catch { /* invalid configuration is ignored */ }
+      return '';
+    }
+    if (process.env.NODE_ENV === 'production') return '';
+    const candidate = sanitizeOrigin({ protocol: req.protocol, host: req.headers.host, fallbackPort: env.port });
+    if (env.allowedOrigins.includes(candidate)) return candidate;
+    if (process.env.NODE_ENV !== 'production' && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(req.headers.host || '')) return candidate;
+    return '';
+  };
+
+  const authRateHits = new Map<string, number[]>();
+  const allowAuthAttempt = (req: Request, email: string): boolean => {
+    const cutoff = Date.now() - 60_000;
+    const keys = [`ip:${req.ip}`, `account:${email.trim().toLowerCase()}`];
+    const recentByKey = keys.map((key) => [key, (authRateHits.get(key) || []).filter((time) => time > cutoff)] as const);
+    if (recentByKey.some(([, recent]) => recent.length >= 10)) return false;
+    for (const [key, recent] of recentByKey) authRateHits.set(key, [...recent, Date.now()]);
+    if (authRateHits.size > 10_000) {
+      for (const [key, recent] of authRateHits) if (recent.at(-1)! <= cutoff) authRateHits.delete(key);
+    }
+    return true;
+  };
+
+  const installerHits = new Map<string, number[]>();
+  app.use('/api/installer/core', (req: TracedRequest, res: Response, next: NextFunction) => {
+    const key = req.ip || 'unknown';
+    const cutoff = Date.now() - 60_000;
+    const recent = (installerHits.get(key) || []).filter((time) => time > cutoff);
+    if (recent.length >= 20) {
+      sendProblem(req, res, 429, 'Too Many Requests', 'Installer downloads are temporarily rate limited.', 'installer-rate-limited');
+      return;
+    }
+    if (!installerHits.has(key) && installerHits.size >= 4096) {
+      for (const [oldKey, timestamps] of installerHits) {
+        if (!timestamps.some((time) => time > cutoff)) installerHits.delete(oldKey);
+      }
+      if (installerHits.size >= 4096) installerHits.delete(installerHits.keys().next().value!);
+    }
+    recent.push(Date.now());
+    installerHits.set(key, recent);
+    next();
+  });
 
   app.get('/api/installer/core/manifest', (req: Request, res: Response) => {
     const origin = getRequestOrigin(req);
@@ -298,10 +360,10 @@ export async function startServer() {
     }
   });
 
-  app.get('/api/installer/core/bundle', (req: TracedRequest, res: Response, next: NextFunction) => {
+  app.get('/api/installer/core/bundle', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
       const format = req.query.format === 'zip' ? 'zip' : 'tar.gz';
-      const archive = coreInstaller.buildCoreBundle(format);
+      const archive = await coreInstaller.buildCoreBundleAsync(format);
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', `attachment; filename="${archive.filename}"`);
@@ -331,12 +393,12 @@ export async function startServer() {
     res.type('application/octet-stream').sendFile(resolved);
   });
 
-  app.get('/api/installer/core/package/:packageId', (req: TracedRequest, res: Response, next: NextFunction) => {
+  app.get('/api/installer/core/package/:packageId', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
       const packageId = String(req.params.packageId).trim();
       const origin = getRequestOrigin(req);
       const brokerUrl = cloudMqttClient.getStatus().brokerUrl;
-      const pkg = coreInstaller.buildClickablePackage(packageId, origin, brokerUrl);
+      const pkg = await coreInstaller.buildClickablePackageAsync(packageId, origin, brokerUrl);
       if (!pkg) {
         sendProblem(
           req,
@@ -362,7 +424,7 @@ export async function startServer() {
   });
 
   // Auth HTTP Endpoints (RFC 6750 Bearer; RFC 9457 Problem Details + 422 fieldErrors)
-  app.post('/api/auth/register', (req: TracedRequest, res: Response) => {
+  app.post('/api/auth/register', async (req: TracedRequest, res: Response) => {
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       sendProblem(req, res, 422, 'Unprocessable Content', 'Name, email, and password required.', 'validation-error', {
@@ -375,7 +437,11 @@ export async function startServer() {
     const name = typeof body.name === 'string' ? body.name : '';
     const email = typeof body.email === 'string' ? body.email : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    const result = authUseCases.register({ name, email, password });
+    if (!allowAuthAttempt(req, email)) {
+      sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
+      return;
+    }
+    const result = await authUseCases.register({ name, email, password });
     if (!result.ok) {
       sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
       return;
@@ -390,7 +456,7 @@ export async function startServer() {
     });
   });
 
-  app.post('/api/auth/login', (req: TracedRequest, res: Response) => {
+  app.post('/api/auth/login', async (req: TracedRequest, res: Response) => {
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       sendProblem(req, res, 422, 'Unprocessable Content', 'Email and password required.', 'validation-error', {
@@ -401,7 +467,11 @@ export async function startServer() {
     }
     const email = typeof body.email === 'string' ? body.email : '';
     const password = typeof body.password === 'string' ? body.password : '';
-    const result = authUseCases.login({ email, password });
+    if (!allowAuthAttempt(req, email)) {
+      sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
+      return;
+    }
+    const result = await authUseCases.login({ email, password });
     if (!result.ok) {
       sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
       return;
@@ -417,7 +487,9 @@ export async function startServer() {
   });
 
   app.post('/api/auth/logout', (req, res) => {
-    authUseCases.logout(extractBearer(req));
+    const token = extractBearer(req);
+    authUseCases.logout(token);
+    if (token) webSocketGateway.revokeToken(token);
     res.json({ ok: true });
   });
 

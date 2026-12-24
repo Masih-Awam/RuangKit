@@ -54,7 +54,7 @@ export async function fetchAuthJwks(
   jwksUri = '/.well-known/jwks.json',
   bustCache = false
 ): Promise<JwksDocument> {
-  const safePath = jwksUri.startsWith('/') ? jwksUri : '/.well-known/jwks.json';
+  const safePath = jwksUri.startsWith('/') && !jwksUri.startsWith('//') ? jwksUri : '/.well-known/jwks.json';
   const url = bustCache
     ? `${safePath}${safePath.includes('?') ? '&' : '?'}t=${Date.now()}`
     : safePath;
@@ -69,16 +69,25 @@ export async function fetchAuthJwks(
   if (!res.ok) {
     throw new Error('Failed to load JWKS public keys.');
   }
-  return (await res.json()) as JwksDocument;
+  const document = await res.json() as { keys?: unknown };
+  if (!Array.isArray(document.keys)) throw new Error('JWKS document is malformed.');
+  return document as JwksDocument;
 }
 
 async function verifyJwtWithJwks(token: string, jwksUri = '/.well-known/jwks.json'): Promise<boolean> {
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return true;
+  if (!subtle) return false;
 
   const parts = token.split('.');
   if (parts.length !== 3) return false;
   const [headerB64, payloadB64, sigB64] = parts;
+
+  let claims: { exp?: unknown; nbf?: unknown; iss?: unknown; aud?: unknown };
+  try {
+    claims = JSON.parse(new TextDecoder().decode(base64UrlToUint8Array(payloadB64))) as typeof claims;
+  } catch { return false; }
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof claims.exp !== 'number' || claims.exp <= now || (typeof claims.nbf === 'number' && claims.nbf > now) || claims.iss !== 'ruangkit-cloud' || claims.aud !== 'ruangkit-api') return false;
 
   let header: { alg?: string; typ?: string; kid?: string };
   try {

@@ -5,6 +5,29 @@ import { HardwareHubView } from '../../../../../src/components/views/HardwareHub
 import { createMockAppState, createMockCoreNode } from '../../../../fixtures/mockAppState';
 
 describe('src/components/views/HardwareHubView', () => {
+  it('discards an in-flight DB response after switching active Core', async () => {
+    let resolveDb!: (value: { dbPath: string; sizeBytes: number; tables: []; activeTable: string; rows: [] }) => void;
+    const pending = new Promise<{ dbPath: string; sizeBytes: number; tables: []; activeTable: string; rows: [] }>((resolve) => { resolveDb = resolve; });
+    const inspect = vi.fn(() => pending);
+    const core1 = createMockCoreNode({ id: 'core-1', status: 'connected' });
+    const core2 = createMockCoreNode({ id: 'core-2', status: 'connected' });
+    const base = createMockAppState({ activeCoreId: 'core-1', cores: [core1, core2], coreStatus: { ...createMockAppState().coreStatus, status: 'connected' } });
+    const props = (state: ReturnType<typeof createMockAppState>) => ({
+      state,
+      onUpdateVirtualPin: vi.fn(), onPublishMqtt: vi.fn(), onConfigureMqtt: vi.fn(), onSelectCore: vi.fn(),
+      onAddCore: vi.fn(), onConfigureCore: vi.fn(), onSyncCore: vi.fn(), onClearCoreLogs: vi.fn(),
+      onInspectCoreDb: inspect, onRunCoreConsole: vi.fn(), onStartPermitJoin: vi.fn(), onOpenProvision: vi.fn(),
+      onOpenAddWidget: vi.fn(), onNotifyError: vi.fn(),
+    });
+    const { rerender } = render(<HardwareHubView {...props(base)} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Core' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    rerender(<HardwareHubView {...props({ ...base, activeCoreId: 'core-2' })} />);
+    resolveDb({ dbPath: '/old-core/private.db', sizeBytes: 10, tables: [], activeTable: 'core_logs', rows: [] });
+    await waitFor(() => expect(screen.queryByText(/old-core/)).not.toBeInTheDocument());
+  });
+
   it('covers MQTT stream, Core logs/console/DB inspector, Nodes virtual pins, Spatial Map, and empty/disconnected states', async () => {
     const onUpdateVirtualPin = vi.fn();
     const onPublishMqtt = vi.fn();
