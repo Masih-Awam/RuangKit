@@ -299,10 +299,20 @@ TARGET_BIN="${BIN_DIR}/ruangkit-core"
 
 WAS_RUNNING=0
 if [ -x "$TARGET_BIN" ]; then
-  if "$TARGET_BIN" service status 2>/dev/null | grep -q "Running:[[:space:]]*true"; then
+  SERVICE_STATUS="$("$TARGET_BIN" service status 2>/dev/null || true)"
+  STATUS_RUNNING=0
+  case "$OS" in
+    linux)
+      if printf '%s\n' "$SERVICE_STATUS" | grep -Eq 'Active:[[:space:]]*active \(running\)'; then STATUS_RUNNING=1; fi
+      ;;
+    darwin)
+      if printf '%s\n' "$SERVICE_STATUS" | grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+-?[0-9]+[[:space:]]+io\.ruangkit\.ruangkit-core$'; then STATUS_RUNNING=1; fi
+      ;;
+  esac
+  if [ "$STATUS_RUNNING" -eq 1 ]; then
     WAS_RUNNING=1
     log "Stopping active RuangKitCore service before binary update (preserving existing SQLite & .env)..."
-    "$TARGET_BIN" service stop >/dev/null 2>&1 || true
+    "$TARGET_BIN" service stop >/dev/null
   fi
 fi
 
@@ -340,8 +350,23 @@ case ":${PATH}:" in
     ;;
 esac
 
-# Run native setup to initialize ~/.local/share/ruangkit-core (or ~/Library/Application Support/RuangKitCore) + .env
+# Match the Rust CLI native data directory and always pass its absolute .env path.
+if [ "$OS" = "darwin" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    DATA_DIR="/Library/Application Support/RuangKitCore"
+  else
+    DATA_DIR="${HOME}/Library/Application Support/RuangKitCore"
+  fi
+elif [ "$(id -u)" -eq 0 ]; then
+  DATA_DIR="/var/lib/ruangkit-core"
+else
+  DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/ruangkit-core"
+fi
+mkdir -p "$DATA_DIR"
+
+# Setup initializes the absolute data directory, .env, database, and secrets.
 set -- setup
+set -- "$@" --env "${DATA_DIR}/.env"
 if [ -n "$RUANGKIT_CLOUD_URL" ]; then
   set -- "$@" --cloud-url "$RUANGKIT_CLOUD_URL"
 fi
@@ -360,7 +385,7 @@ fi
 
 "$TARGET_BIN" "$@"
 if [ "$WAS_RUNNING" -eq 1 ] && [ "$WITH_SERVICE" -eq 0 ]; then
-  "$TARGET_BIN" service start >/dev/null 2>&1 || true
+  "$TARGET_BIN" service start >/dev/null
   ok "Restarted existing RuangKitCore background service"
 fi
 ok "Random CORE_AUTH_TOKEN auto-generated. View anytime via: ruangkit-core env get --reveal CORE_AUTH_TOKEN"
