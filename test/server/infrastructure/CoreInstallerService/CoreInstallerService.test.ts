@@ -169,6 +169,8 @@ describe('server/infrastructure/CoreInstallerService', () => {
       'mqtts://b.test'
     );
     expect(macApp?.kind).toBe('buffer');
+    const deflateStreamSpy = vi.spyOn(zlib, 'createDeflateRaw');
+    const oneShotDeflateSpy = vi.spyOn(zlib, 'deflateRaw');
     const concurrentRead = vi.spyOn(fs.promises, 'readFile');
     const [parallelPackageA, parallelPackageB] = await Promise.all([
       svc.buildClickablePackageAsync('macos-arm64-app', 'https://parallel-cloud.example.com', 'mqtts://b.test'),
@@ -176,6 +178,8 @@ describe('server/infrastructure/CoreInstallerService', () => {
     ]);
     expect(parallelPackageA).toBe(parallelPackageB);
     expect(concurrentRead).toHaveBeenCalledTimes(1);
+    expect(deflateStreamSpy).toHaveBeenCalled();
+    expect(oneShotDeflateSpy).not.toHaveBeenCalled();
     concurrentRead.mockRestore();
     const asyncMacApp = await svc.buildClickablePackageAsync('macos-arm64-app', 'https://cloud.example.com', 'mqtts://b.test');
     expect((await svc.buildClickablePackageAsync('macos-arm64-app', 'https://cloud.example.com', 'mqtts://b.test'))).toBe(asyncMacApp);
@@ -206,16 +210,21 @@ describe('server/infrastructure/CoreInstallerService', () => {
     expect(parallelBundleA).toBe(parallelBundleB);
     const asyncZip = await svc.buildCoreBundleAsync('zip');
     expect((await svc.buildCoreBundleAsync('zip')).buffer).toBe(asyncZip.buffer);
+    const gzipStreamSpy = vi.spyOn(zlib, 'createGzip');
+    const oneShotGzipSpy = vi.spyOn(zlib, 'gzip');
     let timerRan = false;
     setImmediate(() => { timerRan = true; });
-    await svc.buildCoreBundleAsync('tar.gz');
+    const asyncTarGz = await svc.buildCoreBundleAsync('tar.gz');
     expect(timerRan).toBe(true);
+    expect(gzipStreamSpy).toHaveBeenCalledTimes(1);
+    expect(oneShotGzipSpy).not.toHaveBeenCalled();
     const tgzBundle = svc.buildCoreBundle('tar.gz');
     expect(zipBundle.filename).toBe('ruangkit-core-v2.1.0.zip');
     expect(tgzBundle.filename).toBe('ruangkit-core-v2.1.0.tar.gz');
     const tarRaw = zlib.gunzipSync(tgzBundle.buffer).toString('utf8');
     expect(tarRaw).toContain('ruangkit-core/run.sh');
     expect(tarRaw).not.toContain('ruangkit-core/.env\0');
+    expect(zlib.gunzipSync(asyncTarGz.buffer).toString('utf8')).toContain('ruangkit-core/run.sh');
 
     // Guard path-resolution escape branches
     const realResolve = path.resolve;
