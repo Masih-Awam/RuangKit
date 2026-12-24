@@ -926,6 +926,64 @@ describe('server/application/WorkspaceUseCases', () => {
     db.close();
   });
 
+  it('uses persisted user identity when a Member changes their profile email to an Admin email', async () => {
+    const { uc, userRepo, wsRepo, db } = setup();
+    userRepo.save({
+      id: 'member-1',
+      name: 'Member',
+      email: 'member@ruangkit.io',
+      passwordHash: 'x:y',
+      role: 'Member',
+    });
+    const state = uc.getOrCreateWorkspace('member-1');
+    wsRepo.set('member-1', {
+      ...state,
+      profile: { ...state.profile, email: 'raka@ruangkit.io' },
+      coreLogs: [{
+        id: 'forged-admin-log',
+        timestamp: '2026-01-01T00:00:00Z',
+        level: 'info',
+        module: 'system',
+        message: 'must stay private',
+        coreId: 'core-1',
+      }],
+      cloudMqtt: { ...state.cloudMqtt, brokerUrl: 'mqtts://private.example' },
+    });
+
+    const refreshed = uc.getOrCreateWorkspace('member-1');
+    expect(refreshed.cores).toEqual([]);
+    expect(refreshed.coreLogs).toEqual([]);
+    expect(refreshed.cloudMqtt.brokerUrl).not.toBe('mqtts://private.example');
+    db.close();
+  });
+
+  it('skips malformed legacy persisted automation rules in Cloud and local MQTT telemetry', async () => {
+    const { uc, wsRepo, db } = setup();
+    const initial = uc.getOrCreateWorkspace('u1');
+    const malformed = { id: 'legacy-broken', name: 'broken', enabled: true };
+    wsRepo.set('u1', {
+      ...initial,
+      automations: [malformed as unknown as AppState['automations'][number]],
+    });
+
+    await expect(uc.handleIncomingMqttPacket('core-1', {
+      topic: 'gw/fan/data',
+      payloadText: '{"state":true}',
+      receivedAtIso: '2026-01-01T00:00:00Z',
+    })).resolves.toBeUndefined();
+    await expect(uc.handleCloudTelemetryBatch('core_one', {
+      coreKey: 'core_one',
+      sentAtIso: '2026-01-01T00:00:01Z',
+      packets: [{
+        kind: 'mqtt',
+        topic: 'gw/fan/data',
+        payloadText: '{"state":false}',
+      }],
+    })).resolves.toBeUndefined();
+    expect(wsRepo.get('u1')?.automations).toEqual([malformed]);
+    db.close();
+  });
+
   it('isolates Core nodes between Administrator accounts', async () => {
     const { uc, userRepo, registry, db } = setup();
     userRepo.save({
