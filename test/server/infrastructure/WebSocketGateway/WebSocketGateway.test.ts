@@ -133,6 +133,7 @@ describe('server/infrastructure/WebSocketGateway', () => {
         )
     );
     expect(c1.frames.some((f) => f.type === 'problem' && (f.payload as { title?: string }).title === 'Invalid Frame')).toBe(true);
+    expect(c1.frames.filter((f) => f.type === 'problem' && (f.payload as { title?: string }).title === 'Invalid Frame')).toHaveLength(2);
     if (c1.ws.readyState !== WebSocket.CLOSED) {
       await new Promise<void>((resolve) => c1.ws.once('close', () => resolve()));
     }
