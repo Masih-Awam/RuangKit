@@ -111,7 +111,7 @@ try {
         $AssetName = "ruangkit-core-windows-$Arch.exe"
         if ([string]::IsNullOrWhiteSpace($Version)) {
             try {
-                $LatestRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/farismnrr/RuangKit/releases/latest" -Headers @{ Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28" } -TimeoutSec 30
+                $LatestRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/farismnrr/RuangKit/releases/latest" -Headers @{ Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28" } -TimeoutSec 30 -MaximumRedirection 0
                 $Version = [string]$LatestRelease.tag_name
             } catch {
                 throw "Could not resolve the latest GitHub Release over HTTPS. Set RUANGKIT_CORE_VERSION to a v-prefixed release tag."
