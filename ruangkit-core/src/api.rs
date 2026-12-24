@@ -774,6 +774,7 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
         host: host.to_owned(),
         port,
         tls,
+        websocket_path: None,
         client_id: format!("ruangkit-sub-{}", uuid::Uuid::new_v4()),
     };
     let (client, mut event_loop) = local_mqtt_client(&settings, &username, &password);
@@ -1801,6 +1802,7 @@ async fn publish_configured_mqtt(
             1883
         }),
         tls: parsed.scheme() == "mqtts",
+        websocket_path: None,
         client_id: format!("ruangkit-pub-{}", uuid::Uuid::new_v4()),
     };
     let (client, mut event_loop) = local_mqtt_client(&settings, &username, &password);
