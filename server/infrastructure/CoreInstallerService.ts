@@ -155,6 +155,19 @@ const SAFE_BINARY_NAME_RE = /^ruangkit-core-(?:(linux|darwin)-(amd64|arm64)|(win
 const SAFE_DEB_NAME_RE = /^ruangkit-core_[0-9]+\.[0-9]+\.[0-9]+_(amd64|arm64)\.deb$/;
 const SAFE_MQTT_URL_RE = /^[a-zA-Z0-9:/.?&=%_-]+$/;
 
+export function parseCargoPackageVersion(cargoText: string): string | null {
+  const lines = cargoText.split(/\r?\n/);
+  const packageIndex = lines.findIndex((line) => line.trim() === '[package]');
+  if (packageIndex < 0) return null;
+  for (let index = packageIndex + 1; index < lines.length; index++) {
+    const line = lines[index].trim();
+    if (line.startsWith('[')) break;
+    const match = /^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)"\s*(?:#.*)?$/.exec(line);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
 const EXCLUDED_DIR_NAMES = new Set(['dist', 'bin', '.git', 'node_modules', 'data', 'target', '.idea', '.vscode']);
 
 const CRC32_TABLE = (() => {
@@ -468,9 +481,8 @@ export class CoreInstallerService {
     try {
       const cargoPath = path.resolve(this.coreDir, 'Cargo.toml');
       const cargoText = fs.readFileSync(cargoPath, 'utf8');
-      const packageBlock = /^\[package\]([\s\S]*?)(?:^\[|$)/m.exec(cargoText)?.[1] || '';
-      const cargoMatch = /^version\s*=\s*"([^\"]+)"/m.exec(packageBlock);
-      if (cargoMatch?.[1]) return cargoMatch[1].trim();
+      const version = parseCargoPackageVersion(cargoText);
+      if (version) return version;
     } catch {
       // Go fixture/version fallback for legacy installer tests only.
     }

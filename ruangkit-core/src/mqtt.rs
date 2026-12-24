@@ -73,12 +73,13 @@ pub async fn publish_core_topic(
 pub fn sign_cloud_command(
     key: &SecretString,
     request_id: &str,
+    core_key: &str,
     action: &str,
     payload: &serde_json::Value,
     sent_at_iso: &str,
 ) -> String {
     let canonical_payload = payload.to_string();
-    let message = format!("{request_id}\n{action}\n{canonical_payload}\n{sent_at_iso}");
+    let message = format!("{request_id}\n{core_key}\n{action}\n{canonical_payload}\n{sent_at_iso}");
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.expose_secret().as_bytes())
         .expect("HMAC accepts all key sizes");
     mac.update(message.as_bytes());
@@ -394,8 +395,11 @@ fn telemetry_batch_payloads(core_key: &str, packets: Vec<serde_json::Value>) -> 
 
 pub fn parse_cloud_broker(url: &str) -> Result<BrokerSettings, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "invalid broker URL")?;
-    if parsed.scheme() != "mqtts" && parsed.scheme() != "wss" {
-        return Err("cloud broker requires TLS (mqtts:// or wss://)".into());
+    if parsed.scheme() == "wss" {
+        return Err("wss:// brokers are not supported by this MQTT transport; use mqtts://".into());
+    }
+    if parsed.scheme() != "mqtts" {
+        return Err("cloud broker requires mqtts:// TLS transport".into());
     }
     let host = parsed.host_str().ok_or("missing broker host")?.to_owned();
     let private_literal = host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
@@ -687,6 +691,7 @@ fn parse_command(
             .unwrap_or("");
         if !guard.verify_and_mark(
             &request_id,
+            expected_core_key,
             &action,
             &payload.to_string(),
             &sent_at_iso,
@@ -777,11 +782,12 @@ impl CommandReplayGuard {
     pub fn sign(
         &self,
         request_id: &str,
+        core_key: &str,
         action: &str,
         canonical_payload: &str,
         sent_at: &str,
     ) -> String {
-        let message = format!("{request_id}\n{action}\n{canonical_payload}\n{sent_at}");
+        let message = format!("{request_id}\n{core_key}\n{action}\n{canonical_payload}\n{sent_at}");
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.key.expose_secret().as_bytes())
             .expect("HMAC accepts all key sizes");
         mac.update(message.as_bytes());
@@ -795,6 +801,7 @@ impl CommandReplayGuard {
     pub fn verify_and_mark(
         &self,
         request_id: &str,
+        core_key: &str,
         action: &str,
         canonical_payload: &str,
         sent_at: &str,
@@ -813,7 +820,7 @@ impl CommandReplayGuard {
         let Some(signature_bytes) = decode_hex(signature) else {
             return false;
         };
-        let message = format!("{request_id}\n{action}\n{canonical_payload}\n{sent_at}");
+        let message = format!("{request_id}\n{core_key}\n{action}\n{canonical_payload}\n{sent_at}");
         let Ok(mut mac) =
             <Hmac<Sha256> as Mac>::new_from_slice(self.key.expose_secret().as_bytes())
         else {
@@ -845,12 +852,25 @@ fn timestamp_is_fresh(timestamp: &str) -> bool {
 }
 
 fn decode_hex(value: &str) -> Option<Vec<u8>> {
-    if value.len() != 64 {
+    let bytes = value.as_bytes();
+    if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
-    (0..value.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&value[index..index + 2], 16).ok())
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|pair| {
+            let nibble = |byte: u8| match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                b'A'..=b'F' => Some(byte - b'A' + 10),
+                _ => None,
+            };
+            Some((nibble(pair[0])? << 4) | nibble(pair[1])?)
+        })
         .collect()
 }
 
@@ -862,6 +882,17 @@ mod tests {
         assert!(parse_cloud_broker("mqtt://broker.example:1883").is_err());
         assert!(parse_cloud_broker("mqtts://127.0.0.1:8883").is_err());
         assert!(parse_cloud_broker("mqtts://broker.example:8883").is_ok());
+        assert!(parse_cloud_broker("wss://broker.example/mqtt")
+            .unwrap_err()
+            .contains("not supported"));
+    }
+
+    #[test]
+    fn signature_hex_decoder_rejects_unicode_and_wrong_lengths_without_panicking() {
+        assert!(decode_hex(&"0".repeat(64)).is_some());
+        assert!(decode_hex(&"0".repeat(63)).is_none());
+        assert!(decode_hex(&format!("{}é", "0".repeat(62))).is_none());
+        assert!(decode_hex(&format!("{}🙂", "0".repeat(60))).is_none());
     }
 
     #[test]
@@ -943,12 +974,14 @@ mod tests {
         let sent_at = chrono::Utc::now().to_rfc3339();
         let signature = guard.sign(
             "request-1",
+            "core_0123456789abcdef0123456789abcdef",
             "mqtt:publish",
             "{\"topic\":\"sensors/a\"}",
             &sent_at,
         );
         assert!(guard.verify_and_mark(
             "request-1",
+            "core_0123456789abcdef0123456789abcdef",
             "mqtt:publish",
             "{\"topic\":\"sensors/a\"}",
             &sent_at,
@@ -956,6 +989,7 @@ mod tests {
         ));
         assert!(!guard.verify_and_mark(
             "request-1",
+            "core_0123456789abcdef0123456789abcdef",
             "mqtt:publish",
             "{\"topic\":\"sensors/a\"}",
             &sent_at,
@@ -963,6 +997,7 @@ mod tests {
         ));
         assert!(!guard.verify_and_mark(
             "request-2",
+            "core_0123456789abcdef0123456789abcdef",
             "mqtt:publish",
             "{}",
             "2026-01-01T00:00:00Z",
@@ -996,7 +1031,8 @@ mod tests {
         let guard = CommandReplayGuard::new(key.clone());
         let payload = serde_json::json!({"topic":"sensors/a","payload":{"value":3}});
         let sent_at = chrono::Utc::now().to_rfc3339();
-        let signature = sign_cloud_command(&key, "r1", "mqtt:publish", &payload, &sent_at);
+        let signature =
+            sign_cloud_command(&key, "r1", core_key, "mqtt:publish", &payload, &sent_at);
         let envelope = command_envelope(
             "r1",
             core_key,
@@ -1024,12 +1060,30 @@ mod tests {
             sign_cloud_command(
                 &key,
                 "req-1",
+                "core_0123456789abcdef0123456789abcdef",
                 "state:sync",
                 &payload,
                 "2025-01-02T03:04:05Z"
             ),
-            "982b089a3103b9dfa36b93b3e3528c6b47ae39fa13ef33b9d3d7ef10f5ad15d1"
+            "d9b42b3eb83bb523fd6eeb58ae416256225becdb61c800d675bcb3e5399c9a5b"
         );
+        let guard = CommandReplayGuard::new(key.clone());
+        let signature = sign_cloud_command(
+            &key,
+            "req-target",
+            "core_A",
+            "state:sync",
+            &payload,
+            "2025-01-02T03:04:05Z",
+        );
+        assert!(!guard.verify_and_mark(
+            "req-target",
+            "core_B",
+            "state:sync",
+            &payload.to_string(),
+            "2025-01-02T03:04:05Z",
+            &signature
+        ));
     }
 
     #[test]

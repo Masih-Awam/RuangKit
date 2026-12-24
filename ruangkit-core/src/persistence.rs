@@ -15,19 +15,69 @@ pub fn open_with_secrets(
 ) -> rusqlite::Result<Connection> {
     if path != Path::new(":memory:") {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            let parent_existed = parent.exists();
+            fs::create_dir_all(parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            #[cfg(unix)]
+            if !parent_existed {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            } else {
+                let metadata = fs::metadata(parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if metadata.permissions().mode() & 0o077 != 0 {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+        }
+        #[cfg(unix)]
+        {
+            if path.exists() {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            } else {
+                use std::fs::OpenOptions;
+                use std::os::unix::fs::OpenOptionsExt;
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            }
         }
     }
     let mut db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+    secure_database_files(path)?;
     db.execute_batch(SCHEMA)?;
     secrets.migrate_database(&mut db)?;
+    secure_database_files(path)?;
+    Ok(db)
+}
+
+fn secure_database_files(path: &Path) -> rusqlite::Result<()> {
     #[cfg(unix)]
     if path != Path::new(":memory:") {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        for file in [
+            path.to_owned(),
+            sidecar_path(path, "-wal"),
+            sidecar_path(path, "-shm"),
+        ] {
+            match fs::set_permissions(&file, fs::Permissions::from_mode(0o600)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(rusqlite::Error::InvalidQuery),
+            }
+        }
     }
-    Ok(db)
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    value.into()
 }
 
 pub const SCHEMA: &str = r#"
@@ -46,6 +96,8 @@ CREATE INDEX IF NOT EXISTS idx_core_logs_mod_lvl ON core_logs(module,level,seq D
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
     #[test]
     fn sqlite_schema_is_compatible_and_pragmas_are_enabled() {
         let db = open(Path::new(":memory:")).unwrap();
@@ -55,5 +107,39 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "memory");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_database_and_sqlite_sidecars_are_private_before_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("core.db");
+        let store = crate::secret_store::SecretStore::from_environment(true).unwrap();
+        let db = open_with_secrets(&path, &store).unwrap();
+        db.execute("INSERT INTO core_logs(id,timestamp,level,module,message) VALUES('permission-test','now','info','test','write')", []).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = sidecar_path(&path, suffix);
+            assert!(sidecar.exists(), "SQLite must have created {suffix}");
+            assert_eq!(
+                fs::metadata(sidecar).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        drop(db);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_database_refuses_world_accessible_existing_parent() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = directory.path().join("core.db");
+        let store = crate::secret_store::SecretStore::from_environment(true).unwrap();
+        assert!(open_with_secrets(&path, &store).is_err());
+        assert!(!path.exists());
     }
 }

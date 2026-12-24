@@ -88,7 +88,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Serve) {
-        Command::Serve => serve().await?,
+        Command::Serve => {
+            #[cfg(windows)]
+            run_windows_service_dispatcher()?;
+            #[cfg(not(windows))]
+            serve().await?;
+        }
         Command::Version => println!("ruangkit-core v{}", env!("CARGO_PKG_VERSION")),
         Command::Healthcheck => healthcheck().await?,
         Command::Env { args } => env_command(&args, &mut io::stdout(), &mut io::stderr())?,
@@ -229,6 +234,7 @@ const ENV_SPECS: &[(&str, bool)] = &[
     ("CLOUD_MQTT_USER", false),
     ("CLOUD_MQTT_PASS", true),
     ("CLOUD_MQTT_CORE_KEY", true),
+    ("CLOUD_MQTT_COMMAND_KEY", true),
     ("CLOUD_MQTT_COALESCE_MS", false),
     ("LOCAL_MQTT_URL", false),
     ("LOCAL_MQTT_USER", false),
@@ -371,8 +377,8 @@ fn install_command_at_inner(
         selected_cloud_mqtt = std::env::var("CLOUD_MQTT_URL").ok();
     }
     if let Some(url) = selected_cloud_mqtt.as_deref() {
-        if !url.starts_with("mqtts://") && !url.starts_with("wss://") {
-            return Err("cloud MQTT URL must use mqtts:// or wss://".into());
+        if !url.starts_with("mqtts://") {
+            return Err("cloud MQTT URL must use mqtts://; WSS transport is not supported".into());
         }
     }
     let exe = std::env::current_exe()?;
@@ -635,8 +641,8 @@ fn setup_command(
         )])?;
     }
     if let Some(url) = cloud_mqtt {
-        if !url.starts_with("mqtts://") && !url.starts_with("wss://") {
-            return Err("cloud MQTT URL must use mqtts:// or wss://".into());
+        if !url.starts_with("mqtts://") {
+            return Err("cloud MQTT URL must use mqtts://; WSS transport is not supported".into());
         }
         ruangkit_core::envfile::set_many(&[("CLOUD_MQTT_URL".into(), url)])?;
     }
@@ -668,6 +674,12 @@ fn setup_command(
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_until(tokio::signal::ctrl_c()).await
+}
+
+async fn serve_until(
+    shutdown: impl std::future::Future<Output = Result<(), std::io::Error>> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = CoreConfig::from_env().map_err(std::io::Error::other)?;
     let addr: SocketAddr = format!("{}:{}", config.bind_host, config.port).parse()?;
     let app = ruangkit_core::router(config).await?;
@@ -676,8 +688,16 @@ async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         std::env::var("CORE_TLS_KEY"),
     ) {
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
+        let handle = axum_server::Handle::new();
+        let shutdown_handle = handle.clone();
+        tokio::spawn(async move {
+            if shutdown.await.is_ok() {
+                shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(15)));
+            }
+        });
         axum_server::bind_rustls(addr, tls)
-            .serve(app.into_make_service())
+            .handle(handle)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
             .await?;
     } else {
         let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -685,9 +705,92 @@ async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
+        .with_graceful_shutdown(async move {
+            let _ = shutdown.await;
+        })
         .await?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn run_windows_service_dispatcher() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    windows_service::service_dispatcher::start("RuangKitCore", ffi_service_main)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+windows_service::define_windows_service!(ffi_service_main, windows_service_main);
+
+#[cfg(windows)]
+fn windows_service_main(_arguments: Vec<std::ffi::OsString>) {
+    use std::sync::mpsc;
+    use windows_service::service::{
+        ServiceControl, ServiceControlAccept, ServiceControlHandlerResult, ServiceExitCode,
+        ServiceState, ServiceStatus, ServiceType,
+    };
+
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let status_handle =
+        match windows_service::service_control_handler::register("RuangKitCore", move |control| {
+            match control {
+                ServiceControl::Stop | ServiceControl::Shutdown => {
+                    let _ = stop_tx.send(());
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
+            }
+        }) {
+            Ok(handle) => handle,
+            Err(_) => return,
+        };
+    let set_status = |state, accepts| {
+        status_handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state: state,
+            controls_accepted: accepts,
+            exit_code: ServiceExitCode::Win32(0),
+            checkpoint: 0,
+            wait_hint: std::time::Duration::from_secs(15),
+            process_id: None,
+        })
+    };
+    if set_status(
+        ServiceState::Running,
+        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            let _ = set_status(ServiceState::Stopped, ServiceControlAccept::empty());
+            return;
+        }
+    };
+    let result = runtime.block_on(serve_until(async move {
+        tokio::task::spawn_blocking(move || stop_rx.recv())
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?;
+        Ok(())
+    }));
+    let exit_code = if result.is_ok() { 0 } else { 1 };
+    let _ = status_handle.set_service_status(ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: ServiceState::Stopped,
+        controls_accepted: ServiceControlAccept::empty(),
+        exit_code: ServiceExitCode::Win32(exit_code),
+        checkpoint: 0,
+        wait_hint: std::time::Duration::default(),
+        process_id: None,
+    });
 }
 
 fn tui_command() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -843,6 +946,7 @@ mod cli_tests {
         let args = vec![
             "set".into(),
             "CORE_AUTH_TOKEN=super-secret-token".into(),
+            "CLOUD_MQTT_COMMAND_KEY=do-not-print-this-command-key".into(),
             "CORE_NAME=Test Core".into(),
             "--env".into(),
             path.display().to_string(),
@@ -863,6 +967,21 @@ mod cli_tests {
         let output = String::from_utf8(output).unwrap();
         assert!(!output.contains("super-secret-token"));
         assert!(output.contains("su••••••en"));
+        let mut command_key = Vec::new();
+        env_command(
+            &[
+                "get".into(),
+                "--env".into(),
+                path.display().to_string(),
+                "CLOUD_MQTT_COMMAND_KEY".into(),
+            ],
+            &mut command_key,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let command_key = String::from_utf8(command_key).unwrap();
+        assert!(!command_key.contains("do-not-print-this-command-key"));
+        assert!(command_key.contains("do••••••ey"));
         let mut revealed = Vec::new();
         env_command(
             &[

@@ -8,6 +8,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
+use rusqlite::OptionalExtension;
 use secrecy::ExposeSecret;
 use secrecy::SecretString;
 use serde_json::{json, Value};
@@ -23,7 +24,8 @@ use tower_http::{
 pub fn router(state: AppState) -> Router {
     let governor = Arc::new(
         GovernorConfigBuilder::default()
-            .per_second(20)
+            // One token every 50 ms gives 20 requests/second per client IP.
+            .per_millisecond(50)
             .burst_size(60)
             .finish()
             .expect("static request rate configuration is valid"),
@@ -380,16 +382,219 @@ async fn admin_db(
     )
 }
 
-async fn admin_console(Json(body): Json<Value>) -> Json<Value> {
-    let command = body.get("command").and_then(Value::as_str).unwrap_or("");
-    let output = if ["help", "status", "db tables", "db summary", "version"].contains(&command) {
-        format!("RuangKitCore v{}: {}", env!("CARGO_PKG_VERSION"), command)
-    } else {
-        "Command is not allowlisted.".into()
+async fn admin_console(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let command = body
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !safe_console_command(command) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"type":"about:blank","title":"Invalid console command","status":400,"detail":"Console commands accept words and numeric arguments only"}))).into_response();
+    }
+    let words = command.split_whitespace().collect::<Vec<_>>();
+    let normalized = words
+        .iter()
+        .map(|word| word.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let output: Result<String, String> = match normalized.first().map(String::as_str) {
+        Some("help") | Some("?") => Ok("RuangKitCore Console (safe allowlisted commands):\n  status | health\n  logs [mod] [lvl] [n]\n  db tables | db read <table> [n]\n  mqtt status\n  cloud-mqtt status\n  tuya scan | tuya list | tuya cloud\n  z2m list | z2m permit [sec]".into()),
+        Some("version") => Ok(format!("RuangKitCore v{}", env!("CARGO_PKG_VERSION"))),
+        Some("status") | Some("health") => serde_json::to_string_pretty(&get_state(State(state.clone())).await.0).map_err(|_| "Could not serialize Core status".into()),
+        Some("logs") => console_logs(&state, words.get(1).copied().unwrap_or("all"), words.get(2).copied().unwrap_or("all"), words.get(3).and_then(|value| value.parse::<i64>().ok()).unwrap_or(25).clamp(1,200)).await,
+        Some("db") if normalized.get(1).map(String::as_str).unwrap_or("tables") == "tables" => console_table_counts(&state).await,
+        Some("db") if matches!(normalized.get(1).map(String::as_str), Some("read") | Some("dump")) => console_read_table(&state, words.get(2).copied().unwrap_or(""), words.get(3).and_then(|value|value.parse::<usize>().ok()).unwrap_or(20).clamp(1,100)).await,
+        Some("mqtt") if normalized.get(1).map(String::as_str) == Some("status") => console_broker_status(&state, false).await,
+        Some("cloud-mqtt") | Some("cloud") if normalized.get(1).map(String::as_str) == Some("status") => console_broker_status(&state, true).await,
+        Some("tuya") if normalized.get(1).map(String::as_str) == Some("scan") => {
+            let subnet = std::env::var("TUYA_LAN_SUBNET").unwrap_or_else(|_| "192.168.1.0/24".into());
+            discover_devices(&subnet).await.map(|devices| format!("Discovered {} LAN device(s):\n{}", devices.len(), serde_json::to_string_pretty(&devices).unwrap_or_default())).map_err(str::to_owned)
+        }
+        Some("tuya") if matches!(normalized.get(1).map(String::as_str), None | Some("list")) => console_read_table(&state, "tuya_local_devices", 100).await,
+        Some("tuya") if normalized.get(1).map(String::as_str) == Some("cloud") => console_read_table(&state, "tuya_cloud_devices", 100).await,
+        Some("z2m") | Some("zigbee") if matches!(normalized.get(1).map(String::as_str), None | Some("list")) => console_read_table(&state, "zigbee_devices", 100).await,
+        Some("z2m") | Some("zigbee") if normalized.get(1).map(String::as_str) == Some("permit") => {
+            let seconds=words.get(2).and_then(|value|value.parse::<i64>().ok()).unwrap_or(60).clamp(1,254);
+            match zigbee_base_topic(&state).await { Ok(base)=>publish_configured_mqtt(&state,true,&format!("{base}/bridge/request/permit_join"),json!({"time":seconds})).await.map(|_|format!("Zigbee permit_join opened for {seconds}s")), Err(error)=>Err(error) }
+        }
+        _ => Err("Command is not implemented or allowlisted".into()),
     };
-    Json(
-        json!({"command":command,"output":output,"exitCode":if output.contains("not allowlisted"){1}else{0},"timestamp":now_iso(),"traceId":"--------"}),
+    let output = match output {
+        Ok(output) => output,
+        Err(message) => return (StatusCode::NOT_IMPLEMENTED, Json(json!({"type":"about:blank","title":"Unsupported console command","status":501,"detail":message,"command":command}))).into_response(),
+    };
+    let db = state.db.lock().await;
+    if insert_core_log(&db, "console", "", command).is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"type":"about:blank","title":"Database error","status":500,"detail":"Could not persist console audit log"}))).into_response();
+    }
+    Json(json!({"command":command,"output":output,"exitCode":0,"timestamp":now_iso(),"traceId":""}))
+        .into_response()
+}
+
+fn safe_console_command(command: &str) -> bool {
+    !command.is_empty()
+        && command.len() <= 512
+        && command.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || character.is_ascii_whitespace()
+                || matches!(character, '_' | '-' | '?')
+        })
+}
+
+async fn console_logs(
+    state: &AppState,
+    module: &str,
+    level: &str,
+    limit: i64,
+) -> Result<String, String> {
+    let db = state.db.lock().await;
+    let mut statement=db.prepare("SELECT timestamp,level,module,device_id,message FROM core_logs WHERE (?1='all' OR module=?1) AND (?2='all' OR level=?2) ORDER BY seq DESC LIMIT ?3").map_err(|_|"Could not query Core logs".to_owned())?;
+    let rows = statement
+        .query_map(rusqlite::params![module, level, limit], |row| {
+            Ok(format!(
+                "{} [{} / {}] ({}) {}",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?
+            ))
+        })
+        .map_err(|_| "Could not query Core logs".to_owned())?;
+    let output = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| "Could not read Core logs".to_owned())?;
+    Ok(if output.is_empty() {
+        "(no matching logs)".into()
+    } else {
+        output.join("\n")
+    })
+}
+
+async fn console_table_counts(state: &AppState) -> Result<String, String> {
+    let db = state.db.lock().await;
+    let tables = [
+        "mqtt_config",
+        "cloud_mqtt_config",
+        "tuya_cloud_config",
+        "tuya_cloud_devices",
+        "tuya_local_devices",
+        "zigbee_config",
+        "zigbee_devices",
+        "core_logs",
+    ];
+    tables
+        .iter()
+        .map(|table| {
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map(|count| format!("{table}: {count}"))
+        })
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map(|rows| rows.join("\n"))
+        .map_err(|_| "Could not list database tables".into())
+}
+
+async fn console_read_table(state: &AppState, table: &str, limit: usize) -> Result<String, String> {
+    let allowed = [
+        "mqtt_config",
+        "cloud_mqtt_config",
+        "tuya_cloud_config",
+        "tuya_cloud_devices",
+        "tuya_local_devices",
+        "zigbee_config",
+        "zigbee_devices",
+        "core_logs",
+    ];
+    if !allowed.contains(&table) {
+        return Err("Database table is not allowlisted".into());
+    }
+    let db = state.db.lock().await;
+    let mut statement = db
+        .prepare(&format!("SELECT * FROM {table} LIMIT {limit}"))
+        .map_err(|_| "Could not read database table".to_owned())?;
+    let names = statement
+        .column_names()
+        .iter()
+        .map(|name| name.to_string())
+        .collect::<Vec<_>>();
+    let mut rows = statement
+        .query([])
+        .map_err(|_| "Could not read database table".to_owned())?;
+    let mut result = Vec::new();
+    while let Some(row) = rows
+        .next()
+        .map_err(|_| "Could not read database row".to_owned())?
+    {
+        let mut item = serde_json::Map::new();
+        for (index, name) in names.iter().enumerate() {
+            let value = match row
+                .get_ref(index)
+                .map_err(|_| "Could not read database value".to_owned())?
+            {
+                rusqlite::types::ValueRef::Null => Value::Null,
+                rusqlite::types::ValueRef::Integer(value) => json!(value),
+                rusqlite::types::ValueRef::Real(value) => json!(value),
+                rusqlite::types::ValueRef::Text(value) => {
+                    String::from_utf8_lossy(value).into_owned().into()
+                }
+                rusqlite::types::ValueRef::Blob(value) => format!("<{} bytes>", value.len()).into(),
+            };
+            item.insert(
+                name.clone(),
+                if [
+                    "username",
+                    "password",
+                    "client_secret",
+                    "local_key",
+                    "token",
+                    "core_key",
+                ]
+                .contains(&name.as_str())
+                {
+                    json!("[REDACTED]")
+                } else {
+                    value
+                },
+            );
+        }
+        result.push(Value::Object(item));
+    }
+    serde_json::to_string_pretty(&result).map_err(|_| "Could not serialize database rows".into())
+}
+
+async fn console_broker_status(state: &AppState, cloud: bool) -> Result<String, String> {
+    let table = if cloud {
+        "cloud_mqtt_config"
+    } else {
+        "mqtt_config"
+    };
+    let key = if cloud { "cloud_mqtt" } else { "mqtt" };
+    let status = if cloud {
+        if state.cloud_mqtt.lock().await.is_some() {
+            "connected"
+        } else {
+            "disconnected"
+        }
+        .to_owned()
+    } else {
+        state
+            .local_status
+            .lock()
+            .await
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| "disconnected".into())
+    };
+    let db = state.db.lock().await;
+    db.query_row(
+        &format!("SELECT broker_url FROM {table} WHERE id='default'"),
+        [],
+        |row| row.get::<_, String>(0),
     )
+    .optional()
+    .map(|url| format!("status={status} broker={}", url.unwrap_or_default()))
+    .map_err(|_| "Could not read broker status".into())
 }
 
 async fn configure(
@@ -450,11 +655,18 @@ async fn configure(
     let now = now_iso();
     let db = state.db.lock().await;
     let is_zigbee = uri.path().contains("zigbee");
+    let topic = body
+        .get("baseTopic")
+        .and_then(Value::as_str)
+        .unwrap_or("zigbee2mqtt");
+    if is_zigbee && !valid_zigbee_base_topic(topic) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":"Invalid or reserved Zigbee base topic"})),
+        )
+            .into_response();
+    }
     let persist_result = if is_zigbee {
-        let topic = body
-            .get("baseTopic")
-            .and_then(Value::as_str)
-            .unwrap_or("zigbee2mqtt");
         db.execute("INSERT INTO zigbee_config(id,broker_url,username,password,base_topic,updated_at) VALUES('default',?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != zigbee_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE zigbee_config.username END,password=CASE WHEN excluded.broker_url != zigbee_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE zigbee_config.password END,broker_url=excluded.broker_url,base_topic=excluded.base_topic,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,topic,now])
     } else {
         db.execute("INSERT INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default',?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET username=CASE WHEN excluded.broker_url != mqtt_config.broker_url THEN excluded.username WHEN excluded.username!='' THEN excluded.username ELSE mqtt_config.username END,password=CASE WHEN excluded.broker_url != mqtt_config.broker_url THEN excluded.password WHEN excluded.password!='' THEN excluded.password ELSE mqtt_config.password END,broker_url=excluded.broker_url,updated_at=excluded.updated_at",rusqlite::params![broker,encrypted_username,encrypted_password,now])
@@ -576,8 +788,10 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
     }
     let telemetry = state.telemetry.clone();
     let status = state.local_status.clone();
+    let database = state.db.clone();
     let status_key = status_key.to_owned();
     let filter = filter.to_owned();
+    let base_topic = filter.trim_end_matches("/#").to_owned();
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -597,6 +811,15 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
                         let payload_text = String::from_utf8_lossy(&packet.payload).to_string();
                         let device_id = topic.rsplit('/').next().unwrap_or("").to_owned();
                         let item = json!({"kind":kind,"topic":topic,"payloadText":payload_text,"deviceId":device_id,"receivedAtIso":now_iso()});
+                        {
+                            let db = database.lock().await;
+                            let persisted = insert_core_log(&db, kind, &device_id, &payload_text)
+                                .and_then(|_| if zigbee { persist_zigbee_packet(&db, &base_topic, &topic, &payload_text) } else { Ok(()) });
+                            if persisted.is_err() {
+                                status.lock().await.insert(status_key.clone(), "error".into());
+                                break;
+                            }
+                        }
                         if let Some(sender) = telemetry.lock().await.clone() {
                             let key = format!("{kind}:{topic}:{device_id}:");
                             let _ = sender.try_send(key, item);
@@ -616,6 +839,58 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
             .await
             .insert(status_key, "disconnected".into());
     });
+}
+
+fn insert_core_log(
+    db: &rusqlite::Connection,
+    module: &str,
+    device_id: &str,
+    message: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO core_logs(id,timestamp,level,module,device_id,message,traceparent) VALUES(?1,?2,'info',?3,?4,?5,'')",
+        rusqlite::params![uuid::Uuid::new_v4().to_string(), now_iso(), module, device_id, message.chars().take(2048).collect::<String>()],
+    )?;
+    Ok(())
+}
+
+fn persist_zigbee_packet(
+    db: &rusqlite::Connection,
+    base_topic: &str,
+    topic: &str,
+    payload: &str,
+) -> rusqlite::Result<()> {
+    let Some(rest) = topic
+        .strip_prefix(base_topic)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return Ok(());
+    };
+    let Some(ieee) = rest
+        .split('/')
+        .next()
+        .filter(|device| !device.is_empty() && *device != "bridge")
+    else {
+        return Ok(());
+    };
+    let parsed =
+        serde_json::from_str::<Value>(payload).unwrap_or_else(|_| json!({"payloadText":payload}));
+    let friendly_name = parsed
+        .get("friendly_name")
+        .and_then(Value::as_str)
+        .unwrap_or(ieee)
+        .to_owned();
+    let model = parsed
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let metrics = parsed.get("values").cloned().unwrap_or(parsed);
+    db.execute(
+        "INSERT INTO zigbee_devices(ieee_address,friendly_name,online,metrics_json,model,updated_at) VALUES(?1,?2,1,?3,?4,?5) ON CONFLICT(ieee_address) DO UPDATE SET friendly_name=excluded.friendly_name,online=1,metrics_json=excluded.metrics_json,model=CASE WHEN excluded.model!='' THEN excluded.model ELSE zigbee_devices.model END,updated_at=excluded.updated_at",
+        rusqlite::params![ieee, friendly_name, metrics.to_string(), model, now_iso()],
+    )?;
+    Ok(())
 }
 
 pub(crate) async fn restore_saved_sessions(state: &AppState) {
@@ -984,25 +1259,41 @@ async fn tuya_cloud_command(State(state): State<AppState>, Json(body): Json<Valu
     }
 }
 async fn discover(Json(body): Json<Value>) -> Response {
-    let subnet = body.get("subnet").and_then(Value::as_str).unwrap_or("");
-    let target = match discovery_broadcast(subnet) {
-        Ok(target) => target,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"ok":false,"error":error})),
-            )
-                .into_response()
-        }
-    };
-    match discover_on_udp(target, 6667).await {
+    let subnet = body
+        .get("subnet")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| std::env::var("TUYA_LAN_SUBNET").ok())
+        .unwrap_or_else(|| "192.168.1.0/24".to_owned());
+    match discover_devices(&subnet).await {
         Ok(devices) => Json(json!({"ok":true,"devices":devices})).into_response(),
-        Err(_) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"ok":false,"error":"Tuya LAN discovery failed"})),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":error})),
         )
             .into_response(),
     }
+}
+
+async fn discover_devices(subnet: &str) -> Result<Vec<Value>, &'static str> {
+    let target = discovery_broadcast(subnet)?;
+    let mut merged = std::collections::BTreeMap::new();
+    let mut successes = 0;
+    for port in [6666, 6667] {
+        if let Ok(devices) = discover_on_udp(target, port).await {
+            successes += 1;
+            for device in devices {
+                if let Some(id) = device.get("id").and_then(Value::as_str) {
+                    merged.insert(id.to_owned(), device);
+                }
+            }
+        }
+    }
+    if successes == 0 {
+        return Err("Tuya LAN discovery failed");
+    }
+    Ok(merged.into_values().collect())
 }
 
 fn discovery_broadcast(cidr: &str) -> Result<std::net::SocketAddr, &'static str> {
@@ -1074,7 +1365,27 @@ fn parse_discovery_response(
     if !(allow_loopback_test && peer.is_loopback()) {
         crate::tuya_local::validate_target(&peer.to_string()).ok()?;
     }
-    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let payload = if bytes.len() > 28 && bytes.starts_with(&[0, 0, 0x55, 0xaa]) {
+        &bytes[20..bytes.len() - 8]
+    } else {
+        bytes
+    };
+    let plaintext = if std::str::from_utf8(payload)
+        .ok()
+        .is_some_and(|text| text.trim_start().starts_with('{'))
+    {
+        payload.to_vec()
+    } else {
+        use md5::Digest;
+        let key: [u8; 16] = md5::Md5::digest(b"yGAdlopoPVldABfn").into();
+        crate::tuya::aes128_ecb_decrypt_padded(&key, payload).ok()?
+    };
+    let start = plaintext.iter().position(|byte| *byte == b'{')?;
+    let end = plaintext.iter().rposition(|byte| *byte == b'}')?;
+    if end <= start {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&plaintext[start..=end]).ok()?;
     let id = value
         .get("gwId")
         .or_else(|| value.get("id"))
@@ -1181,8 +1492,124 @@ async fn start_tuya_session(
     });
 }
 
-async fn tuya_dps(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
-    connect(State(state), Json(body)).await
+async fn tuya_dps(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(device_id) = body.get("deviceId").and_then(Value::as_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":"deviceId is required"})),
+        )
+            .into_response();
+    };
+    let Some(dp_index) = body
+        .get("dpIndex")
+        .and_then(Value::as_u64)
+        .filter(|index| *index > 0 && *index <= u32::MAX as u64)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":"dpIndex must be a positive integer"})),
+        )
+            .into_response();
+    };
+    let Some(value) = body.get("value").cloned() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok":false,"error":"value is required"})),
+        )
+            .into_response();
+    };
+    let saved = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT local_key,ip,version FROM tuya_local_devices WHERE device_id=?1",
+            [device_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+    };
+    let (encrypted_key, ip, version_text) = match saved {
+        Ok(saved) => saved,
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"ok":false,"error":"Tuya device has no saved local session"})),
+            )
+                .into_response()
+        }
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Could not load saved Tuya session"})),
+            )
+                .into_response()
+        }
+    };
+    let key_text = match state.secrets.decrypt(&encrypted_key) {
+        Ok(key) => key,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Saved Tuya key cannot be decrypted"})),
+            )
+                .into_response()
+        }
+    };
+    let Some(key) = decode_tuya_local_key(&key_text) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok":false,"error":"Saved Tuya key is invalid"})),
+        )
+            .into_response();
+    };
+    let version = match crate::tuya_local::parse_version(&version_text) {
+        Ok(version) => version,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":"Saved Tuya protocol version is invalid"})),
+            )
+                .into_response()
+        }
+    };
+    match crate::tuya_local::set_dps(&ip, key, version, device_id, dp_index as u32, value.clone())
+        .await
+    {
+        Ok(()) => {
+            let mut dps = {
+                let db = state.db.lock().await;
+                db.query_row(
+                    "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
+                    [device_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or_else(|| json!({}))
+            };
+            if !dps.is_object() {
+                dps = json!({});
+            }
+            if let Some(object) = dps.as_object_mut() {
+                object.insert(dp_index.to_string(), value);
+            }
+            let serialized = dps.to_string();
+            let db = state.db.lock().await;
+            if db.execute("UPDATE tuya_local_devices SET dps_json=?2,online=1,updated_at=?3 WHERE device_id=?1", rusqlite::params![device_id, serialized, now_iso()]).is_err() {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":"Command sent but could not persist Tuya device state"}))).into_response();
+            }
+            Json(json!({"ok":true,"deviceId":device_id,"dpIndex":dp_index})).into_response()
+        }
+        Err(_) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"ok":false,"error":"Tuya device write failed"})),
+        )
+            .into_response(),
+    }
 }
 async fn disconnect(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     if id.is_empty() || id.len() > 128 || id.contains(['/', '\\', '\0']) {
@@ -1286,6 +1713,9 @@ async fn zigbee_command(State(state): State<AppState>, Json(body): Json<Value>) 
     if device.is_empty()
         || device.contains('#')
         || device.contains('+')
+        || device
+            .split('/')
+            .any(|part| matches!(part, "bridge" | "request" | "response"))
         || device.split('/').any(|s| s == "..")
     {
         return (
@@ -1307,6 +1737,18 @@ async fn zigbee_command(State(state): State<AppState>, Json(body): Json<Value>) 
         )
             .into_response(),
     }
+}
+
+fn valid_zigbee_base_topic(topic: &str) -> bool {
+    !topic.is_empty()
+        && topic.len() <= 128
+        && topic.split('/').all(|part| {
+            !part.is_empty()
+                && !matches!(part, "bridge" | "request" | "response")
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
 }
 
 async fn publish_configured_mqtt(
@@ -1523,6 +1965,9 @@ async fn dispatch_cloud_command(
                     !device.is_empty()
                         && !device.contains(['#', '+', '\0'])
                         && !device.split('/').any(|part| part == "..")
+                        && !device
+                            .split('/')
+                            .any(|part| matches!(part, "bridge" | "request" | "response"))
                 })
                 .ok_or("Invalid Zigbee device")?;
             let base = zigbee_base_topic(&state).await?;
@@ -1572,13 +2017,12 @@ async fn dispatch_cloud_command(
             }
         }
         "tuya:local:discover" => {
-            let subnet = std::env::var("TUYA_LAN_SUBNET").map_err(|_| "TUYA_LAN_SUBNET must specify a private /24-or-smaller LAN for cloud-triggered discovery")?;
-            let response = discover(Json(json!({"subnet":subnet}))).await;
-            if response.status().is_success() {
-                Ok(())
-            } else {
-                Err("Tuya LAN discovery failed".into())
-            }
+            let subnet =
+                std::env::var("TUYA_LAN_SUBNET").unwrap_or_else(|_| "192.168.1.0/24".into());
+            discover_devices(&subnet)
+                .await
+                .map(|_| ())
+                .map_err(str::to_owned)
         }
         "tuya:local:connect" => {
             let device_id = payload
@@ -1600,7 +2044,8 @@ async fn dispatch_cloud_command(
                             ))
                         },
                     )
-                    .ok()
+                    .optional()
+                    .map_err(|_| "Could not load saved Tuya device".to_owned())?
                 };
                 let Some((ip, key, version)) = saved else {
                     return Err("Tuya local device IP/key is not configured".into());
@@ -1633,35 +2078,12 @@ async fn dispatch_cloud_command(
             }
         }
         "tuya:dps" => {
-            let ip = payload
-                .get("ip")
-                .and_then(Value::as_str)
-                .ok_or("Tuya LAN IP is required")?;
-            let key = payload
-                .get("localKey")
-                .and_then(Value::as_str)
-                .and_then(decode_tuya_local_key)
-                .ok_or("Tuya local key must be 16 bytes")?;
-            let version = crate::tuya_local::parse_version(
-                payload.get("version").and_then(Value::as_str).unwrap_or(""),
-            )
-            .map_err(|_| "Unsupported Tuya protocol version")?;
-            let dps = crate::tuya_local::query_dps(ip, key, version)
-                .await
-                .map_err(|_| "Tuya device exchange failed".to_owned())?;
-            let device_id = payload
-                .get("deviceId")
-                .and_then(Value::as_str)
-                .unwrap_or(ip)
-                .to_owned();
-            start_tuya_session(&state, device_id.clone(), ip.to_owned(), key, version).await;
-            if let Some(sender) = state.telemetry.lock().await.clone() {
-                let packet = json!({"kind":"tuya_local","deviceId":device_id,"dps":dps,"online":true,"receivedAtIso":now_iso()});
-                let _ = sender
-                    .send(format!("tuya_local::{}:", device_id), packet)
-                    .await;
+            let response = tuya_dps(State(state.clone()), Json(payload.clone())).await;
+            if response.status().is_success() {
+                Ok(())
+            } else {
+                Err("Tuya DPS write failed".into())
             }
-            Ok(())
         }
         _ => Err(format!("Unsupported cloud command action: {action}")),
     };
@@ -1727,6 +2149,11 @@ fn resolve_cloud_credentials(
 }
 
 fn decode_tuya_local_key(value: &str) -> Option<[u8; 16]> {
+    // Tuya's common local key is 16 literal UTF-8 bytes. Check it before
+    // Base64, since a 16-character secret can also decode as 12 Base64 bytes.
+    if value.len() == 16 && value.is_ascii() {
+        return value.as_bytes().try_into().ok();
+    }
     let decoded = if value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
         (0..16)
             .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok())
@@ -1781,6 +2208,57 @@ mod tests {
     }
 
     #[test]
+    fn tuya_common_raw_local_keys_are_not_misread_as_base64() {
+        let key = super::decode_tuya_local_key("0123456789abcdef").unwrap();
+        assert_eq!(&key, b"0123456789abcdef");
+        assert!(super::decode_tuya_local_key("0123456789abcdef0123456789abcdef").is_some());
+        assert!(super::decode_tuya_local_key("short").is_none());
+    }
+
+    #[test]
+    fn zigbee_topics_reject_reserved_paths_and_device_updates_persist() {
+        assert!(super::valid_zigbee_base_topic("zigbee2mqtt"));
+        assert!(!super::valid_zigbee_base_topic("zigbee2mqtt/bridge"));
+        assert!(!super::valid_zigbee_base_topic("zigbee2mqtt/#"));
+        assert!(!super::valid_zigbee_base_topic("zigbee2mqtt/../bad"));
+        let db = crate::persistence::open(std::path::Path::new(":memory:")).unwrap();
+        super::insert_core_log(&db, "zigbee", "0x1234", "payload").unwrap();
+        super::persist_zigbee_packet(
+            &db,
+            "zigbee2mqtt",
+            "zigbee2mqtt/0x1234",
+            r#"{"friendly_name":"lamp","model":"model-x","state":{"state":"ON"}}"#,
+        )
+        .unwrap();
+        let (name, model, metrics): (String, String, String) = db
+            .query_row(
+                "SELECT friendly_name,model,metrics_json FROM zigbee_devices WHERE ieee_address='0x1234'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "lamp");
+        assert_eq!(model, "model-x");
+        assert!(metrics.contains("state"));
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM core_logs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn console_rejects_shell_and_applescript_metacharacters() {
+        assert!(super::safe_console_command("status"));
+        assert!(super::safe_console_command("?"));
+        assert!(super::safe_console_command("logs tuya error 20"));
+        assert!(!super::safe_console_command("status; touch /tmp/pwned"));
+        assert!(!super::safe_console_command(
+            "osascript -e 'do shell script id'"
+        ));
+        assert!(!super::safe_console_command("db read core_logs $(id)"));
+    }
+
+    #[test]
     fn tuya_discovery_is_private_bounded_and_filters_untrusted_responses() {
         assert_eq!(
             super::discovery_broadcast("192.168.10.12/24")
@@ -1804,6 +2282,22 @@ mod tests {
             false
         )
         .is_none());
+
+        use md5::Digest;
+        let key: [u8; 16] = md5::Md5::digest(b"yGAdlopoPVldABfn").into();
+        let encrypted = crate::tuya::aes128_ecb_encrypt_padded(
+            &key,
+            br#"{"gwId":"framed-device","ip":"192.168.10.4","version":"3.3"}"#,
+        )
+        .unwrap();
+        let mut framed = vec![0; 20];
+        framed[2..4].copy_from_slice(&0x55aau16.to_be_bytes());
+        framed.extend_from_slice(&encrypted);
+        framed.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0xaa, 0x55]);
+        assert!(
+            super::parse_discovery_response(&framed, "192.168.10.4".parse().unwrap(), false)
+                .is_some()
+        );
     }
 
     #[tokio::test]

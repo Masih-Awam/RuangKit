@@ -42,13 +42,14 @@ function canonicalJson(value: unknown): string {
 export function signCloudCommand(
   key: string,
   requestId: string,
+  coreKey: string,
   action: string,
   payload: Record<string, unknown>,
   sentAtIso: string
 ): string {
   return crypto
     .createHmac('sha256', key)
-    .update(`${requestId}\n${action}\n${canonicalJson(payload)}\n${sentAtIso}`)
+    .update(`${requestId}\n${coreKey}\n${action}\n${canonicalJson(payload)}\n${sentAtIso}`)
     .digest('hex');
 }
 
@@ -371,7 +372,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
     const topic = `ruangkit/v1/cores/${coreKey}/cmd`;
     const requestId = `cmd-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const sentAtIso = nowIso();
-    const signature = signCloudCommand(signingKey, requestId, action, payload, sentAtIso);
+    const signature = signCloudCommand(signingKey, requestId, coreKey, action, payload, sentAtIso);
     const envelope = {
       requestId,
       coreKey,

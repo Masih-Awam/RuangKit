@@ -13,6 +13,8 @@ use tokio_util::codec::FramedRead;
 const DEVICE_PORT: u16 = 6668;
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PAYLOAD: usize = 1024 * 1024;
+const CMD_CONTROL: u32 = 0x07;
+const CMD_CONTROL_NEW: u32 = 0x0d;
 
 pub fn parse_version(value: &str) -> io::Result<TuyaProtocolVersion> {
     match value.trim() {
@@ -55,6 +57,84 @@ pub async fn query_dps(
     query_on_stream(stream, local_key, version).await
 }
 
+pub async fn set_dps(
+    ip: &str,
+    local_key: [u8; 16],
+    version: TuyaProtocolVersion,
+    device_id: &str,
+    dp_index: u32,
+    value: Value,
+) -> io::Result<()> {
+    if device_id.is_empty() || device_id.len() > 128 || dp_index == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Tuya DPS target",
+        ));
+    }
+    let target = validate_target(ip)?;
+    let stream = timeout(EXCHANGE_TIMEOUT, TcpStream::connect((target, DEVICE_PORT)))
+        .await
+        .map_err(|_| timeout_error())??;
+    set_dps_on_stream(stream, local_key, version, device_id, dp_index, value).await
+}
+
+async fn set_dps_on_stream(
+    stream: TcpStream,
+    local_key: [u8; 16],
+    version: TuyaProtocolVersion,
+    device_id: &str,
+    dp_index: u32,
+    value: Value,
+) -> io::Result<()> {
+    let mut framed = FramedRead::new(stream, TuyaFrameDecoder::default());
+    let mut session_key = local_key;
+    let mut sequence = 1;
+    if version != TuyaProtocolVersion::V33 {
+        let mut nonce = [0u8; 16];
+        OsRng
+            .try_fill_bytes(&mut nonce)
+            .map_err(|_| io::Error::other("secure random source unavailable"))?;
+        let mut negotiation = TuyaSessionNegotiator::new(version, local_key, nonce)?;
+        send_request(
+            &mut framed,
+            version,
+            sequence,
+            0x03,
+            &negotiation.start_payload()?,
+            &local_key,
+        )
+        .await?;
+        let start = decode_frame(version, &receive(&mut framed).await?, &local_key, false)?;
+        if start.command != 0x04
+            || (version != TuyaProtocolVersion::V35 && start.sequence != sequence)
+        {
+            return Err(protocol_error("unexpected Tuya session response"));
+        }
+        let (finish, derived) = negotiation.accept_response(&start.payload)?;
+        sequence = sequence.wrapping_add(1);
+        send_request(&mut framed, version, sequence, 0x05, &finish, &local_key).await?;
+        session_key = derived;
+        sequence = sequence.wrapping_add(1);
+    }
+    let command = if version == TuyaProtocolVersion::V33 {
+        CMD_CONTROL
+    } else {
+        CMD_CONTROL_NEW
+    };
+    let payload = serde_json::json!({"gwId":device_id,"devId":device_id,"uid":device_id,"t":chrono::Utc::now().timestamp().to_string(),"dps":{(dp_index.to_string()):value}});
+    let encoded = encode_application_payload(
+        version,
+        command,
+        &serde_json::to_vec(&payload).map_err(io::Error::other)?,
+        &session_key,
+    )?;
+    let packet = encode_frame(version, sequence, command, &encoded, &session_key, None)?;
+    timeout(EXCHANGE_TIMEOUT, framed.get_mut().write_all(&packet))
+        .await
+        .map_err(|_| timeout_error())??;
+    Ok(())
+}
+
 async fn query_on_stream(
     stream: TcpStream,
     local_key: [u8; 16],
@@ -82,17 +162,32 @@ async fn query_on_stream(
             return Err(protocol_error("unexpected Tuya session response"));
         }
         let (finish, session_key) = negotiation.accept_response(&response.payload)?;
-        send_request(&mut framed, version, sequence, 0x05, &finish, &session_key).await?;
+        // The finish frame is authenticated with the original local key. The
+        // negotiated key becomes active only after the device accepts it.
+        send_request(&mut framed, version, sequence, 0x05, &finish, &local_key).await?;
         key = session_key;
         sequence = sequence.wrapping_add(1);
     }
 
     let query_sequence = sequence;
-    let payload = encode_application_payload(version, 0x0a, b"{}", &key)?;
-    send_request(&mut framed, version, sequence, 0x0a, &payload, &key).await?;
+    let query_command = if version == TuyaProtocolVersion::V33 {
+        0x0a
+    } else {
+        0x10 // DP_QUERY_NEW carries the device return code for 3.4/3.5.
+    };
+    let payload = encode_application_payload(version, query_command, b"{}", &key)?;
+    send_request(
+        &mut framed,
+        version,
+        sequence,
+        query_command,
+        &payload,
+        &key,
+    )
+    .await?;
     let response = receive(&mut framed).await?;
     let frame = decode_frame(version, &response, &key, true)?;
-    validate_response(&frame, 0x0a, query_sequence, version)?;
+    validate_response(&frame, query_command, query_sequence, version)?;
     let plaintext = decode_application_payload(version, frame.command, &frame.payload, &key)?;
     if plaintext.len() > MAX_PAYLOAD {
         return Err(protocol_error("Tuya DPS response exceeds limit"));
@@ -318,7 +413,7 @@ mod tests {
                         .unwrap()
                         .accept_response(&response_payload)
                         .unwrap();
-                let finish = decode_frame(version, &finish_raw, &session_key, false).unwrap();
+                let finish = decode_frame(version, &finish_raw, &key, false).unwrap();
                 assert_eq!(finish.command, 0x05);
                 assert_eq!(finish.payload, expected_finish);
                 assert_eq!(
@@ -332,10 +427,10 @@ mod tests {
 
                 let query_raw = read_packet(&mut socket, &mut decoder).await;
                 let query = decode_frame(version, &query_raw, &session_key, false).unwrap();
-                assert_eq!(query.command, 0x0a);
+                assert_eq!(query.command, 0x10);
                 let payload = encode_application_payload(
                     version,
-                    0x0a,
+                    0x10,
                     br#"{"dps":{"2":false}}"#,
                     &session_key,
                 )
@@ -350,7 +445,7 @@ mod tests {
                         &encode_frame(
                             version,
                             response_sequence,
-                            0x0a,
+                            0x10,
                             &payload,
                             &session_key,
                             Some(0),
@@ -365,5 +460,50 @@ mod tests {
             assert_eq!(dps, serde_json::json!({"2":false}));
             device.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn mock_v33_dps_write_uses_control_frame_and_saved_device_id() {
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let key = *b"0123456789abcdef";
+        let device = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut decoder = TuyaFrameDecoder::default();
+            let mut incoming = bytes::BytesMut::new();
+            let mut scratch = [0u8; 1024];
+            let frame = loop {
+                if let Some(frame) = decoder.decode(&mut incoming).unwrap() {
+                    break frame;
+                }
+                let count = socket.read(&mut scratch).await.unwrap();
+                incoming.extend_from_slice(&scratch[..count]);
+            };
+            let decoded = decode_frame(TuyaProtocolVersion::V33, &frame, &key, false).unwrap();
+            assert_eq!(decoded.command, CMD_CONTROL);
+            let payload = decode_application_payload(
+                TuyaProtocolVersion::V33,
+                decoded.command,
+                &decoded.payload,
+                &key,
+            )
+            .unwrap();
+            let value: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(value["gwId"], "device-1");
+            assert_eq!(value["dps"]["2"], true);
+        });
+        let stream = TcpStream::connect(address).await.unwrap();
+        set_dps_on_stream(
+            stream,
+            key,
+            TuyaProtocolVersion::V33,
+            "device-1",
+            2,
+            Value::Bool(true),
+        )
+        .await
+        .unwrap();
+        device.await.unwrap();
     }
 }

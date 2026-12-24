@@ -287,7 +287,7 @@ fn schedule_windows_update(
         .ok_or(UpdateError::Checksum)?;
     let staged = parent.join(format!("{stem}.ruangkit-new.exe"));
     let helper = parent.join(format!("{stem}.ruangkit-helper.exe"));
-    let proof = parent.join(format!("{stem}.ruangkit-proof.json"));
+    let proof_path = parent.join(format!("{stem}.ruangkit-proof.json"));
     write_private_file(&staged, bytes)?;
     fs::copy(target, &helper)?;
     let proof_data = WindowsUpdateProof {
@@ -296,7 +296,7 @@ fn schedule_windows_update(
         signature: update.signature.clone(),
     };
     write_private_file(
-        &proof,
+        &proof_path,
         serde_json::to_string(&proof_data)
             .map_err(|_| UpdateError::Checksum)?
             .as_bytes(),
@@ -304,7 +304,7 @@ fn schedule_windows_update(
     // Stopping an already stopped service is harmless; a running service must
     // release the target image before ReplaceFileW can switch the executable.
     let _ = Command::new("sc.exe")
-        .args(["stop", "RuangKitCore"])
+        .args(windows_service_args("stop"))
         .output();
     let status = Command::new(&helper)
         .args([
@@ -314,7 +314,7 @@ fn schedule_windows_update(
             "--target",
             target.to_str().ok_or(UpdateError::Checksum)?,
             "--proof",
-            proof.to_str().ok_or(UpdateError::Checksum)?,
+            proof_path.to_str().ok_or(UpdateError::Checksum)?,
         ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -342,19 +342,19 @@ pub fn apply_windows_update_helper(
     if raw.len() > MAX_METADATA {
         return Err(UpdateError::ArchiveLimit);
     }
-    let proof: WindowsUpdateProof =
+    let proof_data: WindowsUpdateProof =
         serde_json::from_slice(&raw).map_err(|_| UpdateError::Checksum)?;
     let sums = STANDARD
-        .decode(proof.checksums)
+        .decode(proof_data.checksums)
         .map_err(|_| UpdateError::Signature)?;
-    verify_pinned_checksums(&sums, &proof.signature)?;
+    verify_pinned_checksums(&sums, &proof_data.signature)?;
     let binary = fs::read(source)?;
     if binary.len() > MAX_BINARY {
         return Err(UpdateError::ArchiveLimit);
     }
     verify_artifact(
         std::str::from_utf8(&sums).map_err(|_| UpdateError::Checksum)?,
-        &proof.artifact,
+        &proof_data.artifact,
         &binary,
     )?;
     let backup = target.with_extension("ruangkit-backup.exe");
@@ -367,7 +367,7 @@ pub fn apply_windows_update_helper(
         }
     }
     let start = std::process::Command::new("sc.exe")
-        .args(["start", "RuangKitCore"])
+        .args(windows_service_args("start"))
         .output();
     if !start.is_ok_and(|output| output.status.success()) {
         let _ = windows_replace_file(target, &backup, source);
@@ -378,6 +378,15 @@ pub fn apply_windows_update_helper(
     let _ = fs::remove_file(proof);
     let _ = fs::remove_file(backup);
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn windows_service_args(action: &str) -> [&'static str; 2] {
+    match action {
+        "stop" => ["stop", "RuangKitCore"],
+        "start" => ["start", "RuangKitCore"],
+        _ => ["", ""],
+    }
 }
 
 #[cfg(windows)]
@@ -530,6 +539,8 @@ mod tests {
     #[test]
     fn signed_checksums_fail_closed_on_tamper_and_empty_digest() {
         assert_eq!(WINDOWS_UPDATE_HELPER_COMMAND, "update-helper");
+        assert_eq!(windows_service_args("stop"), ["stop", "RuangKitCore"]);
+        assert_eq!(windows_service_args("start"), ["start", "RuangKitCore"]);
         let signing = SigningKey::from_bytes(&[7; 32]);
         let manifest =
             b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  core.bin\n";
