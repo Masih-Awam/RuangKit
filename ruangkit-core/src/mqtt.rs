@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use hmac::{Hmac, Mac};
 use rumqttc::{
     AsyncClient, Event, EventLoop, Incoming, LastWill, MqttOptions, QoS, TlsConfiguration,
@@ -23,6 +24,129 @@ pub struct BrokerSettings {
 pub struct CloudMqttSession {
     pub client: AsyncClient,
     pub stop: CancellationToken,
+}
+
+/// Cloud topic kinds accepted by the core publisher. Command subscriptions are
+/// deliberately excluded so application data cannot publish to its own queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorePublishKind {
+    State,
+    Telemetry,
+    Ack,
+}
+
+pub async fn publish_core_topic(
+    client: &AsyncClient,
+    core_key: &str,
+    kind: CorePublishKind,
+    payload: Vec<u8>,
+    retained: bool,
+) -> Result<(), String> {
+    let topics = core_topics(core_key)?;
+    let index = match kind {
+        CorePublishKind::State => 0,
+        CorePublishKind::Telemetry => 1,
+        CorePublishKind::Ack => 3,
+    };
+    if payload.len() > 1024 * 1024 {
+        return Err("cloud MQTT payload exceeds 1 MiB".into());
+    }
+    let retain = kind == CorePublishKind::State && retained;
+    let qos = if kind == CorePublishKind::Telemetry {
+        QoS::AtMostOnce
+    } else {
+        QoS::AtLeastOnce
+    };
+    client
+        .publish(topics[index].clone(), qos, retain, payload)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Build the lowercase hex HMAC used by the legacy Cloud MQTT envelope.
+/// `serde_json::Value::to_string` provides compact JSON with lexical object
+/// keys. Node must recursively sort object keys before stringifying.
+pub fn sign_cloud_command(
+    key: &SecretString,
+    request_id: &str,
+    action: &str,
+    payload: &serde_json::Value,
+    sent_at_iso: &str,
+) -> String {
+    let canonical_payload = payload.to_string();
+    let message = format!("{request_id}\n{action}\n{canonical_payload}\n{sent_at_iso}");
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.expose_secret().as_bytes())
+        .expect("HMAC accepts all key sizes");
+    mac.update(message.as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct CloudCommand {
+    pub request_id: String,
+    pub core_key: String,
+    pub action: String,
+    pub payload: serde_json::Value,
+    pub traceparent: String,
+    pub sent_at_iso: String,
+}
+
+pub type CloudCommandHandler =
+    Arc<dyn Fn(CloudCommand) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+
+/// A compact bounded coalescer for telemetry packets. New packets with the
+/// same stable key replace stale values; when full, the oldest key is evicted.
+pub struct TelemetryCoalescer {
+    pending: HashMap<String, serde_json::Value>,
+    order: std::collections::VecDeque<String>,
+    capacity: usize,
+    dropped: u64,
+}
+
+impl Default for TelemetryCoalescer {
+    fn default() -> Self {
+        Self::new(4096)
+    }
+}
+
+impl TelemetryCoalescer {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            pending: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            capacity: capacity.max(1),
+            dropped: 0,
+        }
+    }
+
+    pub fn push(&mut self, key: String, packet: serde_json::Value) {
+        if !self.pending.contains_key(&key) {
+            if self.pending.len() >= self.capacity {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.pending.remove(&oldest);
+                    self.dropped += 1;
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.pending.insert(key, packet);
+    }
+
+    pub fn drain_batch(&mut self, max_items: usize) -> Vec<serde_json::Value> {
+        let count = max_items.min(self.order.len());
+        let keys: Vec<_> = self.order.drain(..count).collect();
+        keys.into_iter()
+            .filter_map(|key| self.pending.remove(&key))
+            .collect()
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
 }
 
 pub fn parse_cloud_broker(url: &str) -> Result<BrokerSettings, String> {
@@ -122,12 +246,35 @@ pub fn client(
 }
 
 pub async fn run_core_event_loop(
+    event_loop: EventLoop,
+    client: AsyncClient,
+    stop: CancellationToken,
+    core_key: String,
+    core_name: String,
+    command_key: Option<SecretString>,
+) {
+    let handler: CloudCommandHandler =
+        Arc::new(|_command| Box::pin(async { Err("Command handler is not configured".into()) }));
+    run_core_event_loop_with_handler(
+        event_loop,
+        client,
+        stop,
+        core_key,
+        core_name,
+        command_key,
+        handler,
+    )
+    .await;
+}
+
+pub async fn run_core_event_loop_with_handler(
     mut event_loop: EventLoop,
     client: AsyncClient,
     stop: CancellationToken,
     core_key: String,
     core_name: String,
     command_key: Option<SecretString>,
+    handler: CloudCommandHandler,
 ) {
     let Ok(topics) = core_topics(&core_key) else {
         return;
@@ -146,17 +293,23 @@ pub async fn run_core_event_loop(
                     }
                 }
                 Ok(Event::Incoming(Incoming::Publish(packet))) if packet.topic==topics[2] => {
-                    if let Ok(value)=serde_json::from_slice::<serde_json::Value>(&packet.payload) {
-                        let request_id=value.get("requestId").and_then(serde_json::Value::as_str).unwrap_or("");
-                        let action=value.get("action").and_then(serde_json::Value::as_str).unwrap_or("");
-                        let sent_at=value.get("sentAtIso").and_then(serde_json::Value::as_str).unwrap_or("");
-                        let canonical=value.get("payload").cloned().unwrap_or(serde_json::Value::Null).to_string();
-                        let signature=value.get("signature").and_then(serde_json::Value::as_str).unwrap_or("");
-                        let verified=if let Some(guard)=replay_guard.as_ref(){guard.verify_and_mark(request_id,action,&canonical,sent_at,signature)}else{true};
-                        let supported=action=="state:sync";
-                        let ack=serde_json::json!({"requestId":request_id,"coreKey":core_key,"action":action,"ok":verified&&supported,"error":if !verified{"Invalid signature or replay"}else if !supported{"Command handler is not configured"}else{""},"traceId":"--------","timestamp":chrono::Utc::now().to_rfc3339()}).to_string();
-                        let _=client.publish(topics[3].clone(),QoS::AtLeastOnce,false,ack).await;
+                    if packet.payload.len() > 64 * 1024 {
+                        continue;
                     }
+                    let Ok(value)=serde_json::from_slice::<serde_json::Value>(&packet.payload) else { continue; };
+                    let parsed = parse_command(&value, &core_key, replay_guard.as_ref());
+                    let (request_id, action, trace_id, result) = match parsed {
+                        Ok(command) => {
+                            let request_id = command.request_id.clone();
+                            let action = command.action.clone();
+                            let trace_id = trace_id(&command.traceparent);
+                            let result = handler(command).await;
+                            (request_id, action, trace_id, result)
+                        }
+                        Err((request_id, action, trace_id, error)) => (request_id, action, trace_id, Err(error)),
+                    };
+                    let ack=serde_json::json!({"requestId":request_id,"coreKey":core_key,"action":action,"ok":result.is_ok(),"error":result.err().unwrap_or_default(),"traceId":trace_id,"timestamp":chrono::Utc::now().to_rfc3339()}).to_string();
+                    let _=client.publish(topics[3].clone(),QoS::AtLeastOnce,false,ack).await;
                 }
                 Ok(_)=>{},
                 Err(_)=>{tokio::select!{_=stop.cancelled()=>break,_=tokio::time::sleep(backoff)=>{}};backoff=(backoff*2).min(Duration::from_secs(30));}
@@ -164,6 +317,99 @@ pub async fn run_core_event_loop(
         }
     }
     let _ = client.disconnect().await;
+}
+
+fn trace_id(traceparent: &str) -> String {
+    if traceparent.len() == 55
+        && traceparent.starts_with("00-")
+        && traceparent.as_bytes().get(35) == Some(&b'-')
+    {
+        traceparent[3..35].to_owned()
+    } else {
+        "--------".into()
+    }
+}
+
+fn parse_command(
+    value: &serde_json::Value,
+    expected_core_key: &str,
+    replay_guard: Option<&CommandReplayGuard>,
+) -> Result<CloudCommand, (String, String, String, String)> {
+    let request_id = value
+        .get("requestId")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let action = value
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let traceparent = value
+        .get("traceparent")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let err = |message: &str| {
+        (
+            request_id.clone(),
+            action.clone(),
+            trace_id(&traceparent),
+            message.to_owned(),
+        )
+    };
+    let envelope_key = value
+        .get("coreKey")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if envelope_key != expected_core_key {
+        return Err(err("Core key mismatch"));
+    }
+    let Some(payload) = value.get("payload") else {
+        return Err(err("Command payload is missing"));
+    };
+    let sent_at_iso = value
+        .get("sentAtIso")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if request_id.is_empty()
+        || request_id.len() > 128
+        || action.is_empty()
+        || action.len() > 128
+        || payload.to_string().len() > 64 * 1024
+        || !timestamp_is_fresh(&sent_at_iso)
+    {
+        return Err(err("Invalid or expired command envelope"));
+    }
+    if let Some(guard) = replay_guard {
+        if guard.key.expose_secret().len() < 32 {
+            return Err(err("Cloud command signing key must be at least 32 bytes"));
+        }
+        let signature = value
+            .get("signature")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !guard.verify_and_mark(
+            &request_id,
+            &action,
+            &payload.to_string(),
+            &sent_at_iso,
+            signature,
+        ) {
+            return Err(err("Invalid signature or replay"));
+        }
+    } else {
+        return Err(err("Cloud command signing key is not configured"));
+    }
+    Ok(CloudCommand {
+        request_id,
+        core_key: expected_core_key.to_owned(),
+        action,
+        payload: payload.clone(),
+        traceparent,
+        sent_at_iso,
+    })
 }
 
 pub async fn run_event_loop(
@@ -259,7 +505,8 @@ impl CommandReplayGuard {
         sent_at: &str,
         signature: &str,
     ) -> bool {
-        if request_id.is_empty()
+        if self.key.expose_secret().len() < 32
+            || request_id.is_empty()
             || request_id.len() > 128
             || action.is_empty()
             || action.len() > 128
@@ -329,7 +576,21 @@ mod tests {
             topics[0],
             "ruangkit/v1/cores/core_0123456789abcdef0123456789abcdef/state"
         );
-        let guard = CommandReplayGuard::new(SecretString::new("test command key".into()));
+        assert_eq!(
+            topics[1],
+            "ruangkit/v1/cores/core_0123456789abcdef0123456789abcdef/telemetry"
+        );
+        assert_eq!(
+            topics[2],
+            "ruangkit/v1/cores/core_0123456789abcdef0123456789abcdef/cmd"
+        );
+        assert_eq!(
+            topics[3],
+            "ruangkit/v1/cores/core_0123456789abcdef0123456789abcdef/ack"
+        );
+        let guard = CommandReplayGuard::new(SecretString::new(
+            "test command key at least 32 bytes".into(),
+        ));
         let sent_at = chrono::Utc::now().to_rfc3339();
         let signature = guard.sign(
             "request-1",
@@ -358,5 +619,177 @@ mod tests {
             "2026-01-01T00:00:00Z",
             "bad"
         ));
+    }
+
+    fn command_envelope(
+        request_id: &str,
+        core_key: &str,
+        action: &str,
+        payload: serde_json::Value,
+        sent_at: &str,
+        signature: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "requestId":request_id,
+            "coreKey":core_key,
+            "action":action,
+            "payload":payload,
+            "traceparent":"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+            "sentAtIso":sent_at,
+            "signature":signature,
+        })
+    }
+
+    #[test]
+    fn signed_node_style_envelope_is_verified_and_replay_is_rejected() {
+        let core_key = "core_0123456789abcdef0123456789abcdef";
+        let key = SecretString::new("command secret at least 32 bytes long".into());
+        let guard = CommandReplayGuard::new(key.clone());
+        let payload = serde_json::json!({"topic":"sensors/a","payload":{"value":3}});
+        let sent_at = chrono::Utc::now().to_rfc3339();
+        let signature = sign_cloud_command(&key, "r1", "mqtt:publish", &payload, &sent_at);
+        let envelope = command_envelope(
+            "r1",
+            core_key,
+            "mqtt:publish",
+            payload,
+            &sent_at,
+            &signature,
+        );
+        let command = parse_command(&envelope, core_key, Some(&guard)).unwrap();
+        assert_eq!(command.action, "mqtt:publish");
+        assert_eq!(command.traceparent.len(), 55);
+        assert_eq!(
+            parse_command(&envelope, core_key, Some(&guard))
+                .unwrap_err()
+                .3,
+            "Invalid signature or replay"
+        );
+    }
+
+    #[test]
+    fn command_signature_matches_cross_language_canonical_vector() {
+        let key = SecretString::new("0123456789abcdef0123456789abcdef".into());
+        let payload = serde_json::json!({"z":"x","a":1});
+        assert_eq!(
+            sign_cloud_command(
+                &key,
+                "req-1",
+                "state:sync",
+                &payload,
+                "2025-01-02T03:04:05Z"
+            ),
+            "982b089a3103b9dfa36b93b3e3528c6b47ae39fa13ef33b9d3d7ef10f5ad15d1"
+        );
+    }
+
+    #[test]
+    fn rejects_bad_signature_stale_timestamp_and_wrong_core_key() {
+        let core_key = "core_0123456789abcdef0123456789abcdef";
+        let guard = CommandReplayGuard::new(SecretString::new(
+            "command secret at least 32 bytes long".into(),
+        ));
+        let current = chrono::Utc::now().to_rfc3339();
+        let base = command_envelope(
+            "r2",
+            core_key,
+            "state:sync",
+            serde_json::json!({}),
+            &current,
+            "00".repeat(32).as_str(),
+        );
+        assert_eq!(
+            parse_command(&base, core_key, Some(&guard)).unwrap_err().3,
+            "Invalid signature or replay"
+        );
+        let stale = command_envelope(
+            "r3",
+            core_key,
+            "state:sync",
+            serde_json::json!({}),
+            "2020-01-01T00:00:00Z",
+            "",
+        );
+        assert_eq!(
+            parse_command(&stale, core_key, None).unwrap_err().3,
+            "Invalid or expired command envelope"
+        );
+        let mismatch = command_envelope(
+            "r4",
+            "core_other0123456789abcdef0123456789",
+            "state:sync",
+            serde_json::json!({}),
+            &current,
+            "",
+        );
+        assert_eq!(
+            parse_command(&mismatch, core_key, None).unwrap_err().3,
+            "Core key mismatch"
+        );
+    }
+
+    #[test]
+    fn unsigned_commands_fail_closed_when_key_is_missing_or_configured() {
+        let key = "core_0123456789abcdef0123456789abcdef";
+        let envelope = command_envelope(
+            "r5",
+            key,
+            "state:sync",
+            serde_json::json!({}),
+            &chrono::Utc::now().to_rfc3339(),
+            "",
+        );
+        assert_eq!(
+            parse_command(&envelope, key, None).unwrap_err().3,
+            "Cloud command signing key is not configured"
+        );
+        let guard = CommandReplayGuard::new(SecretString::new(
+            "configured command key at least 32 bytes long".into(),
+        ));
+        assert_eq!(
+            parse_command(&envelope, key, Some(&guard)).unwrap_err().3,
+            "Invalid signature or replay"
+        );
+    }
+
+    #[test]
+    fn telemetry_coalescing_is_bounded_and_replaces_stale_values() {
+        let mut queue = TelemetryCoalescer::new(2);
+        queue.push("a".into(), serde_json::json!({"v":1}));
+        queue.push("a".into(), serde_json::json!({"v":2}));
+        queue.push("b".into(), serde_json::json!({"v":3}));
+        queue.push("c".into(), serde_json::json!({"v":4}));
+        assert_eq!(queue.dropped(), 1);
+        assert_eq!(queue.drain_batch(1), vec![serde_json::json!({"v":3})]);
+        assert_eq!(queue.drain_batch(10), vec![serde_json::json!({"v":4})]);
+    }
+
+    #[tokio::test]
+    async fn core_event_loop_cancellation_stops_without_waiting_for_reconnect() {
+        let settings = BrokerSettings {
+            host: "127.0.0.1".into(),
+            port: 1,
+            tls: false,
+            client_id: "mqtt-cancel-test".into(),
+        };
+        let (client, event_loop) = client(
+            &settings,
+            None,
+            None,
+            "core_0123456789abcdef0123456789abcdef",
+        );
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let run = run_core_event_loop(
+            event_loop,
+            client,
+            stop,
+            "core_0123456789abcdef0123456789abcdef".into(),
+            "test core".into(),
+            None,
+        );
+        tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .expect("cancelled event loop should stop promptly");
     }
 }
