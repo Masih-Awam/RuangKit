@@ -73,6 +73,7 @@ Usage:
                 [--build-from-source]
 
 Remote installs require HTTPS, a valid Ed25519-signed SHA256SUMS file, and a matching binary checksum.
+When --version is omitted, python3 is required to parse the GitHub Releases API response.
 --build-from-source is an explicit developer-only local Cargo build and does not bypass remote verification.
 EOF
       exit 0
@@ -229,7 +230,24 @@ else
     RELEASE_INFO="${TMP_DIR}/latest-release.json"
     fetch_to "https://api.github.com/repos/farismnrr/RuangKit/releases/latest" "$RELEASE_INFO" \
       || fail "Could not resolve the latest GitHub Release over HTTPS."
-    RELEASE_TAG="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$RELEASE_INFO" | head -n 1)"
+    command -v python3 >/dev/null 2>&1 || fail "python3 is required to parse the latest GitHub Release response; pass --version vX.Y.Z to skip release discovery."
+    RELEASE_TAG="$(python3 - "$RELEASE_INFO" <<'PY'
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as response:
+        payload = json.load(response)
+except (OSError, UnicodeError, json.JSONDecodeError):
+    raise SystemExit("invalid GitHub Releases JSON")
+
+tag = payload.get("tag_name") if isinstance(payload, dict) else None
+if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[+-][0-9A-Za-z.-]+)?", tag):
+    raise SystemExit("missing or invalid v-prefixed tag_name")
+print(tag)
+PY
+    )" || fail "GitHub Releases response has a missing or invalid v-prefixed tag_name."
   fi
   case "$RELEASE_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) fail "Release version must be a v-prefixed SemVer tag (vX.Y.Z)." ;; esac
   printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' \

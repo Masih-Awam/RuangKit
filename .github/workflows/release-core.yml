@@ -4,11 +4,10 @@ on:
   push:
     tags:
       - "v*"
-      - "ruangkit-core/v*"
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing SemVer tag to publish (vX.Y.Z or ruangkit-core/vX.Y.Z)
+        description: Existing SemVer tag to publish (vX.Y.Z)
         required: true
         type: string
 
@@ -78,9 +77,8 @@ jobs:
         id: derive
         run: |
           set -euo pipefail
-          VERSION="${RELEASE_TAG#ruangkit-core/}"
-          VERSION="${VERSION#v}"
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] || { echo "Release tag must contain a SemVer version" >&2; exit 1; }
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] || { echo "Release tag must be v-prefixed SemVer (vX.Y.Z)" >&2; exit 1; }
+          VERSION="${RELEASE_TAG#v}"
           [[ -n "$CORE_SIGNING_KEY" ]] || { echo "Repository secret CORE_SIGNING_KEY is required" >&2; exit 1; }
           PUBLIC_KEY="$(node <<'NODE'
           const crypto = require('node:crypto');
