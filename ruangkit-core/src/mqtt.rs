@@ -429,15 +429,26 @@ pub fn parse_cloud_broker(url: &str) -> Result<BrokerSettings, String> {
     })
 }
 
-pub async fn validate_public_broker(settings: &BrokerSettings) -> Result<(), String> {
+pub async fn validate_public_broker(
+    settings: &BrokerSettings,
+) -> Result<Vec<std::net::SocketAddr>, String> {
     let addresses: Vec<_> = tokio::net::lookup_host((settings.host.as_str(), settings.port))
         .await
         .map_err(|_| "broker host lookup failed")?
         .collect();
+    validate_public_answers(addresses)
+}
+
+fn validate_public_answers(
+    addresses: Vec<std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
     if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
         return Err("broker DNS must resolve only to public addresses".into());
     }
-    Ok(())
+    let mut unique = addresses;
+    unique.sort_unstable();
+    unique.dedup();
+    Ok(unique)
 }
 
 fn public_ip(ip: std::net::IpAddr) -> bool {
@@ -469,7 +480,48 @@ pub fn client(
     password: Option<&str>,
     core_key: &str,
 ) -> (AsyncClient, EventLoop) {
+    client_inner(settings, username, password, core_key, None)
+        .expect("unpinned MQTT client configuration is valid")
+}
+
+pub fn client_with_pinned_addresses(
+    settings: &BrokerSettings,
+    approved_addresses: &[std::net::SocketAddr],
+    username: Option<&str>,
+    password: Option<&str>,
+    core_key: &str,
+) -> Result<(AsyncClient, EventLoop), String> {
+    if approved_addresses.is_empty() {
+        return Err("approved broker address list must not be empty".into());
+    }
+    if approved_addresses
+        .iter()
+        .any(|address| address.port() != settings.port || !public_ip(address.ip()))
+    {
+        return Err("approved broker address is not public or has the wrong port".into());
+    }
+    client_inner(
+        settings,
+        username,
+        password,
+        core_key,
+        Some(approved_addresses),
+    )
+}
+
+fn client_inner(
+    settings: &BrokerSettings,
+    username: Option<&str>,
+    password: Option<&str>,
+    core_key: &str,
+    pinned_addresses: Option<&[std::net::SocketAddr]>,
+) -> Result<(AsyncClient, EventLoop), String> {
     let mut options = MqttOptions::new(&settings.client_id, &settings.host, settings.port);
+    if let Some(addresses) = pinned_addresses {
+        options
+            .set_pinned_broker_addrs(addresses.to_vec())
+            .map_err(str::to_owned)?;
+    }
     if let Some(user) = username {
         options.set_credentials(user, password.unwrap_or(""));
     }
@@ -485,7 +537,7 @@ pub fn client(
         ));
     }
     options.set_keep_alive(Duration::from_secs(30));
-    AsyncClient::new(options, 512)
+    Ok(AsyncClient::new(options, 512))
 }
 
 pub async fn run_core_event_loop(
@@ -810,6 +862,60 @@ mod tests {
         assert!(parse_cloud_broker("mqtt://broker.example:1883").is_err());
         assert!(parse_cloud_broker("mqtts://127.0.0.1:8883").is_err());
         assert!(parse_cloud_broker("mqtts://broker.example:8883").is_ok());
+    }
+
+    #[test]
+    fn approved_dns_answers_reject_mixed_public_private_rebind_sets() {
+        let public = "8.8.8.8:8883".parse().unwrap();
+        let private = "127.0.0.1:8883".parse().unwrap();
+        assert_eq!(validate_public_answers(vec![public]).unwrap(), vec![public]);
+        assert!(validate_public_answers(vec![public, private]).is_err());
+        assert!(validate_public_answers(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn pinned_client_requires_nonempty_validated_same_port_addresses() {
+        let settings = BrokerSettings {
+            host: "broker.example".into(),
+            port: 8883,
+            tls: true,
+            client_id: "pin-test".into(),
+        };
+        assert!(client_with_pinned_addresses(
+            &settings,
+            &[],
+            None,
+            None,
+            "core_0123456789abcdef0123456789abcdef"
+        )
+        .is_err());
+        let private = vec!["127.0.0.1:8883".parse().unwrap()];
+        assert!(client_with_pinned_addresses(
+            &settings,
+            &private,
+            None,
+            None,
+            "core_0123456789abcdef0123456789abcdef"
+        )
+        .is_err());
+        let wrong_port = vec!["8.8.8.8:443".parse().unwrap()];
+        assert!(client_with_pinned_addresses(
+            &settings,
+            &wrong_port,
+            None,
+            None,
+            "core_0123456789abcdef0123456789abcdef"
+        )
+        .is_err());
+        let public = vec!["8.8.8.8:8883".parse().unwrap()];
+        assert!(client_with_pinned_addresses(
+            &settings,
+            &public,
+            None,
+            None,
+            "core_0123456789abcdef0123456789abcdef"
+        )
+        .is_ok());
     }
 
     #[test]
