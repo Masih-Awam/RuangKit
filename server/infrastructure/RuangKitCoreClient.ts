@@ -28,7 +28,7 @@ import type {
   TuyaLocalDataEvent,
   TuyaLocalDeviceConfig,
 } from '../domain/ports.ts';
-import { isValidCoreKey, validateCoreUrl, validateTuyaLocalIp } from './envConfig.ts';
+import { createPinnedPublicDispatcher, isValidCoreKey, validateCoreUrl, validateResolvedPublicHost, validateTuyaLocalIp } from './envConfig.ts';
 
 interface RuangKitCoreClientOptions {
   id?: string;
@@ -39,6 +39,7 @@ interface RuangKitCoreClientOptions {
   transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
   cloudMqtt?: ICloudMqttBridge;
   allowLoopbackForTest?: boolean;
+  resolvePublicHost?: (host: string) => Promise<void>;
 }
 
 const DEFAULT_MQTT_STATUS: MqttConnectionState = {
@@ -79,15 +80,7 @@ function summarizeUpstreamError(
     (trimmed.startsWith('<') && trimmed.includes('</'));
 
   if (isHtml) {
-    const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = (titleMatch?.[1] || '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 160);
-    const detail = title
-      ? `Upstream proxy returned HTTP ${res.status} (${title}). Direct Core HTTP origin is unreachable.`
-      : `Upstream proxy returned HTTP ${res.status} HTML error page. Direct Core HTTP origin is unreachable.`;
+    const detail = `Upstream proxy returned HTTP ${res.status} HTML error page. Direct Core HTTP origin is unreachable.`;
     return { detail, isHtmlProxyError: true };
   }
 
@@ -112,6 +105,7 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
   private token: string | null = null;
   private cloudMqtt?: ICloudMqttBridge;
   private readonly allowLoopbackForTest: boolean;
+  private readonly resolvePublicHost: (host: string) => Promise<void>;
 
   private status: CoreConnectionState = {
     status: 'unconfigured',
@@ -143,6 +137,7 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
     this.transportMode = options.transportMode || (this.coreKey && !options.url ? 'cloud-mqtt' : 'http');
     this.cloudMqtt = options.cloudMqtt;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
+    this.resolvePublicHost = options.resolvePublicHost ?? validateResolvedPublicHost;
 
     if (options.url || (this.transportMode === 'cloud-mqtt' && this.coreKey)) {
       void this.configure({
@@ -465,6 +460,14 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
       });
       throw validationError(check.reason, { url: check.reason });
     }
+    if (!this.allowLoopbackForTest) {
+      try {
+        await this.resolvePublicHost(new URL(check.httpUrl).hostname);
+      } catch {
+        const reason = 'Core host must resolve only to public IP addresses.';
+        throw validationError(reason, { url: reason });
+      }
+    }
 
     const token = config.token?.trim() || this.token || '';
     if (!token) {
@@ -538,6 +541,9 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
 
     const started = Date.now();
     let res: Response;
+    const dispatcher = this.allowLoopbackForTest
+      ? undefined
+      : await createPinnedPublicDispatcher(new URL(this.httpBaseUrl).hostname);
     try {
       res = await fetch(`${this.httpBaseUrl}${path}`, {
         method,
@@ -548,14 +554,18 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'error',
+        ...(dispatcher ? { dispatcher } : {}),
       });
     } catch (err) {
+      await dispatcher?.close().catch(() => {});
       const rawMsg = err instanceof Error ? err.message : String(err);
       throw new CoreHttpTransportError(`Core "${this.name}" unreachable on ${path}: ${rawMsg}`);
     }
     const latencyMs = Date.now() - started;
 
-    const text = await res.text();
+    let text: string;
+    try { text = await res.text(); } finally { await dispatcher?.close().catch(() => {}); }
     let parsed: unknown = {};
     if (text) {
       try {

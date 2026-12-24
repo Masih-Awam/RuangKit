@@ -21,22 +21,30 @@ export class RuangKitWsClient {
   private ws: WebSocket | null = null;
   private token: string | null = null;
   private closedByClient = false;
+  private authenticated = false;
+  private unauthorizedNotified = false;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
   private readonly pendingQueue: WsClientFrame[] = [];
 
   constructor(private readonly callbacks: WsClientCallbacks) {}
 
   connect(token: string): void {
+    this.clearTimers();
+    if (this.ws) { this.ws.onclose = null; this.ws.onmessage = null; this.ws.close(); this.ws = null; }
     this.token = token;
     this.closedByClient = false;
+    this.authenticated = false;
+    this.unauthorizedNotified = false;
     this.openSocket();
   }
 
   disconnect(): void {
     this.closedByClient = true;
     this.token = null;
+    this.authenticated = false;
     this.pendingQueue.length = 0;
     this.clearTimers();
     if (this.ws) {
@@ -66,6 +74,7 @@ export class RuangKitWsClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.reconnectAttempt = 0;
       const authFrame: WsClientFrame = {
         id: `auth-${Date.now()}`,
@@ -83,14 +92,20 @@ export class RuangKitWsClient {
             traceparent: createTraceparent(),
           };
           ws.send(JSON.stringify(ping));
+          if (this.pongTimeoutTimer !== null) window.clearTimeout(this.pongTimeoutTimer);
+          this.pongTimeoutTimer = window.setTimeout(() => {
+            if (this.ws === ws && this.authenticated) ws.close(4000, 'Pong timeout');
+          }, 10_000);
         }
       }, 25000);
     };
 
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
       try {
         const frame = JSON.parse(String(event.data)) as WsServerFrame;
         if (frame.type === 'auth:ok') {
+          this.authenticated = true;
           this.callbacks.onStatus('open');
           const payload = frame.payload as { state?: AppState };
           if (payload.state) this.callbacks.onState(payload.state);
@@ -108,10 +123,15 @@ export class RuangKitWsClient {
           if (payload?.action) {
             this.callbacks.onCommandOk?.(payload.action, frame.traceparent);
           }
+        } else if (frame.type === 'pong') {
+          if (this.pongTimeoutTimer !== null) window.clearTimeout(this.pongTimeoutTimer);
+          this.pongTimeoutTimer = null;
         } else if (frame.type === 'problem') {
           const problem = frame.payload as ProblemDetail;
           if (problem.status === 401) {
-            this.callbacks.onUnauthorized();
+            this.authenticated = false;
+            this.closedByClient = true;
+            if (!this.unauthorizedNotified) { this.unauthorizedNotified = true; this.callbacks.onUnauthorized(); }
           } else {
             this.callbacks.onProblem(problem);
           }
@@ -122,15 +142,18 @@ export class RuangKitWsClient {
     };
 
     ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
       this.clearTimers();
       this.ws = null;
+      this.authenticated = false;
       this.callbacks.onStatus('closed');
       if (ev.code === 1008) {
-        this.callbacks.onUnauthorized();
+        if (!this.unauthorizedNotified) { this.unauthorizedNotified = true; this.callbacks.onUnauthorized(); }
         return;
       }
       if (!this.closedByClient && this.token) {
-        const delay = Math.min(10000, 1000 * 2 ** Math.min(this.reconnectAttempt, 4));
+        const baseDelay = Math.min(10000, 1000 * 2 ** Math.min(this.reconnectAttempt, 4));
+        const delay = Math.round(baseDelay * (0.9 + Math.random() * 0.2));
         this.reconnectAttempt += 1;
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
       }
@@ -138,9 +161,10 @@ export class RuangKitWsClient {
   }
 
   private sendOrQueue(frame: WsClientFrame): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ws && this.authenticated && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(frame));
     } else {
+      if (this.pendingQueue.length >= 100) this.pendingQueue.shift();
       this.pendingQueue.push(frame);
     }
   }
@@ -153,6 +177,10 @@ export class RuangKitWsClient {
     if (this.pingTimer !== null) {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
+    }
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
     }
   }
 }

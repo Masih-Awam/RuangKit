@@ -12,6 +12,7 @@ interface CoreConnectModalProps {
     name: string;
     url?: string;
     token?: string;
+    coreKey?: string;
     transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
   }) => void;
   onConfigure: (payload: {
@@ -19,6 +20,7 @@ interface CoreConnectModalProps {
     name?: string;
     url?: string;
     token?: string;
+    coreKey?: string;
     transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
   }) => void;
   onSync: (coreId?: string) => void;
@@ -41,6 +43,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
+  const [coreKey, setCoreKey] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -52,12 +55,14 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       setName('');
       setUrl('');
       setToken('');
+      setCoreKey('');
     } else if (coreNode) {
       setName(coreNode.name);
       setUrl(coreNode.urlSet && coreNode.urlDisplay ? coreNode.urlDisplay : '');
       setToken('');
+      setCoreKey(coreNode.coreKey || '');
     }
-  }, [open, mode, coreNode]);
+  }, [open, mode, coreNode?.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -76,16 +81,20 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     const cleanName = name.trim();
     const cleanUrl = url.trim();
     const cleanToken = token.trim();
+    const cleanCoreKey = coreKey.trim();
 
-    if (mode === 'add' && cleanName.length < 2) {
+    if ((mode === 'add' || cleanName.length > 0) && (cleanName.length < 2 || cleanName.length > 80)) {
       errs.name = 'Core name min 2 characters.';
     }
 
-    if (!cleanUrl) {
+    const nextTransport = mode === 'edit'
+      ? coreNode?.transportMode ?? 'http'
+      : cleanCoreKey ? (cleanUrl ? 'hybrid' : 'cloud-mqtt') : 'http';
+    if (nextTransport !== 'cloud-mqtt' && !cleanUrl) {
       errs.url = 'Core Domain URL required.';
     }
 
-    if (cleanUrl && (mode === 'add' || !coreNode?.tokenSet) && !cleanToken) {
+    if (nextTransport !== 'cloud-mqtt' && cleanUrl && (mode === 'add' || !coreNode?.tokenSet) && !cleanToken) {
       errs.token = 'Bearer token required for Core Domain URL.';
     }
 
@@ -100,17 +109,19 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     if (mode === 'add') {
       onAdd({
         name: cleanName,
-        transportMode: 'http',
+        transportMode: nextTransport,
         url: cleanUrl,
         token: cleanToken,
+        coreKey: cleanCoreKey || undefined,
       });
     } else if (coreNode) {
       onConfigure({
         coreId: coreNode.id,
         name: cleanName || undefined,
-        transportMode: 'http',
+        transportMode: nextTransport,
         url: cleanUrl,
         token: cleanToken || undefined,
+        coreKey: cleanCoreKey || undefined,
       });
     }
     setToken('');
@@ -191,6 +202,20 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                 {fieldErrors.name}
               </p>
             )}
+          </div>
+
+          <div>
+            <label htmlFor="core-key" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+              Core Key (optional)
+            </label>
+            <input
+              id="core-key"
+              type="text"
+              value={coreKey}
+              onChange={(e) => setCoreKey(e.target.value)}
+              placeholder="core-..."
+              className="w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs font-mono text-[#142217] dark:text-[#EEF4EF]"
+            />
           </div>
 
           <div>

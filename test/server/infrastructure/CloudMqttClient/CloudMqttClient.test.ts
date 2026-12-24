@@ -57,7 +57,7 @@ describe('server/infrastructure/CloudMqttClient', () => {
     expect(buildCloudMqttSubscriptions('my-grp', false)[0]).toBe('ruangkit/v1/cores/+/telemetry');
 
     // Empty constructor with no repo / no seed
-    const bareBridge = new CloudMqttClient();
+    const bareBridge = new CloudMqttClient({ resolvePublicHost: async () => {} });
     expect(bareBridge.getStatus().status).toBe('unconfigured');
 
     const fakeMqtt = new FakeMqttClient();
@@ -92,11 +92,20 @@ describe('server/infrastructure/CloudMqttClient', () => {
     const u4 = bridge.onAck((k) => acks.push(k));
 
     // Strict SSRF validation
-    const strictBridge = new CloudMqttClient({ allowLoopbackForTest: false });
+    const resolvePublicHost = vi.fn(async () => {});
+    const strictBridge = new CloudMqttClient({ allowLoopbackForTest: false, resolvePublicHost });
     await expect(strictBridge.configure({ brokerUrl: 'mqtt://127.0.0.1:1883' })).rejects.toThrow();
     connectSpy.mockReturnValueOnce(new FakeMqttClient() as unknown as mqtt.MqttClient);
     await strictBridge.configure({ brokerUrl: 'mqtts://public.broker.example:8883' });
+    expect(resolvePublicHost).toHaveBeenCalledWith('public.broker.example');
     strictBridge.close();
+    const pinnedBridge = new CloudMqttClient({
+      resolvePublicAddresses: async () => [{ address: '8.8.8.8', family: 4 }],
+    });
+    connectSpy.mockReturnValueOnce(new FakeMqttClient() as unknown as mqtt.MqttClient);
+    await pinnedBridge.configure({ brokerUrl: 'mqtts://public.broker.example:8883' });
+    expect(connectSpy.mock.calls.at(-1)?.[1]).toMatchObject({ hostname: '8.8.8.8', servername: 'public.broker.example' });
+    pinnedBridge.close();
 
     // Seed invalid broker triggers catch in constructor
     const badSeedBridge = new CloudMqttClient({

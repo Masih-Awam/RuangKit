@@ -36,7 +36,8 @@ export default function App() {
   } = useRuangKitStore();
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    let saved: string | null = null;
+    try { saved = window.localStorage.getItem(THEME_STORAGE_KEY); } catch { /* storage may be disabled */ }
     return saved === 'dark' ? 'dark' : 'light';
   });
 

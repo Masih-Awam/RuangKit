@@ -12,7 +12,7 @@ import type {
   ICloudMqttRepository,
   StoredCloudMqttConfig,
 } from '../domain/ports.ts';
-import { isValidCoreKey, validateBrokerUrl } from './envConfig.ts';
+import { isValidCoreKey, resolvePublicAddresses, validateBrokerUrl, validateResolvedPublicHost } from './envConfig.ts';
 
 interface CloudMqttBridgeOptions {
   repo?: ICloudMqttRepository;
@@ -22,6 +22,8 @@ interface CloudMqttBridgeOptions {
     password?: string;
   };
   allowLoopbackForTest?: boolean;
+  resolvePublicHost?: (host: string) => Promise<void>;
+  resolvePublicAddresses?: (host: string) => Promise<Array<{ address: string; family: number }>>;
 }
 
 const GROUP_RE = /^[a-zA-Z0-9_-]{2,32}$/;
@@ -40,6 +42,8 @@ export function buildCloudMqttSubscriptions(clientGroup: string, useSharedSub: b
 export class CloudMqttClient implements ICloudMqttBridge {
   private readonly repo?: ICloudMqttRepository;
   private readonly allowLoopbackForTest: boolean;
+  private readonly resolvePublicHost: (host: string) => Promise<void>;
+  private readonly resolvePublicAddresses: (host: string) => Promise<Array<{ address: string; family: number }>>;
   private client: MqttClient | null = null;
   private persisted: StoredCloudMqttConfig | undefined;
 
@@ -68,6 +72,8 @@ export class CloudMqttClient implements ICloudMqttBridge {
   constructor(options: CloudMqttBridgeOptions = {}) {
     this.repo = options.repo;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
+    this.resolvePublicHost = options.resolvePublicHost ?? validateResolvedPublicHost;
+    this.resolvePublicAddresses = options.resolvePublicAddresses ?? resolvePublicAddresses;
 
     let saved = this.repo?.get();
     if (!saved && options.envSeed?.brokerUrl) {
@@ -151,10 +157,23 @@ export class CloudMqttClient implements ICloudMqttBridge {
       throw validationError('Cloud Broker URL required.', { brokerUrl: 'Broker URL required.' });
     }
 
+    let pinnedAddress: { address: string; family: number } | undefined;
     if (!this.allowLoopbackForTest) {
       const check = validateBrokerUrl(rawUrl);
       if (!check.ok) {
         throw validationError(check.reason, { brokerUrl: check.reason });
+      }
+      try {
+        if (this.resolvePublicAddresses !== resolvePublicAddresses) {
+          pinnedAddress = (await this.resolvePublicAddresses(check.url.hostname))[0];
+        } else if (this.resolvePublicHost !== validateResolvedPublicHost) {
+          await this.resolvePublicHost(check.url.hostname);
+        } else {
+          pinnedAddress = (await resolvePublicAddresses(check.url.hostname))[0];
+        }
+      } catch {
+        const reason = 'Broker host must resolve only to public IP addresses.';
+        throw validationError(reason, { brokerUrl: reason });
       }
     } else {
       let parsed: URL;
@@ -206,6 +225,11 @@ export class CloudMqttClient implements ICloudMqttBridge {
     });
 
     const client = mqtt.connect(rawUrl, {
+      ...(pinnedAddress ? {
+        hostname: pinnedAddress.address,
+        servername: new URL(rawUrl).hostname,
+        wsOptions: { servername: new URL(rawUrl).hostname } as never,
+      } : {}),
       clientId: `rk-cloud-${crypto.randomBytes(4).toString('hex')}`,
       protocolVersion: useSharedSub ? 5 : 4,
       clean: true,

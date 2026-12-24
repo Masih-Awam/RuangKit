@@ -4,6 +4,7 @@ import {
   calculateEnergySummary,
   filterActivityLogs,
   formatCsvLogs,
+  serializeCsvRows,
 } from '../../../../src/utils/iotHelpers.ts';
 import type { ActivityLog, Device } from '../../../../src/types/iot.ts';
 
@@ -81,5 +82,8 @@ describe('src/utils/iotHelpers', () => {
     const csv = formatCsvLogs(logs);
     expect(csv).toContain('"Heater ""Pro"""');
     expect(csv).toContain('"00-abcd1234"');
+    expect(serializeCsvRows([['=1+1', '+cmd', '-1', '@SUM(A1)', 'safe,"quoted"']])).toBe(
+      `"'=1+1","'+cmd","'-1","'@SUM(A1)","safe,""quoted"""`
+    );
   });
 });

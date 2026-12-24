@@ -44,9 +44,7 @@ export function filterActivityLogs(
 
 export function formatCsvLogs(logs: ActivityLog[]): string {
   const header = ['Timestamp (ISO 8601)', 'Date', 'Time', 'Device', 'Room', 'Source', 'Detail', 'Status', 'Traceparent'];
-  const escapeCell = (val: string) => `"${val.replaceAll('"', '""')}"`;
-  const rows = logs.map((l) =>
-    [
+  return serializeCsvRows([header, ...logs.map((l) => [
       l.timestamp,
       formatIsoDate(l.timestamp),
       formatIsoTime(l.timestamp),
@@ -56,9 +54,14 @@ export function formatCsvLogs(logs: ActivityLog[]): string {
       l.sourceDetail,
       l.statusLabel,
       l.traceparent || '',
-    ]
-      .map(escapeCell)
-      .join(',')
-  );
-  return [header.join(','), ...rows].join('\n');
+    ])]);
+}
+
+export function serializeCsvRows(rows: Array<Array<string | number>>): string {
+  const escapeCell = (value: string | number): string => {
+    let text = String(value);
+    if (/^[\s\u0000-\u001f]*[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replaceAll('"', '""')}"`;
+  };
+  return rows.map((row) => row.map(escapeCell).join(',')).join('\n');
 }

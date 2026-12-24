@@ -71,8 +71,7 @@ describe('server/infrastructure/JwksService', () => {
         throw new Error('db broken');
       },
     } as unknown as ReturnType<typeof openSqliteDatabase>;
-    const jwksBroken = new JwksService(undefined, brokenDb);
-    expect(jwksBroken.getJwks().keys).toHaveLength(1);
+    expect(() => new JwksService(undefined, brokenDb)).toThrow('db broken');
 
     const validToken = jwksWithKid.signJwt({
       sub: 'u1',

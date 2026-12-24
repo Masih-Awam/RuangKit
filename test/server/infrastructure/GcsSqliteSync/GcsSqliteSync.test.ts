@@ -65,13 +65,19 @@ describe('server/infrastructure/GcsSqliteSync', () => {
     expect(typeof defaultOpts.isConfigured()).toBe('boolean');
   });
 
+  it('uses a private backup bucket default distinct from the public installer bucket', () => {
+    const sync = new GcsSqliteSync({ bucket: 'private-backups' });
+    expect(sync.getBucketName()).toBe('private-backups');
+    expect(sync.getBucketName()).not.toBe('ruangkit-public-installers');
+  });
+
   it('covers restoreIfMissing, syncNow, concurrent dedupe, debounce, sync loop, and stopAndFlush', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const dir = mkTempDir();
     fs.writeFileSync(path.join(dir, 'gcp-sa.json'), JSON.stringify(makeRsaServiceAccount('proj-1')));
 
-    const sync = new GcsSqliteSync({ workspaceRoot: dir });
+    const sync = new GcsSqliteSync({ workspaceRoot: dir, serviceAccountPath: path.join(dir, 'gcp-sa.json') });
     expect(sync.isConfigured()).toBe(true);
 
     const dbPath = path.join(dir, 'data', 'cloud.db');
@@ -128,8 +134,12 @@ describe('server/infrastructure/GcsSqliteSync', () => {
 
     // syncNow upload + unchanged skip + upload failure + non-Error throw + concurrent dedupe
     const liveDb = openSqliteDatabase(dbPath);
+    const chmodSpy = vi.spyOn(fs, 'chmodSync');
     fetchSpy.mockResolvedValueOnce(new Response('{}', { status: 200 }));
     expect(await sync.syncNow(liveDb, dbPath)).toBe(true);
+    expect(chmodSpy.mock.calls.some(([, mode]) => mode === 0o700)).toBe(true);
+    expect(chmodSpy.mock.calls.some(([, mode]) => mode === 0o600)).toBe(true);
+    chmodSpy.mockRestore();
     expect(await sync.syncNow(liveDb, dbPath)).toBe(false);
 
     liveDb.exec(
@@ -174,7 +184,7 @@ describe('server/infrastructure/GcsSqliteSync', () => {
     await sync.stopAndFlush(liveDb, dbPath);
 
     // Fresh instance triggers initial sync & poll upload on -wal change (plus missing expires_in token branch & non-existent stat file)
-    const sync2 = new GcsSqliteSync({ workspaceRoot: dir });
+    const sync2 = new GcsSqliteSync({ workspaceRoot: dir, serviceAccountPath: path.join(dir, 'gcp-sa.json') });
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ access_token: 'tok-no-exp' }), { status: 200 })
     );
@@ -204,7 +214,7 @@ describe('server/infrastructure/GcsSqliteSync', () => {
     const dir = mkTempDir();
     const saPath = path.join(dir, 'gcp-sa.json');
     fs.writeFileSync(saPath, JSON.stringify(makeRsaServiceAccount('proj-1')));
-    const sync = new GcsSqliteSync({ workspaceRoot: dir });
+    const sync = new GcsSqliteSync({ workspaceRoot: dir, serviceAccountPath: saPath });
     const spyCfg = vi.spyOn(sync, 'isConfigured').mockReturnValue(true);
     fs.rmSync(saPath);
     expect(await sync.restoreIfMissing(path.join(dir, 'x.db'))).toBe(false);

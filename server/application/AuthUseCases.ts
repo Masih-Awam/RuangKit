@@ -43,7 +43,7 @@ export class AuthUseCases {
     return this.jwks.getJwks();
   }
 
-  bootstrapAdministrator(input: { name: string; email: string; password: string }): boolean {
+  async bootstrapAdministrator(input: { name: string; email: string; password: string }): Promise<boolean> {
     const cleanName = input.name.trim();
     const cleanEmail = input.email.trim().toLowerCase();
     const password = input.password;
@@ -59,12 +59,12 @@ export class AuthUseCases {
       id: `usr-${crypto.randomBytes(6).toString('hex')}`,
       name: cleanName,
       email: cleanEmail,
-      passwordHash: this.hashPassword(password),
+      passwordHash: await this.hashPassword(password),
       role: 'Administrator',
     });
   }
 
-  register(input: { name: string; email: string; password: string }): AuthOutcome {
+  async register(input: { name: string; email: string; password: string }): Promise<AuthOutcome> {
     const cleanName = input.name.trim();
     const cleanEmail = input.email.trim().toLowerCase();
     const password = input.password;
@@ -76,8 +76,8 @@ export class AuthUseCases {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       fieldErrors.email = 'Valid email required.';
     }
-    if (!password || password.length < 6) {
-      fieldErrors.password = 'Password min 6 characters.';
+    if (!password || password.length < 12 || password.length > 128) {
+      fieldErrors.password = 'Password must be 12-128 characters.';
     }
     if (Object.keys(fieldErrors).length > 0) {
       return {
@@ -105,7 +105,7 @@ export class AuthUseCases {
       id: `usr-${crypto.randomBytes(6).toString('hex')}`,
       name: cleanName,
       email: cleanEmail,
-      passwordHash: this.hashPassword(password),
+      passwordHash: await this.hashPassword(password),
       role: 'Member',
     };
 
@@ -122,7 +122,7 @@ export class AuthUseCases {
     };
   }
 
-  login(input: { email: string; password: string }): AuthOutcome {
+  async login(input: { email: string; password: string }): Promise<AuthOutcome> {
     const cleanEmail = input.email.trim().toLowerCase();
     const password = input.password;
 
@@ -130,8 +130,8 @@ export class AuthUseCases {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       fieldErrors.email = 'Valid email required.';
     }
-    if (!password) {
-      fieldErrors.password = 'Password required.';
+    if (!password || password.length > 128) {
+      fieldErrors.password = 'Password must be 1-128 characters.';
     }
     if (Object.keys(fieldErrors).length > 0) {
       return {
@@ -145,7 +145,7 @@ export class AuthUseCases {
     }
 
     const stored = this.userRepo.findByEmail(cleanEmail);
-    if (!stored || !this.verifyPassword(password, stored.passwordHash)) {
+    if (!stored || !(await this.verifyPassword(password, stored.passwordHash))) {
       return {
         ok: false,
         status: 401,
@@ -216,16 +216,25 @@ export class AuthUseCases {
     return crypto.createHash('sha256').update(token).digest('hex');
   }
 
-  private hashPassword(password: string): string {
+  private async derivePassword(password: string, salt: string): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      crypto.scrypt(password, salt, 64, { N: 1 << 17, maxmem: 256 * 1024 * 1024 }, (error, key) => {
+        if (error) reject(error);
+        else resolve(key);
+      });
+    });
+  }
+
+  private async hashPassword(password: string): Promise<string> {
     const salt = crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+    const derived = (await this.derivePassword(password, salt)).toString('hex');
     return `${salt}:${derived}`;
   }
 
-  private verifyPassword(password: string, storedHash: string): boolean {
+  private async verifyPassword(password: string, storedHash: string): Promise<boolean> {
     const [salt, expectedHex] = storedHash.split(':');
     if (!salt || !expectedHex) return false;
-    const candidate = crypto.scryptSync(password, salt, 64);
+    const candidate = await this.derivePassword(password, salt);
     const expected = Buffer.from(expectedHex, 'hex');
     if (candidate.length !== expected.length) return false;
     return crypto.timingSafeEqual(candidate, expected);

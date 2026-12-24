@@ -109,7 +109,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
     vi.stubGlobal('URL', RealUrl);
   });
 
-  it('generates manifest, hashes, install scripts, packages, tar.gz/zip bundles, and blocks traversal', () => {
+  it('generates manifest, hashes, install scripts, packages, tar.gz/zip bundles, and blocks traversal', async () => {
     const emptyWs = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-empty-'));
     temps.push(emptyWs);
     const emptySvc = new CoreInstallerService(emptyWs);
@@ -169,6 +169,10 @@ describe('server/infrastructure/CoreInstallerService', () => {
       'mqtts://b.test'
     );
     expect(macApp?.kind).toBe('buffer');
+    const asyncMacApp = await svc.buildClickablePackageAsync('macos-arm64-app', 'https://cloud.example.com', 'mqtts://b.test');
+    expect((await svc.buildClickablePackageAsync('macos-arm64-app', 'https://cloud.example.com', 'mqtts://b.test'))).toBe(asyncMacApp);
+    expect(asyncMacApp?.kind).toBe('buffer');
+    expect(svc.buildClickablePackage('macos-arm64-app', 'https://cloud.example.com', 'mqtts://b.test')).toBe(macApp);
     if (macApp?.kind === 'buffer') {
       expect(macApp.buffer[0]).toBe(0x50);
       expect(macApp.buffer[1]).toBe(0x4b);
@@ -185,6 +189,13 @@ describe('server/infrastructure/CoreInstallerService', () => {
     expect(ps1).toContain('https://cloud.example.com mqtts://b.test');
 
     const zipBundle = svc.buildCoreBundle('zip');
+    expect(svc.buildCoreBundle('zip').buffer).toBe(zipBundle.buffer);
+    const asyncZip = await svc.buildCoreBundleAsync('zip');
+    expect((await svc.buildCoreBundleAsync('zip')).buffer).toBe(asyncZip.buffer);
+    let timerRan = false;
+    setImmediate(() => { timerRan = true; });
+    await svc.buildCoreBundleAsync('tar.gz');
+    expect(timerRan).toBe(true);
     const tgzBundle = svc.buildCoreBundle('tar.gz');
     expect(zipBundle.filename).toBe('ruangkit-core-v2.1.0.zip');
     expect(tgzBundle.filename).toBe('ruangkit-core-v2.1.0.tar.gz');

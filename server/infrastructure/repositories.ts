@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { SecretStore } from './SecretStore.ts';
 import { nowIso } from '../../src/domain/standards.ts';
 import type { AppState, CoreLogEntry, CoreLogLevel, CoreLogModule } from '../../src/types/iot.ts';
 import type {
@@ -183,9 +184,13 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
 
 export class SqliteCloudMqttRepository implements ICloudMqttRepository {
   private readonly db: DatabaseSync;
+  private readonly secrets: SecretStore;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.secrets = new SecretStore();
+    this.secrets.migrateColumn(db, 'cloud_mqtt_config', 'username');
+    this.secrets.migrateColumn(db, 'cloud_mqtt_config', 'password');
   }
 
   get(): StoredCloudMqttConfig | undefined {
@@ -210,8 +215,8 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
     return {
       ownerId: row.owner_id || undefined,
       brokerUrl: row.broker_url,
-      username: row.username,
-      password: row.password,
+      username: this.secrets.decrypt(row.username),
+      password: this.secrets.decrypt(row.password),
       clientGroup: row.client_group,
       useSharedSub: row.use_shared_sub === 1,
       updatedAt: row.updated_at,
@@ -237,8 +242,8 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
       .run(
         config.ownerId || '',
         config.brokerUrl.trim(),
-        config.username,
-        config.password,
+        this.secrets.encrypt(config.username),
+        this.secrets.encrypt(config.password),
         config.clientGroup,
         config.useSharedSub ? 1 : 0,
         config.updatedAt || nowIso()
@@ -252,9 +257,12 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
 
 export class SqliteCoreRepository implements ICoreRepository {
   private readonly db: DatabaseSync;
+  private readonly secrets: SecretStore;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.secrets = new SecretStore();
+    this.secrets.migrateColumn(db, 'core_nodes', 'token');
   }
 
   list(): StoredCoreRecord[] {
@@ -279,7 +287,7 @@ export class SqliteCoreRepository implements ICoreRepository {
       ownerId: r.owner_id || '',
       name: r.name,
       url: r.url,
-      token: r.token,
+      token: this.secrets.decrypt(r.token),
       coreKey: r.core_key || '',
       transportMode:
         r.transport_mode === 'cloud-mqtt' || r.transport_mode === 'hybrid'
@@ -319,7 +327,7 @@ export class SqliteCoreRepository implements ICoreRepository {
       ownerId: row.owner_id || '',
       name: row.name,
       url: row.url,
-      token: row.token,
+      token: this.secrets.decrypt(row.token),
       coreKey: row.core_key || '',
       transportMode:
         row.transport_mode === 'cloud-mqtt' || row.transport_mode === 'hybrid'
@@ -354,7 +362,7 @@ export class SqliteCoreRepository implements ICoreRepository {
         core.ownerId || '',
         core.name,
         core.url,
-        core.token,
+        this.secrets.encrypt(core.token),
         core.coreKey || '',
         core.transportMode || 'http',
         core.createdAt,

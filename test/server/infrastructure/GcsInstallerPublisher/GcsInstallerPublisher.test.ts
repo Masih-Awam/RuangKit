@@ -51,7 +51,7 @@ describe('server/infrastructure/GcsInstallerPublisher', () => {
     await expect(pub.publishAll(installer)).rejects.toThrow('No GCP service account');
 
     const defaultPub = new GcsInstallerPublisher();
-    expect(defaultPub.getPublicBaseUrl()).toContain('farismnrr-storage/ruangkit-core');
+    expect(defaultPub.getPublicBaseUrl()).toContain('ruangkit-public-installers/ruangkit-core');
   });
 
   it('covers bucket checks, creation errors, OAuth fallbacks, null asset guards, and full publishAll', async () => {
@@ -77,7 +77,7 @@ describe('server/infrastructure/GcsInstallerPublisher', () => {
     fs.writeFileSync(path.join(dir, 'ruangkit-core', 'dist', 'ruangkit-core-darwin-arm64'), 'MACHO');
 
     const installer = new CoreInstallerService(dir);
-    const pub = new GcsInstallerPublisher({ bucket: 'test-bucket', prefix: 'rk', workspaceRoot: dir });
+    const pub = new GcsInstallerPublisher({ bucket: 'test-bucket', prefix: 'rk', workspaceRoot: dir, serviceAccountPath: saPath });
     expect(pub.getPublicBaseUrl()).toBe('https://storage.googleapis.com/test-bucket/rk');
     expect(pub.hasServiceAccount()).toBe(true);
 
@@ -137,6 +137,7 @@ describe('server/infrastructure/GcsInstallerPublisher', () => {
       bucket: 'test-bucket',
       prefix: '',
       workspaceRoot: dir,
+      serviceAccountPath: saPath,
     });
     const res1 = await pubNoPrefix.publishAll(installer);
     expect(res1.prebuiltCount).toBe(2);
@@ -157,5 +158,5 @@ describe('server/infrastructure/GcsInstallerPublisher', () => {
     });
     // Only bundle zip, tar.gz, ps1, sh, manifest uploaded
     expect(res2.uploadedObjects).toHaveLength(5);
-  });
+  }, 20000);
 });

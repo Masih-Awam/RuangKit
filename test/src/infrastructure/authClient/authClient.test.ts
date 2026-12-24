@@ -34,7 +34,7 @@ async function createRealEs256Jwt(kid = 'kid-1') {
     alg: 'ES256',
   };
   const headerB64 = toBase64Url(new TextEncoder().encode(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid })));
-  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify({ sub: 'u1' })));
+  const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify({ sub: 'u1', iss: 'ruangkit-cloud', aud: 'ruangkit-api', exp: Math.floor(Date.now() / 1000) + 3600 })));
   const sigBuf = await crypto.subtle.sign(
     { name: 'ECDSA', hash: 'SHA-256' },
     kp.privateKey,
@@ -178,7 +178,7 @@ describe('src/infrastructure/authClient', () => {
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ ...authPayload, token: 'opaque' }), { status: 200 })
     );
-    await expect(loginRequest('a@b.c', 'pw')).resolves.toMatchObject({ token: 'opaque' });
+    await expect(loginRequest('a@b.c', 'pw')).rejects.toMatchObject({ problem: { status: 401 } });
   });
 
   it('handles logoutRequest, inspectCoreDbRequest, and runCoreConsoleRequest', async () => {

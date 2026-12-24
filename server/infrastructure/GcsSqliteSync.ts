@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { GoogleAuth } from 'google-auth-library';
 
 interface ServiceAccountKey {
   type?: string;
@@ -11,9 +12,8 @@ interface ServiceAccountKey {
   project_id?: string;
 }
 
-const DEFAULT_BUCKET = 'farismnrr-storage';
+const DEFAULT_BUCKET = 'ruangkit-private-backups';
 const DEFAULT_OBJECT = 'ruangkit-cloud/ruangkit.db';
-const SKIP_SCAN_JSON = new Set(['package.json', 'package-lock.json', 'tsconfig.json', 'metadata.json']);
 const SQLITE_HEADER = 'SQLite format 3\0';
 
 function base64Url(input: unknown): string {
@@ -23,7 +23,7 @@ function base64Url(input: unknown): string {
 export class GcsSqliteSync {
   private readonly bucket: string;
   private readonly objectName: string;
-  private readonly workspaceRoot: string;
+  private readonly serviceAccountPath: string;
   private cachedToken: { token: string; expiresAtMs: number } | null = null;
   private lastSyncedSha256 = '';
   private lastSeenWalSignature = '';
@@ -31,32 +31,20 @@ export class GcsSqliteSync {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(options: { bucket?: string; objectName?: string; workspaceRoot?: string } = {}) {
-    this.bucket = (options.bucket || DEFAULT_BUCKET).trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+  constructor(options: { bucket?: string; objectName?: string; workspaceRoot?: string; serviceAccountPath?: string } = {}) {
+    this.bucket = (options.bucket || process.env.GCS_SQLITE_BUCKET || DEFAULT_BUCKET).trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
     this.objectName = (options.objectName || DEFAULT_OBJECT).trim().replace(/^\/+/, '');
-    this.workspaceRoot = path.resolve(options.workspaceRoot || process.cwd());
+    this.serviceAccountPath = options.serviceAccountPath || process.env.GOOGLE_APPLICATION_CREDENTIALS || '';
   }
+
+  getBucketName(): string { return this.bucket; }
 
   private findServiceAccount(): ServiceAccountKey | null {
     try {
-      const entries = fs.readdirSync(this.workspaceRoot, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        if (!entry.name.endsWith('.json') || SKIP_SCAN_JSON.has(entry.name)) continue;
-        const full = path.resolve(this.workspaceRoot, entry.name);
-        try {
-          const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Partial<ServiceAccountKey>;
-          if (parsed.type === 'service_account' && parsed.client_email && parsed.private_key) {
-            return {
-              type: parsed.type,
-              client_email: parsed.client_email,
-              private_key: parsed.private_key,
-              project_id: parsed.project_id,
-            };
-          }
-        } catch {
-          // ignore non-service-account JSON
-        }
+      if (!this.serviceAccountPath) return null;
+      const parsed = JSON.parse(fs.readFileSync(this.serviceAccountPath, 'utf8')) as Partial<ServiceAccountKey>;
+      if (parsed.type === 'service_account' && parsed.client_email && parsed.private_key) {
+        return { type: parsed.type, client_email: parsed.client_email, private_key: parsed.private_key, project_id: parsed.project_id };
       }
     } catch {
       // ignore fs errors
@@ -65,8 +53,10 @@ export class GcsSqliteSync {
   }
 
   isConfigured(): boolean {
-    return this.findServiceAccount() !== null;
+    return this.findServiceAccount() !== null || this.adcEnabled();
   }
+
+  private adcEnabled(): boolean { return process.env.NODE_ENV === 'production' && process.env.GCS_USE_ADC !== 'false'; }
 
   private async getAccessToken(): Promise<string> {
     if (this.cachedToken && Date.now() < this.cachedToken.expiresAtMs - 60_000) {
@@ -74,13 +64,18 @@ export class GcsSqliteSync {
     }
     const sa = this.findServiceAccount();
     if (!sa) {
+      if (this.adcEnabled()) {
+        const token = await new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/devstorage.read_write'] }).getAccessToken();
+        if (token) return token;
+        throw new Error('Google ADC did not return an access token.');
+      }
       throw new Error('No GCP service account JSON found for Cloud SQLite sync.');
     }
     const now = Math.floor(Date.now() / 1000);
     const header = base64Url({ alg: 'RS256', typ: 'JWT' });
     const claim = base64Url({
       iss: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/devstorage.full_control',
+      scope: 'https://www.googleapis.com/auth/devstorage.read_write',
       aud: 'https://oauth2.googleapis.com/token',
       exp: now + 3600,
       iat: now,
@@ -172,10 +167,13 @@ export class GcsSqliteSync {
     }
 
     const task = (async () => {
-      const snapPath = path.join(os.tmpdir(), `ruangkit-cloud-snap-${process.pid}-${Date.now()}.db`);
+      const secureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruangkit-cloud-snap-'));
+      fs.chmodSync(secureDir, 0o700);
+      const snapPath = path.join(secureDir, 'snapshot.db');
       try {
         const escapedSnap = snapPath.replace(/'/g, "''");
         db.exec(`VACUUM INTO '${escapedSnap}'`);
+        fs.chmodSync(snapPath, 0o600);
         const bytes = fs.readFileSync(snapPath);
         const sha = crypto.createHash('sha256').update(bytes).digest('hex');
         if (sha === this.lastSyncedSha256) {
@@ -206,7 +204,7 @@ export class GcsSqliteSync {
         return false;
       } finally {
         try {
-          fs.rmSync(snapPath, { force: true });
+          fs.rmSync(secureDir, { recursive: true, force: true });
         } catch {
           // ignore cleanup
         }

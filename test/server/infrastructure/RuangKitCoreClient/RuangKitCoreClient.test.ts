@@ -206,6 +206,7 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     const onSnap = vi.fn();
     client.onSnapshot(onSnap);
     await client.configure({ url: 'http://127.0.0.1:8080', token: 'tok', coreKey: 'key-01' });
+    expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({ redirect: 'error' });
     expect(onSnap).toHaveBeenCalledTimes(1);
     expect(client.getTransportMode()).toBe('hybrid');
     expect(client.getCachedLogs()).toHaveLength(1);
@@ -326,8 +327,11 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
       connectedCoreKeys: [],
       messageCount: 0,
     });
-    fetchSpy.mockResolvedValueOnce(new Response('<!doctype html><body>down</body>', { status: 503 }));
-    await expect(client.syncState()).rejects.toThrow('HTML error page');
+    fetchSpy.mockResolvedValueOnce(new Response('<!doctype html><title>internal-secret-host</title><body>down</body>', { status: 503 }));
+    const htmlError = await client.syncState().catch((error: unknown) => error);
+    expect(htmlError).toBeInstanceOf(Error);
+    expect((htmlError as Error).message).toContain('HTML error page');
+    expect((htmlError as Error).message).not.toContain('internal-secret-host');
 
     // Empty body 404, non-object JSON, '<unclosed' text, 400 fallback failure, & non-Error throws
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'panic' }), { status: 500 }));

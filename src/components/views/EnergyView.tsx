@@ -1,7 +1,7 @@
 import React from 'react';
 import { Download, Gauge, Zap } from 'lucide-react';
 import { AppState } from '../../types/iot';
-import { calculateActiveWatts, calculateEnergySummary } from '../../utils/iotHelpers';
+import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../utils/iotHelpers';
 
 interface EnergyViewProps {
   state: AppState;
@@ -15,10 +15,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
   const totalBreakdown = state.energyBreakdown.reduce((s, b) => s + b.kwhTotal, 0);
 
   const handleExport = () => {
-    const csv = [
-      'Timestamp,kWh,Watt',
-      ...series.map((p) => `${p.label},${p.kwh},${p.watt}`),
-    ].join('\n');
+    const csv = serializeCsvRows([['Timestamp', 'kWh', 'Watt'], ...series.map((p) => [p.label, p.kwh, p.watt])]);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
+
+const gzipAsync = promisify(zlib.gzip);
+const deflateRawAsync = promisify(zlib.deflateRaw);
 
 export interface CoreBinaryTarget {
   os: 'linux' | 'darwin' | 'windows';
@@ -237,7 +241,7 @@ interface ArchiveEntry {
   mtimeSec: number;
 }
 
-function createTarGz(entries: ArchiveEntry[]): Buffer {
+function createTar(entries: ArchiveEntry[]): Buffer {
   const chunks: Buffer[] = [];
   for (const entry of entries) {
     const fullName = entry.relPath.replace(/\\/g, '/');
@@ -278,8 +282,11 @@ function createTarGz(entries: ArchiveEntry[]): Buffer {
     }
   }
   chunks.push(Buffer.alloc(1024, 0));
-  return zlib.gzipSync(Buffer.concat(chunks), { level: 6 });
+  return Buffer.concat(chunks);
 }
+
+function createTarGz(entries: ArchiveEntry[]): Buffer { return zlib.gzipSync(createTar(entries), { level: 6 }); }
+async function createTarGzAsync(entries: ArchiveEntry[]): Promise<Buffer> { return gzipAsync(createTar(entries), { level: 6 }); }
 
 function createZip(entries: ArchiveEntry[]): Buffer {
   const localParts: Buffer[] = [];
@@ -343,6 +350,39 @@ function createZip(entries: ArchiveEntry[]): Buffer {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
+async function createZipAsync(entries: ArchiveEntry[]): Promise<Buffer> {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.relPath.replace(/\\/g, '/'), 'utf8');
+    const compressed = await deflateRawAsync(entry.content, { level: 6 });
+    const checksum = crc32(entry.content);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8); local.writeUInt16LE(0, 10); local.writeUInt16LE(0x5421, 12);
+    local.writeUInt32LE(checksum, 14); local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(entry.content.length, 22); local.writeUInt16LE(nameBuf.length, 26); local.writeUInt16LE(0, 28);
+    localParts.push(local, nameBuf, compressed);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(0x0314, 4); central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8); central.writeUInt16LE(8, 10); central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0x5421, 14); central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(compressed.length, 20); central.writeUInt32LE(entry.content.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(((0o100000 | (entry.mode & 0o777)) << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuf);
+    offset += local.length + nameBuf.length + compressed.length;
+  }
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(0, 4); eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12); eocd.writeUInt32LE(offset, 16); eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
 export type ClickablePackageResult =
   | { kind: 'file'; filePath: string; filename: string; contentType: string }
   | { kind: 'buffer'; buffer: Buffer; filename: string; contentType: string };
@@ -354,6 +394,8 @@ export class CoreInstallerService {
   private readonly releasedAt: string;
   private readonly publicAssetBaseUrl: string;
   private readonly hashCache = new Map<string, { mtimeMs: number; size: number; sha256: string }>();
+  private readonly bundleCache = new Map<string, { signature: string; result: { filename: string; contentType: string; buffer: Buffer } }>();
+  private readonly packageCache = new Map<string, { signature: string; result: ClickablePackageResult }>();
 
   constructor(workspaceRoot: string, options: { publicAssetBaseUrl?: string } = {}) {
     this.coreDir = path.resolve(workspaceRoot, 'ruangkit-core');
@@ -479,10 +521,15 @@ export class CoreInstallerService {
     }
 
     // macOS clickable .app bundle inside .zip (contains real Mach-O binary + seeded installer-config.json)
-    const binBytes = fs.readFileSync(binPath);
-    const nowSec = Math.floor(Date.now() / 1000);
     const cleanOrigin = origin.replace(/\/+$/, '');
     const cleanMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
+    const binStat = fs.statSync(binPath);
+    const packageKey = `${packageId}|${cleanOrigin}|${cleanMqtt}`;
+    const packageSignature = `${binStat.size}:${binStat.mtimeMs}:${version}`;
+    const cachedPackage = this.packageCache.get(packageKey);
+    if (cachedPackage?.signature === packageSignature) return cachedPackage.result;
+    const binBytes = fs.readFileSync(binPath);
+    const nowSec = Math.floor(Date.now() / 1000);
 
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -546,12 +593,59 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
       },
     ]);
 
-    return {
+    const result: ClickablePackageResult = {
       kind: 'buffer',
       buffer: zipBuf,
       filename,
       contentType: 'application/zip',
     };
+    this.packageCache.set(packageKey, { signature: packageSignature, result });
+    return result;
+  }
+
+  async buildClickablePackageAsync(
+    packageId: string,
+    origin: string,
+    cloudMqttBrokerUrl?: string
+  ): Promise<ClickablePackageResult | null> {
+    const def = PACKAGE_DEFS.find((candidate) => candidate.id === packageId.trim());
+    if (!def || def.format !== 'app') return this.buildClickablePackage(packageId, origin, cloudMqttBrokerUrl);
+    const version = this.getCoreVersion();
+    const filename = this.packageFilename(def, version);
+    const binPath = this.resolveBinaryAsset(def.sourceBinary);
+    if (!binPath) return null;
+    const cleanOrigin = origin.replace(/\/+$/, '');
+    const cleanMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
+    const stat = await fs.promises.stat(binPath);
+    const key = `${packageId}|${cleanOrigin}|${cleanMqtt}`;
+    const signature = `${stat.size}:${stat.mtimeMs}:${version}`;
+    const cached = this.packageCache.get(key);
+    if (cached?.signature === signature) return cached.result;
+    const binBytes = await fs.promises.readFile(binPath);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleName</key><string>Install RuangKitCore</string><key>CFBundleDisplayName</key><string>Install RuangKitCore</string><key>CFBundleIdentifier</key><string>io.ruangkit.core.installer</string><key>CFBundleVersion</key><string>${version}</string><key>CFBundleShortVersionString</key><string>${version}</string><key>CFBundleExecutable</key><string>InstallRuangKitCore</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`;
+    const launcher = `#!/bin/sh
+set -eu
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+RES="$(CDPATH= cd -- "$DIR/../Resources" && pwd)"
+BIN="$RES/ruangkit-core"
+CFG="$RES/installer-config.json"
+chmod +x "$BIN" 2>/dev/null || true
+CMD="\\\"$BIN\\\" install --config \\\"$CFG\\\""
+osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 'tell application "Terminal" to activate'
+`;
+    const config = Buffer.from(JSON.stringify({ cloudBaseUrl: cleanOrigin, cloudMqttUrl: cleanMqtt }, null, 2));
+    const buffer = await createZipAsync([
+      { relPath: 'Install RuangKitCore.app/Contents/Info.plist', content: Buffer.from(plist), mode: 0o644, mtimeSec: nowSec },
+      { relPath: 'Install RuangKitCore.app/Contents/MacOS/InstallRuangKitCore', content: Buffer.from(launcher), mode: 0o755, mtimeSec: nowSec },
+      { relPath: 'Install RuangKitCore.app/Contents/Resources/installer-config.json', content: config, mode: 0o644, mtimeSec: nowSec },
+      { relPath: 'Install RuangKitCore.app/Contents/Resources/ruangkit-core', content: binBytes, mode: 0o755, mtimeSec: nowSec },
+    ]);
+    const result: ClickablePackageResult = { kind: 'buffer', buffer, filename, contentType: 'application/zip' };
+    this.packageCache.set(key, { signature, result });
+    return result;
   }
 
   getManifest(origin: string, cloudMqttBrokerUrl?: string, assetBaseUrlOverride?: string): CoreInstallerManifest {
@@ -710,20 +804,97 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
     return entries;
   }
 
+  private async collectCoreFilesAsync(): Promise<ArchiveEntry[]> {
+    const entries: ArchiveEntry[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      const items = await fs.promises.readdir(dir, { withFileTypes: true });
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      for (const item of items) {
+        if (item.isSymbolicLink()) continue;
+        const abs = path.resolve(dir, item.name);
+        if (!abs.startsWith(this.coreDir + path.sep)) continue;
+        if (item.isDirectory()) {
+          if (!EXCLUDED_DIR_NAMES.has(item.name)) await walk(abs);
+          continue;
+        }
+        if (!item.isFile() || isExcludedFile(item.name)) continue;
+        const rel = path.relative(this.coreDir, abs).replace(/\\/g, '/');
+        const stat = await fs.promises.stat(abs);
+        entries.push({
+          relPath: `ruangkit-core/${rel}`,
+          content: await fs.promises.readFile(abs),
+          mode: rel.endsWith('.sh') ? 0o755 : 0o644,
+          mtimeSec: Math.floor(stat.mtimeMs / 1000),
+        });
+      }
+    };
+    await walk(this.coreDir);
+    return entries;
+  }
+
   buildCoreBundle(format: 'tar.gz' | 'zip'): { filename: string; contentType: string; buffer: Buffer } {
+    const signature = this.getCoreFilesSignature();
+    const cached = this.bundleCache.get(format);
+    if (cached?.signature === signature) return cached.result;
     const version = this.getCoreVersion();
     const entries = this.collectCoreFiles();
-    if (format === 'zip') {
-      return {
-        filename: `ruangkit-core-v${version}.zip`,
-        contentType: 'application/zip',
-        buffer: createZip(entries),
-      };
-    }
-    return {
-      filename: `ruangkit-core-v${version}.tar.gz`,
-      contentType: 'application/gzip',
-      buffer: createTarGz(entries),
+    const result = format === 'zip'
+      ? { filename: `ruangkit-core-v${version}.zip`, contentType: 'application/zip', buffer: createZip(entries) }
+      : { filename: `ruangkit-core-v${version}.tar.gz`, contentType: 'application/gzip', buffer: createTarGz(entries) };
+    this.bundleCache.set(format, { signature, result });
+    return result;
+  }
+
+  async buildCoreBundleAsync(format: 'tar.gz' | 'zip'): Promise<{ filename: string; contentType: string; buffer: Buffer }> {
+    const signature = await this.getCoreFilesSignatureAsync();
+    const cached = this.bundleCache.get(format);
+    if (cached?.signature === signature) return cached.result;
+    const version = this.getCoreVersion();
+    const entries = await this.collectCoreFilesAsync();
+    const result = format === 'zip'
+      ? { filename: `ruangkit-core-v${version}.zip`, contentType: 'application/zip', buffer: await createZipAsync(entries) }
+      : { filename: `ruangkit-core-v${version}.tar.gz`, contentType: 'application/gzip', buffer: await createTarGzAsync(entries) };
+    this.bundleCache.set(format, { signature, result });
+    return result;
+  }
+
+  private getCoreFilesSignature(): string {
+    const rows: string[] = [];
+    const walk = (dir: string) => {
+      let files: Array<string | { name: string }>;
+      try { files = fs.readdirSync(dir) as unknown as Array<string | { name: string }>; } catch { return; }
+      for (const entry of files) {
+        const name = typeof entry === 'string' ? entry : entry.name;
+        const full = path.join(dir, name);
+        try {
+          const stat = fs.statSync(full);
+          if (stat.isDirectory()) walk(full);
+          else if (stat.isFile() && !/\.git|node_modules|dist\//.test(full)) rows.push(`${full}:${stat.size}:${stat.mtimeMs}`);
+        } catch { /* file was removed during scan */ }
+      }
     };
+    walk(this.coreDir);
+    return rows.join('|');
+  }
+
+  private async getCoreFilesSignatureAsync(): Promise<string> {
+    const rows: string[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      let items: fs.Dirent[];
+      try { items = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      for (const item of items) {
+        const full = path.join(dir, item.name);
+        if (item.isSymbolicLink()) continue;
+        if (item.isDirectory()) {
+          if (!EXCLUDED_DIR_NAMES.has(item.name)) await walk(full);
+        } else if (item.isFile() && !isExcludedFile(item.name)) {
+          const stat = await fs.promises.stat(full);
+          rows.push(`${full}:${stat.size}:${stat.mtimeMs}`);
+        }
+      }
+    };
+    await walk(this.coreDir);
+    return rows.join('|');
   }
 }
