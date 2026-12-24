@@ -139,6 +139,8 @@ describe('server/infrastructure/CoreInstallerService', () => {
     );
     fs.mkdirSync(path.join(ws, 'ruangkit-core', 'dist', 'ruangkit-core-linux-arm64'));
     fs.mkdirSync(path.join(ws, 'ruangkit-core', 'dist', 'ruangkit-core_2.1.0_arm64.deb'));
+    fs.mkdirSync(path.join(ws, 'ruangkit-core', 'target', 'debug'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'ruangkit-core', 'target', 'debug', 'do-not-ship.bin'), 'BUILD_ARTIFACT');
 
     const svc = new CoreInstallerService(ws, {
       publicAssetBaseUrl: 'https://storage.googleapis.com/b/p/',
@@ -223,6 +225,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
     expect(tgzBundle.filename).toBe('ruangkit-core-v2.1.0.tar.gz');
     const tarRaw = zlib.gunzipSync(tgzBundle.buffer).toString('utf8');
     expect(tarRaw).toContain('ruangkit-core/run.sh');
+    expect(tarRaw).not.toContain('ruangkit-core/target/');
     expect(tarRaw).not.toContain('ruangkit-core/.env\0');
     expect(zlib.gunzipSync(asyncTarGz.buffer).toString('utf8')).toContain('ruangkit-core/run.sh');
 
