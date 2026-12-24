@@ -16,6 +16,9 @@ command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum is required to create 
 [ -n "${CORE_SIGNING_KEY:-}" ] || { echo "CORE_SIGNING_KEY must contain the base64 Ed25519 32-byte seed" >&2; exit 1; }
 VERSION="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' "$CARGO_TOML" | head -n 1)"
 [ -n "$VERSION" ] || { echo "Could not read package version from Cargo.toml" >&2; exit 1; }
+RELEASE_TAG="v${VERSION}"
+printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+  || { echo "Cargo version cannot be represented as a validated vX.Y.Z release tag" >&2; exit 1; }
 
 CORE_SIGNING_PUBLIC_KEY="$(CORE_SIGNING_KEY="$CORE_SIGNING_KEY" node <<'NODE'
 const c = require('node:crypto');
@@ -37,7 +40,10 @@ mkdir -p "$DIST_DIR"
 export DIST_DIR
 # Remove obsolete Go outputs and previous manifests so they cannot be signed accidentally.
 rm -f "$DIST_DIR"/ruangkit-core-* "$DIST_DIR"/ruangkit-core_*.deb \
-  "$DIST_DIR"/SHA256SUMS "$DIST_DIR"/SHA256SUMS.sig "$DIST_DIR"/SHA256SUMS.pub
+  "$DIST_DIR"/SHA256SUMS "$DIST_DIR"/SHA256SUMS.sig
+printf '%s\n' "$RELEASE_TAG" > "$DIST_DIR/VERSION"
+[ "$(cat "$DIST_DIR/VERSION")" = "$RELEASE_TAG" ] \
+  || { echo "VERSION release tag fixture did not round-trip exactly" >&2; exit 1; }
 
 build_target() {
   OS="$1" ARCH="$2" TARGET="$3"
@@ -76,7 +82,7 @@ EOF
   dpkg-deb --build --root-owner-group "$PKG_ROOT" "${DIST_DIR}/ruangkit-core_${VERSION}_${ARCH}.deb" >/dev/null
 done
 
-(cd "$DIST_DIR" && sha256sum ruangkit-core-* ruangkit-core_*.deb > SHA256SUMS)
+(cd "$DIST_DIR" && sha256sum VERSION ruangkit-core-* ruangkit-core_*.deb > SHA256SUMS)
 CORE_SIGNING_KEY="$CORE_SIGNING_KEY" node <<'NODE'
 const c = require('node:crypto');
 const fs = require('node:fs');
