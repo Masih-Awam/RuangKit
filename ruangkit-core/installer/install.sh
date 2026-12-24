@@ -8,14 +8,13 @@ set -eu
 
 DEFAULT_CLOUD_URL="__RUANGKIT_CLOUD_URL__"
 DEFAULT_CLOUD_MQTT_URL="__RUANGKIT_CLOUD_MQTT_URL__"
-DEFAULT_ASSET_BASE_URL="__RUANGKIT_ASSET_BASE_URL__"
 # This raw 32-byte Ed25519 public key is pinned by a trusted source change.
 # It is intentionally never fetched from the release being verified.
 CORE_SIGNING_PUBLIC_KEY_B64="__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__"
 
 RUANGKIT_CLOUD_URL="${RUANGKIT_CLOUD_URL:-$DEFAULT_CLOUD_URL}"
 RUANGKIT_CLOUD_MQTT_URL="${RUANGKIT_CLOUD_MQTT_URL:-$DEFAULT_CLOUD_MQTT_URL}"
-RUANGKIT_ASSET_BASE_URL="${RUANGKIT_ASSET_BASE_URL:-$DEFAULT_ASSET_BASE_URL}"
+RUANGKIT_CORE_VERSION="${RUANGKIT_CORE_VERSION:-}"
 RUANGKIT_NO_TUI="${RUANGKIT_NO_TUI:-0}"
 WITH_SERVICE=0
 WITH_MOSQUITTO=0
@@ -41,8 +40,7 @@ while [ $# -gt 0 ]; do
       ;;
     --asset-url)
       [ "$#" -ge 2 ] || fail "--asset-url requires a value."
-      RUANGKIT_ASSET_BASE_URL="$2"
-      shift 2
+      fail "Custom asset URLs are no longer supported; releases use versioned GitHub Releases assets."
       ;;
     --build-from-source)
       BUILD_FROM_SOURCE=1
@@ -69,7 +67,8 @@ while [ $# -gt 0 ]; do
 RuangKitCore Native Installer (Linux & macOS, Zero Docker)
 
 Usage:
-  sh install.sh [--cloud-url URL] [--cloud-mqtt MQTTS_URL] [--asset-url HTTPS_URL]
+  sh install.sh [--cloud-url URL] [--cloud-mqtt MQTTS_URL]
+                [--version vX.Y.Z]
                 [--service] [--mosquitto] [--zigbee2mqtt] [--no-tui]
                 [--build-from-source]
 
@@ -77,6 +76,11 @@ Remote installs require HTTPS, a valid Ed25519-signed SHA256SUMS file, and a mat
 --build-from-source is an explicit developer-only local Cargo build and does not bypass remote verification.
 EOF
       exit 0
+      ;;
+    --version)
+      [ "$#" -ge 2 ] || fail "--version requires a value."
+      RUANGKIT_CORE_VERSION="$2"
+      shift 2
       ;;
     *)
       fail "Unknown installer argument: $1"
@@ -90,11 +94,7 @@ esac
 case "$RUANGKIT_CLOUD_MQTT_URL" in
   __RUANGKIT_*) RUANGKIT_CLOUD_MQTT_URL="" ;;
 esac
-case "$RUANGKIT_ASSET_BASE_URL" in
-  __RUANGKIT_*) RUANGKIT_ASSET_BASE_URL="" ;;
-esac
 RUANGKIT_CLOUD_URL="${RUANGKIT_CLOUD_URL%/}"
-RUANGKIT_ASSET_BASE_URL="${RUANGKIT_ASSET_BASE_URL%/}"
 
 LOCAL_BUILD_DIR=""
 if [ "$BUILD_FROM_SOURCE" -eq 1 ]; then
@@ -105,10 +105,6 @@ if [ "$BUILD_FROM_SOURCE" -eq 1 ]; then
     fi
   done
   [ -n "$LOCAL_BUILD_DIR" ] || fail "--build-from-source requires a local ruangkit-core/Cargo.toml."
-fi
-
-if [ "$BUILD_FROM_SOURCE" -eq 0 ] && [ -z "$RUANGKIT_ASSET_BASE_URL" ] && [ -z "$RUANGKIT_CLOUD_URL" ]; then
-  fail "RUANGKIT_ASSET_BASE_URL or RUANGKIT_CLOUD_URL is not set."
 fi
 
 RAW_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -211,7 +207,7 @@ TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t ruangkit-core)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 
-log "Installing RuangKitCore native (${OS}/${ARCH}, zero Docker) from ${RUANGKIT_ASSET_BASE_URL:-${RUANGKIT_CLOUD_URL:-local source}}"
+log "Installing RuangKitCore native (${OS}/${ARCH}, zero Docker) from versioned GitHub Releases assets"
 
 ASSET_NAME="ruangkit-core-${OS}-${ARCH}"
 STAGED_BIN="${TMP_DIR}/ruangkit-core"
@@ -227,19 +223,21 @@ if [ "$BUILD_FROM_SOURCE" -eq 1 ]; then
   chmod 0755 "$STAGED_BIN"
   BINARY_OK=1
 else
-  [ -n "$RUANGKIT_ASSET_BASE_URL" ] || [ -n "$RUANGKIT_CLOUD_URL" ] || fail "No HTTPS release source configured."
   command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 is required to verify signed release checksums."
-  if [ -n "$RUANGKIT_ASSET_BASE_URL" ]; then
-    RELEASE_BASE="$RUANGKIT_ASSET_BASE_URL"
-    SUMS_URL="${RELEASE_BASE}/SHA256SUMS"
-    SIGNATURE_URL="${RELEASE_BASE}/SHA256SUMS.sig"
-    BINARY_URL="${RELEASE_BASE}/${ASSET_NAME}"
-  else
-    RELEASE_BASE="${RUANGKIT_CLOUD_URL}/api/installer/core"
-    SUMS_URL="${RELEASE_BASE}/SHA256SUMS"
-    SIGNATURE_URL="${RELEASE_BASE}/SHA256SUMS.sig"
-    BINARY_URL="${RELEASE_BASE}/binary/${ASSET_NAME}"
+  RELEASE_TAG="$RUANGKIT_CORE_VERSION"
+  if [ -z "$RELEASE_TAG" ]; then
+    RELEASE_INFO="${TMP_DIR}/latest-release.json"
+    fetch_to "https://api.github.com/repos/farismnrr/RuangKit/releases/latest" "$RELEASE_INFO" \
+      || fail "Could not resolve the latest GitHub Release over HTTPS."
+    RELEASE_TAG="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$RELEASE_INFO" | head -n 1)"
   fi
+  case "$RELEASE_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) fail "Release version must be a v-prefixed SemVer tag (vX.Y.Z)." ;; esac
+  printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' \
+    || fail "Release version must be a v-prefixed SemVer tag (vX.Y.Z)."
+  RELEASE_BASE="https://github.com/farismnrr/RuangKit/releases/download/${RELEASE_TAG}"
+  SUMS_URL="${RELEASE_BASE}/SHA256SUMS"
+  SIGNATURE_URL="${RELEASE_BASE}/SHA256SUMS.sig"
+  BINARY_URL="${RELEASE_BASE}/${ASSET_NAME}"
   SUMS_FILE="${TMP_DIR}/SHA256SUMS"
   SIG_FILE="${TMP_DIR}/SHA256SUMS.sig"
   log "Downloading signed release checksums for ${ASSET_NAME}..."
