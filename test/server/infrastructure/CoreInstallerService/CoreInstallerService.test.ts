@@ -169,6 +169,14 @@ describe('server/infrastructure/CoreInstallerService', () => {
       'mqtts://b.test'
     );
     expect(macApp?.kind).toBe('buffer');
+    const concurrentRead = vi.spyOn(fs.promises, 'readFile');
+    const [parallelPackageA, parallelPackageB] = await Promise.all([
+      svc.buildClickablePackageAsync('macos-arm64-app', 'https://parallel-cloud.example.com', 'mqtts://b.test'),
+      svc.buildClickablePackageAsync('macos-arm64-app', 'https://parallel-cloud.example.com', 'mqtts://b.test'),
+    ]);
+    expect(parallelPackageA).toBe(parallelPackageB);
+    expect(concurrentRead).toHaveBeenCalledTimes(1);
+    concurrentRead.mockRestore();
     const asyncMacApp = await svc.buildClickablePackageAsync('macos-arm64-app', 'https://cloud.example.com', 'mqtts://b.test');
     expect((await svc.buildClickablePackageAsync('macos-arm64-app', 'https://cloud.example.com', 'mqtts://b.test'))).toBe(asyncMacApp);
     expect(asyncMacApp?.kind).toBe('buffer');
@@ -190,6 +198,12 @@ describe('server/infrastructure/CoreInstallerService', () => {
 
     const zipBundle = svc.buildCoreBundle('zip');
     expect(svc.buildCoreBundle('zip').buffer).toBe(zipBundle.buffer);
+    const parallelBundleSvc = new CoreInstallerService(ws);
+    const [parallelBundleA, parallelBundleB] = await Promise.all([
+      parallelBundleSvc.buildCoreBundleAsync('zip'),
+      parallelBundleSvc.buildCoreBundleAsync('zip'),
+    ]);
+    expect(parallelBundleA).toBe(parallelBundleB);
     const asyncZip = await svc.buildCoreBundleAsync('zip');
     expect((await svc.buildCoreBundleAsync('zip')).buffer).toBe(asyncZip.buffer);
     let timerRan = false;

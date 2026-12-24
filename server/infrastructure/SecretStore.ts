@@ -2,16 +2,13 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 const PREFIX = 'rksec:v1:';
-const ephemeralTestKey = crypto.randomBytes(32);
 
 export class SecretStore {
   private readonly key: Buffer;
 
   constructor(rawKey = process.env.RUANGKIT_SECRET_KEY || '') {
-    if (!rawKey && process.env.NODE_ENV === 'production') {
-      throw new Error('RUANGKIT_SECRET_KEY must be configured in production.');
-    }
-    const key = rawKey ? Buffer.from(rawKey, 'base64') : ephemeralTestKey;
+    if (!rawKey) throw new Error('RUANGKIT_SECRET_KEY must be configured to persist secrets.');
+    const key = Buffer.from(rawKey, 'base64');
     if (key.length !== 32) throw new Error('RUANGKIT_SECRET_KEY must be base64 encoded 32 bytes.');
     this.key = key;
   }
