@@ -54,8 +54,32 @@ jobs:
           cargo install cargo-audit --locked
           cargo audit
 
+  verify-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          persist-credentials: false
+
+      - name: Install Rust stable
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Check and test Windows Rust targets
+        working-directory: ruangkit-core
+        shell: pwsh
+        run: |
+          cargo check --all-targets
+          cargo test --all-targets
+
   trust-anchor:
-    needs: verify
+    needs: [verify, verify-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -219,7 +243,6 @@ jobs:
     env:
       CORE_SIGNING_KEY: ${{ secrets.CORE_SIGNING_KEY }}
       RELEASE_TAG: ${{ needs.trust-anchor.outputs.release_tag }}
-      CORE_SIGNING_PUBLIC_KEY: ${{ needs.trust-anchor.outputs.public_key }}
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -240,9 +263,8 @@ jobs:
           set -euo pipefail
           cp ruangkit-core/installer/install.sh dist/install.sh
           cp ruangkit-core/installer/install.ps1 dist/install.ps1
-          printf '%s\n' "$CORE_SIGNING_PUBLIC_KEY" > dist/SHA256SUMS.pub
           cd dist
-          find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name SHA256SUMS.sig ! -name SHA256SUMS.pub ! -name SHA256SUMS.cosign.bundle -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name SHA256SUMS.sig ! -name SHA256SUMS.cosign.bundle -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
 
       - name: Sign checksums with pinned Ed25519 key
         shell: bash
