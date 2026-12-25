@@ -1,4 +1,17 @@
 import { WS_CLIENT_ACTIONS, type WsClientAction } from '../../src/domain/standards.ts';
+import {
+  ACCOUNT_ROLES,
+  DEVICE_CATEGORIES,
+  INTEGRATION_PROTOCOLS,
+  SCENE_ICONS,
+  SECURITY_MODES,
+  TUYA_LOCAL_VERSIONS,
+  TUYA_REGIONS,
+  WIDGET_ACCENTS,
+  WIDGET_TYPES,
+  WORKSPACE_MEMBER_ROLES,
+} from '../../src/types/iot.ts';
+import { CLOUD_TELEMETRY_KINDS } from '../domain/ports.ts';
 
 export const CLOUD_REST_ENDPOINTS = [
   'GET /.well-known/jwks.json',
@@ -121,8 +134,8 @@ const WS_ACTION_DESCRIPTIONS: Record<
         coreId: { type: 'string' },
         name: { type: 'string', minLength: 2 },
         roomId: { type: 'string' },
-        category: { type: 'string', enum: ['lighting', 'blinds', 'climate', 'sensors', 'meters', 'switches'] },
-        protocol: { type: 'string', enum: ['mqtt', 'zigbee2mqtt', 'tuya_cloud', 'tuya_local', 'esp32', 'esp8266', 'wifi'] },
+        category: { type: 'string', enum: [...DEVICE_CATEGORIES] },
+        protocol: { type: 'string', enum: [...INTEGRATION_PROTOCOLS] },
         mqttTopic: { type: 'string' },
         commandTopic: { type: 'string' },
         wattage: { type: 'number', minimum: 0 },
@@ -166,7 +179,7 @@ const WS_ACTION_DESCRIPTIONS: Record<
     dataSchema: {
       type: 'object',
       required: ['mode'],
-      properties: { mode: { type: 'string', enum: ['Armed Away', 'Armed Home', 'Disarmed'] } },
+      properties: { mode: { type: 'string', enum: [...SECURITY_MODES] } },
     },
   },
   'mcu:pin:set': {
@@ -188,11 +201,11 @@ const WS_ACTION_DESCRIPTIONS: Record<
       required: ['title'],
       properties: {
         title: { type: 'string' },
-        type: { type: 'string', enum: ['toggle', 'slider', 'gauge', 'value', 'button'] },
+        type: { type: 'string', enum: [...WIDGET_TYPES] },
         mcuId: { type: 'string' },
         virtualPin: { type: 'string' },
         roomId: { type: 'string' },
-        accent: { type: 'string', enum: ['blue', 'amber', 'emerald', 'coral', 'purple'] },
+        accent: { type: 'string', enum: [...WIDGET_ACCENTS] },
         unit: { type: 'string' },
         min: { type: 'number' },
         max: { type: 'number' },
@@ -214,8 +227,8 @@ const WS_ACTION_DESCRIPTIONS: Record<
       required: ['name'],
       properties: {
         name: { type: 'string' },
-        accent: { type: 'string', enum: ['blue', 'amber', 'emerald', 'coral', 'purple'] },
-        icon: { type: 'string', enum: ['sun', 'film', 'briefcase', 'shield', 'moon'] },
+        accent: { type: 'string', enum: [...WIDGET_ACCENTS] },
+        icon: { type: 'string', enum: [...SCENE_ICONS] },
         actions: { type: 'array' },
       },
     },
@@ -260,7 +273,7 @@ const WS_ACTION_DESCRIPTIONS: Record<
       properties: {
         name: { type: 'string' },
         email: { type: 'string', format: 'email' },
-        role: { type: 'string', enum: ['Administrator', 'Member', 'Guest'] },
+        role: { type: 'string', enum: [...WORKSPACE_MEMBER_ROLES] },
       },
     },
   },
@@ -326,7 +339,7 @@ const WS_ACTION_DESCRIPTIONS: Record<
       required: ['clientId', 'clientSecret'],
       properties: {
         coreId: { type: 'string' },
-        region: { type: 'string', enum: ['sg', 'us', 'us-e', 'eu', 'eu-w', 'in', 'cn'] },
+        region: { type: 'string', enum: [...TUYA_REGIONS] },
         clientId: { type: 'string' },
         clientSecret: { type: 'string', writeOnly: true },
         uid: { type: 'string' },
@@ -347,7 +360,7 @@ const WS_ACTION_DESCRIPTIONS: Record<
         deviceId: { type: 'string' },
         localKey: { type: 'string', writeOnly: true },
         ip: { type: 'string', format: 'ipv4' },
-        version: { type: 'string', enum: ['3.1', '3.3', '3.4', '3.5'] },
+        version: { type: 'string', enum: [...TUYA_LOCAL_VERSIONS] },
         dpIndex: { type: 'integer', minimum: 1 },
         dpCode: { type: 'string' },
         name: { type: 'string' },
@@ -462,7 +475,7 @@ export function buildCloudOpenApiSpec() {
             id: { type: 'string' },
             name: { type: 'string' },
             email: { type: 'string', format: 'email' },
-            role: { type: 'string', enum: ['Administrator', 'Member'] },
+            role: { type: 'string', enum: [...ACCOUNT_ROLES] },
           },
         },
         AuthResponse: {
@@ -604,7 +617,7 @@ export function buildCloudOpenApiSpec() {
                 type: 'object',
                 required: ['kind', 'receivedAtIso'],
                 properties: {
-                  kind: { type: 'string', enum: ['mqtt', 'zigbee', 'tuya_local', 'tuya_conn', 'log'] },
+                  kind: { type: 'string', enum: [...CLOUD_TELEMETRY_KINDS] },
                   topic: { type: 'string' },
                   payloadText: { type: 'string' },
                   deviceId: { type: 'string' },

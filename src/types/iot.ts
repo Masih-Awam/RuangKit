@@ -7,27 +7,19 @@ export type NavTab =
   | 'activity'
   | 'profile';
 
-export type DeviceCategory =
-  | 'lighting'
-  | 'blinds'
-  | 'climate'
-  | 'sensors'
-  | 'meters'
-  | 'switches';
+export const DEVICE_CATEGORIES = ['lighting', 'blinds', 'climate', 'sensors', 'meters', 'switches'] as const;
+export type DeviceCategory = (typeof DEVICE_CATEGORIES)[number];
 
-export type IntegrationProtocol =
-  | 'mqtt'
-  | 'zigbee2mqtt'
-  | 'tuya_cloud'
-  | 'tuya_local'
-  | 'esp32'
-  | 'esp8266'
-  | 'wifi';
+export const INTEGRATION_PROTOCOLS = ['mqtt', 'zigbee2mqtt', 'tuya_cloud', 'tuya_local', 'esp32', 'esp8266', 'wifi'] as const;
+export type IntegrationProtocol = (typeof INTEGRATION_PROTOCOLS)[number];
 
-export type TuyaRegion = 'sg' | 'us' | 'us-e' | 'eu' | 'eu-w' | 'in' | 'cn';
-export type TuyaLocalVersion = '3.1' | '3.3' | '3.4' | '3.5';
+export const TUYA_REGIONS = ['sg', 'us', 'us-e', 'eu', 'eu-w', 'in', 'cn'] as const;
+export type TuyaRegion = (typeof TUYA_REGIONS)[number];
+export const TUYA_LOCAL_VERSIONS = ['3.1', '3.3', '3.4', '3.5'] as const;
+export type TuyaLocalVersion = (typeof TUYA_LOCAL_VERSIONS)[number];
 
-export type SecurityMode = 'Armed Away' | 'Armed Home' | 'Disarmed';
+export const SECURITY_MODES = ['Armed Away', 'Armed Home', 'Disarmed'] as const;
+export type SecurityMode = (typeof SECURITY_MODES)[number];
 
 export interface HomeSpace {
   id: string;
@@ -125,8 +117,13 @@ export interface Microcontroller {
   mapY: number;
 }
 
-export type WidgetType = 'toggle' | 'slider' | 'gauge' | 'value' | 'button';
-export type WidgetAccent = 'blue' | 'amber' | 'emerald' | 'coral' | 'purple';
+export const WIDGET_TYPES = ['toggle', 'slider', 'gauge', 'value', 'button'] as const;
+export type WidgetType = (typeof WIDGET_TYPES)[number];
+export const WIDGET_ACCENTS = ['blue', 'amber', 'emerald', 'coral', 'purple'] as const;
+export type WidgetAccent = (typeof WIDGET_ACCENTS)[number];
+export const SCENE_ICONS = ['sun', 'film', 'briefcase', 'shield', 'moon'] as const;
+export const WORKSPACE_MEMBER_ROLES = ['Administrator', 'Member', 'Guest'] as const;
+export const ACCOUNT_ROLES = ['Administrator', 'Member'] as const;
 
 export interface DashboardWidget {
   id: string;
@@ -358,7 +355,7 @@ export interface ActivityLog {
 export interface HouseholdMember {
   id: string;
   name: string;
-  role: 'Administrator' | 'Member' | 'Guest';
+  role: (typeof WORKSPACE_MEMBER_ROLES)[number];
   email: string;
   avatarVariant: 'raka' | 'nadia' | 'bima' | 'clara' | 'dion';
   locationLabel: string;
@@ -380,7 +377,7 @@ export interface AuthUser {
   id: string;
   name: string;
   email: string;
-  role: 'Administrator' | 'Member';
+  role: (typeof ACCOUNT_ROLES)[number];
 }
 
 export interface AppState {

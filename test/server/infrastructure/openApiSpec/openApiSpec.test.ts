@@ -5,7 +5,20 @@ import {
   CLOUD_MQTT_CORE_RPC_ACTIONS,
   CLOUD_REST_ENDPOINTS,
 } from '../../../../server/infrastructure/openApiSpec.ts';
+import { CLOUD_TELEMETRY_KINDS } from '../../../../server/domain/ports.ts';
 import { WS_CLIENT_ACTIONS } from '../../../../src/domain/standards.ts';
+import {
+  ACCOUNT_ROLES,
+  DEVICE_CATEGORIES,
+  INTEGRATION_PROTOCOLS,
+  SCENE_ICONS,
+  SECURITY_MODES,
+  TUYA_LOCAL_VERSIONS,
+  TUYA_REGIONS,
+  WIDGET_ACCENTS,
+  WIDGET_TYPES,
+  WORKSPACE_MEMBER_ROLES,
+} from '../../../../src/types/iot.ts';
 
 describe('server/infrastructure/openApiSpec', () => {
   it('matches documented REST routes and Cloud MQTT actions to runtime declarations', () => {
@@ -22,6 +35,24 @@ describe('server/infrastructure/openApiSpec', () => {
       .filter((action, index, all) => all.indexOf(action) === index)
       .sort();
     expect(runtimeRpcActions).toEqual([...CLOUD_MQTT_CORE_RPC_ACTIONS].sort());
+  });
+
+  it('keeps stable runtime enum unions aligned with OpenAPI schemas', () => {
+    const spec = buildCloudOpenApiSpec();
+    const schemas = spec.components.schemas as Record<string, { properties: Record<string, { enum?: string[]; items?: { properties: Record<string, { enum?: string[] }> } }> }>;
+    const actions = (spec.paths as Record<string, Record<string, Record<string, unknown>>>)['/ws']?.get?.['x-ws-actions'] as Record<string, { dataSchema: { properties?: Record<string, { enum?: string[] }> } }>;
+    const actionEnum = (name: string, property: string) => actions[name]?.dataSchema.properties?.[property]?.enum;
+    expect(schemas.CloudTelemetryBatchEnvelope.properties.packets.items?.properties.kind.enum).toEqual([...CLOUD_TELEMETRY_KINDS]);
+    expect(actionEnum('device:provision', 'category')).toEqual([...DEVICE_CATEGORIES]);
+    expect(actionEnum('device:provision', 'protocol')).toEqual([...INTEGRATION_PROTOCOLS]);
+    expect(actionEnum('security:set', 'mode')).toEqual([...SECURITY_MODES]);
+    expect(actionEnum('widget:add', 'type')).toEqual([...WIDGET_TYPES]);
+    expect(actionEnum('widget:add', 'accent')).toEqual([...WIDGET_ACCENTS]);
+    expect(actionEnum('scene:add', 'icon')).toEqual([...SCENE_ICONS]);
+    expect(actionEnum('member:add', 'role')).toEqual([...WORKSPACE_MEMBER_ROLES]);
+    expect(actionEnum('tuya:cloud:configure', 'region')).toEqual([...TUYA_REGIONS]);
+    expect(actionEnum('tuya:local:connect', 'version')).toEqual([...TUYA_LOCAL_VERSIONS]);
+    expect(schemas.AuthUser.properties.role.enum).toEqual([...ACCOUNT_ROLES]);
   });
 
   it('documents every REST endpoint, WS action, JWKS, Cloud MQTT channel, and contains no secrets', () => {
