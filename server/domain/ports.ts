@@ -26,7 +26,7 @@ export interface CloudMqttConnectConfig {
 }
 
 export interface CloudTelemetryBatchItem {
-  kind: 'mqtt' | 'zigbee' | 'tuya_local' | 'tuya_conn' | 'log';
+  kind: 'mqtt' | 'zigbee' | 'tuya_local' | 'tuya_conn' | 'tuya_local_discovery' | 'log';
   topic?: string;
   payloadText?: string;
   deviceId?: string;
@@ -36,6 +36,7 @@ export interface CloudTelemetryBatchItem {
   model?: string;
   metrics?: Record<string, number | boolean | string>;
   online?: boolean;
+  device?: TuyaDiscoveredLanDevice;
   log?: CoreLogEntry;
   receivedAtIso: string;
 }

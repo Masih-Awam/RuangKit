@@ -1498,8 +1498,12 @@ fn parse_discovery_response(
             false,
         )
         .ok()?;
-        let plaintext = if serde_json::from_slice::<Value>(&frame.payload).is_ok() {
-            frame.payload
+        let mut plaintext = frame.payload;
+        while plaintext.last() == Some(&0) {
+            plaintext.pop();
+        }
+        let plaintext = if serde_json::from_slice::<Value>(&plaintext).is_ok() {
+            plaintext
         } else {
             let with_retcode = crate::tuya::decode_frame(
                 crate::tuya::TuyaProtocolVersion::V35,
@@ -1511,7 +1515,11 @@ fn parse_discovery_response(
             if with_retcode.retcode != Some(0) {
                 return None;
             }
-            with_retcode.payload
+            let mut payload = with_retcode.payload;
+            while payload.last() == Some(&0) {
+                payload.pop();
+            }
+            payload
         };
         owned_payload = plaintext;
         &owned_payload
@@ -2401,6 +2409,50 @@ fn now_iso() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
+        let secrets =
+            std::sync::Arc::new(crate::secret_store::SecretStore::from_environment(true).unwrap());
+        let db = crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets)
+            .unwrap();
+        db.execute(
+            "INSERT INTO tuya_local_devices(device_id,local_key,ip,version,online,updated_at) VALUES('device-restore','rksec:v1:corrupt','192.168.1.4','3.3',1,'2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let state = crate::AppState {
+            config: std::sync::Arc::new(crate::config::CoreConfig {
+                bind_host: "127.0.0.1".into(),
+                port: 0,
+                token: secrecy::SecretString::new("test-token".into()),
+                name: "test-core".into(),
+                db_path: std::path::PathBuf::from(":memory:"),
+                cloud_mqtt_url: None,
+                cloud_mqtt_username: None,
+                cloud_mqtt_password: None,
+                cloud_mqtt_core_key: None,
+                coalesce_ms: 100,
+            }),
+            db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
+            booted_at: std::time::Instant::now(),
+            core_key: "core_0123456789abcdef0123456789abcdef".into(),
+            cloud_mqtt: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            telemetry: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            local_mqtt_stop: std::sync::Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+            tuya_sessions: std::sync::Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+            local_status: std::sync::Arc::new(tokio::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+            secrets,
+        };
+        let error = super::restore_saved_sessions(&state).await.unwrap_err();
+        assert!(error.contains("decrypt saved Tuya key for device-restore"));
+    }
+
     #[test]
     fn cloud_credentials_reuse_only_on_same_broker_and_fail_closed_on_bad_ciphertext() {
         let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
@@ -2563,6 +2615,25 @@ mod tests {
         )
         .unwrap();
         assert!(super::parse_discovery_response(&v35, peer, "192.168.10.0/24", false).is_some());
+        let mut padded_plaintext =
+            br#"{"gwId":"device-pad","ip":"192.168.10.4","version":"3.5"}"#.to_vec();
+        padded_plaintext.extend_from_slice(&[0, 0]);
+        let padded_no_retcode = crate::tuya::encode_frame(
+            crate::tuya::TuyaProtocolVersion::V35,
+            12,
+            0x08,
+            &padded_plaintext,
+            &udp_key,
+            None,
+        )
+        .unwrap();
+        assert!(super::parse_discovery_response(
+            &padded_no_retcode,
+            peer,
+            "192.168.10.0/24",
+            false,
+        )
+        .is_some());
         let mut bad_v35 = v35;
         bad_v35[20] ^= 1;
         assert!(
@@ -2579,6 +2650,16 @@ mod tests {
         assert!(super::valid_tuya_device_id("device-01"));
         assert!(!super::valid_tuya_device_id("../bad"));
         assert!(!super::valid_tuya_device_id("a"));
+    }
+
+    #[test]
+    fn tuya_discovery_source_port_policy_accepts_only_expected_vendor_ports() {
+        assert!(super::valid_discovery_source_port(6666, 6666));
+        assert!(super::valid_discovery_source_port(6667, 6667));
+        assert!(!super::valid_discovery_source_port(6667, 6666));
+        assert!(!super::valid_discovery_source_port(6666, 6667));
+        assert!(!super::valid_discovery_source_port(45678, 6667));
+        assert!(!super::valid_discovery_source_port(6667, 1234));
     }
 
     #[tokio::test]

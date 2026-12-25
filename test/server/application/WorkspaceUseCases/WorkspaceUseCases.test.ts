@@ -604,6 +604,30 @@ describe('server/application/WorkspaceUseCases', () => {
     db.close();
   });
 
+  it('applies Tuya LAN discovery telemetry for cloud-only cores', async () => {
+    const core = makeMockCoreClient('core-cloud-only', 'key-cloud-only', false);
+    const { uc, db } = setup([core]);
+    uc.getOrCreateWorkspace('u1');
+
+    await uc.handleCloudTelemetryBatch('key-cloud-only', {
+      coreKey: 'key-cloud-only',
+      sentAtIso: '2026-01-02T03:04:05.000Z',
+      packets: [
+        {
+          kind: 'tuya_local_discovery',
+          device: { id: 'device-lan-1', ip: '192.168.1.44', version: '3.5' },
+          receivedAtIso: '2026-01-02T03:04:05.000Z',
+        },
+      ],
+    });
+
+    expect(uc.getOrCreateWorkspace('u1').tuyaStatus.discoveredLan).toEqual([
+      { id: 'device-lan-1', ip: '192.168.1.44', version: '3.5' },
+    ]);
+    expect(core.markCloudMqttPresence).toHaveBeenCalledWith(true);
+    db.close();
+  });
+
   it('covers every executeCommand action, MCU pin sync, group cleanup, and notifications', async () => {
     const { uc, wsRepo, db } = setup();
     uc.getOrCreateWorkspace('u1');
