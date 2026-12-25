@@ -38,6 +38,7 @@ const MOBILE_TABS: Array<{
   { id: 'hardware', shortLabel: 'Hub', label: 'Hardware Hub', icon: Cpu },
   { id: 'automations', shortLabel: 'Auto', label: 'Automations', icon: Sparkles },
   { id: 'energy', shortLabel: 'Energy', label: 'Energy', icon: Zap },
+  { id: 'activity', shortLabel: 'Activity', label: 'Activity', icon: Clock },
 ];
 
 export const SidebarRail: React.FC<SidebarRailProps> = ({

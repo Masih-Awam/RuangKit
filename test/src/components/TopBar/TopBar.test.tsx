@@ -87,6 +87,7 @@ describe('src/components/TopBar', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cloud MQTT Broker' }));
     expect(onOpenMqttConnect).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('topbar-connection-utilities').className).not.toContain('hidden');
 
     fireEvent.click(screen.getByRole('button', { name: 'Core Installer & Settings' }));
     fireEvent.click(screen.getByRole('button', { name: 'Profile' }));

@@ -2,6 +2,8 @@ import React from 'react';
 import {
   Activity,
   ArrowUpRight,
+  BriefcaseBusiness,
+  Clapperboard,
   Cpu,
   Droplets,
   Gauge,
@@ -11,6 +13,7 @@ import {
   Moon,
   Plus,
   Power,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -20,7 +23,7 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { AppState, DashboardWidget, Device, NavTab } from '../../types/iot';
+import { AppState, DashboardWidget, Device, NavTab, Scene, VirtualPin } from '../../types/iot';
 import { calculateActiveWatts, calculateEnergySummary } from '../../utils/iotHelpers';
 import { ToggleSwitch } from '../ui/Primitives';
 
@@ -92,6 +95,31 @@ function getAccentStyle(accent: DashboardWidget['accent']) {
   }
 }
 
+function getSceneIcon(icon: Scene['icon']) {
+  switch (icon) {
+    case 'film':
+      return Clapperboard;
+    case 'briefcase':
+      return BriefcaseBusiness;
+    case 'shield':
+      return Shield;
+    case 'moon':
+      return Moon;
+    default:
+      return Sun;
+  }
+}
+
+function getButtonPinValue(widget: DashboardWidget, pin: VirtualPin) {
+  if (pin.dataType === 'boolean') return !Boolean(pin.value);
+  if (pin.dataType === 'integer' || pin.dataType === 'float') {
+    const min = widget.min ?? pin.min ?? 0;
+    const max = widget.max ?? pin.max ?? 1;
+    return Number(pin.value) === max ? min : max;
+  }
+  return String(pin.value).trim().toLowerCase() === 'on' ? 'off' : 'on';
+}
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   state,
   selectedRoomId,
@@ -133,7 +161,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const liveVolt = meterDevice?.metrics?.volt ?? '--';
   const liveTemp = zigbeeAir?.metrics?.temperature ?? state.thermostat.currentTemp;
   const liveCo2Num = Number(zigbeeAir?.metrics?.co2);
-  const liveCo2 = Number.isFinite(liveCo2Num) && liveCo2Num > 0 ? liveCo2Num : '--';
   const liveHumidity = zigbeeAir?.metrics?.humidity ?? '--';
 
   // Radial Climate Arc Geometry
@@ -198,34 +225,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   });
 
-  // Air CO2 SVG area curve derived from liveCo2 + recent packets
-  const co2Base = Number.isFinite(liveCo2Num) && liveCo2Num > 0 ? liveCo2Num : 420;
-  const co2Points = [
-    Math.max(380, co2Base - 35),
-    Math.max(380, co2Base - 22),
-    Math.max(380, co2Base - 14),
-    Math.max(380, co2Base + 10),
-    Math.max(380, co2Base - 6),
-    Math.max(380, co2Base + 8),
-    co2Base,
-  ];
-  const latestSampleLabel =
-    recentSeries[recentSeries.length - 1]?.label.slice(0, 5) ||
-    new Date().toTimeString().slice(0, 5);
-
+  const hasLiveCo2 = Number.isFinite(liveCo2Num) && liveCo2Num > 0;
   const co2Min = 350;
-  const co2Max = Math.max(950, co2Base + 80);
-  const svgW = 240;
-  const svgH = 110;
-  const coords = co2Points.map((val, idx) => {
-    const x = (idx / (co2Points.length - 1)) * svgW;
-    const norm = Math.max(0, Math.min(1, (val - co2Min) / (co2Max - co2Min)));
-    const y = svgH - norm * (svgH - 22) - 10;
-    return { x, y };
-  });
-  const linePath = coords.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
-  const areaPath = `${linePath} L ${svgW} ${svgH} L 0 ${svgH} Z`;
-  const lastCoord = coords[coords.length - 1];
+  const co2Max = hasLiveCo2 ? Math.max(950, liveCo2Num + 80) : 950;
+  const co2Percent = hasLiveCo2
+    ? Math.max(0, Math.min(100, ((liveCo2Num - co2Min) / (co2Max - co2Min)) * 100))
+    : 0;
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-24 md:pb-6 rk-animate-in">
@@ -590,9 +595,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0">
                   <Wind className="w-4 h-4" />
                 </span>
-                <span className="text-sm font-medium text-[#142217] dark:text-[#EEF4EF] truncate">
-                  Air CO₂
-                </span>
+                <span className="text-sm font-medium text-[#142217] dark:text-[#EEF4EF] truncate">Air CO₂</span>
               </div>
               <button
                 type="button"
@@ -604,36 +607,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
-            <div className="mt-2 text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-              {liveCo2}{' '}
-              <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">ppm</span>
-            </div>
+            {hasLiveCo2 ? (
+              <div className="mt-2 text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+                {liveCo2Num}{' '}
+                <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">ppm</span>
+              </div>
+            ) : (
+              <p role="status" className="mt-4 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-4 text-xs text-[#6C796F] dark:text-[#98A69B]">
+                No CO₂ sensor data available.
+              </p>
+            )}
           </div>
-
-          <div className="mt-3 relative flex items-end gap-2">
-            <div className="flex flex-col justify-between h-[116px] text-[10px] font-medium text-[#8B988E] dark:text-[#66756A] tabular-nums py-1 shrink-0">
-              <span>{Math.round(co2Max)}</span>
-              <span>{Math.round((co2Max + co2Min) * 0.56)}</span>
-              <span>{Math.round((co2Max + co2Min) * 0.42)}</span>
-              <span>{co2Min}</span>
+          {hasLiveCo2 && (
+            <div className="mt-5 space-y-2">
+              <div
+                role="meter"
+                aria-label="Current CO₂ level"
+                aria-valuemin={co2Min}
+                aria-valuemax={co2Max}
+                aria-valuenow={liveCo2Num}
+                className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
+              >
+                <div
+                  className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C] transition-[width]"
+                  style={{ width: `${co2Percent}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[10px] font-medium text-[#8B988E] dark:text-[#66756A] tabular-nums">
+                <span>{co2Min} ppm</span>
+                <span>{Math.round(co2Max)} ppm</span>
+              </div>
             </div>
-            <div className="relative flex-1 min-w-0">
-              <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[116px] overflow-visible" aria-hidden="true">
-                <defs>
-                  <linearGradient id="co2AreaGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#559129" stopOpacity="0.34" />
-                    <stop offset="100%" stopColor="#559129" stopOpacity="0.04" />
-                  </linearGradient>
-                </defs>
-                <path d={areaPath} fill="url(#co2AreaGrad)" />
-                <path d={linePath} fill="none" stroke="#559129" strokeWidth="2.5" strokeLinecap="round" />
-                <circle cx={lastCoord.x} cy={lastCoord.y} r="4" fill="#559129" />
-              </svg>
-              <span className="absolute right-0 bottom-3 px-2 py-0.5 rounded-md bg-[#A3E635] text-[#14260D] text-[10px] font-bold tabular-nums shadow-xs">
-                {latestSampleLabel}
-              </span>
-            </div>
-          </div>
+          )}
         </section>
       </div>
 
@@ -812,7 +817,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           scene.accent
                         )}`}
                       >
-                        {scene.icon === 'moon' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                        <span data-scene-icon={scene.icon}>
+                          {React.createElement(getSceneIcon(scene.icon), { className: 'w-4 h-4' })}
+                        </span>
                       </span>
                       <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
                         {scene.name}
@@ -851,58 +858,101 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   const mcu = state.microcontrollers.find((m) => m.id === widget.mcuId);
                   const pin = mcu?.pins.find((p) => p.pin === widget.virtualPin);
                   const val = pin?.value;
+                  const numericMin = widget.min ?? pin?.min ?? 0;
+                  const numericMaxCandidate = widget.max ?? pin?.max ?? 100;
+                  const numericMax = numericMaxCandidate > numericMin ? numericMaxCandidate : numericMin + 1;
+                  const parsedValue = typeof val === 'number'
+                    ? val
+                    : typeof val === 'string' && val.trim() !== ''
+                      ? Number(val)
+                      : Number.NaN;
+                  const numericValue = Number.isFinite(parsedValue)
+                    ? Math.max(numericMin, Math.min(numericMax, parsedValue))
+                    : numericMin;
+                  const widgetIcon = widget.type === 'toggle'
+                    ? Cpu
+                    : widget.type === 'slider'
+                      ? SlidersHorizontal
+                      : widget.type === 'gauge'
+                        ? Gauge
+                        : widget.type === 'button'
+                          ? Power
+                          : Sparkles;
+                  const WidgetIcon = widgetIcon;
                   return (
-                    <div
-                      key={widget.id}
-                      className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${getAccentStyle(
-                            widget.accent
-                          )}`}
-                        >
-                          {widget.type === 'toggle' ? (
-                            <Cpu className="w-4 h-4" />
-                          ) : (
-                            <Sparkles className="w-4 h-4" />
+                    <div key={widget.id} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${getAccentStyle(widget.accent)}`}>
+                            <WidgetIcon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{widget.title}</div>
+                            <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
+                              {typeof val === 'boolean'
+                                ? val ? 'ON' : 'OFF'
+                                : val !== undefined ? `${val} ${widget.unit ?? pin?.unit ?? ''}`.trim() : '--'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {widget.type === 'toggle' && mcu && pin && (
+                            <ToggleSwitch checked={Boolean(val)} onChange={() => onUpdateVirtualPin(mcu.id, pin.pin, !val)} ariaLabel={widget.title} size="sm" />
+                          )}
+                          {widget.type === 'button' && mcu && pin && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateVirtualPin(mcu.id, pin.pin, getButtonPinValue(widget, pin))}
+                              aria-label={`Activate ${widget.title}`}
+                              className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold"
+                            >
+                              Activate
+                            </button>
+                          )}
+                          {customizeMode && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Remove widget ${widget.title}? This action cannot be undone.`)) {
+                                  onRemoveWidget(widget.id);
+                                }
+                              }}
+                              aria-label={`Remove ${widget.title}`}
+                              className="w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           )}
                         </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
-                            {widget.title}
-                          </div>
-                          <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
-                            {typeof val === 'boolean'
-                              ? val
-                                ? 'ON'
-                                : 'OFF'
-                              : val !== undefined
-                              ? `${val} ${widget.unit ?? pin?.unit ?? ''}`.trim()
-                              : '--'}
-                          </div>
-                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {widget.type === 'toggle' && mcu && pin && (
-                          <ToggleSwitch
-                            checked={Boolean(val)}
-                            onChange={() => onUpdateVirtualPin(mcu.id, pin.pin, !val)}
-                            ariaLabel={widget.title}
-                            size="sm"
+                      {widget.type === 'slider' && mcu && pin && (
+                        <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                          <span className="tabular-nums">{numericMin}</span>
+                          <input
+                            type="range"
+                            min={numericMin}
+                            max={numericMax}
+                            step={pin.dataType === 'integer' ? 1 : 'any'}
+                            value={numericValue}
+                            aria-label={`${widget.title} level`}
+                            onChange={(event) => onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value))}
+                            className="min-w-0 flex-1 accent-[#559129]"
                           />
-                        )}
-                        {customizeMode && (
-                          <button
-                            type="button"
-                            onClick={() => onRemoveWidget(widget.id)}
-                            aria-label={`Remove ${widget.title}`}
-                            className="w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                          <span className="tabular-nums">{numericMax} {widget.unit ?? pin.unit ?? ''}</span>
+                        </label>
+                      )}
+                      {widget.type === 'gauge' && pin && (
+                        <div
+                          role="meter"
+                          aria-label={widget.title}
+                          aria-valuemin={numericMin}
+                          aria-valuemax={numericMax}
+                          aria-valuenow={numericValue}
+                          className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
+                        >
+                          <div className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C]" style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }} />
+                        </div>
+                      )}
                     </div>
                   );
                 })}

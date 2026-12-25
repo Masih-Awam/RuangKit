@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { DashboardView } from '../../../../../src/components/views/DashboardView';
 import { createMockAppState } from '../../../../fixtures/mockAppState';
 
 describe('src/components/views/DashboardView', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('handles climate controls, navigation tiles, room filtering, devices, scenes, and pinned widgets', () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onSelectRoom = vi.fn();
     const onOpenRoomManager = vi.fn();
     const onToggleCustomize = vi.fn();
@@ -347,5 +350,62 @@ describe('src/components/views/DashboardView', () => {
     expect(screen.getByText('Empty Meter')).toBeInTheDocument();
     expect(screen.getByText('Relay Switch')).toBeInTheDocument();
     expect(screen.queryByText('Unitless Stat')).toBeNull();
+  });
+
+  it('renders live CO2 only, all scene icons, and slider/button/gauge widgets with delete confirmation', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const onUpdateVirtualPin = vi.fn();
+    const onRemoveWidget = vi.fn();
+    const state = createMockAppState({
+      scenes: [
+        { id: 'film', name: 'Film', accent: 'blue', icon: 'film', actions: [] },
+        { id: 'briefcase', name: 'Away', accent: 'amber', icon: 'briefcase', actions: [] },
+        { id: 'shield', name: 'Guard', accent: 'coral', icon: 'shield', actions: [] },
+        { id: 'moon', name: 'Sleep', accent: 'purple', icon: 'moon', actions: [] },
+      ],
+      widgets: [
+        { id: 'slider', title: 'Dimmer Slider', type: 'slider', mcuId: 'mcu-1', virtualPin: 'V1', roomId: 'all', accent: 'blue', min: 0, max: 100 },
+        { id: 'button', title: 'Relay Button', type: 'button', mcuId: 'mcu-1', virtualPin: 'V0', roomId: 'all', accent: 'coral' },
+        { id: 'gauge', title: 'Temperature Gauge', type: 'gauge', mcuId: 'mcu-1', virtualPin: 'V2', roomId: 'all', accent: 'amber', min: 0, max: 50 },
+      ],
+    });
+    const view = render(
+      <DashboardView
+        state={state}
+        selectedRoomId="all"
+        onSelectRoom={vi.fn()}
+        onOpenRoomManager={vi.fn()}
+        customizeMode
+        onToggleCustomize={vi.fn()}
+        onOpenAddWidget={vi.fn()}
+        onRemoveWidget={onRemoveWidget}
+        onToggleDevice={vi.fn()}
+        onAdjustThermostat={vi.fn()}
+        onToggleThermostat={vi.fn()}
+        onUpdateVirtualPin={onUpdateVirtualPin}
+        onRunScene={vi.fn()}
+        onOpenMqttConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('No CO₂ sensor data available.');
+    expect(screen.queryByText('420')).not.toBeInTheDocument();
+    expect([...view.container.querySelectorAll('[data-scene-icon]')].map((node) => node.getAttribute('data-scene-icon')))
+      .toEqual(['film', 'briefcase', 'shield', 'moon']);
+    expect(screen.getByRole('meter', { name: 'Temperature Gauge' })).toHaveAttribute('aria-valuenow', '24.5');
+
+    fireEvent.change(screen.getByRole('slider', { name: 'Dimmer Slider level' }), { target: { value: '80' } });
+    expect(onUpdateVirtualPin).toHaveBeenCalledWith('mcu-1', 'V1', 80);
+    fireEvent.click(screen.getByRole('button', { name: 'Activate Relay Button' }));
+    expect(onUpdateVirtualPin).toHaveBeenCalledWith('mcu-1', 'V0', false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dimmer Slider' }));
+    expect(confirm).toHaveBeenCalledWith('Remove widget Dimmer Slider? This action cannot be undone.');
+    expect(onRemoveWidget).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dimmer Slider' }));
+    expect(onRemoveWidget).toHaveBeenCalledWith('slider');
   });
 });

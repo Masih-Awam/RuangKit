@@ -217,7 +217,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         {/* Grouped Utility Pill (Cloud MQTT, Core Installer, Notifications) */}
-        <div className="hidden md:inline-flex items-center bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full h-11 px-1.5 gap-0.5">
+        <div data-testid="topbar-connection-utilities" className="inline-flex items-center bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full h-9 md:h-11 px-0.5 md:px-1.5 gap-0 md:gap-0.5">
           <button
             type="button"
             onClick={onOpenMqttConnect}
@@ -227,9 +227,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                 ? `Cloud Broker Live (${cloudMqttStatus?.brokerUrl || ''})`
                 : 'Configure Cloud Broker'
             }
-            className="relative w-9 h-9 rounded-full flex items-center justify-center text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822] transition-colors"
+            className="relative w-8 h-8 md:w-9 md:h-9 rounded-full flex items-center justify-center text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822] transition-colors"
           >
-            <Cloud className="w-[17px] h-[17px]" />
+            <Cloud className="w-4 h-4 md:w-[17px] md:h-[17px]" />
             <span
               className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-[#161E1A] ${
                 isLive ? 'bg-[#559129] dark:bg-[#8CE63C]' : 'bg-[#D9482B]'
@@ -242,7 +242,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => onSelectTab('profile')}
             aria-label="Core Installer & Settings"
             title="Core Installer & Settings"
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+            className={`hidden md:flex w-9 h-9 rounded-full items-center justify-center transition-colors ${
               activeTab === 'profile'
                 ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-white'
                 : 'text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822]'
@@ -256,9 +256,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenNotifications}
             aria-label="Notifications"
             title="Alerts"
-            className="relative w-9 h-9 rounded-full flex items-center justify-center text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822] transition-colors"
+            className="relative w-8 h-8 md:w-9 md:h-9 rounded-full flex items-center justify-center text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822] transition-colors"
           >
-            <Bell className="w-[17px] h-[17px]" />
+            <Bell className="w-4 h-4 md:w-[17px] md:h-[17px]" />
             {unreadNotifications > 0 && (
               <span className="absolute top-1 right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[#D9482B] text-white text-[9px] font-bold flex items-center justify-center leading-none tabular-nums">
                 {unreadNotifications}
