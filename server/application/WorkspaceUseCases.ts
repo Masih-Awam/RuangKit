@@ -232,7 +232,7 @@ import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDev
 import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget } from './WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from './WorkspaceSettingsCommands.ts';
 import { setWorkspaceDeviceLevel, toggleWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
-import { clearWorkspaceCoreLogs, removeWorkspaceCore, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
+import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -282,115 +282,12 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'core:add': {
-        const name = typeof data.name === 'string' ? data.name.trim() : '';
-        const url = typeof data.url === 'string' ? data.url.trim() : '';
-        const token = typeof data.token === 'string' ? data.token.trim() : '';
-        const coreKey = typeof data.coreKey === 'string' ? data.coreKey.trim() : '';
-        const transportMode: 'http' | 'cloud-mqtt' | 'hybrid' =
-          url && coreKey ? 'hybrid' : url ? 'http' : coreKey ? 'cloud-mqtt' : 'http';
-
-        const fieldErrors: Record<string, string> = {};
-        if (!name || name.length < 2) fieldErrors.name = 'Core name min 2 characters.';
-        if (!url && !coreKey) {
-          fieldErrors.url = 'Enter Core Domain URL (or a Cloud MQTTS Core Key).';
-        }
-        if (url && !token) {
-          fieldErrors.token = 'Core Bearer token required.';
-        }
-        if (coreKey && !isValidCoreKey(coreKey)) {
-          fieldErrors.coreKey = 'Core Key must be 3-48 chars [a-zA-Z0-9_-].';
-        }
-        if (Object.keys(fieldErrors).length > 0) {
-          throw validationError(Object.values(fieldErrors)[0], fieldErrors);
-        }
-
-        const { client, snapshot } = await this.coreRegistry.addOrConfigureCore(
-          {
-            name,
-            url: url || undefined,
-            token: token || undefined,
-            coreKey: coreKey || undefined,
-            transportMode,
-            ownerId: userId,
-          },
-          traceparent
-        );
-        if (snapshot) {
-          state = applyCoreSnapshotToState(state, snapshot, traceparent, client.id);
-        }
-        state = {
-          ...state,
-          activeCoreId: client.id,
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: client.getName(),
-              roomName: 'Edge Node',
-              source: url ? 'RuangKitCore' : 'Cloud MQTT',
-              sourceDetail: client.getStatus().urlDisplay || client.getCoreKey() || coreKey || url,
-              statusLabel: client.getStatus().status === 'connected' ? 'Connected' : 'Linked',
-              badgeTone: 'green',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ].slice(0, 60),
-        };
+        state = await addWorkspaceCore(state, userId, data, traceparent, this.coreRegistry);
         break;
       }
 
       case 'core:configure': {
-        const coreId =
-          typeof data.coreId === 'string' && data.coreId.trim()
-            ? data.coreId.trim()
-            : state.activeCoreId;
-        const name = typeof data.name === 'string' ? data.name.trim() : undefined;
-        const url = typeof data.url === 'string' ? data.url.trim() : '';
-        const token = typeof data.token === 'string' ? data.token.trim() : undefined;
-        const coreKey = typeof data.coreKey === 'string' ? data.coreKey.trim() : '';
-        const transportMode: 'http' | 'cloud-mqtt' | 'hybrid' =
-          url && coreKey ? 'hybrid' : url ? 'http' : coreKey ? 'cloud-mqtt' : 'http';
-
-        if (!url && !coreKey) {
-          throw validationError('Enter Core Domain URL (or a Cloud MQTTS Core Key).', {
-            url: 'Enter Core Domain URL (or a Cloud MQTTS Core Key).',
-          });
-        }
-        if (coreKey && !isValidCoreKey(coreKey)) {
-          throw validationError('Core Key must be 3-48 chars [a-zA-Z0-9_-].', {
-            coreKey: 'Core Key must be 3-48 chars [a-zA-Z0-9_-].',
-          });
-        }
-
-        const { client, snapshot } = await this.coreRegistry.addOrConfigureCore(
-          {
-            id: coreId,
-            name,
-            url: url || undefined,
-            token: url ? token : undefined,
-            coreKey: coreKey || undefined,
-            transportMode,
-            ownerId: userId,
-          },
-          traceparent
-        );
-        if (snapshot) {
-          state = applyCoreSnapshotToState(state, snapshot, traceparent, client.id);
-        }
-        state = {
-          ...state,
-          activeCoreId: client.id,
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: client.getName(),
-              roomName: 'Edge Node',
-              source: url ? 'RuangKitCore' : 'Cloud MQTT',
-              sourceDetail: client.getStatus().urlDisplay || client.getCoreKey() || coreKey || 'Core',
-              statusLabel: 'Connected',
-              badgeTone: 'green',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ].slice(0, 60),
-        };
+        state = await configureWorkspaceCore(state, userId, data, traceparent, this.coreRegistry);
         break;
       }
 
