@@ -229,10 +229,10 @@ import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from './Worksp
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
 import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from './WorkspaceAutomationCommands.ts';
 import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from './WorkspaceDeviceCommands.ts';
-import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget } from './WorkspacePresentationCommands.ts';
+import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene } from './WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from './WorkspaceSettingsCommands.ts';
-import { setWorkspaceDeviceLevel, toggleWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
-import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
+import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from './WorkspaceDeviceIoCommands.ts';
+import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, resetWorkspaceState, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
 import { configureWorkspaceCloudMqtt, syncWorkspaceCloudMqtt } from './WorkspaceCloudMqttCommands.ts';
 import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from './WorkspaceTuyaCommands.ts';
 
@@ -347,170 +347,17 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'device:provision': {
-        const name = String(data.name ?? '').trim();
-        if (!name || name.length < 2) {
-          throw validationError('Device name min 2 characters.', {
-            name: 'Device name min 2 characters.',
-          });
-        }
-        const core = this.requireCoreClient(userId, requestedCoreId);
-        const roomId = String(data.roomId ?? state.rooms[0]?.id ?? '');
-        const category = (data.category as Device['category']) || 'switches';
-        const protocol = (data.protocol as Device['protocol']) || 'mqtt';
-        const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        const topicPrefix = core.getCoreKey() || core.id;
-        const mqttTopic =
-          typeof data.mqttTopic === 'string' && data.mqttTopic.trim()
-            ? data.mqttTopic.trim()
-            : `${topicPrefix}/${slug}/data`;
-        const commandTopic =
-          typeof data.commandTopic === 'string' && data.commandTopic.trim()
-            ? data.commandTopic.trim()
-            : `${topicPrefix}/${slug}/set`;
-
-        const dev: Device = {
-          id: `dev-${requestedCoreId}-${crypto.randomUUID()}`,
-          name,
-          roomId,
-          category,
-          protocol,
-          isOn: false,
-          isFavorite: Boolean(data.addAsFavorite ?? true),
-          online: true,
-          wattage: Math.max(0, Number(data.wattage) || 10),
-          signalStrength: -45,
-          lastSeen: nowIso(),
-          mqttTopic,
-          commandTopic,
-          coreId: core.id,
-          coreManaged: true,
-          traceparent,
-        };
-        state = {
-          ...state,
-          devices: [...state.devices, dev],
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: name,
-              roomName: getRoomName(state, roomId),
-              source: core.getName(),
-              sourceDetail: mqttTopic,
-              statusLabel: 'Added',
-              badgeTone: 'blue',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ],
-        };
+        state = await provisionWorkspaceDevice(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.requireCoreClient(owner, id), getRoomName, makeLog);
         break;
       }
 
       case 'mcu:pin:set': {
-        const mcuId = String(data.mcuId ?? '');
-        const pinName = String(data.pinName ?? '');
-        const value = data.value as number | boolean | string;
-        const mcu = state.microcontrollers.find((m) => m.id === mcuId);
-        const pin = mcu?.pins.find((p) => p.pin === pinName);
-        if (!mcu || !pin) {
-          throw new AppError(404, 'Not Found', 'Node or pin not found.', 'pin-not-found');
-        }
-
-        const core = this.requireCoreClient(userId, mcu.coreId || state.activeCoreId);
-        const targetTopic = pin.commandTopic || mcu.commandTopic;
-        if (targetTopic) {
-          const key = pin.commandKey || pin.pin;
-          await core.publishMqtt(targetTopic, { [key]: value }, traceparent);
-        }
-
-        const ts = nowIso();
-        state = {
-          ...state,
-          microcontrollers: state.microcontrollers.map((m) =>
-            m.id !== mcuId
-              ? m
-              : {
-                  ...m,
-                  pins: m.pins.map((p) =>
-                    p.pin === pinName ? { ...p, value, lastUpdated: ts } : p
-                  ),
-                }
-          ),
-          devices: state.devices.map((d) =>
-            d.mcuId === mcuId && d.virtualPin === pinName
-              ? {
-                  ...d,
-                  isOn: typeof value === 'boolean' ? value : d.isOn,
-                  lastSeen: ts,
-                  traceparent,
-                }
-              : d
-          ),
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: `${mcu.name} · ${pin.pin}`,
-              roomName: getRoomName(state, mcu.roomId),
-              source: core.getName(),
-              sourceDetail: targetTopic || mcu.mqttTopic || 'Pin',
-              statusLabel: String(value),
-              badgeTone: 'blue',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ],
-        };
+        state = await setWorkspaceMcuPin(state, userId, String(data.mcuId ?? ''), String(data.pinName ?? ''), data.value as number | boolean | string, traceparent, (owner, id) => this.requireCoreClient(owner, id), getRoomName, makeLog);
         break;
       }
 
       case 'mqtt:publish': {
-        const topic = String(data.topic ?? '').trim();
-        const rawPayload = data.payload;
-        if (!topic) {
-          throw validationError('MQTT topic required.', { topic: 'MQTT topic required.' });
-        }
-        if (!isSafeMqttPublishTopic(topic)) {
-          throw validationError('MQTT topic is reserved or contains forbidden characters.', {
-            topic: 'Use a publish topic without wildcards, null bytes, or reserved prefixes.',
-          });
-        }
-
-        let parsed: Record<string, unknown>;
-        if (typeof rawPayload === 'string') {
-          try {
-            const candidate = JSON.parse(rawPayload);
-            if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
-              throw new Error('not-object');
-            }
-            parsed = candidate as Record<string, unknown>;
-          } catch {
-            throw validationError('Payload must be valid JSON object.', {
-              payload: 'Payload must be valid JSON object.',
-            });
-          }
-        } else if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
-          parsed = rawPayload as Record<string, unknown>;
-        } else {
-          throw validationError('Payload must be valid JSON object.', {
-            payload: 'Payload must be valid JSON object.',
-          });
-        }
-
-        const core = this.requireCoreClient(userId, requestedCoreId);
-        await core.publishMqtt(topic, parsed, traceparent);
-        state = {
-          ...state,
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: topic,
-              roomName: core.getName(),
-              source: 'MQTT Publish',
-              sourceDetail: JSON.stringify(parsed).slice(0, 60),
-              statusLabel: 'Sent',
-              badgeTone: 'green',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ],
-        };
+        state = await publishWorkspaceMqtt(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.requireCoreClient(owner, id), makeLog);
         break;
       }
 
@@ -557,25 +404,10 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'scene:run': {
-        const sceneId = String(data.sceneId ?? '');
-        const scene = state.scenes.find((s) => s.id === sceneId);
-        if (!scene) throw new AppError(404, 'Not Found', 'Scene not found.', 'scene-not-found');
-        for (const act of scene.actions) {
-          if (act.targetType === 'device') {
-            const dev = state.devices.find((d) => d.id === act.targetId);
-            if (dev && typeof act.value === 'boolean') {
-              const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
-              await this.dispatchDeviceSwitch(core, dev, act.value, traceparent);
-              state = this.applyDevicePower(state, dev, act.value, 'Scene', traceparent);
-            }
-          }
-        }
-        state = {
-          ...state,
-          scenes: state.scenes.map((s) =>
-            s.id === sceneId ? { ...s, lastTriggered: nowIso() } : s
-          ),
-        };
+        state = await runWorkspaceScene(state, userId, String(data.sceneId ?? ''), traceparent,
+          (owner, id) => this.requireCoreClient(owner, id),
+          (core, device, nextOn, trace) => this.dispatchDeviceSwitch(core, device, nextOn, trace),
+          (current, device, isOn, eventSource, trace) => this.applyDevicePower(current, device, isOn, eventSource, trace));
         break;
       }
 
@@ -644,20 +476,11 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'group:toggle': {
-        const groupId = String(data.groupId ?? '');
-        const group = state.deviceGroups.find((g) => g.id === groupId);
-        if (!group) break;
-        const targetOn = !state.devices
-          .filter((d) => group.deviceIds.includes(d.id))
-          .some((d) => d.isOn);
-        for (const devId of group.deviceIds) {
-          const dev = state.devices.find((d) => d.id === devId);
-          if (dev) {
-            const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
-            await this.dispatchDeviceSwitch(core, dev, targetOn, traceparent);
-            state = this.applyDevicePower(state, dev, targetOn, 'Group', traceparent);
-          }
-        }
+        state = await toggleWorkspaceDeviceGroup(state, userId, String(data.groupId ?? ''), traceparent, {
+          requireCoreClient: (owner, coreId) => this.requireCoreClient(owner, coreId),
+          dispatchDeviceSwitch: (core, device, nextOn, trace) => this.dispatchDeviceSwitch(core, device, nextOn, trace),
+          applyDevicePower: (current, device, isOn, eventSource, trace) => this.applyDevicePower(current, device, isOn, eventSource, trace),
+        });
         break;
       }
 
@@ -721,11 +544,7 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
 
       case 'workspace:reset': {
         const user = this.userRepo.findById(userId);
-        state = createInitialAppState(
-          { name: user?.name ?? 'User', email: user?.email ?? 'user@ruangkit.io' },
-          this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes(new Map()),
-          this.coreRegistry.listNodesForOwner?.(userId)[0]?.id ?? ''
-        );
+        state = resetWorkspaceState(user, userId, this.coreRegistry);
         break;
       }
 

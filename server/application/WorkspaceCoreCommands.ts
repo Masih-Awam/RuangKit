@@ -4,6 +4,7 @@ import { nowIso } from '../../src/domain/standards.ts';
 import type { IRuangKitCoreClient, ICoreRegistry } from '../domain/ports.ts';
 import type { AppState } from '../../src/types/iot.ts';
 import { isValidCoreKey } from '../infrastructure/envConfig.ts';
+import { createInitialAppState } from '../domain/workspaceFactory.ts';
 
 async function saveWorkspaceCore(
   state: AppState,
@@ -124,4 +125,17 @@ export function clearWorkspaceCoreLogs(
   if (target) registry.clearAllCachedLogs(target);
   else for (const node of registry.listNodesForOwner?.(userId) ?? registry.listNodes()) registry.clearAllCachedLogs(node.id);
   return { ...state, coreLogs: target ? state.coreLogs.filter((entry) => entry.coreId !== target) : [] };
+}
+
+export function resetWorkspaceState(
+  user: { name?: string; email?: string } | undefined,
+  userId: string,
+  registry: ICoreRegistry,
+): AppState {
+  const cores = registry.listNodesForOwner?.(userId) ?? registry.listNodes(new Map());
+  return createInitialAppState(
+    { name: user?.name ?? 'User', email: user?.email ?? 'user@ruangkit.io' },
+    cores,
+    registry.listNodesForOwner?.(userId)[0]?.id ?? '',
+  );
 }
