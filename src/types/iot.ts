@@ -12,6 +12,10 @@ export type DeviceCategory = (typeof DEVICE_CATEGORIES)[number];
 
 export const INTEGRATION_PROTOCOLS = ['mqtt', 'zigbee2mqtt', 'tuya_cloud', 'tuya_local', 'esp32', 'esp8266', 'wifi'] as const;
 export type IntegrationProtocol = (typeof INTEGRATION_PROTOCOLS)[number];
+export const CORE_TRANSPORT_MODES = ['http', 'cloud-mqtt', 'hybrid'] as const;
+export type CoreTransportMode = (typeof CORE_TRANSPORT_MODES)[number];
+export const TUYA_MODES = ['local', 'cloud'] as const;
+export type TuyaMode = (typeof TUYA_MODES)[number];
 
 export const TUYA_REGIONS = ['sg', 'us', 'us-e', 'eu', 'eu-w', 'in', 'cn'] as const;
 export type TuyaRegion = (typeof TUYA_REGIONS)[number];
@@ -59,7 +63,7 @@ export interface Device {
   commandTopic?: string;
   commandKey?: string;
   tuyaDeviceId?: string;
-  tuyaMode?: 'cloud' | 'local';
+  tuyaMode?: TuyaMode;
   tuyaLocalIp?: string;
   tuyaLocalVersion?: TuyaLocalVersion;
   tuyaDpCode?: string;
@@ -266,7 +270,7 @@ export interface CoreLogEntry {
 
 export interface CoreConnectionState {
   status: 'connected' | 'connecting' | 'unconfigured' | 'disconnected' | 'error';
-  transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+  transportMode?: CoreTransportMode;
   coreKey?: string;
   urlSet: boolean;
   urlDisplay?: string;
@@ -284,7 +288,7 @@ export interface CoreNode {
   id: string;
   name: string;
   coreKey?: string;
-  transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
+  transportMode: CoreTransportMode;
   status: CoreConnectionState['status'];
   urlSet: boolean;
   urlDisplay?: string;

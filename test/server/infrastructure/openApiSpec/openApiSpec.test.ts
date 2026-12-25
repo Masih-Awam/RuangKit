@@ -9,11 +9,13 @@ import { CLOUD_TELEMETRY_KINDS } from '../../../../server/domain/ports.ts';
 import { WS_CLIENT_ACTIONS } from '../../../../src/domain/standards.ts';
 import {
   ACCOUNT_ROLES,
+  CORE_TRANSPORT_MODES,
   DEVICE_CATEGORIES,
   INTEGRATION_PROTOCOLS,
   SCENE_ICONS,
   SECURITY_MODES,
   TUYA_LOCAL_VERSIONS,
+  TUYA_MODES,
   TUYA_REGIONS,
   WIDGET_ACCENTS,
   WIDGET_TYPES,
@@ -52,6 +54,9 @@ describe('server/infrastructure/openApiSpec', () => {
     expect(actionEnum('member:add', 'role')).toEqual([...WORKSPACE_MEMBER_ROLES]);
     expect(actionEnum('tuya:cloud:configure', 'region')).toEqual([...TUYA_REGIONS]);
     expect(actionEnum('tuya:local:connect', 'version')).toEqual([...TUYA_LOCAL_VERSIONS]);
+    expect(actionEnum('core:add', 'transportMode')).toEqual([...CORE_TRANSPORT_MODES]);
+    expect(actionEnum('core:configure', 'transportMode')).toEqual([...CORE_TRANSPORT_MODES]);
+    expect(actionEnum('tuya:mode:switch', 'mode')).toEqual([...TUYA_MODES]);
     expect(schemas.AuthUser.properties.role.enum).toEqual([...ACCOUNT_ROLES]);
   });
 
