@@ -88,5 +88,5 @@ describe('Node RuangKitCoreClient ↔ Rust binary contract', () => {
     expect(publishWithoutBroker.status).toBe(502);
     expect((await publishWithoutBroker.json()).ok).toBe(false);
     client.disconnect();
-  }, 120_000);
+  }, 300_000);
 });

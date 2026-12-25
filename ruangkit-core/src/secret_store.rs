@@ -41,7 +41,7 @@ impl SecretStore {
     }
 
     pub fn encrypt(&self, value: &str) -> io::Result<String> {
-        if value.is_empty() || value.starts_with(PREFIX) {
+        if value.is_empty() {
             return Ok(value.to_owned());
         }
         let cipher = Aes256Gcm::new_from_slice(&self.key)
@@ -111,7 +111,7 @@ impl SecretStore {
                 mapped.collect::<rusqlite::Result<Vec<_>>>()?
             };
             for (row_id, value) in rows {
-                let already_encrypted = value.starts_with(PREFIX);
+                let already_encrypted = value.starts_with(PREFIX) && ciphertext_shape(&value);
                 let encoded = if already_encrypted {
                     self.decrypt(&value)
                         .map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -129,6 +129,24 @@ impl SecretStore {
             }
         }
         tx.commit()
+    }
+}
+
+fn ciphertext_shape(value: &str) -> bool {
+    let Some(encoded) = value.strip_prefix(PREFIX) else {
+        return false;
+    };
+    let mut parts = encoded.split(':');
+    let decoded = (
+        URL_SAFE_NO_PAD.decode(parts.next().unwrap_or_default()),
+        URL_SAFE_NO_PAD.decode(parts.next().unwrap_or_default()),
+        URL_SAFE_NO_PAD.decode(parts.next().unwrap_or_default()),
+    );
+    match decoded {
+        (Ok(nonce), Ok(tag), Ok(body)) => {
+            parts.next().is_none() && nonce.len() == 12 && tag.len() == 16 && !body.is_empty()
+        }
+        _ => false,
     }
 }
 
@@ -156,6 +174,24 @@ mod tests {
         assert!(encrypted.starts_with(PREFIX));
         assert_eq!(store.decrypt(&encrypted).unwrap(), "secret-value");
         assert!(SecretStore { key: [8; 32] }.decrypt(&encrypted).is_err());
+    }
+
+    #[test]
+    fn literal_ciphertext_prefix_is_encrypted_as_plaintext_and_migrated() {
+        let store = SecretStore { key: [5; 32] };
+        let literal = "rksec:v1:this-is-a-literal-secret";
+        let encrypted = store.encrypt(literal).unwrap();
+        assert_ne!(encrypted, literal);
+        assert_eq!(store.decrypt(&encrypted).unwrap(), literal);
+
+        let mut db = crate::persistence::open(Path::new(":memory:")).unwrap();
+        db.execute("INSERT INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default','mqtts://test',?1,'','now')", [literal]).unwrap();
+        store.migrate_database(&mut db).unwrap();
+        let persisted: String = db
+            .query_row("SELECT username FROM mqtt_config", [], |row| row.get(0))
+            .unwrap();
+        assert_ne!(persisted, literal);
+        assert_eq!(store.decrypt(&persisted).unwrap(), literal);
     }
 
     #[test]
