@@ -231,6 +231,7 @@ import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutom
 import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from './WorkspaceDeviceCommands.ts';
 import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget } from './WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from './WorkspaceSettingsCommands.ts';
+import { setWorkspaceDeviceLevel, toggleWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -450,58 +451,21 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       case 'device:toggle': {
         const deviceId = String(data.deviceId ?? '');
         const source = typeof data.source === 'string' ? data.source : 'WebSocket';
-        const dev = state.devices.find((d) => d.id === deviceId);
-        if (!dev) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
-
-        const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
-        const nextOn = !dev.isOn;
-
-        await this.dispatchDeviceSwitch(core, dev, nextOn, traceparent);
-        state = this.applyDevicePower(state, dev, nextOn, source, traceparent);
+        state = await toggleWorkspaceDevice(state, userId, deviceId, source, traceparent, {
+          requireCoreClient: (owner, coreId) => this.requireCoreClient(owner, coreId),
+          dispatchDeviceSwitch: (core, device, nextOn, trace) => this.dispatchDeviceSwitch(core, device, nextOn, trace),
+          applyDevicePower: (current, device, isOn, eventSource, trace) => this.applyDevicePower(current, device, isOn, eventSource, trace),
+        });
         break;
       }
 
       case 'device:level': {
         const deviceId = String(data.deviceId ?? '');
-        const level = Number(data.level);
-        if (!Number.isFinite(level) || level < 0 || level > 100) {
-          throw validationError('Level must be 0..100.', { level: 'Level must be between 0 and 100.' });
-        }
-        const dev = state.devices.find((d) => d.id === deviceId);
-        if (!dev) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
-
-        const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
-
-        if ((dev.protocol === 'tuya_local' || dev.tuyaMode === 'local') && dev.tuyaDeviceId) {
-          await core.setTuyaLocalDps(dev.tuyaDeviceId, 2, level, traceparent);
-        } else if ((dev.protocol === 'tuya_cloud' || dev.tuyaDeviceId) && dev.tuyaDeviceId) {
-          await core.sendTuyaCloudCommands(
-            dev.tuyaDeviceId,
-            [{ code: 'bright_value_v2', value: Math.round((level / 100) * 1000) }],
-            traceparent
-          );
-        } else if (dev.protocol === 'zigbee2mqtt') {
-          await core.sendZigbeeCommand(
-            dev.ieeeAddress || dev.name,
-            { brightness: Math.round((level / 100) * 254) },
-            traceparent
-          );
-        } else if (dev.commandTopic) {
-          await core.publishMqtt(
-            dev.commandTopic,
-            { [dev.commandKey || 'level']: level },
-            traceparent
-          );
-        }
-
-        state = {
-          ...state,
-          devices: state.devices.map((d) =>
-            d.id === deviceId
-              ? { ...d, level, isOn: level > 0, lastSeen: nowIso(), traceparent }
-              : d
-          ),
-        };
+        state = await setWorkspaceDeviceLevel(state, userId, deviceId, data.level, traceparent, {
+          requireCoreClient: (owner, coreId) => this.requireCoreClient(owner, coreId),
+          dispatchDeviceSwitch: (core, device, nextOn, trace) => this.dispatchDeviceSwitch(core, device, nextOn, trace),
+          applyDevicePower: (current, device, isOn, eventSource, trace) => this.applyDevicePower(current, device, isOn, eventSource, trace),
+        });
         break;
       }
 
