@@ -23,6 +23,7 @@ export const CLOUD_REST_ENDPOINTS = [
   'POST /api/auth/register',
   'POST /api/auth/login',
   'POST /api/auth/logout',
+  'POST /api/auth/refresh',
   'GET /api/auth/me',
   'GET /api/admin/traces/{traceId}',
   'GET /api/cores/{coreId}/db',
@@ -438,7 +439,7 @@ export function buildCloudOpenApiSpec() {
           type: 'http',
           scheme: 'bearer',
           bearerFormat: 'JWT',
-          description: 'ES256 JWT returned by POST /api/auth/login or POST /api/auth/register and verifiable via GET /.well-known/jwks.json.',
+          description: 'ES256 access JWT (15 minute lifetime) returned by login/register/refresh and verifiable via GET /.well-known/jwks.json. Login and registration also set an opaque rotating HttpOnly refresh cookie.',
         },
       },
       parameters: {
@@ -808,6 +809,19 @@ export function buildCloudOpenApiSpec() {
                 },
               },
             },
+          },
+        },
+      },
+      '/api/auth/refresh': {
+        post: {
+          tags: ['Auth'],
+          summary: 'Rotate the HttpOnly refresh cookie and issue a short-lived access JWT',
+          description: 'Same-origin POST. The refresh cookie is never returned in JSON; reused tokens revoke the refresh family and active access sessions.',
+          parameters: [{ $ref: '#/components/parameters/TraceparentHeader' }],
+          responses: {
+            '200': { description: 'Rotated refresh cookie and new Bearer access token', content: { 'application/json': { schema: { $ref: '#/components/schemas/AuthResponse' } } } },
+            '401': problemResponse('Missing, expired, revoked, or reused refresh cookie'),
+            '403': problemResponse('Cross-origin request rejected'),
           },
         },
       },

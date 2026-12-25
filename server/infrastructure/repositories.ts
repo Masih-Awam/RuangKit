@@ -127,6 +127,49 @@ export class SqliteSessionRepository implements ISessionRepository {
 
   deleteExpired(nowMs: number): void {
     this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowMs);
+    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at <= ?').run(nowMs);
+  }
+
+  saveRefreshToken(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): void {
+    this.db.prepare('INSERT INTO refresh_tokens (token_hash, user_id, family_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+      .run(tokenHash, userId, familyId, createdAt, expiresAt);
+  }
+
+  rotateRefreshToken(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): { userId: string; familyId: string } | null {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT user_id, family_id, expires_at, used_at FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as
+        { user_id: string; family_id: string; expires_at: number; used_at: number | null } | undefined;
+      if (!row || row.expires_at <= nowMs) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      if (row.used_at !== null) {
+        this.revokeRefreshFamily(row.family_id);
+        this.db.exec('COMMIT');
+        return null;
+      }
+      this.db.prepare('UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL').run(nowMs, tokenHash);
+      this.saveRefreshToken(replacementHash, row.user_id, row.family_id, nowMs, expiresAt);
+      this.db.exec('COMMIT');
+      return { userId: row.user_id, familyId: row.family_id };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  revokeRefreshFamily(familyId: string): void {
+    const rows = this.db.prepare('SELECT DISTINCT user_id FROM refresh_tokens WHERE family_id = ?').all(familyId) as Array<{ user_id: string }>;
+    this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(familyId);
+    // A replay means the family may have been stolen. Invalidate that user's outstanding access sessions.
+    for (const row of rows) this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+  }
+
+  revokeRefreshToken(tokenHash: string): string | null {
+    const row = this.db.prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as { family_id: string } | undefined;
+    if (row) this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+    return row?.family_id ?? null;
   }
 }
 

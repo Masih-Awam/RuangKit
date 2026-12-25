@@ -162,7 +162,12 @@ async function parseProblemResponse(res: Response, fallback: string): Promise<Pr
   }
 }
 
-export async function loginRequest(email: string, password: string): Promise<AuthResponse> {
+function withAuthLock<T>(operation: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  return locks ? locks.request('ruangkit-auth-refresh', operation) : operation();
+}
+
+async function performLoginRequest(email: string, password: string): Promise<AuthResponse> {
   const res = await fetch('/api/auth/login', {
     method: 'POST',
     headers: {
@@ -187,7 +192,11 @@ export async function loginRequest(email: string, password: string): Promise<Aut
   return auth;
 }
 
-export async function registerRequest(
+export function loginRequest(email: string, password: string): Promise<AuthResponse> {
+  return withAuthLock(() => performLoginRequest(email, password));
+}
+
+async function performRegisterRequest(
   name: string,
   email: string,
   password: string
@@ -216,14 +225,45 @@ export async function registerRequest(
   return auth;
 }
 
-export async function logoutRequest(token: string): Promise<void> {
-  await fetch('/api/auth/logout', {
+export function registerRequest(name: string, email: string, password: string): Promise<AuthResponse> {
+  return withAuthLock(() => performRegisterRequest(name, email, password));
+}
+
+let refreshInFlight: Promise<AuthResponse> | undefined;
+
+async function performRefreshRequest(): Promise<AuthResponse> {
+  const res = await fetch('/api/auth/refresh', {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: { traceparent: createTraceparent() },
+  });
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Session refresh failed.'));
+  const auth = await res.json() as AuthResponse;
+  if (!(await verifyJwtWithJwks(auth.token, auth.jwksUri))) {
+    throw new ApiProblemError({ type: 'https://ruangkit.io/problems/invalid-jwks-signature', title: 'Unauthorized', status: 401, detail: 'JWT signature could not be verified against JWKS.' });
+  }
+  return auth;
+}
+
+export function refreshRequest(): Promise<AuthResponse> {
+  if (refreshInFlight) return refreshInFlight;
+  const refresh = () => performRefreshRequest();
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  refreshInFlight = (locks
+    ? locks.request('ruangkit-auth-refresh', refresh)
+    : refresh()).finally(() => { refreshInFlight = undefined; });
+  return refreshInFlight;
+}
+
+export function logoutRequest(token: string): Promise<void> {
+  return withAuthLock(async () => {
+    await fetch('/api/auth/logout', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
       traceparent: createTraceparent(),
     },
-  }).catch(() => {});
+    }).catch(() => {});
+  });
 }
 
 export async function inspectCoreDbRequest(

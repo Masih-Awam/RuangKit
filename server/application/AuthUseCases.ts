@@ -3,8 +3,10 @@ import type { AuthUser } from '../../src/types/iot.ts';
 import type { ISessionRepository, IUserRepository, StoredUserRecord } from '../domain/ports.ts';
 import { JwksService, type JwksDocument } from '../infrastructure/JwksService.ts';
 
-const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_TTL_SECONDS = 15 * 60;
 const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
+const REFRESH_TTL_MS = REFRESH_TTL_SECONDS * 1000;
 const DUMMY_PASSWORD_SALT = 'ruangkit-auth-dummy-salt-v1';
 const DUMMY_PASSWORD_HASH = `${DUMMY_PASSWORD_SALT}:${'00'.repeat(64)}`;
 
@@ -16,6 +18,7 @@ export type AuthOutcome =
       expiresIn: number;
       jwksUri: string;
       user: AuthUser;
+      refreshToken: string;
     }
   | {
       ok: false;
@@ -113,14 +116,15 @@ export class AuthUseCases {
 
     this.userRepo.save(record);
     const user = this.toPublicUser(record);
-    const token = this.issueSessionJwt(user);
+    const issued = this.issueSession(user);
     return {
       ok: true,
-      token,
+      token: issued.token,
       tokenType: 'Bearer',
       expiresIn: SESSION_TTL_SECONDS,
       jwksUri: '/.well-known/jwks.json',
       user,
+      refreshToken: issued.refreshToken,
     };
   }
 
@@ -162,15 +166,41 @@ export class AuthUseCases {
     }
 
     const user = this.toPublicUser(stored);
-    const token = this.issueSessionJwt(user);
+    const issued = this.issueSession(user);
     return {
       ok: true,
-      token,
+      token: issued.token,
       tokenType: 'Bearer',
       expiresIn: SESSION_TTL_SECONDS,
       jwksUri: '/.well-known/jwks.json',
       user,
+      refreshToken: issued.refreshToken,
     };
+  }
+
+  refresh(refreshToken: string | undefined): AuthOutcome {
+    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken) || !this.sessionRepo.rotateRefreshToken) {
+      return this.invalidRefresh();
+    }
+    const now = Date.now();
+    const replacement = crypto.randomBytes(48).toString('base64url');
+    const rotated = this.sessionRepo.rotateRefreshToken(
+      this.hashToken(refreshToken), this.hashToken(replacement), now, now + REFRESH_TTL_MS
+    );
+    if (!rotated) return this.invalidRefresh();
+    const stored = this.userRepo.findById(rotated.userId);
+    if (!stored) {
+      this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
+      return this.invalidRefresh();
+    }
+    const user = this.toPublicUser(stored);
+    return { ok: true, token: this.issueAccessJwt(user), tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
+      jwksUri: '/.well-known/jwks.json', user, refreshToken: replacement };
+  }
+
+  logoutRefresh(refreshToken: string | undefined): void {
+    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken)) return;
+    this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken));
   }
 
   authenticateBearer(token: string | undefined): AuthUser | null {
@@ -197,7 +227,18 @@ export class AuthUseCases {
     this.sessionRepo.deleteByTokenHash(this.hashToken(claims.jti));
   }
 
-  private issueSessionJwt(user: AuthUser): string {
+  private issueSession(user: AuthUser): { token: string; refreshToken: string } {
+    const now = Date.now();
+    this.sessionRepo.deleteExpired(now);
+    const familyId = crypto.randomBytes(16).toString('hex');
+    const refreshToken = crypto.randomBytes(48).toString('base64url');
+    if (this.sessionRepo.saveRefreshToken) {
+      this.sessionRepo.saveRefreshToken(this.hashToken(refreshToken), user.id, familyId, now, now + REFRESH_TTL_MS);
+    }
+    return { token: this.issueAccessJwt(user), refreshToken };
+  }
+
+  private issueAccessJwt(user: AuthUser): string {
     const now = Date.now();
     this.sessionRepo.deleteExpired(now);
     const jti = crypto.randomBytes(16).toString('hex');
@@ -215,6 +256,10 @@ export class AuthUseCases {
       jti,
       ttlSeconds: SESSION_TTL_SECONDS,
     });
+  }
+
+  private invalidRefresh(): AuthOutcome {
+    return { ok: false, status: 401, title: 'Unauthorized', error: 'Valid refresh session required.', slug: 'unauthorized' };
   }
 
   private hashToken(token: string): string {

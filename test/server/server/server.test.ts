@@ -295,6 +295,24 @@ describe('server.ts', () => {
     const registration = (await regOk.json()) as { token: string; user: { id: string; role: string } };
     const { token } = registration;
     expect(registration.user.role).toBe('Member');
+    const registrationCookie = regOk.headers.get('set-cookie');
+    expect(registrationCookie).toContain('HttpOnly');
+    expect(registrationCookie).toContain('SameSite=Lax');
+    expect(registrationCookie).toContain('Path=/api/auth');
+    const cookiePair = registrationCookie!.split(';', 1)[0];
+    const crossOriginRefresh = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: 'POST', headers: { Cookie: cookiePair, Origin: 'https://attacker.example' },
+    });
+    expect(crossOriginRefresh.status).toBe(403);
+    const refreshedResponse = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: 'POST', headers: { Cookie: cookiePair },
+    });
+    expect(refreshedResponse.status).toBe(200);
+    expect(refreshedResponse.headers.get('set-cookie')).toContain('HttpOnly');
+    const refreshed = await refreshedResponse.json() as { token: string; expiresIn: number };
+    expect(refreshed.token).not.toBe(token);
+    expect(refreshed.expiresIn).toBe(15 * 60);
+    expect((await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${refreshed.token}` } })).status).toBe(200);
 
     expect(
       (

@@ -41,6 +41,47 @@ describe('server/application/AuthUseCases', () => {
     db.close();
   });
 
+  it('issues short-lived access tokens and rotates hashed refresh tokens, revoking reuse', async () => {
+    const db = openSqliteDatabase(':memory:');
+    const userRepo = new SqliteUserRepository(db);
+    const sessionRepo = new SqliteSessionRepository(db);
+    const auth = new AuthUseCases(userRepo, sessionRepo, new JwksService(undefined, db));
+    const registered = await auth.register({ name: 'Refresh User', email: 'refresh@example.com', password: 'password1234' });
+    if (!registered.ok) throw new Error('registration failed');
+    const claims = new JwksService(undefined, db).verifyJwt(registered.token);
+    expect(claims?.exp && claims.exp - claims.iat).toBe(15 * 60);
+    expect(registered.refreshToken).toHaveLength(64);
+    expect(db.prepare('SELECT token_hash FROM refresh_tokens').get()).toEqual({
+      token_hash: crypto.createHash('sha256').update(registered.refreshToken).digest('hex'),
+    });
+    expect(JSON.stringify(db.prepare('SELECT token_hash FROM refresh_tokens').all())).not.toContain(registered.refreshToken);
+
+    const rotated = auth.refresh(registered.refreshToken);
+    expect(rotated.ok).toBe(true);
+    if (!rotated.ok) throw new Error('refresh failed');
+    expect(rotated.refreshToken).not.toBe(registered.refreshToken);
+    expect(auth.authenticateBearer(rotated.token)?.id).toBe(registered.user.id);
+    expect(auth.refresh(registered.refreshToken).ok).toBe(false);
+    expect(auth.refresh(rotated.refreshToken).ok).toBe(false);
+    expect(auth.authenticateBearer(rotated.token)).toBeNull();
+    db.close();
+  });
+
+  it('revokes only the logged-out refresh family during normal logout', async () => {
+    const db = openSqliteDatabase(':memory:');
+    const userRepo = new SqliteUserRepository(db);
+    const auth = new AuthUseCases(userRepo, new SqliteSessionRepository(db), new JwksService(undefined, db));
+    const first = await auth.register({ name: 'Logout User', email: 'logout@example.com', password: 'password1234' });
+    if (!first.ok) throw new Error('registration failed');
+    const second = await auth.login({ email: 'logout@example.com', password: 'password1234' });
+    if (!second.ok) throw new Error('login failed');
+    auth.logoutRefresh(first.refreshToken);
+    expect(auth.refresh(first.refreshToken).ok).toBe(false);
+    expect(auth.authenticateBearer(second.token)?.id).toBe(second.user.id);
+    expect(auth.refresh(second.refreshToken).ok).toBe(true);
+    db.close();
+  });
+
   it('supports default JwksService, ES256 JWKS JWTs, registration, login, session checks, and logout', async () => {
     const db = openSqliteDatabase(':memory:');
     const userRepo = new SqliteUserRepository(db);

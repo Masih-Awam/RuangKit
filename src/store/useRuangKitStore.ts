@@ -5,6 +5,7 @@ import {
   inspectCoreDbRequest,
   loginRequest,
   logoutRequest,
+  refreshRequest,
   registerRequest,
   runCoreConsoleRequest,
 } from '../infrastructure/authClient';
@@ -23,6 +24,8 @@ import type {
   Scene,
   SecurityMode,
 } from '../types/iot';
+
+let sessionRestorePromise: ReturnType<typeof refreshRequest> | undefined;
 
 const SUCCESS_TOAST_MAP: Partial<Record<WsClientAction, { title: string; message?: string }>> = {
   'core:add': { title: 'Core linked' },
@@ -68,6 +71,20 @@ export function useRuangKitStore() {
   const toastTimersRef = useRef(new Map<string, number>());
 
   const wsClientRef = useRef<RuangKitWsClient | null>(null);
+  const sessionRestoredRef = useRef(false);
+
+  useEffect(() => {
+    if (sessionRestoredRef.current) return;
+    sessionRestoredRef.current = true;
+    const requestSequence = authRequestSequenceRef.current;
+    sessionRestorePromise ??= refreshRequest().finally(() => { sessionRestorePromise = undefined; });
+    void sessionRestorePromise.then((res) => {
+      if (requestSequence !== authRequestSequenceRef.current) return;
+      setToken(res.token);
+      setUser(res.user);
+      setState(res.state);
+    }).catch(() => {});
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -113,6 +130,20 @@ export function useRuangKitStore() {
     setWsStatus('closed');
     pushToast({ tone: 'warning', title: 'Session ended', message: 'Please sign in again.' });
   }, [pushToast]);
+
+  useEffect(() => {
+    if (!token) return;
+    const requestSequence = authRequestSequenceRef.current;
+    const timer = window.setTimeout(() => {
+      void refreshRequest().then((res) => {
+        if (requestSequence !== authRequestSequenceRef.current) return;
+        setToken(res.token);
+        setUser(res.user);
+        setState(res.state);
+      }).catch(() => { if (requestSequence === authRequestSequenceRef.current) handleUnauthorized(); });
+    }, 12 * 60 * 1000);
+    return () => window.clearTimeout(timer);
+  }, [token, handleUnauthorized]);
 
   useEffect(() => {
     const client = new RuangKitWsClient({
