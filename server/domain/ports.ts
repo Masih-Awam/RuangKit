@@ -25,8 +25,10 @@ export interface CloudMqttConnectConfig {
   useSharedSub?: boolean;
 }
 
+export const CLOUD_TELEMETRY_KINDS = ['mqtt', 'zigbee', 'tuya_local', 'tuya_conn', 'tuya_local_discovery', 'log'] as const;
+
 export interface CloudTelemetryBatchItem {
-  kind: 'mqtt' | 'zigbee' | 'tuya_local' | 'tuya_conn' | 'tuya_local_discovery' | 'log';
+  kind: (typeof CLOUD_TELEMETRY_KINDS)[number];
   topic?: string;
   payloadText?: string;
   deviceId?: string;
