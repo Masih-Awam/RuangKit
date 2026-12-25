@@ -227,7 +227,10 @@ export function applyTuyaCloudEventToState(
   const coreId = event.coreId || state.activeCoreId || 'core-primary';
 
   const devices = state.devices.map((d) => {
-    if (d.tuyaDeviceId !== event.deviceId && d.id !== `tuya-${event.deviceId}`) return d;
+    if (
+      d.coreId !== coreId ||
+      (d.tuyaDeviceId !== event.deviceId && d.id !== `${coreId}-tuya-${event.deviceId}`)
+    ) return d;
     return {
       ...d,
       online: event.online ?? true,
@@ -235,7 +238,7 @@ export function applyTuyaCloudEventToState(
       wattage: parsed.wattage ?? d.wattage,
       level: parsed.level ?? d.level,
       tuyaDpCode: parsed.dpCode ?? d.tuyaDpCode,
-      coreId: d.coreId || coreId,
+      coreId,
       coreManaged: true,
       lastSeen: ts,
       traceparent,
@@ -254,7 +257,7 @@ export function applyTuyaCloudEventToState(
     id: `tuya-evt-${crypto.randomUUID()}`,
     coreId,
     topic: `tuya/cloud/${event.deviceId}`,
-    deviceId: `tuya-${event.deviceId}`,
+    deviceId: `${coreId}-tuya-${event.deviceId}`,
     summary,
     metrics: parsed.metrics,
     traceparent,
