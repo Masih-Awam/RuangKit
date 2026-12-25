@@ -233,7 +233,7 @@ import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWork
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from './WorkspaceSettingsCommands.ts';
 import { setWorkspaceDeviceLevel, toggleWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
 import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
-import { syncWorkspaceCloudMqtt } from './WorkspaceCloudMqttCommands.ts';
+import { configureWorkspaceCloudMqtt, syncWorkspaceCloudMqtt } from './WorkspaceCloudMqttCommands.ts';
 import { discoverWorkspaceTuyaLocal, syncWorkspaceTuyaCloud } from './WorkspaceTuyaCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
@@ -515,68 +515,10 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'cloud-mqtt:configure': {
-        if (!this.cloudMqttBridge) {
-          throw new AppError(
-            500,
-            'Bridge Unavailable',
-            'Cloud MQTT bridge is not initialized.',
-            'cloud-mqtt-unavailable'
-          );
-        }
-        const brokerUrl = typeof data.brokerUrl === 'string' ? data.brokerUrl.trim() : '';
-        const username = typeof data.username === 'string' ? data.username.trim() : '';
-        const password = typeof data.password === 'string' ? data.password : '';
-        const clientGroup =
-          typeof data.clientGroup === 'string' && data.clientGroup.trim()
-            ? data.clientGroup.trim()
-            : 'ruangkit-cloud';
-        const useSharedSub = data.useSharedSub !== false;
-        const coalesceMs = Number(data.coalesceMs) || 120;
-        const existingBroker = this.cloudMqttBridge.getPersistedConfig();
-        if (existingBroker?.brokerUrl && existingBroker.ownerId !== userId) {
-          throw new AppError(403, 'Forbidden', 'Cloud MQTT configuration belongs to another account.', 'forbidden');
-        }
-
-        const nextBroker = await this.cloudMqttBridge.configure(
-          { brokerUrl, username, password, clientGroup, useSharedSub, ownerId: userId },
-          traceparent
+        state = await configureWorkspaceCloudMqtt(
+          state, userId, data, traceparent, this.cloudMqttBridge, this.coreRegistry,
+          (owner, id) => this.getOwnedCoreClient(owner, id), makeLog,
         );
-
-        // Auto-sync Cloud MQTT config down to any direct HTTP-connected Cores
-        for (const node of this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes()) {
-          const client = this.getOwnedCoreClient(userId, node.id);
-          if (client && node.urlSet && node.status === 'connected') {
-            await client
-              .configureCloudMqtt(
-                {
-                  brokerUrl,
-                  username,
-                  password,
-                  coreKey: client.getCoreKey() || undefined,
-                  coalesceMs,
-                },
-                traceparent
-              )
-              .catch(() => {});
-          }
-        }
-
-        state = {
-          ...state,
-          cloudMqtt: nextBroker,
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: 'Cloud MQTT Broker',
-              roomName: clientGroup,
-              source: useSharedSub ? 'MQTT 5 $share' : 'MQTT',
-              sourceDetail: brokerUrl,
-              statusLabel: 'Configured',
-              badgeTone: 'green',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ].slice(0, 60),
-        };
         break;
       }
 
