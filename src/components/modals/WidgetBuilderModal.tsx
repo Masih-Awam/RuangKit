@@ -32,7 +32,6 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
       wasOpenRef.current = false;
       return;
     }
-    const currentMcu = state.microcontrollers.find((m) => m.id === mcuId) ?? state.microcontrollers[0];
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
       const firstMcu = state.microcontrollers[0];
@@ -191,7 +190,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                   onChange={(e) => setVirtualPin(e.target.value)}
                   className={`${selectCls} font-mono`}
                 >
-                  {selectedMcu!.pins.map((p) => (
+                  {selectedMcu?.pins.map((p) => (
                     <option key={p.pin} value={p.pin}>
                       {p.pin} — {p.label}
                     </option>

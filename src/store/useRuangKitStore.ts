@@ -153,7 +153,8 @@ export function useRuangKitStore() {
   }, [handleUnauthorized, pushToast]);
 
   useEffect(() => {
-    const client = wsClientRef.current!;
+    const client = wsClientRef.current;
+    if (!client) return;
     if (token) {
       client.connect(token);
     } else {
