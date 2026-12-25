@@ -229,6 +229,7 @@ import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from './Worksp
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
 import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from './WorkspaceAutomationCommands.ts';
 import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from './WorkspaceDeviceCommands.ts';
+import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget } from './WorkspacePresentationCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -849,93 +850,22 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'scene:add': {
-        const name = String(data.name ?? '').trim();
-        if (!name) {
-          throw validationError('Scene name required.', { name: 'Scene name required.' });
-        }
-        const validAccents = new Set(['blue', 'amber', 'emerald', 'coral', 'purple']);
-        const validIcons = new Set(['sun', 'film', 'briefcase', 'shield', 'moon']);
-        const accent =
-          typeof data.accent === 'string' && validAccents.has(data.accent)
-            ? (data.accent as AppState['scenes'][number]['accent'])
-            : 'blue';
-        const icon =
-          typeof data.icon === 'string' && validIcons.has(data.icon)
-            ? (data.icon as AppState['scenes'][number]['icon'])
-            : 'sun';
-        const rawActions = Array.isArray(data.actions) ? data.actions : [];
-        const actions = rawActions
-          .filter(
-            (a): a is Record<string, unknown> =>
-              Boolean(a && typeof a === 'object' && typeof (a as Record<string, unknown>).targetId === 'string')
-          )
-          .map((a) => ({
-            targetType: (a.targetType === 'virtualPin' ? 'virtualPin' : 'device') as 'device' | 'virtualPin',
-            targetId: String(a.targetId),
-            ...(typeof a.virtualPin === 'string' ? { virtualPin: a.virtualPin } : {}),
-            value:
-              typeof a.value === 'boolean' || typeof a.value === 'number' || typeof a.value === 'string'
-                ? a.value
-                : false,
-          }));
-
-        state = {
-          ...state,
-          scenes: [
-            ...state.scenes,
-            {
-              id: `scene-${crypto.randomUUID()}`,
-              name,
-              accent,
-              icon,
-              actions,
-            },
-          ],
-        };
+        state = addWorkspaceScene(state, data);
         break;
       }
 
       case 'scene:delete': {
-        const sceneId = String(data.sceneId ?? '');
-        state = {
-          ...state,
-          scenes: state.scenes.filter((s) => s.id !== sceneId),
-        };
+        state = deleteWorkspaceScene(state, String(data.sceneId ?? ''));
         break;
       }
 
       case 'widget:add': {
-        const title = String(data.title ?? '').trim();
-        if (!title) {
-          throw validationError('Widget title required.', { title: 'Widget title required.' });
-        }
-        state = {
-          ...state,
-          widgets: [
-            ...state.widgets,
-            {
-              id: `wgt-${crypto.randomUUID()}`,
-              title,
-              type: (data.type as AppState['widgets'][number]['type']) || 'value',
-              mcuId: String(data.mcuId ?? ''),
-              virtualPin: String(data.virtualPin ?? ''),
-              roomId: String(data.roomId ?? 'all'),
-              accent: (data.accent as AppState['widgets'][number]['accent']) || 'blue',
-              unit: typeof data.unit === 'string' ? data.unit : undefined,
-              min: typeof data.min === 'number' ? data.min : undefined,
-              max: typeof data.max === 'number' ? data.max : undefined,
-            },
-          ],
-        };
+        state = addWorkspaceWidget(state, data);
         break;
       }
 
       case 'widget:delete': {
-        const widgetId = String(data.widgetId ?? '');
-        state = {
-          ...state,
-          widgets: state.widgets.filter((w) => w.id !== widgetId),
-        };
+        state = deleteWorkspaceWidget(state, String(data.widgetId ?? ''));
         break;
       }
 
