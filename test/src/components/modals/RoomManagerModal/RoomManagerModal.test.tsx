@@ -6,6 +6,7 @@ import { createMockAppState } from '../../../../fixtures/mockAppState';
 
 describe('src/components/modals/RoomManagerModal', () => {
   it('manages rooms and device groups including empty states and validation', () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onClose = vi.fn();
     const onAddRoom = vi.fn();
     const onDeleteRoom = vi.fn();
@@ -92,6 +93,33 @@ describe('src/components/modals/RoomManagerModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete group All Lights' }));
     expect(onDeleteGroup).toHaveBeenCalledWith('grp-1');
 
+    rerender(
+      <RoomManagerModal
+        open={false}
+        state={state}
+        onClose={onClose}
+        onAddRoom={onAddRoom}
+        onDeleteRoom={onDeleteRoom}
+        onAddGroup={onAddGroup}
+        onDeleteGroup={onDeleteGroup}
+        onNotifyError={onNotifyError}
+      />
+    );
+    rerender(
+      <RoomManagerModal
+        open={true}
+        state={state}
+        onClose={onClose}
+        onAddRoom={onAddRoom}
+        onDeleteRoom={onDeleteRoom}
+        onAddGroup={onAddGroup}
+        onDeleteGroup={onDeleteGroup}
+        onNotifyError={onNotifyError}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Rooms (2)' })).toBeInTheDocument();
+    expect(screen.getByLabelText('New room name')).toHaveValue('');
+
     // Empty devices & groups
     rerender(
       <RoomManagerModal
@@ -105,6 +133,7 @@ describe('src/components/modals/RoomManagerModal', () => {
         onNotifyError={onNotifyError}
       />
     );
+    fireEvent.click(screen.getByRole('button', { name: /Device Groups/i }));
     expect(screen.getByText('No device groups yet.')).toBeInTheDocument();
     expect(screen.getByText(/No devices available yet/)).toBeInTheDocument();
 

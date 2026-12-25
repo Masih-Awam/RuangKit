@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { AppState, DashboardWidget, WidgetAccent, WidgetType } from '../../types/iot';
 
@@ -25,15 +25,32 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
   const [accent, setAccent] = useState<WidgetAccent>('emerald');
   const [roomId, setRoomId] = useState<string | 'all'>('all');
   const [error, setError] = useState('');
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
     const currentMcu = state.microcontrollers.find((m) => m.id === mcuId) ?? state.microcontrollers[0];
-    setMcuId(currentMcu?.id ?? '');
-    if (currentMcu && !currentMcu.pins.some((p) => p.pin === virtualPin)) {
-      setVirtualPin(currentMcu.pins[0]?.pin ?? '');
-    } else if (!currentMcu) {
-      setVirtualPin('');
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const firstMcu = state.microcontrollers[0];
+      setTitle('');
+      setMcuId(firstMcu?.id ?? '');
+      setVirtualPin(firstMcu?.pins[0]?.pin ?? '');
+      setType('gauge');
+      setAccent('emerald');
+      setRoomId('all');
+      setError('');
+    } else {
+      const currentMcu = state.microcontrollers.find((m) => m.id === mcuId) ?? state.microcontrollers[0];
+      setMcuId(currentMcu?.id ?? '');
+      if (currentMcu && !currentMcu.pins.some((p) => p.pin === virtualPin)) {
+        setVirtualPin(currentMcu.pins[0]?.pin ?? '');
+      } else if (!currentMcu) {
+        setVirtualPin('');
+      }
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -57,6 +74,12 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
     }
     if (!selectedMcu) {
       const msg = 'No active node available.';
+      setError(msg);
+      onNotifyError('Invalid widget', msg);
+      return;
+    }
+    if (!virtualPin.trim() || !selectedMcu.pins.some((pin) => pin.pin === virtualPin)) {
+      const msg = 'Select a valid virtual pin.';
       setError(msg);
       onNotifyError('Invalid widget', msg);
       return;

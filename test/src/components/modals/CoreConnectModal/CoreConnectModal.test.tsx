@@ -6,6 +6,7 @@ import { createMockCoreNode } from '../../../../fixtures/mockAppState';
 
 describe('src/components/modals/CoreConnectModal', () => {
   it('handles add mode validation, token reveal, Escape key, and submission', () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onClose = vi.fn();
     const onAdd = vi.fn();
     const onConfigure = vi.fn();
@@ -81,6 +82,7 @@ describe('src/components/modals/CoreConnectModal', () => {
   });
 
   it('handles edit mode across transportModes, sync, remove, and optional fields', () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onClose = vi.fn();
     const onConfigure = vi.fn();
     const onSync = vi.fn();
@@ -200,5 +202,40 @@ describe('src/components/modals/CoreConnectModal', () => {
     fireEvent.change(screen.getByLabelText('Bearer Token'), { target: { value: 'tok' } });
     fireEvent.submit(screen.getByRole('button', { name: 'Save Core' }).closest('form')!);
     expect(onConfigure).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates Core URLs and confirms before using an unencrypted URL', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const onAdd = vi.fn();
+    const onNotifyError = vi.fn();
+    render(
+      <CoreConnectModal
+        open
+        mode="add"
+        canRemove={false}
+        onClose={vi.fn()}
+        onAdd={onAdd}
+        onConfigure={vi.fn()}
+        onSync={vi.fn()}
+        onRemove={vi.fn()}
+        onNotifyError={onNotifyError}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Home Core' } });
+    fireEvent.change(screen.getByLabelText('Domain URL'), { target: { value: 'javascript:alert(1)' } });
+    fireEvent.change(screen.getByLabelText('Bearer Token'), { target: { value: 'token' } });
+    const form = screen.getByRole('button', { name: 'Add Core' }).closest('form')!;
+    fireEvent.submit(form);
+    expect(screen.getByText('Use an http:// or https:// Core URL.')).toBeInTheDocument();
+    expect(onAdd).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Domain URL'), { target: { value: 'http://core.local:8787' } });
+    expect(screen.getByRole('note')).toHaveTextContent('local Core connections may use HTTP');
+    fireEvent.submit(form);
+    expect(confirm).toHaveBeenCalled();
+    expect(onAdd).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    fireEvent.submit(form);
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ url: 'http://core.local:8787' }));
   });
 });

@@ -61,11 +61,11 @@ describe('src/components/modals/MqttConnectModal', () => {
     expect(screen.getByText('Cloud Broker URL required.')).toBeInTheDocument();
     expect(onNotifyError).toHaveBeenCalledWith('Invalid Broker', 'Cloud Broker URL required.');
 
-    // Invalid protocol validation
+    // Invalid URL validation
     const urlInput = screen.getByLabelText('Cloud Broker URL');
     fireEvent.change(urlInput, { target: { value: 'http://invalid' } });
     fireEvent.submit(form);
-    expect(screen.getByText('Use mqtts://, mqtt://, wss://, or ws:// URL.')).toBeInTheDocument();
+    expect(screen.getByText(/Use mqtts:\/\/ or wss:\/\//)).toBeInTheDocument();
 
     // Password reveal toggle & valid submission with optional fields
     const passInput = screen.getByLabelText('Password');
@@ -101,5 +101,54 @@ describe('src/components/modals/MqttConnectModal', () => {
       clientGroup: 'ruangkit-cloud',
       useSharedSub: true,
     });
+  });
+
+  it('warns and requires explicit confirmation before sending credentials over cleartext MQTT', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const onConfigureCloud = vi.fn();
+    render(
+      <MqttConnectModal
+        open
+        onClose={vi.fn()}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('Cloud Broker URL'), { target: { value: 'mqtt://broker.local:1883' } });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+    expect(screen.getByRole('note')).toHaveTextContent('not encrypted');
+    fireEvent.submit(screen.getByRole('button', { name: 'Save Cloud Broker' }).closest('form')!);
+    expect(confirm).toHaveBeenCalled();
+    expect(onConfigureCloud).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.submit(screen.getByRole('button', { name: 'Save Cloud Broker' }).closest('form')!);
+    expect(onConfigureCloud).toHaveBeenCalledWith(expect.objectContaining({
+      brokerUrl: 'mqtt://broker.local:1883',
+      username: 'alice',
+      password: 'secret',
+    }));
+  });
+
+  it('rejects broker URLs that embed credentials or use an unsupported protocol', () => {
+    const onConfigureCloud = vi.fn();
+    render(
+      <MqttConnectModal
+        open
+        onClose={vi.fn()}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    const input = screen.getByLabelText('Cloud Broker URL');
+    const form = screen.getByRole('button', { name: 'Save Cloud Broker' }).closest('form')!;
+    fireEvent.change(input, { target: { value: 'mqtts://alice:secret@broker.local' } });
+    fireEvent.submit(form);
+    expect(screen.getByText('Enter broker credentials in the username and password fields.')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'ftp://broker.local' } });
+    fireEvent.submit(form);
+    expect(screen.getByText(/Use mqtts:\/\/ or wss:\/\//)).toBeInTheDocument();
+    expect(onConfigureCloud).not.toHaveBeenCalled();
   });
 });

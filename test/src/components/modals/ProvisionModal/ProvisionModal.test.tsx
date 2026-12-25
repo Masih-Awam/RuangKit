@@ -101,5 +101,28 @@ describe('src/components/modals/ProvisionModal', () => {
         commandTopic: undefined,
       })
     );
+
+    rerender(
+      <ProvisionModal
+        open={false}
+        state={baseState}
+        onClose={onClose}
+        onSyncCore={onSyncCore}
+        onProvision={onProvision}
+        onNotifyError={onNotifyError}
+      />
+    );
+    rerender(
+      <ProvisionModal
+        open={true}
+        state={baseState}
+        onClose={onClose}
+        onSyncCore={onSyncCore}
+        onProvision={onProvision}
+        onNotifyError={onNotifyError}
+      />
+    );
+    expect(screen.getByLabelText('Device name')).toHaveValue('');
+    expect(screen.getByLabelText('Core')).toHaveValue('core-1');
   });
 });

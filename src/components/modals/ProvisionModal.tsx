@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Cloud, Radio, RefreshCw, X } from 'lucide-react';
 import {
   AppState,
@@ -50,15 +50,31 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [mqttTopic, setMqttTopic] = useState('');
   const [commandTopic, setCommandTopic] = useState('');
   const [error, setError] = useState('');
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
-    setRoomId((prev) =>
-      prev && state.rooms.some((r) => r.id === prev) ? prev : (state.rooms[0]?.id ?? '')
-    );
-    setCoreId((prev) =>
-      prev && state.cores.some((c) => c.id === prev) ? prev : state.activeCoreId
-    );
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setName('');
+      setRoomId(state.rooms[0]?.id ?? '');
+      setCategory('switches');
+      setProtocol('mqtt');
+      setCoreId(state.activeCoreId);
+      setMqttTopic('');
+      setCommandTopic('');
+      setError('');
+    } else {
+      setRoomId((prev) =>
+        prev && state.rooms.some((r) => r.id === prev) ? prev : (state.rooms[0]?.id ?? '')
+      );
+      setCoreId((prev) =>
+        prev && state.cores.some((c) => c.id === prev) ? prev : state.activeCoreId
+      );
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
