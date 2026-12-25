@@ -233,6 +233,8 @@ import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWork
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from './WorkspaceSettingsCommands.ts';
 import { setWorkspaceDeviceLevel, toggleWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
 import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
+import { syncWorkspaceCloudMqtt } from './WorkspaceCloudMqttCommands.ts';
+import { discoverWorkspaceTuyaLocal, syncWorkspaceTuyaCloud } from './WorkspaceTuyaCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -579,22 +581,8 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'cloud-mqtt:sync': {
-        if (!this.cloudMqttBridge) break;
-        const existingBroker = this.cloudMqttBridge.getPersistedConfig();
-        if (existingBroker?.ownerId !== userId) {
-          throw new AppError(403, 'Forbidden', 'Cloud MQTT configuration belongs to another account.', 'forbidden');
-        }
         const requestedKey = typeof data.coreKey === 'string' ? data.coreKey.trim() : '';
-        const ownKeys = (this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes())
-          .map((n) => n.coreKey)
-          .filter((k): k is string => Boolean(k));
-        if (requestedKey && !ownKeys.includes(requestedKey)) {
-          throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
-        }
-        const targets = requestedKey ? [requestedKey] : ownKeys;
-        for (const k of targets) {
-          await this.cloudMqttBridge.publishCoreCommand(k, 'state:sync', {}, traceparent).catch(() => {});
-        }
+        await syncWorkspaceCloudMqtt(userId, requestedKey, this.cloudMqttBridge, this.coreRegistry, traceparent);
         break;
       }
 
@@ -808,22 +796,12 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'tuya:cloud:sync': {
-        const core = this.requireCoreClient(userId, requestedCoreId);
-        const snapshots = await core.syncTuyaCloud(traceparent);
-        state = upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
+        state = await syncWorkspaceTuyaCloud(state, userId, requestedCoreId, traceparent, (owner, id) => this.requireCoreClient(owner, id));
         break;
       }
 
       case 'tuya:local:discover': {
-        const core = this.requireCoreClient(userId, requestedCoreId);
-        const discovered = await core.discoverTuyaLan(traceparent);
-        state = {
-          ...state,
-          tuyaStatus: {
-            ...state.tuyaStatus,
-            discoveredLan: discovered,
-          },
-        };
+        state = await discoverWorkspaceTuyaLocal(state, userId, requestedCoreId, traceparent, (owner, id) => this.requireCoreClient(owner, id));
         break;
       }
 
