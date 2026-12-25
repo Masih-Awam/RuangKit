@@ -263,7 +263,9 @@ export class WorkspaceUseCases {
       : { ...DEFAULT_CORE_STATUS };
 
     const mqttStatus = activeNode?.mqttStatus ?? { ...DEFAULT_MQTT_STATUS };
-    const tuyaStatus = activeNode?.tuyaStatus ?? { ...DEFAULT_TUYA_STATUS };
+    const tuyaStatus = activeNode
+      ? { ...activeNode.tuyaStatus, discoveredLan: state.tuyaStatus.discoveredLan }
+      : { ...DEFAULT_TUYA_STATUS, discoveredLan: state.tuyaStatus.discoveredLan };
     const persistedCloudMqtt = this.cloudMqttBridge?.getPersistedConfig();
     const cloudMqtt = isAdmin && persistedCloudMqtt?.ownerId === ownerId
       ? this.cloudMqttBridge?.getStatus() ?? state.cloudMqtt
@@ -552,6 +554,27 @@ export class WorkspaceUseCases {
                 ? { ...d, online }
                 : d
             ),
+          };
+          mutated = true;
+        } else if (pkt.kind === 'tuya_local_discovery' && pkt.device) {
+          const device = pkt.device;
+          if (
+            typeof device.id !== 'string' ||
+            !/^[A-Za-z0-9_-]{4,64}$/.test(device.id) ||
+            typeof device.ip !== 'string' ||
+            !['3.3', '3.4', '3.5'].includes(device.version)
+          ) {
+            continue;
+          }
+          currentState = {
+            ...currentState,
+            tuyaStatus: {
+              ...currentState.tuyaStatus,
+              discoveredLan: [
+                ...currentState.tuyaStatus.discoveredLan.filter((item) => item.id !== device.id),
+                device,
+              ].slice(-256),
+            },
           };
           mutated = true;
         } else if (pkt.kind === 'log' && pkt.log) {

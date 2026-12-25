@@ -226,12 +226,16 @@ async fn query_on_stream(
 }
 
 fn extract_dps(value: Value) -> io::Result<Value> {
-    value
+    let dps = value
         .get("data")
         .and_then(|data| data.get("dps"))
         .or_else(|| value.get("dps"))
         .cloned()
-        .ok_or_else(|| protocol_error("Tuya DPS response did not contain DPS data"))
+        .ok_or_else(|| protocol_error("Tuya DPS response did not contain DPS data"))?;
+    if !dps.is_object() {
+        return Err(protocol_error("Tuya DPS response was not a DPS object"));
+    }
+    Ok(dps)
 }
 
 fn validate_query_response(
@@ -780,5 +784,13 @@ mod tests {
             serde_json::json!({"1":true})
         );
         assert!(extract_dps(serde_json::json!({"ok":true})).is_err());
+        for invalid in [
+            serde_json::json!({"dps":null}),
+            serde_json::json!({"dps":[]}),
+            serde_json::json!({"dps":"on"}),
+            serde_json::json!({"data":{"dps":7}}),
+        ] {
+            assert!(extract_dps(invalid).is_err());
+        }
     }
 }
