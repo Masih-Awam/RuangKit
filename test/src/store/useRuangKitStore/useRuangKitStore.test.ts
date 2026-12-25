@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
+import { StrictMode } from 'react';
 import type { AppState } from '../../../../src/types/iot';
 import type { WsClientCallbacks } from '../../../../src/infrastructure/wsClient';
 
@@ -11,6 +12,7 @@ const mockState = {
   sendCommandSpy: vi.fn(),
   loginRequestSpy: vi.fn(),
   registerRequestSpy: vi.fn(),
+  refreshRequestSpy: vi.fn(async () => { throw new Error('no refresh session'); }),
   logoutRequestSpy: vi.fn(async () => {}),
   inspectCoreDbSpy: vi.fn(),
   runCoreConsoleSpy: vi.fn(),
@@ -39,6 +41,7 @@ vi.mock('../../../../src/infrastructure/authClient', async (importOriginal) => {
     ...actual,
     loginRequest: (...args: unknown[]) => mockState.loginRequestSpy(...args),
     registerRequest: (...args: unknown[]) => mockState.registerRequestSpy(...args),
+    refreshRequest: (...args: unknown[]) => mockState.refreshRequestSpy(...args),
     logoutRequest: (...args: unknown[]) => mockState.logoutRequestSpy(...args),
     inspectCoreDbRequest: (...args: unknown[]) => mockState.inspectCoreDbSpy(...args),
     runCoreConsoleRequest: (...args: unknown[]) => mockState.runCoreConsoleSpy(...args),
@@ -52,6 +55,18 @@ describe('src/store/useRuangKitStore', () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.useRealTimers();
+  });
+
+  it('restores a cookie session once under React StrictMode effect replay', async () => {
+    const restored = {
+      token: 'jwt-restored', user: { id: 'u1', name: 'Alice', email: 'a@example.com', role: 'Member' as const },
+      state: { homes: [], devices: [], scenes: [], automations: [], members: [], widgets: [], activeHomeId: '' } as unknown as AppState,
+    };
+    mockState.refreshRequestSpy.mockResolvedValueOnce(restored);
+    const { result } = renderHook(() => useRuangKitStore(), { wrapper: StrictMode });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(mockState.refreshRequestSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.user?.id).toBe('u1');
   });
 
   it('handles login, register, logout, toast lifecycle, WS callbacks, core inspection, and all actions', async () => {

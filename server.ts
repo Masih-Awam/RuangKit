@@ -43,6 +43,27 @@ function extractBearer(req: Request): string | undefined {
   return header.slice(7).trim();
 }
 
+const REFRESH_COOKIE = 'ruangkit_refresh';
+function readCookie(req: Request, name: string): string | undefined {
+  const raw = req.headers.cookie;
+  if (!raw) return undefined;
+  for (const part of raw.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue;
+    try { return decodeURIComponent(part.slice(separator + 1).trim()); } catch { return undefined; }
+  }
+  return undefined;
+}
+
+function isSameOriginRequest(req: Request, publicBaseUrl?: string): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const requestOrigin = publicBaseUrl ? new URL(publicBaseUrl).origin : `${req.protocol}://${req.get('host')}`;
+    return new URL(origin).origin === requestOrigin;
+  } catch { return false; }
+}
+
 function sendProblem(
   req: TracedRequest,
   res: Response,
@@ -210,7 +231,7 @@ export async function startServer() {
       return;
     }
     const contentLength = Number(req.headers['content-length'] || 0);
-    if (req.path === '/auth/logout' && contentLength === 0) {
+    if (['/auth/logout', '/auth/refresh'].includes(req.path) && contentLength === 0) {
       next();
       return;
     }
@@ -457,6 +478,11 @@ export async function startServer() {
       sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
       return;
     }
+    authUseCases.logoutRefresh(readCookie(req, REFRESH_COOKIE));
+    res.cookie(REFRESH_COOKIE, result.refreshToken, {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
+      path: '/api/auth', maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
     res.status(201).json({
       token: result.token,
       tokenType: result.tokenType,
@@ -487,6 +513,11 @@ export async function startServer() {
       sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
       return;
     }
+    authUseCases.logoutRefresh(readCookie(req, REFRESH_COOKIE));
+    res.cookie(REFRESH_COOKIE, result.refreshToken, {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
+      path: '/api/auth', maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
     res.json({
       token: result.token,
       tokenType: result.tokenType,
@@ -498,10 +529,36 @@ export async function startServer() {
   });
 
   app.post('/api/auth/logout', (req, res) => {
+    if (!isSameOriginRequest(req, env.publicBaseUrl)) {
+      sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
+      return;
+    }
     const token = extractBearer(req);
     authUseCases.logout(token);
+    authUseCases.logoutRefresh(readCookie(req, REFRESH_COOKIE));
+    res.clearCookie(REFRESH_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth' });
     if (token) webSocketGateway.revokeToken(token);
     res.json({ ok: true });
+  });
+
+  app.post('/api/auth/refresh', (req: TracedRequest, res: Response) => {
+    if (!isSameOriginRequest(req, env.publicBaseUrl)) {
+      sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
+      return;
+    }
+    const result = authUseCases.refresh(readCookie(req, REFRESH_COOKIE));
+    if (!result.ok) {
+      res.clearCookie(REFRESH_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth' });
+      sendProblem(req, res, result.status, result.title, result.error, result.slug);
+      return;
+    }
+    res.cookie(REFRESH_COOKIE, result.refreshToken, {
+      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
+      path: '/api/auth', maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ token: result.token, tokenType: result.tokenType, expiresIn: result.expiresIn,
+      jwksUri: result.jwksUri, user: result.user, state: workspaceUseCases.getOrCreateWorkspace(result.user.id) });
   });
 
   app.get('/api/auth/me', (req: TracedRequest, res: Response) => {

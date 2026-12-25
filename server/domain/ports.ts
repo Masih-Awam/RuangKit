@@ -367,6 +367,10 @@ export interface ISessionRepository {
   findByTokenHash(tokenHash: string): StoredSessionRecord | undefined;
   deleteByTokenHash(tokenHash: string): void;
   deleteExpired(nowMs: number): void;
+  saveRefreshToken?(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): void;
+  rotateRefreshToken?(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): { userId: string; familyId: string } | null;
+  revokeRefreshFamily?(familyId: string): void;
+  revokeRefreshToken?(tokenHash: string): string | null;
 }
 
 export interface StoredCloudMqttConfig {
