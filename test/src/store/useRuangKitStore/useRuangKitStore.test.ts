@@ -285,4 +285,121 @@ describe('src/store/useRuangKitStore', () => {
     unmount();
     expect(mockState.disconnectSpy).toHaveBeenCalled();
   });
+
+  it('ignores an auth response that finishes after logout', async () => {
+    const { result } = renderHook(() => useRuangKitStore());
+    let resolveLogin!: (value: { token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }) => void;
+    const pendingLogin = new Promise<{ token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }>((resolve) => {
+      resolveLogin = resolve;
+    });
+    mockState.loginRequestSpy.mockReturnValueOnce(pendingLogin);
+
+    let loginResult!: Promise<boolean>;
+    act(() => {
+      loginResult = result.current.authActions.login('a@b.c', 'pw');
+    });
+    await act(async () => {
+      await result.current.authActions.logout();
+    });
+    await act(async () => {
+      resolveLogin({
+        token: 'stale-token',
+        user: { id: 'stale', name: 'Stale', email: 'a@b.c', role: 'Member' },
+        state: { activeCoreId: 'c1' } as AppState,
+      });
+      expect(await loginResult).toBe(false);
+    });
+
+    expect(result.current.user).toBeNull();
+    expect(result.current.state).toBeNull();
+    expect(mockState.connectSpy).not.toHaveBeenCalledWith('stale-token');
+  });
+
+  it('ignores a registration response that finishes after logout', async () => {
+    const { result } = renderHook(() => useRuangKitStore());
+    let resolveRegister!: (value: { token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }) => void;
+    mockState.registerRequestSpy.mockReturnValueOnce(new Promise((resolve) => { resolveRegister = resolve; }));
+    let registerResult!: Promise<boolean>;
+    act(() => {
+      registerResult = result.current.authActions.register('Alice', 'a@b.c', 'pw');
+    });
+    await act(async () => {
+      await result.current.authActions.logout();
+    });
+    await act(async () => {
+      resolveRegister({
+        token: 'stale-register-token',
+        user: { id: 'stale', name: 'Stale', email: 'a@b.c', role: 'Member' },
+        state: { activeCoreId: 'c1' } as AppState,
+      });
+      expect(await registerResult).toBe(false);
+    });
+    expect(result.current.user).toBeNull();
+    expect(mockState.connectSpy).not.toHaveBeenCalledWith('stale-register-token');
+  });
+
+  it('invalidates older overlapping auth requests and routes REST 401s through unauthorized handling', async () => {
+    const { result } = renderHook(() => useRuangKitStore());
+    let resolveOldLogin!: (value: { token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }) => void;
+    mockState.loginRequestSpy.mockReturnValueOnce(new Promise((resolve) => { resolveOldLogin = resolve; }));
+    mockState.loginRequestSpy.mockResolvedValueOnce({
+      token: 'new-token',
+      user: { id: 'u1', name: 'Current', email: 'a@b.c', role: 'Member' },
+      state: { activeCoreId: 'c1' } as AppState,
+    });
+
+    let oldResult!: Promise<boolean>;
+    act(() => {
+      oldResult = result.current.authActions.login('old@b.c', 'pw');
+    });
+    await act(async () => {
+      expect(await result.current.authActions.login('new@b.c', 'pw')).toBe(true);
+    });
+    await act(async () => {
+      resolveOldLogin({
+        token: 'old-token',
+        user: { id: 'old', name: 'Old', email: 'old@b.c', role: 'Member' },
+        state: { activeCoreId: 'old-core' } as AppState,
+      });
+      expect(await oldResult).toBe(false);
+    });
+    expect(result.current.user?.name).toBe('Current');
+    expect(result.current.state?.activeCoreId).toBe('c1');
+
+    mockState.inspectCoreDbSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Unauthorized', status: 401, detail: 'expired' })
+    );
+    await act(async () => {
+      expect(await result.current.actions.inspectCoreDb('c1')).toBeNull();
+    });
+    expect(result.current.user).toBeNull();
+    expect(result.current.state).toBeNull();
+  });
+
+  it('does not let a stale REST 401 log out a newer session', async () => {
+    const { result } = renderHook(() => useRuangKitStore());
+    const fakeState = { activeCoreId: 'c1' } as AppState;
+    mockState.loginRequestSpy
+      .mockResolvedValueOnce({ token: 'old-token', user: { id: 'old', name: 'Old', email: 'old@b.c', role: 'Member' }, state: fakeState })
+      .mockResolvedValueOnce({ token: 'new-token', user: { id: 'new', name: 'New', email: 'new@b.c', role: 'Member' }, state: fakeState });
+    await act(async () => {
+      await result.current.authActions.login('old@b.c', 'pw');
+    });
+
+    let rejectOldInspect!: (error: Error) => void;
+    mockState.inspectCoreDbSpy.mockReturnValueOnce(new Promise((_, reject) => { rejectOldInspect = reject; }));
+    let inspectResult!: Promise<null>;
+    act(() => {
+      inspectResult = result.current.actions.inspectCoreDb('c1');
+    });
+    await act(async () => {
+      await result.current.authActions.login('new@b.c', 'pw');
+    });
+    await act(async () => {
+      rejectOldInspect(new ApiProblemError({ type: 't', title: 'Unauthorized', status: 401, detail: 'expired' }));
+      expect(await inspectResult).toBeNull();
+    });
+    expect(result.current.user?.name).toBe('New');
+  });
+
 });
