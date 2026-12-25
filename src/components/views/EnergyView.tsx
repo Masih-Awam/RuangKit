@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Download, Gauge, Zap } from 'lucide-react';
 import { AppState } from '../../types/iot';
 import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../utils/iotHelpers';
@@ -8,11 +8,20 @@ interface EnergyViewProps {
 }
 
 export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
+  const revokeTimersRef = useRef(new Map<number, string>());
   const series = state.energySeries;
   const summary = calculateEnergySummary(series);
   const activeWatts = calculateActiveWatts(state.devices);
 
   const totalBreakdown = state.energyBreakdown.reduce((s, b) => s + b.kwhTotal, 0);
+
+  useEffect(() => () => {
+    revokeTimersRef.current.forEach((url, timer) => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+    });
+    revokeTimersRef.current.clear();
+  }, []);
 
   const handleExport = () => {
     const csv = serializeCsvRows([['Timestamp', 'kWh', 'Watt'], ...series.map((p) => [p.label, p.kwh, p.watt])]);
@@ -22,7 +31,11 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
     a.href = url;
     a.download = 'ruangkit-energy.csv';
     a.click();
-    URL.revokeObjectURL(url);
+    const timer = window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+      revokeTimersRef.current.delete(timer);
+    }, 1000);
+    revokeTimersRef.current.set(timer, url);
   };
 
   return (

@@ -224,4 +224,36 @@ describe('src/components/settings/CoreInstallerCard', () => {
     expect(screen.queryByRole('link', { name: 'install.ps1' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Source Bundle (.zip)' })).toBeNull();
   });
+
+  it('aborts an in-flight manifest request when unmounted', () => {
+    let fetchSignal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn((_url: string, options: RequestInit) => {
+      fetchSignal = options.signal as AbortSignal;
+      return new Promise(() => {});
+    }));
+    const { unmount } = render(<CoreInstallerCard />);
+    expect(fetchSignal?.aborted).toBe(false);
+    unmount();
+    expect(fetchSignal?.aborted).toBe(true);
+  });
+
+  it('clears the copied feedback timeout on unmount', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (X11; Linux x86_64)',
+      configurable: true,
+    });
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+      configurable: true,
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => makeManifest() })));
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    const { unmount } = render(<CoreInstallerCard />);
+    await waitFor(() => expect(screen.getByText('Source Bundle (.tar.gz)')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(screen.getByText('Copied')).toBeInTheDocument());
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+  });
 });

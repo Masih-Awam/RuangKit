@@ -34,9 +34,10 @@ interface HardwareHubViewProps {
   onInspectCoreDb: (
     coreId: string,
     table?: string,
-    limit?: number
+    limit?: number,
+    signal?: AbortSignal
   ) => Promise<CoreDbInspection | null>;
-  onRunCoreConsole: (coreId: string, command: string) => Promise<CoreConsoleResult | null>;
+  onRunCoreConsole: (coreId: string, command: string, signal?: AbortSignal) => Promise<CoreConsoleResult | null>;
   onStartPermitJoin: (coreId?: string) => void;
   onOpenProvision: () => void;
   onOpenAddWidget: () => void;
@@ -81,14 +82,26 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   const [selectedMapEntity, setSelectedMapEntity] = useState<string | null>(null);
   const dbRequestSequence = useRef(0);
   const consoleRequestSequence = useRef(0);
+  const dbAbortControllerRef = useRef<AbortController | null>(null);
+  const consoleAbortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    dbAbortControllerRef.current?.abort();
+    consoleAbortControllerRef.current?.abort();
     dbRequestSequence.current += 1;
     consoleRequestSequence.current += 1;
     setDbSnapshot(null);
     setConsoleHistory([]);
     setDbLoading(false);
     setConsoleRunning(false);
+    return () => {
+      dbRequestSequence.current += 1;
+      consoleRequestSequence.current += 1;
+      dbAbortControllerRef.current?.abort();
+      consoleAbortControllerRef.current?.abort();
+      dbAbortControllerRef.current = null;
+      consoleAbortControllerRef.current = null;
+    };
   }, [state.activeCoreId]);
 
   const activeCore =
@@ -102,33 +115,41 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   const runConsole = async (command: string) => {
     const coreId = state.activeCoreId;
     if (!coreId || state.coreStatus.status !== 'connected' || consoleRunning) return;
+    consoleAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    consoleAbortControllerRef.current = controller;
     const sequence = ++consoleRequestSequence.current;
     setConsoleRunning(true);
     setConsoleError('');
     try {
-      const result = await onRunCoreConsole(coreId, command);
-      if (sequence === consoleRequestSequence.current && coreId === state.activeCoreId && result) {
+      const result = await onRunCoreConsole(coreId, command, controller.signal);
+      if (!controller.signal.aborted && sequence === consoleRequestSequence.current && coreId === state.activeCoreId && result) {
         setConsoleHistory((prev) => [result, ...prev].slice(0, 12));
       }
     } catch {
-      if (sequence === consoleRequestSequence.current) setConsoleError('Core console request failed.');
+      if (!controller.signal.aborted && sequence === consoleRequestSequence.current) setConsoleError('Core console request failed.');
     } finally {
       if (sequence === consoleRequestSequence.current) setConsoleRunning(false);
+      if (consoleAbortControllerRef.current === controller) consoleAbortControllerRef.current = null;
     }
   };
 
   const inspectDb = async (table: string) => {
     const coreId = state.activeCoreId;
     if (!coreId || state.coreStatus.status !== 'connected' || dbLoading) return;
+    dbAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    dbAbortControllerRef.current = controller;
     const sequence = ++dbRequestSequence.current;
     setDbLoading(true);
     try {
-      const result = await onInspectCoreDb(coreId, table, 25);
-      if (sequence === dbRequestSequence.current && coreId === state.activeCoreId && result) setDbSnapshot(result);
+      const result = await onInspectCoreDb(coreId, table, 25, controller.signal);
+      if (!controller.signal.aborted && sequence === dbRequestSequence.current && coreId === state.activeCoreId && result) setDbSnapshot(result);
     } catch {
-      if (sequence === dbRequestSequence.current) onNotifyError('Core database request failed');
+      if (!controller.signal.aborted && sequence === dbRequestSequence.current) onNotifyError('Core database request failed');
     } finally {
       if (sequence === dbRequestSequence.current) setDbLoading(false);
+      if (dbAbortControllerRef.current === controller) dbAbortControllerRef.current = null;
     }
   };
 
@@ -634,8 +655,8 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                       : 'Connect RuangKitCore first.'}
                   </div>
                 ) : (
-                  consoleHistory.map((item, idx) => (
-                    <div key={`${item.timestamp}-${idx}`} className="space-y-1 border-b border-white/10 pb-2.5 last:border-b-0 last:pb-0">
+                  consoleHistory.map((item) => (
+                    <div key={item.traceId} className="space-y-1 border-b border-white/10 pb-2.5 last:border-b-0 last:pb-0">
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[#889B8E]">
                         <span className="text-[#A3E635] min-w-0 truncate">$ {item.command}</span>
                         <span className="shrink-0">{item.traceId}</span>

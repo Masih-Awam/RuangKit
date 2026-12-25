@@ -14,6 +14,7 @@ describe('src/components/views/AutomationsView', () => {
     const onAddAutomation = vi.fn();
     const onDeleteAutomation = vi.fn();
     const onNotifyError = vi.fn();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     const state = createMockAppState();
     state.automations.push({
@@ -53,6 +54,7 @@ describe('src/components/views/AutomationsView', () => {
     expect(onTestRunAutomation).toHaveBeenCalledWith('aut-1');
     fireEvent.click(screen.getByRole('button', { name: 'Delete High Temp Fan' }));
     expect(onDeleteAutomation).toHaveBeenCalledWith('aut-1');
+    expect(screen.getByText(/Living Lamp\s+OFF/)).toBeInTheDocument();
 
     // New Scene flow
     fireEvent.click(screen.getByRole('button', { name: /New Scene/i }));
@@ -98,6 +100,10 @@ describe('src/components/views/AutomationsView', () => {
     fireEvent.change(screen.getByLabelText('Target device'), { target: { value: 'dev-2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Turn ON' }));
     fireEvent.submit(ruleForm);
+    expect(screen.getByText('Enter a valid numeric threshold.')).toBeInTheDocument();
+    expect(onAddAutomation).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Threshold'), { target: { value: '28' } });
+    fireEvent.submit(ruleForm);
 
     expect(onAddAutomation).toHaveBeenCalledWith({
       name: 'Cool Down',
@@ -109,7 +115,7 @@ describe('src/components/views/AutomationsView', () => {
         sourceLabel: 'ESP32 Living',
         pin: 'temp',
         operator: '<',
-        threshold: 0,
+        threshold: 28,
       },
       action: {
         type: 'device',

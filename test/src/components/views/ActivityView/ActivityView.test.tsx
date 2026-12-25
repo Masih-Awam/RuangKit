@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { ActivityView } from '../../../../../src/components/views/ActivityView';
 import { createMockAppState } from '../../../../fixtures/mockAppState';
 import type { ActivityLog } from '../../../../../src/types/iot';
@@ -8,6 +8,7 @@ import type { ActivityLog } from '../../../../../src/types/iot';
 describe('src/components/views/ActivityView', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('handles empty state, search/filter, pagination, and CSV export', () => {
@@ -52,9 +53,12 @@ describe('src/components/views/ActivityView', () => {
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:csv');
     const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
     expect(createUrlSpy).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
+    expect(revokeSpy).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1000));
     expect(revokeSpy).toHaveBeenCalledWith('blob:csv');
   });
 });
