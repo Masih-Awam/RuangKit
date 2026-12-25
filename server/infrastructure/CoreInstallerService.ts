@@ -228,21 +228,100 @@ export function sanitizePublicMqttUrl(raw?: string): string {
   }
 }
 
-function isExcludedFile(name: string): boolean {
-  const lower = name.toLowerCase();
-  if (lower === '.env') return true;
-  if (lower.startsWith('.env.') && lower !== '.env.example') return true;
+const ALLOWED_BUNDLE_FILE_NAMES = new Set([
+  '.env.example',
+  'cargo.lock',
+  'cargo.toml',
+  'cargo.toml.orig',
+  'docker-compose.lan.yml',
+  'docker-compose.usb.yml',
+  'docker-compose.yml',
+  'dockerfile',
+  'go.mod',
+  'go.sum',
+  'license',
+  'license.md',
+  'makefile',
+  'mosquitto.conf',
+  'notice',
+  'readme',
+  'readme.md',
+  'version',
+]);
+
+const ALLOWED_BUNDLE_EXTENSIONS = new Set([
+  '.go',
+  '.md',
+  '.ps1',
+  '.rs',
+  '.sh',
+]);
+
+function isAllowedCoreBundleFile(name: string): boolean {
+  const baseName = path.basename(name).toLowerCase();
   if (
-    lower.endsWith('.db') ||
-    lower.endsWith('.db-wal') ||
-    lower.endsWith('.db-shm') ||
-    lower.endsWith('.sqlite') ||
-    lower.endsWith('.sqlite3') ||
-    lower.endsWith('.log')
+    baseName === '.env' ||
+    (baseName.startsWith('.env.') && baseName !== '.env.example') ||
+    /(?:^|[._-])(service[-_]?account|credentials|secret)(?:[._-]|$)/.test(baseName)
   ) {
-    return true;
+    return false;
   }
-  return false;
+  const extension = path.extname(baseName);
+  if (
+    ['.bak', '.crt', '.db', '.db-shm', '.db-wal', '.jks', '.key', '.log', '.p12', '.pem', '.pfx', '.sqlite', '.sqlite3'].includes(extension)
+  ) {
+    return false;
+  }
+  return ALLOWED_BUNDLE_FILE_NAMES.has(baseName) || ALLOWED_BUNDLE_EXTENSIONS.has(extension);
+}
+
+function normalizeAssetBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed.length > 2048 || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~-]+)*$/i.test(trimmed)) {
+    throw new Error('Invalid asset base URL. Expected a safe HTTPS URL without credentials, query, or fragment.');
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== 'https:' ||
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      throw new Error('Invalid asset base URL. Expected a safe HTTPS URL without credentials, query, or fragment.');
+    }
+  } catch {
+    throw new Error('Invalid asset base URL. Expected a safe HTTPS URL without credentials, query, or fragment.');
+  }
+  return trimmed;
+}
+
+function isPathWithin(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function buildMacAppLauncher(): string {
+  return `#!/bin/sh
+set -eu
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+RES="$(CDPATH= cd -- "$DIR/../Resources" && pwd)"
+BIN="$RES/ruangkit-core"
+CFG="$RES/installer-config.json"
+chmod +x "$BIN" 2>/dev/null || true
+osascript -e 'on run argv
+set binPath to item 1 of argv
+set configPath to item 2 of argv
+set quotedBinPath to quoted form of binPath
+set quotedConfigPath to quoted form of configPath
+set shellCommand to quotedBinPath & " install --config " & quotedConfigPath
+tell application "Terminal" to do script shellCommand
+tell application "Terminal" to activate
+end run' "$BIN" "$CFG"
+`;
 }
 
 interface ArchiveEntry {
@@ -470,7 +549,7 @@ export class CoreInstallerService {
     this.distDir = path.resolve(this.coreDir, 'dist');
     this.installerDir = path.resolve(this.coreDir, 'installer');
     this.releasedAt = new Date().toISOString();
-    this.publicAssetBaseUrl = (options.publicAssetBaseUrl || '').trim().replace(/\/+$/, '');
+    this.publicAssetBaseUrl = normalizeAssetBaseUrl(options.publicAssetBaseUrl || '');
   }
 
   getPublicAssetBaseUrl(): string {
@@ -519,9 +598,12 @@ export class CoreInstallerService {
       return null;
     }
     try {
-      const stat = fs.statSync(candidate);
+      const realDistDir = fs.realpathSync(this.distDir);
+      const realCandidate = fs.realpathSync(candidate);
+      if (!isPathWithin(realDistDir, realCandidate)) return null;
+      const stat = fs.statSync(realCandidate);
       if (!stat.isFile()) return null;
-      return candidate;
+      return realCandidate;
     } catch {
       return null;
     }
@@ -533,9 +615,12 @@ export class CoreInstallerService {
     const candidate = path.resolve(this.distDir, clean);
     if (!candidate.startsWith(this.distDir + path.sep)) return null;
     try {
-      const stat = fs.statSync(candidate);
+      const realDistDir = fs.realpathSync(this.distDir);
+      const realCandidate = fs.realpathSync(candidate);
+      if (!isPathWithin(realDistDir, realCandidate)) return null;
+      const stat = fs.statSync(realCandidate);
       if (!stat.isFile()) return null;
-      return candidate;
+      return realCandidate;
     } catch {
       return null;
     }
@@ -622,16 +707,7 @@ export class CoreInstallerService {
 </plist>
 `;
 
-    const launcher = `#!/bin/sh
-set -eu
-DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-RES="$(CDPATH= cd -- "$DIR/../Resources" && pwd)"
-BIN="$RES/ruangkit-core"
-CFG="$RES/installer-config.json"
-chmod +x "$BIN" 2>/dev/null || true
-CMD="\\"$BIN\\" install --config \\"$CFG\\""
-osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell application "Terminal" to activate'
-`;
+    const launcher = buildMacAppLauncher();
 
     const seedJson = JSON.stringify(
       {
@@ -706,16 +782,7 @@ osascript -e "tell application \\"Terminal\\" to do script \\"$CMD\\"" -e 'tell 
       const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleName</key><string>Install RuangKitCore</string><key>CFBundleDisplayName</key><string>Install RuangKitCore</string><key>CFBundleIdentifier</key><string>io.ruangkit.core.installer</string><key>CFBundleVersion</key><string>${version}</string><key>CFBundleShortVersionString</key><string>${version}</string><key>CFBundleExecutable</key><string>InstallRuangKitCore</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`;
-      const launcher = `#!/bin/sh
-set -eu
-DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-RES="$(CDPATH= cd -- "$DIR/../Resources" && pwd)"
-BIN="$RES/ruangkit-core"
-CFG="$RES/installer-config.json"
-chmod +x "$BIN" 2>/dev/null || true
-CMD="\\\"$BIN\\\" install --config \\\"$CFG\\\""
-osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 'tell application "Terminal" to activate'
-`;
+      const launcher = buildMacAppLauncher();
       const config = Buffer.from(JSON.stringify({ cloudBaseUrl: cleanOrigin, cloudMqttUrl: cleanMqtt }, null, 2));
       const buffer = await createZipAsync([
         { relPath: 'Install RuangKitCore.app/Contents/Info.plist', content: Buffer.from(plist), mode: 0o644, mtimeSec: nowSec },
@@ -739,7 +806,7 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
     const base = origin.replace(/\/+$/, '');
     const safeMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
     const version = this.getCoreVersion();
-    const assetBase = (assetBaseUrlOverride ?? this.publicAssetBaseUrl).trim().replace(/\/+$/, '');
+    const assetBase = normalizeAssetBaseUrl(assetBaseUrlOverride ?? this.publicAssetBaseUrl);
 
     const binaries: CoreBinaryTarget[] = BINARY_TARGETS.map((target) => {
       const resolved = this.resolveBinaryAsset(target.filename);
@@ -851,7 +918,7 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
     const raw = fs.readFileSync(scriptPath, 'utf8');
     const cleanOrigin = origin.replace(/\/+$/, '');
     const cleanMqtt = sanitizePublicMqttUrl(cloudMqttBrokerUrl);
-    const cleanAssetBase = (assetBaseUrlOverride ?? this.publicAssetBaseUrl).trim().replace(/\/+$/, '');
+    const cleanAssetBase = normalizeAssetBaseUrl(assetBaseUrlOverride ?? this.publicAssetBaseUrl);
     return raw
       .replaceAll('__RUANGKIT_CLOUD_URL__', cleanOrigin)
       .replaceAll('__RUANGKIT_CLOUD_MQTT_URL__', cleanMqtt)
@@ -860,6 +927,12 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
 
   private collectCoreFiles(): ArchiveEntry[] {
     const entries: ArchiveEntry[] = [];
+    let realCoreDir: string;
+    try {
+      realCoreDir = fs.realpathSync(this.coreDir);
+    } catch {
+      return entries;
+    }
     const walk = (dir: string) => {
       const items = fs.readdirSync(dir, { withFileTypes: true });
       items.sort((a, b) => a.name.localeCompare(b.name));
@@ -873,11 +946,18 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
           continue;
         }
         if (!item.isFile()) continue;
-        if (isExcludedFile(item.name)) continue;
-
-        const rel = path.relative(this.coreDir, abs).replace(/\\/g, '/');
-        const stat = fs.statSync(abs);
-        const content = fs.readFileSync(abs);
+        if (!isAllowedCoreBundleFile(item.name)) continue;
+        let realFile: string;
+        try {
+          realFile = fs.realpathSync(abs);
+        } catch {
+          continue;
+        }
+        if (!isPathWithin(realCoreDir, realFile)) continue;
+        const rel = path.relative(realCoreDir, realFile).replace(/\\/g, '/');
+        const stat = fs.statSync(realFile);
+        if (!stat.isFile()) continue;
+        const content = fs.readFileSync(realFile);
         const mode = rel.endsWith('.sh') ? 0o755 : 0o644;
         entries.push({
           relPath: `ruangkit-core/${rel}`,
@@ -893,6 +973,12 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
 
   private async collectCoreFilesAsync(): Promise<ArchiveEntry[]> {
     const entries: ArchiveEntry[] = [];
+    let realCoreDir: string;
+    try {
+      realCoreDir = await fs.promises.realpath(this.coreDir);
+    } catch {
+      return entries;
+    }
     const walk = async (dir: string): Promise<void> => {
       const items = await fs.promises.readdir(dir, { withFileTypes: true });
       items.sort((a, b) => a.name.localeCompare(b.name));
@@ -904,12 +990,20 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
           if (!EXCLUDED_DIR_NAMES.has(item.name)) await walk(abs);
           continue;
         }
-        if (!item.isFile() || isExcludedFile(item.name)) continue;
-        const rel = path.relative(this.coreDir, abs).replace(/\\/g, '/');
-        const stat = await fs.promises.stat(abs);
+        if (!item.isFile() || !isAllowedCoreBundleFile(item.name)) continue;
+        let realFile: string;
+        try {
+          realFile = await fs.promises.realpath(abs);
+        } catch {
+          continue;
+        }
+        if (!isPathWithin(realCoreDir, realFile)) continue;
+        const rel = path.relative(realCoreDir, realFile).replace(/\\/g, '/');
+        const stat = await fs.promises.stat(realFile);
+        if (!stat.isFile()) continue;
         entries.push({
           relPath: `ruangkit-core/${rel}`,
-          content: await fs.promises.readFile(abs),
+          content: await fs.promises.readFile(realFile),
           mode: rel.endsWith('.sh') ? 0o755 : 0o644,
           mtimeSec: Math.floor(stat.mtimeMs / 1000),
         });
@@ -958,16 +1052,29 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
 
   private getCoreFilesSignature(): string {
     const rows: string[] = [];
+    let realCoreDir: string;
+    try {
+      realCoreDir = fs.realpathSync(this.coreDir);
+    } catch {
+      return '';
+    }
     const walk = (dir: string) => {
-      let files: Array<string | { name: string }>;
-      try { files = fs.readdirSync(dir) as unknown as Array<string | { name: string }>; } catch { return; }
+      let files: fs.Dirent[];
+      try { files = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      files.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of files) {
-        const name = typeof entry === 'string' ? entry : entry.name;
-        const full = path.join(dir, name);
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(dir, entry.name);
         try {
-          const stat = fs.statSync(full);
-          if (stat.isDirectory()) walk(full);
-          else if (stat.isFile() && !/\.git|node_modules|dist\//.test(full)) rows.push(`${full}:${stat.size}:${stat.mtimeMs}`);
+          if (entry.isDirectory()) {
+            if (!EXCLUDED_DIR_NAMES.has(entry.name)) walk(full);
+            continue;
+          }
+          if (!entry.isFile() || !isAllowedCoreBundleFile(entry.name)) continue;
+          const realFile = fs.realpathSync(full);
+          if (!isPathWithin(realCoreDir, realFile)) continue;
+          const stat = fs.statSync(realFile);
+          if (stat.isFile()) rows.push(`${path.relative(realCoreDir, realFile)}:${stat.size}:${stat.mtimeMs}`);
         } catch { /* file was removed during scan */ }
       }
     };
@@ -977,6 +1084,12 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
 
   private async getCoreFilesSignatureAsync(): Promise<string> {
     const rows: string[] = [];
+    let realCoreDir: string;
+    try {
+      realCoreDir = await fs.promises.realpath(this.coreDir);
+    } catch {
+      return '';
+    }
     const walk = async (dir: string): Promise<void> => {
       let items: fs.Dirent[];
       try { items = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
@@ -986,9 +1099,15 @@ osascript -e "tell application \\\"Terminal\\\" to do script \\\"$CMD\\\"" -e 't
         if (item.isSymbolicLink()) continue;
         if (item.isDirectory()) {
           if (!EXCLUDED_DIR_NAMES.has(item.name)) await walk(full);
-        } else if (item.isFile() && !isExcludedFile(item.name)) {
-          const stat = await fs.promises.stat(full);
-          rows.push(`${full}:${stat.size}:${stat.mtimeMs}`);
+        } else if (item.isFile() && isAllowedCoreBundleFile(item.name)) {
+          try {
+            const realFile = await fs.promises.realpath(full);
+            if (!isPathWithin(realCoreDir, realFile)) continue;
+            const stat = await fs.promises.stat(realFile);
+            if (stat.isFile()) rows.push(`${path.relative(realCoreDir, realFile)}:${stat.size}:${stat.mtimeMs}`);
+          } catch {
+            // The file may have been removed or replaced during the scan.
+          }
         }
       }
     };

@@ -70,6 +70,42 @@ describe('server/infrastructure/CoreInstallerService', () => {
     return dir;
   }
 
+  function extractZipEntry(archive: Buffer, expectedName: string): Buffer | undefined {
+    let offset = 0;
+    while (offset + 30 <= archive.length && archive.readUInt32LE(offset) === 0x04034b50) {
+      const method = archive.readUInt16LE(offset + 8);
+      const compressedSize = archive.readUInt32LE(offset + 18);
+      const nameLength = archive.readUInt16LE(offset + 26);
+      const extraLength = archive.readUInt16LE(offset + 28);
+      const nameStart = offset + 30;
+      const dataStart = nameStart + nameLength + extraLength;
+      const name = archive.subarray(nameStart, nameStart + nameLength).toString('utf8');
+      const compressed = archive.subarray(dataStart, dataStart + compressedSize);
+      if (name === expectedName) {
+        if (method === 0) return Buffer.from(compressed);
+        if (method === 8) return zlib.inflateRawSync(compressed);
+        throw new Error(`Unexpected ZIP compression method ${method}`);
+      }
+      offset = dataStart + compressedSize;
+    }
+    return undefined;
+  }
+
+  function zipEntryNames(archive: Buffer): string[] {
+    const names: string[] = [];
+    let offset = 0;
+    while (offset + 30 <= archive.length && archive.readUInt32LE(offset) === 0x04034b50) {
+      const compressedSize = archive.readUInt32LE(offset + 18);
+      const nameLength = archive.readUInt16LE(offset + 26);
+      const extraLength = archive.readUInt16LE(offset + 28);
+      const nameStart = offset + 30;
+      const dataStart = nameStart + nameLength + extraLength;
+      names.push(archive.subarray(nameStart, nameStart + nameLength).toString('utf8'));
+      offset = dataStart + compressedSize;
+    }
+    return names;
+  }
+
   it('sanitizes origins and public MQTT URLs safely', () => {
     expect(
       sanitizeOrigin({
@@ -203,6 +239,16 @@ describe('server/infrastructure/CoreInstallerService', () => {
       expect(
         macApp.buffer.toString('latin1').includes('Install RuangKitCore.app/Contents/Info.plist')
       ).toBe(true);
+      const launcher = extractZipEntry(
+        macApp.buffer,
+        'Install RuangKitCore.app/Contents/MacOS/InstallRuangKitCore'
+      )?.toString('utf8');
+      expect(launcher).toContain('on run argv');
+      expect(launcher).toContain('quoted form of binPath');
+      expect(launcher).toContain('quoted form of configPath');
+      expect(launcher).toContain('"$BIN" "$CFG"');
+      expect(launcher).not.toContain('CMD=');
+      expect(launcher).not.toContain('osascript -e "tell application');
     }
 
     const sh = svc.renderInstallScript('sh', 'https://cloud.example.com/', 'mqtts://b.test');
@@ -303,5 +349,109 @@ describe('server/infrastructure/CoreInstallerService', () => {
     expect(fs.readdirSync).toBe(origReaddirSync);
 
     expect(path.resolve).toBe(realResolve);
+  });
+
+  it('rejects unsafe asset base URLs before manifest or script substitution', () => {
+    const ws = makeTempWorkspace();
+    const svc = new CoreInstallerService(ws);
+    for (const unsafe of [
+      'javascript:alert(1)',
+      'https://user@assets.example.test',
+      'https://assets.example.test/path?download=1',
+      'https://assets.example.test/$(touch-pwned)',
+      'https://assets.example.test/$(touch%20pwned)',
+      'http://assets.example.test',
+    ]) {
+      expect(() => svc.getManifest('https://cloud.example.test', undefined, unsafe)).toThrow(
+        'Invalid asset base URL'
+      );
+      expect(() => svc.renderInstallScript('sh', 'https://cloud.example.test', undefined, unsafe)).toThrow(
+        'Invalid asset base URL'
+      );
+    }
+    expect(() => new CoreInstallerService(ws, { publicAssetBaseUrl: 'https://assets.example.test/$(touch)' })).toThrow(
+      'Invalid asset base URL'
+    );
+  });
+
+  it('keeps macOS launcher paths out of AppleScript source when workspace paths contain shell metacharacters', () => {
+    const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-inst-special-'));
+    temps.push(tempParent);
+    const workspace = path.join(tempParent, 'root " $(touch pwned) `');
+    const dist = path.join(workspace, 'ruangkit-core', 'dist');
+    fs.mkdirSync(dist, { recursive: true });
+    fs.writeFileSync(path.join(dist, 'ruangkit-core-darwin-arm64'), 'MACH-O-bin');
+
+    const svc = new CoreInstallerService(workspace);
+    const result = svc.buildClickablePackage('macos-arm64-app', 'https://cloud.example.test');
+    expect(result?.kind).toBe('buffer');
+    if (result?.kind !== 'buffer') return;
+    const launcher = extractZipEntry(
+      result.buffer,
+      'Install RuangKitCore.app/Contents/MacOS/InstallRuangKitCore'
+    )?.toString('utf8');
+    expect(launcher).toContain('on run argv');
+    expect(launcher).toContain('quoted form of binPath');
+    expect(launcher).toContain('quoted form of configPath');
+    expect(launcher).toContain('"$BIN" "$CFG"');
+    expect(launcher).not.toContain('pwned');
+  });
+
+  it('includes only source allowlist files and excludes keys, certificates, backups, and credentials', () => {
+    const ws = makeTempWorkspace();
+    const coreDir = path.join(ws, 'ruangkit-core');
+    const secretFiles = [
+      'private.pem',
+      'private.key',
+      'identity.p12',
+      'identity.pfx',
+      'trust.jks',
+      'database.bak',
+      'service-account.json',
+      'credentials.toml',
+      'private-config.conf',
+      'private-config.yml',
+      'runtime.json',
+      'tokens.txt',
+    ];
+    for (const filename of secretFiles) {
+      fs.writeFileSync(path.join(coreDir, filename), 'secret-content');
+    }
+    fs.mkdirSync(path.join(coreDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(coreDir, 'src', 'safe.rs'), 'fn safe() {}');
+    const outsideSource = path.join(ws, 'outside-source.rs');
+    fs.writeFileSync(outsideSource, 'OUTSIDE_SECRET_SOURCE');
+    try {
+      fs.symlinkSync(outsideSource, path.join(coreDir, 'outside-source.rs'));
+    } catch {
+      // Some Windows CI hosts do not grant unprivileged symlink creation.
+    }
+
+    const svc = new CoreInstallerService(ws);
+    const names = zipEntryNames(svc.buildCoreBundle('zip').buffer);
+    expect(names).toContain('ruangkit-core/src/safe.rs');
+    expect(names).toContain('ruangkit-core/.env.example');
+    expect(names).not.toContain('ruangkit-core/outside-source.rs');
+    for (const filename of secretFiles) {
+      expect(names).not.toContain(`ruangkit-core/${filename}`);
+    }
+  });
+
+  it('rejects binary and DEB symlinks that resolve outside dist', () => {
+    const ws = makeTempWorkspace();
+    const dist = path.join(ws, 'ruangkit-core', 'dist');
+    const outsideBinary = path.join(ws, 'outside-binary');
+    const outsideDeb = path.join(ws, 'outside-deb');
+    fs.writeFileSync(outsideBinary, 'secret binary');
+    fs.writeFileSync(outsideDeb, 'secret deb');
+    try {
+      fs.symlinkSync(outsideBinary, path.join(dist, 'ruangkit-core-linux-amd64'));
+      fs.symlinkSync(outsideDeb, path.join(dist, 'ruangkit-core_2.1.0_amd64.deb'));
+    } catch {
+      return;
+    }
+    const svc = new CoreInstallerService(ws);
+    expect(svc.resolveBinaryAsset('ruangkit-core-linux-amd64')).toBeNull();
+    expect(svc.buildClickablePackage('linux-amd64-deb', 'https://cloud.example.test')).toBeNull();
   });
 });
