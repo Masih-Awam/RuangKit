@@ -3,22 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CoreInstallerService } from './CoreInstallerService.ts';
 import { GoogleAuth } from 'google-auth-library';
-
-interface ServiceAccountKey {
-  type?: string;
-  client_email: string;
-  private_key: string;
-  project_id?: string;
-}
+import { fetchServiceAccountAccessToken, getGoogleAccessToken, readServiceAccount, type ServiceAccountKey } from './GcsServiceAccountAuth.ts';
 
 export interface GcsPublishResult {
   publicBaseUrl: string;
   uploadedObjects: string[];
   prebuiltCount: number;
-}
-
-function base64Url(input: unknown): string {
-  return Buffer.from(JSON.stringify(input)).toString('base64url');
 }
 
 const DEFAULT_BUCKET = 'ruangkit-public-installers';
@@ -42,16 +32,7 @@ export class GcsInstallerPublisher {
   }
 
   private findServiceAccount(): ServiceAccountKey | null {
-    try {
-      if (!this.serviceAccountPath) return null;
-      const parsed = JSON.parse(fs.readFileSync(this.serviceAccountPath, 'utf8')) as Partial<ServiceAccountKey>;
-      if (parsed.type === 'service_account' && parsed.client_email && parsed.private_key) {
-        return { type: parsed.type, client_email: parsed.client_email, private_key: parsed.private_key, project_id: parsed.project_id };
-      }
-    } catch {
-      // ignore fs errors
-    }
-    return null;
+    return readServiceAccount(this.serviceAccountPath);
   }
 
   hasServiceAccount(): boolean {
@@ -70,36 +51,9 @@ export class GcsInstallerPublisher {
 
   private async fetchAccessToken(sa?: ServiceAccountKey): Promise<string> {
     if (!sa) {
-      const token = await new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/devstorage.read_write'] }).getAccessToken();
-      if (token) return token;
-      throw new Error('Google ADC did not return an access token.');
+      return getGoogleAccessToken();
     }
-    const now = Math.floor(Date.now() / 1000);
-    const header = base64Url({ alg: 'RS256', typ: 'JWT' });
-    const claim = base64Url({
-      iss: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/devstorage.read_write',
-      aud: 'https://oauth2.googleapis.com/token',
-      exp: now + 3600,
-      iat: now,
-    });
-    const unsigned = `${header}.${claim}`;
-    const signature = crypto.sign('RSA-SHA256', Buffer.from(unsigned), sa.private_key).toString('base64url');
-
-    const resp = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion: `${unsigned}.${signature}`,
-      }),
-    });
-
-    const data = (await resp.json()) as { access_token?: string; error?: string; error_description?: string };
-    if (!resp.ok || !data.access_token) {
-      throw new Error(`GCS OAuth token error (${resp.status}): ${data.error_description || data.error || 'unknown'}`);
-    }
-    return data.access_token;
+    return (await fetchServiceAccountAccessToken(sa)).token;
   }
 
   private async ensureBucket(token: string, projectId?: string): Promise<void> {
