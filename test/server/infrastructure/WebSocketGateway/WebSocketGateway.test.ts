@@ -64,7 +64,10 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const token = regRes.token;
 
     const httpServer = http.createServer();
-    const gw = new WebSocketGateway(httpServer, auth, useCases, traceLogger);
+    const onMutation = vi.fn();
+    const gw = new WebSocketGateway(httpServer, auth, useCases, traceLogger, [], onMutation);
+    const gatewayTimer = (gw as unknown as { heartbeatTimer: NodeJS.Timeout | null }).heartbeatTimer;
+    expect(gatewayTimer?.hasRef()).toBe(false);
 
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
     const port = (httpServer.address() as { port: number }).port;
@@ -194,6 +197,7 @@ describe('server/infrastructure/WebSocketGateway', () => {
       })
     );
     await waitFor(() => c2.frames.some((f) => f.replyTo === 'cmd-nodata'));
+    expect(onMutation).toHaveBeenCalled();
 
     // 503 AppError
     vi.spyOn(useCases, 'executeCommand').mockRejectedValueOnce(
@@ -303,9 +307,21 @@ describe('server/infrastructure/WebSocketGateway', () => {
     await vi.advanceTimersByTimeAsync(25000);
     expect(fakeWs2.terminate).toHaveBeenCalled();
 
-    // Second close with null heartbeatTimer covers falsy branch
-    internal.heartbeatTimer = null;
+    const fakeWs3 = makeFakeWs(WebSocket.OPEN);
+    internal.handleConnection(fakeWs3 as unknown as WebSocket);
+    const timedHeartbeat = internal.heartbeatTimer;
     gwTimed.close();
+    expect(timedHeartbeat).toBeTruthy();
+    expect(internal.heartbeatTimer).toBeNull();
+    expect(fakeWs3.close).toHaveBeenCalledWith(1001, 'Server shutting down');
+    expect(fakeWs3.terminate).toHaveBeenCalled();
+    expect(internal.clients.size).toBe(0);
+
+    // Null heartbeat timer remains safe during idempotent shutdown.
+    const gwNoTimer = new WebSocketGateway(http.createServer(), auth, useCases);
+    const noTimerState = gwNoTimer as unknown as { heartbeatTimer: NodeJS.Timeout | null };
+    noTimerState.heartbeatTimer = null;
+    gwNoTimer.close();
     vi.useRealTimers();
     db.close();
   });

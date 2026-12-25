@@ -27,14 +27,28 @@ export class GcsSqliteSync {
   private cachedToken: { token: string; expiresAtMs: number } | null = null;
   private lastSyncedSha256 = '';
   private lastSeenWalSignature = '';
+  private remoteGeneration: string | null = null;
   private syncInFlight: Promise<boolean> | null = null;
+  private syncRequestedAgain = false;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly requestTimeoutMs: number;
 
-  constructor(options: { bucket?: string; objectName?: string; workspaceRoot?: string; serviceAccountPath?: string } = {}) {
+  constructor(options: { bucket?: string; objectName?: string; workspaceRoot?: string; serviceAccountPath?: string; requestTimeoutMs?: number } = {}) {
     this.bucket = (options.bucket || process.env.GCS_SQLITE_BUCKET || DEFAULT_BUCKET).trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
     this.objectName = (options.objectName || DEFAULT_OBJECT).trim().replace(/^\/+/, '');
     this.serviceAccountPath = options.serviceAccountPath || process.env.GOOGLE_APPLICATION_CREDENTIALS || '';
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
+  }
+
+  private async fetchWithTimeout(input: string | URL, init: RequestInit = {}): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('GCS request timed out')), this.requestTimeoutMs);
+    try {
+      return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   getBucketName(): string { return this.bucket; }
@@ -83,7 +97,7 @@ export class GcsSqliteSync {
     const unsigned = `${header}.${claim}`;
     const signature = crypto.sign('RSA-SHA256', Buffer.from(unsigned), sa.private_key).toString('base64url');
 
-    const resp = await fetch('https://oauth2.googleapis.com/token', {
+    const resp = await this.fetchWithTimeout('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -117,10 +131,11 @@ export class GcsSqliteSync {
     try {
       const token = await this.getAccessToken();
       const url = `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(this.objectName)}?alt=media`;
-      const resp = await fetch(url, {
+      const resp = await this.fetchWithTimeout(url, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (resp.status === 404) {
+        this.remoteGeneration = '0';
         return false;
       }
       if (!resp.ok) {
@@ -136,7 +151,13 @@ export class GcsSqliteSync {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
       const tmpPath = `${dbPath}.restore-${crypto.randomBytes(4).toString('hex')}`;
       fs.writeFileSync(tmpPath, bytes, { mode: 0o600 });
+      // A sidecar from the empty/corrupt local database must not be replayed against
+      // the restored database after rename.
+      fs.rmSync(`${dbPath}-wal`, { force: true });
+      fs.rmSync(`${dbPath}-shm`, { force: true });
       fs.renameSync(tmpPath, dbPath);
+      const generation = resp.headers.get('x-goog-generation');
+      this.remoteGeneration = generation && /^\d+$/.test(generation) ? generation : null;
       this.lastSyncedSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
       console.log(`[GCS-SQLite] Restored Cloud database (${bytes.length} bytes) from gs://${this.bucket}/${this.objectName}`);
       return true;
@@ -163,62 +184,118 @@ export class GcsSqliteSync {
       return false;
     }
     if (this.syncInFlight) {
+      this.syncRequestedAgain = true;
       return this.syncInFlight;
     }
 
     const task = (async () => {
-      const secureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruangkit-cloud-snap-'));
-      fs.chmodSync(secureDir, 0o700);
-      const snapPath = path.join(secureDir, 'snapshot.db');
-      try {
-        const escapedSnap = snapPath.replace(/'/g, "''");
-        db.exec(`VACUUM INTO '${escapedSnap}'`);
-        fs.chmodSync(snapPath, 0o600);
-        const bytes = fs.readFileSync(snapPath);
-        const sha = crypto.createHash('sha256').update(bytes).digest('hex');
-        if (sha === this.lastSyncedSha256) {
-          this.lastSeenWalSignature = this.getFileSignature(dbPath);
-          return false;
-        }
-
-        const token = await this.getAccessToken();
-        const uploadUrl =
-          `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(this.bucket)}/o` +
-          `?uploadType=media&name=${encodeURIComponent(this.objectName)}`;
-        const resp = await fetch(uploadUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/x-sqlite3',
-          },
-          body: new Uint8Array(bytes),
-        });
-        if (!resp.ok) {
-          throw new Error(`Upload failed (HTTP ${resp.status}): ${await resp.text()}`);
-        }
-        this.lastSyncedSha256 = sha;
-        this.lastSeenWalSignature = this.getFileSignature(dbPath);
-        return true;
-      } catch (err) {
-        console.warn('[GCS-SQLite] Snapshot sync warning:', err instanceof Error ? err.message : err);
-        return false;
-      } finally {
-        try {
-          fs.rmSync(secureDir, { recursive: true, force: true });
-        } catch {
-          // ignore cleanup
-        }
-      }
+      let changed = false;
+      do {
+        this.syncRequestedAgain = false;
+        changed = (await this.performSync(db, dbPath)) || changed;
+      } while (this.syncRequestedAgain);
+      return changed;
     })();
 
     this.syncInFlight = task;
     try {
-      return await task;
+      const result = await task;
+      if (this.syncInFlight === task) this.syncInFlight = null;
+      if (this.syncRequestedAgain) {
+        this.syncRequestedAgain = false;
+        return (await this.syncNow(db, dbPath)) || result;
+      }
+      return result;
     } finally {
       if (this.syncInFlight === task) {
         this.syncInFlight = null;
       }
     }
+  }
+
+  private async performSync(db: DatabaseSync, dbPath: string): Promise<boolean> {
+    const snapshotSignature = this.getFileSignature(dbPath);
+    const secureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruangkit-cloud-snap-'));
+    fs.chmodSync(secureDir, 0o700);
+    const snapPath = path.join(secureDir, 'snapshot.db');
+    try {
+      const escapedSnap = snapPath.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escapedSnap}'`);
+      fs.chmodSync(snapPath, 0o600);
+      const bytes = fs.readFileSync(snapPath);
+      const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+      if (sha === this.lastSyncedSha256) {
+        this.lastSeenWalSignature = snapshotSignature;
+        return false;
+      }
+
+      const token = await this.getAccessToken();
+      const generation = await this.getRemoteGeneration(token);
+      const uploadUrl =
+        `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(this.bucket)}/o` +
+        `?uploadType=media&name=${encodeURIComponent(this.objectName)}` +
+        `&ifGenerationMatch=${encodeURIComponent(generation)}`;
+      const resp = await this.fetchWithTimeout(uploadUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/x-sqlite3',
+        },
+        body: new Uint8Array(bytes),
+      });
+      if (!resp.ok) {
+        if (resp.status === 412) this.remoteGeneration = null;
+        throw new Error(`Upload failed (HTTP ${resp.status}): ${await resp.text()}`);
+      }
+      const responseGeneration = resp.headers.get('x-goog-generation') ||
+        await resp.clone().json().then((body: unknown) => {
+          if (!body || typeof body !== 'object' || !('generation' in body)) return null;
+          const value = (body as { generation?: unknown }).generation;
+          return typeof value === 'string' && /^\d+$/.test(value) ? value : null;
+        }).catch(() => null);
+      if (!responseGeneration || !/^\d+$/.test(responseGeneration)) {
+        // The upload may have succeeded, but without its generation the next
+        // conditional write cannot be safely based on a stale precondition.
+        this.remoteGeneration = null;
+        throw new Error('Upload response omitted the new GCS object generation.');
+      }
+      this.remoteGeneration = responseGeneration;
+      this.lastSyncedSha256 = sha;
+      this.lastSeenWalSignature = snapshotSignature;
+      return true;
+    } catch (err) {
+      console.warn('[GCS-SQLite] Snapshot sync warning:', err instanceof Error ? err.message : err);
+      return false;
+    } finally {
+      try {
+        fs.rmSync(secureDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup
+      }
+    }
+  }
+
+  private async getRemoteGeneration(token: string): Promise<string> {
+    if (this.remoteGeneration !== null) return this.remoteGeneration;
+    const metadataUrl =
+      `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(this.bucket)}/o/` +
+      `${encodeURIComponent(this.objectName)}?fields=generation`;
+    const response = await this.fetchWithTimeout(metadataUrl, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (response.status === 404) {
+      this.remoteGeneration = '0';
+      return this.remoteGeneration;
+    }
+    if (!response.ok) {
+      throw new Error(`GCS generation lookup failed (HTTP ${response.status}): ${await response.text()}`);
+    }
+    const metadata = await response.json() as { generation?: unknown };
+    if (typeof metadata.generation !== 'string' || !/^\d+$/.test(metadata.generation)) {
+      throw new Error('GCS generation lookup returned an invalid generation.');
+    }
+    this.remoteGeneration = metadata.generation;
+    return this.remoteGeneration;
   }
 
   scheduleSync(db: DatabaseSync, dbPath: string, delayMs = 1500): void {

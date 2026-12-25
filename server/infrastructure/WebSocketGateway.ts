@@ -34,13 +34,15 @@ export class WebSocketGateway implements IRealtimeHub {
   private readonly authUseCases: AuthUseCases;
   private readonly workspaceUseCases: WorkspaceUseCases;
   private readonly traceLogger: TraceErrorLogger;
+  private closed = false;
 
   constructor(
     httpServer: HttpServer,
     authUseCases: AuthUseCases,
     workspaceUseCases: WorkspaceUseCases,
     traceLogger: TraceErrorLogger = new TraceErrorLogger(),
-    private readonly allowedOrigins: string[] = []
+    private readonly allowedOrigins: string[] = [],
+    private readonly onMutation?: () => void
   ) {
     this.authUseCases = authUseCases;
     this.workspaceUseCases = workspaceUseCases;
@@ -88,6 +90,7 @@ export class WebSocketGateway implements IRealtimeHub {
         }
       }
     }, 25000);
+    this.heartbeatTimer.unref?.();
   }
 
   private handleConnection(ws: WebSocket, ip: string): void {
@@ -231,6 +234,7 @@ export class WebSocketGateway implements IRealtimeHub {
         }
         try {
           await this.workspaceUseCases.executeCommand(session.userId, action, data, traceparent);
+          this.onMutation?.();
           this.sendFrame(ws, {
             type: 'command:ok',
             timestamp: nowIso(),
@@ -346,7 +350,21 @@ export class WebSocketGateway implements IRealtimeHub {
   }
 
   close(): void {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.closed) return;
+    this.closed = true;
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    for (const session of this.clients.values()) {
+      try {
+        session.socket.close(1001, 'Server shutting down');
+        session.socket.terminate();
+      } catch {
+        // A socket may already be closed while shutdown is in progress.
+      }
+    }
+    this.clients.clear();
     this.wss.close();
   }
 
