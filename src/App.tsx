@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { NavTab } from './types/iot';
 import { useRuangKitStore } from './store/useRuangKitStore';
 import { SidebarRail } from './components/SidebarRail';
@@ -64,15 +64,51 @@ export default function App() {
   const [coreModalMode, setCoreModalMode] = useState<'add' | 'edit'>('edit');
   const [editingCoreId, setEditingCoreId] = useState<string | undefined>(undefined);
 
-  const openAddCoreModal = () => {
+  const closeProvision = useCallback(() => setProvisionOpen(false), []);
+  const closeWidgetBuilder = useCallback(() => setWidgetBuilderOpen(false), []);
+  const closeRoomManager = useCallback(() => setRoomManagerOpen(false), []);
+  const closeNotifications = useCallback(() => setNotificationsOpen(false), []);
+  const closeSearch = useCallback(() => setSearchOpen(false), []);
+  const closeMqttModal = useCallback(() => setMqttModalOpen(false), []);
+  const closeCoreModal = useCallback(() => {
+    setCoreModalOpen(false);
+    setEditingCoreId(undefined);
+  }, []);
+
+  const resetSessionUi = useCallback(() => {
+    setActiveTab('dashboard');
+    setSelectedRoomId('all');
+    setCustomizeMode(false);
+    setProvisionOpen(false);
+    setWidgetBuilderOpen(false);
+    setRoomManagerOpen(false);
+    setNotificationsOpen(false);
+    setSearchOpen(false);
+    setMqttModalOpen(false);
+    setCoreModalOpen(false);
+    setCoreModalMode('edit');
+    setEditingCoreId(undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!user) resetSessionUi();
+  }, [resetSessionUi, user]);
+
+  useEffect(() => {
+    if (!state || selectedRoomId === 'all') return;
+    if (!state.rooms.some((room) => room.id === selectedRoomId)) setSelectedRoomId('all');
+  }, [selectedRoomId, state?.rooms]);
+
+  const openAddCoreModal = useCallback(() => {
     setCoreModalMode('add');
     setEditingCoreId(undefined);
     setCoreModalOpen(true);
-  };
+  }, []);
 
-  const openEditCoreModal = (coreId?: string) => {
-    const targetId = coreId || state!.activeCoreId;
-    const exists = state!.cores.some((c) => c.id === targetId);
+  const openEditCoreModal = useCallback((coreId?: string) => {
+    if (!state) return;
+    const targetId = coreId || state.activeCoreId;
+    const exists = state.cores.some((c) => c.id === targetId);
     if (!exists) {
       openAddCoreModal();
       return;
@@ -80,7 +116,30 @@ export default function App() {
     setCoreModalMode('edit');
     setEditingCoreId(targetId);
     setCoreModalOpen(true);
-  };
+  }, [openAddCoreModal, state]);
+
+  const handleToggleCustomize = useCallback(() => {
+    setCustomizeMode((c) => !c);
+  }, []);
+
+  const handleSelectTab = useCallback((tab: NavTab) => {
+    setActiveTab(tab);
+    if (tab !== 'dashboard') setCustomizeMode(false);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    resetSessionUi();
+    authActions.logout();
+  }, [authActions.logout, resetSessionUi]);
+
+  const openProvision = useCallback(() => setProvisionOpen(true), []);
+  const openWidgetBuilder = useCallback(() => setWidgetBuilderOpen(true), []);
+  const openRoomManager = useCallback(() => setRoomManagerOpen(true), []);
+  const openNotifications = useCallback(() => setNotificationsOpen(true), []);
+  const openSearch = useCallback(() => setSearchOpen(true), []);
+  const openMqttModal = useCallback(() => setMqttModalOpen(true), []);
+  const openSettings = useCallback(() => handleSelectTab('profile'), [handleSelectTab]);
+  const toggleSearchDevice = useCallback((id: string) => actions.toggleDevice(id, 'Search'), [actions.toggleDevice]);
 
   if (!user || !state) {
     return (
@@ -102,22 +161,6 @@ export default function App() {
   const activeCore =
     state.cores.find((c) => c.id === (editingCoreId || state.activeCoreId)) ?? state.cores[0];
 
-  const handleToggleCustomize = () => {
-    setCustomizeMode((c) => !c);
-  };
-
-  const handleSelectTab = (tab: NavTab) => {
-    setActiveTab(tab);
-    if (tab !== 'dashboard') setCustomizeMode(false);
-  };
-
-  const handleLogout = () => {
-    setActiveTab('dashboard');
-    setSelectedRoomId('all');
-    setCustomizeMode(false);
-    authActions.logout();
-  };
-
   return (
     <div className="min-h-dvh bg-[#EFF4F0] dark:bg-[#0E1310] text-[#142217] dark:text-[#EEF4EF] overflow-x-clip transition-colors">
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
@@ -129,14 +172,14 @@ export default function App() {
           onSelectCore={actions.selectCore}
           onOpenAddCore={openAddCoreModal}
           onSelectRoom={setSelectedRoomId}
-          onOpenProvision={() => setProvisionOpen(true)}
-          onOpenSearch={() => setSearchOpen(true)}
-          onOpenRoomManager={() => setRoomManagerOpen(true)}
+          onOpenProvision={openProvision}
+          onOpenSearch={openSearch}
+          onOpenRoomManager={openRoomManager}
           wsStatus={wsStatus}
           cloudMqttStatus={state.cloudMqtt}
-          onOpenMqttConnect={() => setMqttModalOpen(true)}
+          onOpenMqttConnect={openMqttModal}
           unreadNotifications={unreadCount}
-          onOpenNotifications={() => setNotificationsOpen(true)}
+          onOpenNotifications={openNotifications}
           onSelectTab={handleSelectTab}
           activeTab={activeTab}
           profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
@@ -148,7 +191,7 @@ export default function App() {
           <SidebarRail
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
-            onOpenSettings={() => handleSelectTab('profile')}
+            onOpenSettings={openSettings}
             profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
           />
 
@@ -187,17 +230,17 @@ export default function App() {
                   state={state}
                   selectedRoomId={selectedRoomId}
                   onSelectRoom={setSelectedRoomId}
-                  onOpenRoomManager={() => setRoomManagerOpen(true)}
+                  onOpenRoomManager={openRoomManager}
                   customizeMode={customizeMode}
                   onToggleCustomize={handleToggleCustomize}
-                  onOpenAddWidget={() => setWidgetBuilderOpen(true)}
+                  onOpenAddWidget={openWidgetBuilder}
                   onRemoveWidget={actions.removeWidget}
                   onToggleDevice={actions.toggleDevice}
                   onAdjustThermostat={(delta) => actions.adjustThermostat(delta, false)}
                   onToggleThermostat={actions.toggleThermostat}
                   onUpdateVirtualPin={actions.updateVirtualPin}
                   onRunScene={actions.runScene}
-                  onOpenMqttConnect={() => setMqttModalOpen(true)}
+                  onOpenMqttConnect={openMqttModal}
                   onSyncCore={actions.syncCore}
                   onNavigate={handleSelectTab}
                 />
@@ -214,8 +257,8 @@ export default function App() {
                   onDeleteDevice={actions.deleteDevice}
                   onToggleGroup={actions.toggleGroup}
                   onSwitchTuyaMode={actions.switchTuyaMode}
-                  onOpenProvision={() => setProvisionOpen(true)}
-                  onOpenRoomManager={() => setRoomManagerOpen(true)}
+                  onOpenProvision={openProvision}
+                  onOpenRoomManager={openRoomManager}
                 />
               )}
 
@@ -238,7 +281,7 @@ export default function App() {
                   state={state}
                   onUpdateVirtualPin={actions.updateVirtualPin}
                   onPublishMqtt={actions.publishMqtt}
-                  onConfigureMqtt={() => setMqttModalOpen(true)}
+                  onConfigureMqtt={openMqttModal}
                   onSelectCore={actions.selectCore}
                   onAddCore={openAddCoreModal}
                   onConfigureCore={openEditCoreModal}
@@ -247,8 +290,8 @@ export default function App() {
                   onInspectCoreDb={actions.inspectCoreDb}
                   onRunCoreConsole={actions.runCoreConsole}
                   onStartPermitJoin={actions.startZigbeePermitJoin}
-                  onOpenProvision={() => setProvisionOpen(true)}
-                  onOpenAddWidget={() => setWidgetBuilderOpen(true)}
+                  onOpenProvision={openProvision}
+                  onOpenAddWidget={openWidgetBuilder}
                   onNotifyError={notifyFormError}
                 />
               )}
@@ -264,7 +307,7 @@ export default function App() {
                   onUpdateProfile={actions.updateProfile}
                   onAddMember={actions.addMember}
                   onRemoveMember={actions.removeMember}
-                  onOpenMqttConnect={() => setMqttModalOpen(true)}
+                  onOpenMqttConnect={openMqttModal}
                   onOpenCoreConnect={openEditCoreModal}
                   onSyncCore={actions.syncCore}
                   onAddCore={openAddCoreModal}
@@ -282,7 +325,7 @@ export default function App() {
       <ProvisionModal
         open={provisionOpen}
         state={state}
-        onClose={() => setProvisionOpen(false)}
+        onClose={closeProvision}
         onSyncCore={actions.syncCore}
         onProvision={actions.provisionDevice}
         onNotifyError={notifyFormError}
@@ -291,7 +334,7 @@ export default function App() {
       <WidgetBuilderModal
         open={widgetBuilderOpen}
         state={state}
-        onClose={() => setWidgetBuilderOpen(false)}
+        onClose={closeWidgetBuilder}
         onAddWidget={actions.addWidget}
         onNotifyError={notifyFormError}
       />
@@ -299,7 +342,7 @@ export default function App() {
       <RoomManagerModal
         open={roomManagerOpen}
         state={state}
-        onClose={() => setRoomManagerOpen(false)}
+        onClose={closeRoomManager}
         onAddRoom={actions.addRoom}
         onDeleteRoom={actions.deleteRoom}
         onAddGroup={actions.addDeviceGroup}
@@ -310,7 +353,7 @@ export default function App() {
       <MqttConnectModal
         open={mqttModalOpen}
         cloudMqtt={state.cloudMqtt}
-        onClose={() => setMqttModalOpen(false)}
+        onClose={closeMqttModal}
         onConfigureCloud={actions.configureCloudMqtt}
         onNotifyError={notifyFormError}
       />
@@ -320,7 +363,7 @@ export default function App() {
         mode={coreModalMode}
         coreNode={activeCore}
         canRemove={state.cores.length > 0}
-        onClose={() => setCoreModalOpen(false)}
+        onClose={closeCoreModal}
         onAdd={actions.addCore}
         onConfigure={actions.configureCore}
         onSync={actions.syncCore}
@@ -331,15 +374,15 @@ export default function App() {
       <NotificationsDrawer
         open={notificationsOpen}
         state={state}
-        onClose={() => setNotificationsOpen(false)}
+        onClose={closeNotifications}
         onMarkAllRead={actions.markAllNotificationsRead}
       />
 
       <QuickSearchModal
         open={searchOpen}
         state={state}
-        onClose={() => setSearchOpen(false)}
-        onToggleDevice={(id) => actions.toggleDevice(id, 'Search')}
+        onClose={closeSearch}
+        onToggleDevice={toggleSearchDevice}
         onRunScene={actions.runScene}
         onNavigate={handleSelectTab}
       />
