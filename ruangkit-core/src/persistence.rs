@@ -14,34 +14,42 @@ pub fn open_with_secrets(
     secrets: &crate::secret_store::SecretStore,
 ) -> rusqlite::Result<Connection> {
     if path != Path::new(":memory:") {
-        if let Some(parent) = path.parent() {
-            let parent_existed = parent.exists();
-            fs::create_dir_all(parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            #[cfg(unix)]
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        #[cfg(unix)]
+        let parent_existed = parent.exists();
+        fs::create_dir_all(parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        #[cfg(unix)]
+        {
             if !parent_existed {
                 fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            } else {
-                let metadata = fs::metadata(parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if metadata.permissions().mode() & 0o077 != 0 {
-                    return Err(rusqlite::Error::InvalidQuery);
-                }
             }
-        }
-        #[cfg(unix)]
-        {
-            if path.exists() {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            } else {
-                use std::fs::OpenOptions;
-                use std::os::unix::fs::OpenOptionsExt;
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            for file in [
+                path.to_owned(),
+                sidecar_path(path, "-wal"),
+                sidecar_path(path, "-shm"),
+            ] {
+                match fs::symlink_metadata(&file) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        return Err(rusqlite::Error::InvalidQuery)
+                    }
+                    Ok(_) => fs::set_permissions(&file, fs::Permissions::from_mode(0o600))
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        use std::fs::OpenOptions;
+                        use std::os::unix::fs::OpenOptionsExt;
+                        OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(&file)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    }
+                    Err(_) => return Err(rusqlite::Error::InvalidQuery),
+                }
             }
         }
     }
@@ -134,12 +142,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn persistent_database_refuses_world_accessible_existing_parent() {
+    fn persistent_database_protects_files_in_existing_go_or_docker_directory() {
         let directory = tempfile::tempdir().unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
         let path = directory.path().join("core.db");
         let store = crate::secret_store::SecretStore::from_environment(true).unwrap();
-        assert!(open_with_secrets(&path, &store).is_err());
-        assert!(!path.exists());
+        let db = open_with_secrets(&path, &store).unwrap();
+        db.execute("INSERT INTO core_logs(id,timestamp,level,module,message) VALUES('shared-parent','now','info','test','private')", []).unwrap();
+        for file in [
+            &path,
+            &sidecar_path(&path, "-wal"),
+            &sidecar_path(&path, "-shm"),
+        ] {
+            assert_eq!(
+                fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bare_database_filename_uses_current_directory_and_private_sidecars() {
+        let directory = tempfile::tempdir().unwrap();
+        let original = std::env::current_dir().unwrap();
+        std::env::set_current_dir(directory.path()).unwrap();
+        let store = crate::secret_store::SecretStore::from_environment(true).unwrap();
+        let db = open_with_secrets(Path::new("core.db"), &store).unwrap();
+        db.execute("INSERT INTO core_logs(id,timestamp,level,module,message) VALUES('bare','now','info','test','private')", []).unwrap();
+        assert_eq!(
+            fs::metadata("core.db").unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata("core.db-wal").unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata("core.db-shm").unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(db);
+        std::env::set_current_dir(original).unwrap();
     }
 }

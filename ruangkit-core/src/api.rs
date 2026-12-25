@@ -107,12 +107,16 @@ async fn trace_and_auth(
                     .ct_eq(state.config.token.expose_secret().as_bytes()),
             )
         {
-            return problem(
+            let mut response = problem(
                 StatusCode::UNAUTHORIZED,
                 "Unauthorized",
                 "A valid Core bearer token is required.",
                 &trace,
             );
+            if let Ok(value) = trace.parse() {
+                response.headers_mut().insert("traceparent", value);
+            }
+            return response;
         }
     }
     let mut response = next.run(request).await;
@@ -688,7 +692,9 @@ async fn configure(
     } else {
         "#".to_owned()
     };
-    start_local_telemetry(&state, is_zigbee, &zigbee_filter).await;
+    if let Err(error) = start_local_telemetry(&state, is_zigbee, &zigbee_filter).await {
+        return problem(StatusCode::BAD_GATEWAY, "Broker unavailable", &error, "");
+    }
     if is_zigbee {
         Json(
             json!({"ok":true,"zigbeeStatus":{"status":"connecting","brokerUrl":broker,"baseTopic":body.get("baseTopic").and_then(Value::as_str).unwrap_or("zigbee2mqtt")}}),
@@ -700,7 +706,7 @@ async fn configure(
     }
 }
 
-async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
+async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) -> Result<(), String> {
     let status_key = if zigbee { "zigbee" } else { "mqtt" };
     state
         .local_status
@@ -725,7 +731,8 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
                 ))
             },
         )
-        .ok()
+        .optional()
+        .map_err(|error| format!("read local MQTT configuration: {error}"))?
     };
     let Some((url, encrypted_user, encrypted_password)) = row else {
         state
@@ -733,27 +740,24 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
             .lock()
             .await
             .insert(status_key.to_owned(), "error".into());
-        return;
+        return Err("local MQTT configuration is missing".into());
     };
-    let (Ok(username), Ok(password), Ok(parsed)) = (
-        state.secrets.decrypt(&encrypted_user),
-        state.secrets.decrypt(&encrypted_password),
-        reqwest::Url::parse(&url),
-    ) else {
-        state
-            .local_status
-            .lock()
-            .await
-            .insert(status_key.to_owned(), "error".into());
-        return;
-    };
+    let username = state
+        .secrets
+        .decrypt(&encrypted_user)
+        .map_err(|_| "cannot decrypt local MQTT username")?;
+    let password = state
+        .secrets
+        .decrypt(&encrypted_password)
+        .map_err(|_| "cannot decrypt local MQTT password")?;
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "invalid local MQTT broker URL")?;
     let Some(host) = parsed.host_str() else {
         state
             .local_status
             .lock()
             .await
             .insert(status_key.to_owned(), "error".into());
-        return;
+        return Err("local MQTT broker URL has no host".into());
     };
     let (Some(port), tls) = (
         parsed.port().or_else(|| match parsed.scheme() {
@@ -768,7 +772,7 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
             .lock()
             .await
             .insert(status_key.to_owned(), "error".into());
-        return;
+        return Err("local MQTT broker URL must use mqtt:// or mqtts://".into());
     };
     let settings = crate::mqtt::BrokerSettings {
         host: host.to_owned(),
@@ -812,9 +816,10 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
                         let payload_text = String::from_utf8_lossy(&packet.payload).to_string();
                         let device_id = topic.rsplit('/').next().unwrap_or("").to_owned();
                         let item = json!({"kind":kind,"topic":topic,"payloadText":payload_text,"deviceId":device_id,"receivedAtIso":now_iso()});
+                        let safe_log = format!("topic={topic} payloadBytes={}", packet.payload.len());
                         {
                             let db = database.lock().await;
-                            let persisted = insert_core_log(&db, kind, &device_id, &payload_text)
+                            let persisted = insert_core_log(&db, kind, &device_id, &safe_log)
                                 .and_then(|_| if zigbee { persist_zigbee_packet(&db, &base_topic, &topic, &payload_text) } else { Ok(()) });
                             if persisted.is_err() {
                                 status.lock().await.insert(status_key.clone(), "error".into());
@@ -840,6 +845,7 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) {
             .await
             .insert(status_key, "disconnected".into());
     });
+    Ok(())
 }
 
 fn insert_core_log(
@@ -894,7 +900,7 @@ fn persist_zigbee_packet(
     Ok(())
 }
 
-pub(crate) async fn restore_saved_sessions(state: &AppState) {
+pub(crate) async fn restore_saved_sessions(state: &AppState) -> Result<(), String> {
     let (mqtt_configured, zigbee_base, cloud) = {
         let db = state.db.lock().await;
         let mqtt = db
@@ -903,47 +909,59 @@ pub(crate) async fn restore_saved_sessions(state: &AppState) {
                 [],
                 |row| row.get::<_, String>(0),
             )
-            .ok();
+            .optional()
+            .map_err(|error| format!("read local MQTT session: {error}"))?;
         let zigbee = db
             .query_row(
                 "SELECT broker_url,base_topic FROM zigbee_config WHERE id='default'",
                 [],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
-            .ok();
-        let cloud = db.query_row("SELECT broker_url,username,password,core_key,coalesce_ms FROM cloud_mqtt_config WHERE id='default'", [], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,i64>(4)?))).ok();
+            .optional()
+            .map_err(|error| format!("read Zigbee MQTT session: {error}"))?;
+        let cloud = db.query_row("SELECT broker_url,username,password,core_key,coalesce_ms FROM cloud_mqtt_config WHERE id='default'", [], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,i64>(4)?))).optional().map_err(|error| format!("read Cloud MQTT session: {error}"))?;
         (mqtt, zigbee, cloud)
     };
     if mqtt_configured
         .as_deref()
         .is_some_and(|url| !url.is_empty())
     {
-        start_local_telemetry(state, false, "#").await;
+        start_local_telemetry(state, false, "#").await?;
     }
     if let Some((url, base)) = zigbee_base.filter(|(url, _)| !url.is_empty()) {
         let _ = url;
-        start_local_telemetry(state, true, &format!("{base}/#")).await;
+        start_local_telemetry(state, true, &format!("{base}/#")).await?;
     }
     if let Some((broker, username, password, stored_key, coalesce)) =
         cloud.filter(|(url, ..)| !url.is_empty())
     {
-        let (Ok(username), Ok(password), Ok(key)) = (
-            state.secrets.decrypt(&username),
-            state.secrets.decrypt(&password),
-            state.secrets.decrypt(&stored_key),
-        ) else {
-            return;
-        };
-        let _ = cloud_configure(State(state.clone()), Json(json!({"brokerUrl":broker,"username":username,"password":password,"coreKey":key,"coalesceMs":coalesce}))).await;
+        let username = state
+            .secrets
+            .decrypt(&username)
+            .map_err(|_| "decrypt saved Cloud MQTT username".to_owned())?;
+        let password = state
+            .secrets
+            .decrypt(&password)
+            .map_err(|_| "decrypt saved Cloud MQTT password".to_owned())?;
+        let key = state
+            .secrets
+            .decrypt(&stored_key)
+            .map_err(|_| "decrypt saved Cloud MQTT core key".to_owned())?;
+        let response = cloud_configure(State(state.clone()), Json(json!({"brokerUrl":broker,"username":username,"password":password,"coreKey":key,"coalesceMs":coalesce}))).await;
+        if !response.status().is_success() {
+            return Err(format!(
+                "restore Cloud MQTT session failed with HTTP {}",
+                response.status()
+            ));
+        }
     }
     let devices = {
         let db = state.db.lock().await;
-        let mut stmt = match db.prepare(
-            "SELECT device_id,local_key,ip,version FROM tuya_local_devices WHERE online!=0",
-        ) {
-            Ok(stmt) => stmt,
-            Err(_) => return,
-        };
+        let mut stmt = db
+            .prepare(
+                "SELECT device_id,local_key,ip,version FROM tuya_local_devices WHERE online!=0",
+            )
+            .map_err(|error| format!("prepare Tuya session restore: {error}"))?;
         let mapped = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -952,22 +970,24 @@ pub(crate) async fn restore_saved_sessions(state: &AppState) {
                 row.get::<_, String>(3)?,
             ))
         });
-        match mapped {
-            Ok(rows) => rows.flatten().collect::<Vec<_>>(),
-            Err(_) => return,
-        }
+        let restored = mapped
+            .map_err(|error| format!("read Tuya session restore: {error}"))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| format!("decode Tuya session restore: {error}"))?;
+        restored
     };
     for (device_id, encrypted_key, ip, version) in devices {
-        let (Ok(key_text), Ok(version)) = (
-            state.secrets.decrypt(&encrypted_key),
-            crate::tuya_local::parse_version(&version),
-        ) else {
-            continue;
-        };
-        if let Some(key) = decode_tuya_local_key(&key_text) {
-            start_tuya_session(state, device_id, ip, key, version).await;
-        }
+        let key_text = state
+            .secrets
+            .decrypt(&encrypted_key)
+            .map_err(|_| format!("decrypt saved Tuya key for {device_id}"))?;
+        let version = crate::tuya_local::parse_version(&version)
+            .map_err(|error| format!("invalid saved Tuya version for {device_id}: {error}"))?;
+        let key = decode_tuya_local_key(&key_text)
+            .ok_or_else(|| format!("invalid saved Tuya key for {device_id}"))?;
+        start_tuya_session(state, device_id, ip, key, version).await;
     }
+    Ok(())
 }
 
 async fn cloud_configure(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
@@ -1112,6 +1132,30 @@ async fn cloud_configure(State(state): State<AppState>, Json(body): Json<Value>)
         command_key,
         handler,
     ));
+    let snapshot_state = state.clone();
+    let snapshot_client = client.clone();
+    let snapshot_key = key.clone();
+    let snapshot_name = state.config.name.clone();
+    let snapshot_stop = stop.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        loop {
+            tokio::select! {
+                _ = snapshot_stop.cancelled() => break,
+                _ = interval.tick() => {
+                    if publish_node_state(&snapshot_state, &snapshot_client, &snapshot_key, &snapshot_name).await.is_err() {
+                        snapshot_state.local_status.lock().await.insert("cloud-mqtt-snapshot".into(), "degraded".into());
+                        tokio::select! {
+                            _ = snapshot_stop.cancelled() => break,
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+                        }
+                    } else {
+                        snapshot_state.local_status.lock().await.insert("cloud-mqtt-snapshot".into(), "connected".into());
+                    }
+                }
+            }
+        }
+    });
     let telemetry = crate::mqtt::start_telemetry_publisher(
         client.clone(),
         key.clone(),
@@ -1282,10 +1326,19 @@ async fn discover_devices(subnet: &str) -> Result<Vec<Value>, &'static str> {
     let mut merged = std::collections::BTreeMap::new();
     let mut successes = 0;
     for port in [6666, 6667] {
-        if let Ok(devices) = discover_on_udp(target, port).await {
+        if let Ok(devices) = discover_on_udp(target, port, subnet).await {
             successes += 1;
             for device in devices {
-                if let Some(id) = device.get("id").and_then(Value::as_str) {
+                if let (Some(id), Some(ip)) = (
+                    device.get("id").and_then(Value::as_str),
+                    device.get("ip").and_then(Value::as_str),
+                ) {
+                    if !discovery_ip_in_subnet(subnet, ip) {
+                        continue;
+                    }
+                    if merged.len() >= 256 && !merged.contains_key(id) {
+                        break;
+                    }
                     merged.insert(id.to_owned(), device);
                 }
             }
@@ -1295,6 +1348,30 @@ async fn discover_devices(subnet: &str) -> Result<Vec<Value>, &'static str> {
         return Err("Tuya LAN discovery failed");
     }
     Ok(merged.into_values().collect())
+}
+
+fn discovery_ip_in_subnet(cidr: &str, raw_ip: &str) -> bool {
+    let Ok(ip) = raw_ip.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let Some((raw_network, raw_prefix)) = cidr.split_once('/') else {
+        return false;
+    };
+    let (Ok(network), Ok(prefix)) = (
+        raw_network.parse::<std::net::Ipv4Addr>(),
+        raw_prefix.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    if !network.is_private() || !ip.is_private() || !(24..=32).contains(&prefix) {
+        return false;
+    }
+    let mask = if prefix == 32 {
+        u32::MAX
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    u32::from(network) & mask == u32::from(ip) & mask
 }
 
 fn discovery_broadcast(cidr: &str) -> Result<std::net::SocketAddr, &'static str> {
@@ -1318,17 +1395,23 @@ fn discovery_broadcast(cidr: &str) -> Result<std::net::SocketAddr, &'static str>
     Ok(SocketAddr::from((Ipv4Addr::from(broadcast), 6667)))
 }
 
-async fn discover_on_udp(target: std::net::SocketAddr, port: u16) -> std::io::Result<Vec<Value>> {
-    discover_on_udp_inner(target, port, false).await
+async fn discover_on_udp(
+    target: std::net::SocketAddr,
+    port: u16,
+    subnet: &str,
+) -> std::io::Result<Vec<Value>> {
+    discover_on_udp_inner(target, port, port, subnet, false).await
 }
 
 async fn discover_on_udp_inner(
     target: std::net::SocketAddr,
     port: u16,
+    source_port: u16,
+    subnet: &str,
     allow_loopback_test: bool,
 ) -> std::io::Result<Vec<Value>> {
     use tokio::net::UdpSocket;
-    let socket = UdpSocket::bind("0.0.0.0:0").await?;
+    let socket = UdpSocket::bind(("0.0.0.0", source_port)).await?;
     socket.set_broadcast(true)?;
     let target = std::net::SocketAddr::new(target.ip(), port);
     let probe = br#"{"from":"app","ip":"0.0.0.0","uuid":"ruangkit-core","mtime":0,"encrypt":false,"productKey":""}"#;
@@ -1349,8 +1432,13 @@ async fn discover_on_udp_inner(
         if size == 0 || size > buffer.len() {
             continue;
         }
+        if !(allow_loopback_test && peer.ip().is_loopback())
+            && !valid_discovery_source_port(peer.port(), port)
+        {
+            continue;
+        }
         if let Some((id, device)) =
-            parse_discovery_response(&buffer[..size], peer.ip(), allow_loopback_test)
+            parse_discovery_response(&buffer[..size], peer, subnet, allow_loopback_test)
         {
             devices.insert(id, device);
         }
@@ -1358,16 +1446,75 @@ async fn discover_on_udp_inner(
     Ok(devices.into_values().collect())
 }
 
+fn valid_discovery_source_port(actual: u16, expected: u16) -> bool {
+    matches!(expected, 6666 | 6667) && actual == expected
+}
+
 fn parse_discovery_response(
     bytes: &[u8],
-    peer: std::net::IpAddr,
+    peer: std::net::SocketAddr,
+    subnet: &str,
     allow_loopback_test: bool,
 ) -> Option<(String, Value)> {
-    if !(allow_loopback_test && peer.is_loopback()) {
-        crate::tuya_local::validate_target(&peer.to_string()).ok()?;
+    if !(allow_loopback_test && peer.ip().is_loopback()) {
+        crate::tuya_local::validate_target(&peer.ip().to_string()).ok()?;
+        if !discovery_ip_in_subnet(subnet, &peer.ip().to_string()) {
+            return None;
+        }
     }
-    let payload = if bytes.len() > 28 && bytes.starts_with(&[0, 0, 0x55, 0xaa]) {
+    let owned_payload: Vec<u8>;
+    let payload = if bytes.starts_with(&[0, 0, 0x55, 0xaa]) {
+        if bytes.len() < 28 {
+            return None;
+        }
+        let declared = u32::from_be_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
+        if declared < 12 || 16usize.checked_add(declared)? != bytes.len() {
+            return None;
+        }
+        let retcode = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+        if retcode != 0 {
+            return None;
+        }
+        if bytes.get(bytes.len() - 4..)? != [0, 0, 0xaa, 0x55] {
+            return None;
+        }
+        let expected_crc = u32::from_be_bytes(
+            bytes
+                .get(bytes.len() - 8..bytes.len() - 4)?
+                .try_into()
+                .ok()?,
+        );
+        if crc32fast::hash(&bytes[..bytes.len() - 8]) != expected_crc {
+            return None;
+        }
         &bytes[20..bytes.len() - 8]
+    } else if bytes.starts_with(&[0, 0, 0x66, 0x99]) {
+        use md5::Digest;
+        let udp_key: [u8; 16] = md5::Md5::digest(b"yGAdlopoPVldABfn").into();
+        let frame = crate::tuya::decode_frame(
+            crate::tuya::TuyaProtocolVersion::V35,
+            bytes,
+            &udp_key,
+            false,
+        )
+        .ok()?;
+        let plaintext = if serde_json::from_slice::<Value>(&frame.payload).is_ok() {
+            frame.payload
+        } else {
+            let with_retcode = crate::tuya::decode_frame(
+                crate::tuya::TuyaProtocolVersion::V35,
+                bytes,
+                &udp_key,
+                true,
+            )
+            .ok()?;
+            if with_retcode.retcode != Some(0) {
+                return None;
+            }
+            with_retcode.payload
+        };
+        owned_payload = plaintext;
+        &owned_payload
     } else {
         bytes
     };
@@ -1389,37 +1536,93 @@ fn parse_discovery_response(
     let value: Value = serde_json::from_slice(&plaintext[start..=end]).ok()?;
     let id = value
         .get("gwId")
+        .or_else(|| value.get("devId"))
         .or_else(|| value.get("id"))
         .and_then(Value::as_str)?;
     if id.is_empty() || id.len() > 128 {
         return None;
     }
+    if !valid_tuya_device_id(id) {
+        return None;
+    }
+    let reported_ip: std::net::IpAddr = value.get("ip")?.as_str()?.parse().ok()?;
+    if reported_ip != peer.ip()
+        || (!(allow_loopback_test && reported_ip.is_loopback())
+            && (crate::tuya_local::validate_target(&reported_ip.to_string()).is_err()
+                || !discovery_ip_in_subnet(subnet, &reported_ip.to_string())))
+    {
+        return None;
+    }
     Some((
         id.to_owned(),
-        json!({"id":id,"ip":peer.to_string(),"version":value.get("version").and_then(Value::as_str).unwrap_or("")}),
+        json!({"id":id,"ip":peer.ip().to_string(),"version":value.get("version").and_then(Value::as_str).unwrap_or("")}),
     ))
 }
-async fn connect(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
+
+fn valid_tuya_device_id(value: &str) -> bool {
+    (4..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+async fn connect(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    if body
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .is_some_and(|device_id| !valid_tuya_device_id(device_id))
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Invalid Tuya request",
+            "Invalid Tuya device ID",
+            "",
+        );
+    }
     let Some(ip) = body.get("ip").and_then(Value::as_str) else {
-        return Json(json!({"dps":{},"error":"Tuya LAN IP is required"}));
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Invalid Tuya request",
+            "Tuya LAN IP is required",
+            "",
+        );
     };
     let Some(key_text) = body.get("localKey").and_then(Value::as_str) else {
-        return Json(json!({"dps":{},"error":"Tuya local key is required"}));
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Invalid Tuya request",
+            "Tuya local key is required",
+            "",
+        );
     };
     let version = match crate::tuya_local::parse_version(
         body.get("version").and_then(Value::as_str).unwrap_or(""),
     ) {
         Ok(version) => version,
-        Err(_) => return Json(json!({"dps":{},"error":"Unsupported Tuya protocol version"})),
+        Err(_) => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "Invalid Tuya request",
+                "Unsupported Tuya protocol version",
+                "",
+            )
+        }
     };
     if crate::tuya_local::validate_target(ip).is_err() {
-        return Json(
-            json!({"dps":{},"error":"Tuya device IP must be an RFC1918 or IPv6 ULA address"}),
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Invalid Tuya target",
+            "Tuya device IP must be an RFC1918 or IPv6 ULA address",
+            "",
         );
     }
     let local_key = decode_tuya_local_key(key_text);
     let Some(local_key) = local_key else {
-        return Json(json!({"dps":{},"error":"Tuya local key must decode to exactly 16 bytes"}));
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "Invalid Tuya key",
+            "Tuya local key must decode to exactly 16 bytes",
+            "",
+        );
     };
     match crate::tuya_local::query_dps(ip, local_key, version).await {
         Ok(dps) => {
@@ -1431,7 +1634,12 @@ async fn connect(State(state): State<AppState>, Json(body): Json<Value>) -> Json
             let encrypted_key = match state.secrets.encrypt(key_text) {
                 Ok(value) => value,
                 Err(_) => {
-                    return Json(json!({"dps":{} ,"error":"Could not protect Tuya local key"}))
+                    return problem(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Persistence failed",
+                        "Could not protect Tuya local key",
+                        "",
+                    )
                 }
             };
             let dps_json = serde_json::to_string(&dps).unwrap_or_else(|_| "{}".to_owned());
@@ -1440,7 +1648,7 @@ async fn connect(State(state): State<AppState>, Json(body): Json<Value>) -> Json
                 "INSERT INTO tuya_local_devices(device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9) ON CONFLICT(device_id) DO UPDATE SET local_key=excluded.local_key,ip=excluded.ip,version=excluded.version,name=excluded.name,dp_index=excluded.dp_index,dp_code=excluded.dp_code,dps_json=excluded.dps_json,online=1,updated_at=excluded.updated_at",
                 rusqlite::params![device_id, encrypted_key, ip, body.get("version").and_then(Value::as_str).unwrap_or(""), body.get("name").and_then(Value::as_str).unwrap_or(""), body.get("dpIndex").and_then(Value::as_i64).unwrap_or(1), body.get("dpCode").and_then(Value::as_str).unwrap_or(""), dps_json, now_iso()],
             ).is_err() {
-                return Json(json!({"dps":{} ,"error":"Could not persist Tuya local session"}));
+                return problem(StatusCode::INTERNAL_SERVER_ERROR, "Persistence failed", "Could not persist Tuya local session", "");
             }
             drop(db);
             start_tuya_session(&state, device_id.clone(), ip.to_owned(), local_key, version).await;
@@ -1450,9 +1658,14 @@ async fn connect(State(state): State<AppState>, Json(body): Json<Value>) -> Json
                     .send(format!("tuya_local:::{}:", device_id), packet)
                     .await;
             }
-            Json(json!({"dps":dps}))
+            (StatusCode::OK, Json(json!({"dps":dps}))).into_response()
         }
-        Err(_) => Json(json!({"dps":{},"error":"Tuya device exchange failed"})),
+        Err(_) => problem(
+            StatusCode::BAD_GATEWAY,
+            "Tuya device unavailable",
+            "Tuya device exchange failed",
+            "",
+        ),
     }
 }
 
@@ -2021,10 +2234,20 @@ async fn dispatch_cloud_command(
         "tuya:local:discover" => {
             let subnet =
                 std::env::var("TUYA_LAN_SUBNET").unwrap_or_else(|_| "192.168.1.0/24".into());
-            discover_devices(&subnet)
-                .await
-                .map(|_| ())
-                .map_err(str::to_owned)
+            let devices = discover_devices(&subnet).await.map_err(str::to_owned)?;
+            if let Some(sender) = state.telemetry.lock().await.clone() {
+                for device in devices {
+                    let id = device.get("id").and_then(Value::as_str).unwrap_or_default();
+                    sender
+                        .send(
+                            format!("tuya_local_discovery::{id}:"),
+                            json!({"kind":"tuya_local_discovery","device":device,"receivedAtIso":now_iso()}),
+                        )
+                        .await
+                        .map_err(|_| "Tuya discovery telemetry queue is unavailable")?;
+                }
+            }
+            Ok(())
         }
         "tuya:local:connect" => {
             let device_id = payload
@@ -2061,10 +2284,13 @@ async fn dispatch_cloud_command(
                 body["version"] = json!(version);
             }
             let response = connect(State(state.clone()), Json(body)).await;
-            if response.0.get("error").is_some() {
-                Err("Tuya local connect failed".into())
-            } else {
+            if response.status().is_success() {
                 Ok(())
+            } else {
+                Err(format!(
+                    "Tuya local connect failed with HTTP {}",
+                    response.status()
+                ))
             }
         }
         "tuya:local:disconnect" => {
@@ -2270,20 +2496,28 @@ mod tests {
         );
         assert!(super::discovery_broadcast("8.8.8.0/24").is_err());
         assert!(super::discovery_broadcast("192.168.10.0/16").is_err());
-        let response = br#"{"gwId":"device-1","version":"3.5"}"#;
+        let response = br#"{"gwId":"device-1","ip":"192.168.10.4","version":"3.5"}"#;
+        let peer: std::net::SocketAddr = "192.168.10.4:6667".parse().unwrap();
         assert!(
-            super::parse_discovery_response(response, "192.168.10.4".parse().unwrap(), false)
-                .is_some()
-        );
-        assert!(
-            super::parse_discovery_response(response, "8.8.8.8".parse().unwrap(), false).is_none()
+            super::parse_discovery_response(response, peer, "192.168.10.0/24", false).is_some()
         );
         assert!(super::parse_discovery_response(
-            b"not-json",
-            "192.168.10.4".parse().unwrap(),
+            response,
+            "192.168.11.4:6667".parse().unwrap(),
+            "192.168.10.0/24",
             false
         )
         .is_none());
+        assert!(
+            super::parse_discovery_response(b"not-json", peer, "192.168.10.0/24", false).is_none()
+        );
+        assert!(super::parse_discovery_response(
+            response,
+            "192.168.10.4:6000".parse().unwrap(),
+            "192.168.10.0/24",
+            false
+        )
+        .is_some());
 
         use md5::Digest;
         let key: [u8; 16] = md5::Md5::digest(b"yGAdlopoPVldABfn").into();
@@ -2292,14 +2526,59 @@ mod tests {
             br#"{"gwId":"framed-device","ip":"192.168.10.4","version":"3.3"}"#,
         )
         .unwrap();
-        let mut framed = vec![0; 20];
+        let mut framed = vec![0; 16];
         framed[2..4].copy_from_slice(&0x55aau16.to_be_bytes());
+        framed[12..16].copy_from_slice(&((encrypted.len() + 12) as u32).to_be_bytes());
+        framed.extend_from_slice(&0u32.to_be_bytes());
         framed.extend_from_slice(&encrypted);
-        framed.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0xaa, 0x55]);
+        let crc = crc32fast::hash(&framed);
+        framed.extend_from_slice(&crc.to_be_bytes());
+        framed.extend_from_slice(&[0, 0, 0xaa, 0x55]);
+        assert!(super::parse_discovery_response(&framed, peer, "192.168.10.0/24", false).is_some());
+        let mut corrupted = framed.clone();
+        corrupted[25] ^= 0x80;
         assert!(
-            super::parse_discovery_response(&framed, "192.168.10.4".parse().unwrap(), false)
-                .is_some()
+            super::parse_discovery_response(&corrupted, peer, "192.168.10.0/24", false).is_none()
         );
+        let mut bad_length = framed;
+        bad_length[15] ^= 1;
+        assert!(
+            super::parse_discovery_response(&bad_length, peer, "192.168.10.0/24", false).is_none()
+        );
+        assert!(super::parse_discovery_response(
+            &[0, 0, 0x66, 0x99, 0, 0, 0, 0],
+            peer,
+            "192.168.10.0/24",
+            false
+        )
+        .is_none());
+        let udp_key: [u8; 16] = md5::Md5::digest(b"yGAdlopoPVldABfn").into();
+        let v35 = crate::tuya::encode_frame(
+            crate::tuya::TuyaProtocolVersion::V35,
+            11,
+            0x08,
+            br#"{"gwId":"device-6699","ip":"192.168.10.4","version":"3.5"}"#,
+            &udp_key,
+            Some(0),
+        )
+        .unwrap();
+        assert!(super::parse_discovery_response(&v35, peer, "192.168.10.0/24", false).is_some());
+        let mut bad_v35 = v35;
+        bad_v35[20] ^= 1;
+        assert!(
+            super::parse_discovery_response(&bad_v35, peer, "192.168.10.0/24", false).is_none()
+        );
+        assert!(super::discovery_ip_in_subnet(
+            "192.168.10.0/24",
+            "192.168.10.44"
+        ));
+        assert!(!super::discovery_ip_in_subnet(
+            "192.168.10.0/24",
+            "192.168.11.44"
+        ));
+        assert!(super::valid_tuya_device_id("device-01"));
+        assert!(!super::valid_tuya_device_id("../bad"));
+        assert!(!super::valid_tuya_device_id("a"));
     }
 
     #[tokio::test]
@@ -2311,16 +2590,20 @@ mod tests {
             let mut probe = [0u8; 256];
             let (_, peer) = server.recv_from(&mut probe).await.unwrap();
             server
-                .send_to(br#"{"gwId":"device-mock","version":"3.3"}"#, peer)
+                .send_to(
+                    br#"{"gwId":"device-mock","ip":"127.0.0.1","version":"3.3"}"#,
+                    peer,
+                )
                 .await
                 .unwrap();
         });
-        let devices = super::discover_on_udp_inner(addr, addr.port(), true)
+        let devices = super::discover_on_udp_inner(addr, addr.port(), 0, "127.0.0.0/8", true)
             .await
             .unwrap();
         responder.await.unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0]["id"], "device-mock");
+        assert_eq!(devices[0]["ip"], "127.0.0.1");
     }
 
     #[tokio::test]

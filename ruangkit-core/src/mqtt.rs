@@ -608,7 +608,7 @@ pub async fn run_core_event_loop_with_handler(
     client: AsyncClient,
     stop: CancellationToken,
     core_key: String,
-    core_name: String,
+    _core_name: String,
     command_key: Option<SecretString>,
     handler: CloudCommandHandler,
 ) {
@@ -624,8 +624,6 @@ pub async fn run_core_event_loop_with_handler(
                 Ok(Event::Incoming(Incoming::ConnAck(_))) => {
                     backoff=Duration::from_secs(1);
                     if client.subscribe(topics[2].clone(),QoS::AtLeastOnce).await.is_ok() {
-                        let state=serde_json::json!({"online":true,"coreKey":core_key,"coreName":core_name,"timestamp":chrono::Utc::now().to_rfc3339(),"snapshot":{"version":env!("CARGO_PKG_VERSION"),"coreName":core_name,"coreKey":core_key,"uptimeSec":0,"mqttStatus":{"status":"disconnected","brokerUrl":"","protocolVersion":5,"messageCount":0,"topicsSeen":[]},"cloudMqttStatus":{"status":"connected","coreKey":core_key,"brokerUrl":"","usernameSet":false,"coalesceMs":120,"bridgedCount":0,"droppedCount":0,"commandsCount":0},"tuyaCloudStatus":{"cloudStatus":"needs_credentials","region":"sg","pulsarStatus":"disconnected","clientIdSet":false},"tuyaCloudDevices":[],"tuyaLocalOnline":0,"discoveredLan":[],"tuyaDevices":[],"zigbeeOnline":false,"zigbeePermitJoinSeconds":0,"zigbeeDevices":[],"logs":[]}}).to_string();
-                        let _=client.publish(topics[0].clone(),QoS::AtLeastOnce,true,state).await;
                     }
                 }
                 Ok(Event::Incoming(Incoming::Publish(packet))) if packet.topic==topics[2] => {

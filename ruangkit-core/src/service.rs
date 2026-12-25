@@ -302,7 +302,11 @@ fn windows_service(
 ) -> Result<String, String> {
     let service = "RuangKitCore";
     if action == "install" {
-        let bin = format!("\"{}\" serve", exe.display());
+        let bin = format!(
+            "\"{}\" service-run --env \"{}\"",
+            exe.display(),
+            env_path.display()
+        );
         run_ok(
             runner,
             "sc.exe",
@@ -315,22 +319,6 @@ fn windows_service(
                 "auto".into(),
                 "DisplayName=".into(),
                 "RuangKit Core".into(),
-            ],
-        )?;
-        let registry = format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{service}\\Parameters");
-        run_ok(
-            runner,
-            "reg.exe",
-            &[
-                "add".into(),
-                registry,
-                "/v".into(),
-                "Environment".into(),
-                "/t".into(),
-                "REG_MULTI_SZ".into(),
-                "/d".into(),
-                format!("RUANGKIT_ENV_PATH={}", env_path.display()),
-                "/f".into(),
             ],
         )?;
         run_ok(runner, "sc.exe", &["start".into(), service.into()])?;
@@ -512,12 +500,14 @@ mod tests {
             &runner
         )
         .is_ok());
-        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert_eq!(calls.lock().unwrap().len(), 2);
         assert_eq!(calls.lock().unwrap()[0].0, "sc.exe");
         assert!(calls.lock().unwrap()[0]
             .1
             .iter()
-            .any(|arg| arg.contains("Program Files")));
+            .any(|arg| arg.contains("Program Files")
+                && arg.contains("service-run")
+                && arg.contains("--env")));
         assert!(service_action(Platform::Windows, "unknown", &runner).is_err());
         assert_eq!(systemd_escape(Path::new("/tmp/a b%")), "/tmp/a\\x20b%%");
     }

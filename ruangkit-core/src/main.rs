@@ -20,6 +20,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Serve,
+    #[command(name = "service-run", hide = true)]
+    ServiceRun {
+        #[arg(long)]
+        env: Option<PathBuf>,
+    },
     Tui,
     Install {
         #[arg(long)]
@@ -89,10 +94,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => {
+            ruangkit_core::envfile::seed_process_env();
+            serve().await?;
+        }
+        Command::ServiceRun { env } => {
+            let _guard = set_env_path(env.as_deref());
+            ruangkit_core::envfile::seed_process_env();
             #[cfg(windows)]
             run_windows_service_dispatcher()?;
             #[cfg(not(windows))]
-            serve().await?;
+            return Err("service-run is available only to Windows Service Control Manager".into());
         }
         Command::Version => println!("ruangkit-core v{}", env!("CARGO_PKG_VERSION")),
         Command::Healthcheck => healthcheck().await?,
@@ -212,10 +223,17 @@ async fn healthcheck() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let port = std::env::var("PORT")
         .or_else(|_| std::env::var("CORE_PORT"))
         .unwrap_or_else(|_| "8080".into());
+    let cert = std::env::var("CORE_TLS_CERT").ok();
+    let key = std::env::var("CORE_TLS_KEY").ok();
+    let scheme = match (cert.is_some(), key.is_some()) {
+        (true, true) => "https",
+        (false, false) => "http",
+        _ => return Err("CORE_TLS_CERT and CORE_TLS_KEY must be configured together".into()),
+    };
     let response = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()?
-        .get(format!("http://{bind}:{port}/health"))
+        .get(format!("{scheme}://{bind}:{port}/health"))
         .send()
         .await?;
     if response.status().is_success() {
@@ -377,8 +395,8 @@ fn install_command_at_inner(
         selected_cloud_mqtt = std::env::var("CLOUD_MQTT_URL").ok();
     }
     if let Some(url) = selected_cloud_mqtt.as_deref() {
-        if !url.starts_with("mqtts://") {
-            return Err("cloud MQTT URL must use mqtts://; WSS transport is not supported".into());
+        if !(url.starts_with("mqtts://") || url.starts_with("wss://")) {
+            return Err("cloud MQTT URL must use mqtts:// or wss://".into());
         }
     }
     let exe = std::env::current_exe()?;
@@ -641,8 +659,8 @@ fn setup_command(
         )])?;
     }
     if let Some(url) = cloud_mqtt {
-        if !url.starts_with("mqtts://") {
-            return Err("cloud MQTT URL must use mqtts://; WSS transport is not supported".into());
+        if !(url.starts_with("mqtts://") || url.starts_with("wss://")) {
+            return Err("cloud MQTT URL must use mqtts:// or wss://".into());
         }
         ruangkit_core::envfile::set_many(&[("CLOUD_MQTT_URL".into(), url)])?;
     }
@@ -683,32 +701,36 @@ async fn serve_until(
     let config = CoreConfig::from_env().map_err(std::io::Error::other)?;
     let addr: SocketAddr = format!("{}:{}", config.bind_host, config.port).parse()?;
     let app = ruangkit_core::router(config).await?;
-    if let (Ok(cert), Ok(key)) = (
-        std::env::var("CORE_TLS_CERT"),
-        std::env::var("CORE_TLS_KEY"),
+    match (
+        std::env::var("CORE_TLS_CERT").ok(),
+        std::env::var("CORE_TLS_KEY").ok(),
     ) {
-        let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
-        let handle = axum_server::Handle::new();
-        let shutdown_handle = handle.clone();
-        tokio::spawn(async move {
-            if shutdown.await.is_ok() {
-                shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(15)));
-            }
-        });
-        axum_server::bind_rustls(addr, tls)
-            .handle(handle)
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+        (Some(cert), Some(key)) => {
+            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
+            let handle = axum_server::Handle::new();
+            let shutdown_handle = handle.clone();
+            tokio::spawn(async move {
+                if shutdown.await.is_ok() {
+                    shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(15)));
+                }
+            });
+            axum_server::bind_rustls(addr, tls)
+                .handle(handle)
+                .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+                .await?;
+        }
+        (None, None) => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown.await;
+            })
             .await?;
-    } else {
-        let listener = tokio::net::TcpListener::bind(addr).await?;
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
-            let _ = shutdown.await;
-        })
-        .await?;
+        }
+        _ => return Err("CORE_TLS_CERT and CORE_TLS_KEY must be configured together".into()),
     }
     Ok(())
 }
@@ -726,9 +748,10 @@ windows_service::define_windows_service!(ffi_service_main, windows_service_main)
 fn windows_service_main(_arguments: Vec<std::ffi::OsString>) {
     use std::sync::mpsc;
     use windows_service::service::{
-        ServiceControl, ServiceControlAccept, ServiceControlHandlerResult, ServiceExitCode,
-        ServiceState, ServiceStatus, ServiceType,
+        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+        ServiceType,
     };
+    use windows_service::service_control_handler::ServiceControlHandlerResult;
 
     let (stop_tx, stop_rx) = mpsc::channel();
     let status_handle =
@@ -927,6 +950,9 @@ mod cli_tests {
             "/tmp/core.env"
         ])
         .is_ok());
+        assert!(
+            Cli::try_parse_from(["ruangkit-core", "service-run", "--env", "/tmp/core.env"]).is_ok()
+        );
         assert!(Cli::try_parse_from([
             "ruangkit-core",
             "setup",

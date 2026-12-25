@@ -62,7 +62,9 @@ pub async fn router(
         local_status: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         secrets,
     };
-    api::restore_saved_sessions(&state).await;
+    api::restore_saved_sessions(&state)
+        .await
+        .map_err(std::io::Error::other)?;
     Ok(api::router(state))
 }
 
@@ -71,7 +73,16 @@ fn seed_environment_config(
     config: &config::CoreConfig,
     secrets: &secret_store::SecretStore,
 ) -> rusqlite::Result<()> {
-    seed_environment_config_from(db, config, secrets, crate::envfile::read())
+    let env = merge_env_sources(crate::envfile::read(), std::env::vars().collect());
+    seed_environment_config_from(db, config, secrets, env)
+}
+
+fn merge_env_sources(
+    mut file_values: std::collections::BTreeMap<String, String>,
+    process_values: std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    file_values.extend(process_values);
+    file_values
 }
 
 fn seed_environment_config_from(
@@ -296,5 +307,25 @@ mod tests {
             secrets.decrypt(&cloud.3).unwrap(),
             "core_0123456789abcdef0123456789abcdef"
         );
+    }
+
+    #[test]
+    fn process_environment_overrides_dotenv_for_container_settings() {
+        let file = std::collections::BTreeMap::from([
+            ("LOCAL_MQTT_URL".into(), "mqtt://file:1883".into()),
+            ("LOCAL_MQTT_PASS".into(), "file-password".into()),
+        ]);
+        let process = std::collections::BTreeMap::from([
+            ("LOCAL_MQTT_URL".into(), "mqtts://process:8883".into()),
+            ("LOCAL_MQTT_PASS".into(), "process-password".into()),
+            ("ZIGBEE_MQTT_URL".into(), "mqtt://zigbee:1883".into()),
+            ("TUYA_CLIENT_ID".into(), "compose-client".into()),
+            ("TUYA_CLIENT_SECRET".into(), "compose-secret".into()),
+        ]);
+        let merged = merge_env_sources(file, process);
+        assert_eq!(merged["LOCAL_MQTT_URL"], "mqtts://process:8883");
+        assert_eq!(merged["LOCAL_MQTT_PASS"], "process-password");
+        assert_eq!(merged["ZIGBEE_MQTT_URL"], "mqtt://zigbee:1883");
+        assert_eq!(merged["TUYA_CLIENT_ID"], "compose-client");
     }
 }

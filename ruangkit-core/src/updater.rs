@@ -76,6 +76,28 @@ pub fn verify_artifact(manifest: &str, filename: &str, bytes: &[u8]) -> Result<(
     Ok(())
 }
 
+fn verify_release_identity(
+    manifest: &str,
+    signed_version: &[u8],
+    expected_tag: &str,
+    expected_artifact: &str,
+) -> Result<(), UpdateError> {
+    verify_artifact(manifest, "VERSION", signed_version)?;
+    let signed_tag = std::str::from_utf8(signed_version)
+        .map_err(|_| UpdateError::Downgrade)?
+        .trim();
+    if signed_tag != expected_tag {
+        return Err(UpdateError::Downgrade);
+    }
+    let version = signed_tag.strip_prefix('v').unwrap_or(signed_tag);
+    Version::parse(version).map_err(|_| UpdateError::Downgrade)?;
+    Version::parse(version).map_err(|_| UpdateError::Downgrade)?;
+    if expected_artifact != artifact_name()? {
+        return Err(UpdateError::Checksum);
+    }
+    Ok(())
+}
+
 pub fn require_secure_update_url(url: &str) -> Result<(), UpdateError> {
     if url.starts_with("https://") {
         Ok(())
@@ -103,6 +125,7 @@ pub fn extract_bounded_archive(path: &Path, max_bytes: u64) -> Result<(), Update
 pub struct ReleaseUpdate {
     pub current: String,
     pub latest: String,
+    pub signed_version: Vec<u8>,
     pub artifact: String,
     pub available: bool,
     pub download_url: String,
@@ -150,12 +173,19 @@ pub async fn check_release_update(api_url: Option<&str>) -> Result<ReleaseUpdate
     let version = Version::parse(latest).map_err(|_| UpdateError::Downgrade)?;
     let base = format!("https://github.com/farismnrr/RuangKit/releases/download/v{version}");
     let sums = fetch_bounded(&client, &format!("{base}/SHA256SUMS"), MAX_METADATA).await?;
+    let signed_version = fetch_bounded(&client, &format!("{base}/VERSION"), 128).await?;
     let sig_bytes = fetch_bounded(&client, &format!("{base}/SHA256SUMS.sig"), 4096).await?;
     let signature = std::str::from_utf8(&sig_bytes)
         .map_err(|_| UpdateError::Signature)?
         .trim()
         .to_owned();
     verify_pinned_checksums(&sums, &signature)?;
+    verify_release_identity(
+        std::str::from_utf8(&sums).map_err(|_| UpdateError::Checksum)?,
+        &signed_version,
+        tag,
+        artifact_name()?,
+    )?;
     let artifact = artifact_name()?;
     let _ = artifact_digest(
         std::str::from_utf8(&sums).map_err(|_| UpdateError::Checksum)?,
@@ -164,6 +194,7 @@ pub async fn check_release_update(api_url: Option<&str>) -> Result<ReleaseUpdate
     Ok(ReleaseUpdate {
         current: env!("CARGO_PKG_VERSION").into(),
         latest: latest.into(),
+        signed_version,
         artifact: artifact.into(),
         available: latest != env!("CARGO_PKG_VERSION"),
         download_url: format!("{base}/{artifact}"),
@@ -173,6 +204,30 @@ pub async fn check_release_update(api_url: Option<&str>) -> Result<ReleaseUpdate
 }
 
 pub async fn install_release_update(update: &ReleaseUpdate) -> Result<String, UpdateError> {
+    verify_pinned_checksums(&update.checksum_manifest, &update.signature)?;
+    verify_release_identity(
+        std::str::from_utf8(&update.checksum_manifest).map_err(|_| UpdateError::Checksum)?,
+        &update.signed_version,
+        &format!("v{}", update.latest),
+        artifact_name()?,
+    )?;
+    let verified_version = std::str::from_utf8(&update.signed_version)
+        .map_err(|_| UpdateError::Downgrade)?
+        .trim()
+        .strip_prefix('v')
+        .unwrap_or(
+            std::str::from_utf8(&update.signed_version)
+                .map_err(|_| UpdateError::Downgrade)?
+                .trim(),
+        );
+    if update.available && !is_upgrade(env!("CARGO_PKG_VERSION"), verified_version, false) {
+        return Err(UpdateError::Downgrade);
+    }
+    if update.artifact != artifact_name()?
+        || (update.available && !is_upgrade(&update.current, &update.latest, false))
+    {
+        return Err(UpdateError::Downgrade);
+    }
     if !update.available {
         return Ok(format!(
             "RuangKit Core {} is already current",
@@ -269,6 +324,9 @@ fn run_linux_service_command(action: &str) -> Result<(), UpdateError> {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct WindowsUpdateProof {
     artifact: String,
+    signed_version: String,
+    release_tag: String,
+    restart_service: bool,
     checksums: String,
     signature: String,
 }
@@ -292,6 +350,9 @@ fn schedule_windows_update(
     fs::copy(target, &helper)?;
     let proof_data = WindowsUpdateProof {
         artifact: update.artifact.clone(),
+        signed_version: STANDARD.encode(&update.signed_version),
+        release_tag: format!("v{}", update.latest),
+        restart_service: windows_service_running(),
         checksums: base64::engine::general_purpose::STANDARD.encode(&update.checksum_manifest),
         signature: update.signature.clone(),
     };
@@ -303,9 +364,17 @@ fn schedule_windows_update(
     )?;
     // Stopping an already stopped service is harmless; a running service must
     // release the target image before ReplaceFileW can switch the executable.
-    let _ = Command::new("sc.exe")
-        .args(windows_service_args("stop"))
-        .output();
+    let restart_service = proof_data.restart_service;
+    if restart_service {
+        let output = Command::new("sc.exe")
+            .args(windows_service_args("stop"))
+            .output()?;
+        if !output.status.success() {
+            return Err(UpdateError::Io(std::io::Error::other(
+                "could not stop RuangKitCore before replacement",
+            )));
+        }
+    }
     let status = Command::new(&helper)
         .args([
             WINDOWS_UPDATE_HELPER_COMMAND,
@@ -322,9 +391,24 @@ fn schedule_windows_update(
         .spawn();
     status.map_err(UpdateError::Io)?;
     Ok(format!(
-        "Verified update {} staged; detached helper will replace and restart RuangKitCore",
-        update.latest
+        "Verified update {} staged; detached helper will replace the binary{}",
+        update.latest,
+        if restart_service {
+            " and restart the running service"
+        } else {
+            ""
+        }
     ))
+}
+
+#[cfg(windows)]
+fn windows_service_running() -> bool {
+    std::process::Command::new("sc.exe")
+        .args(["query", "RuangKitCore"])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("RUNNING")
+        })
 }
 
 #[cfg(windows)]
@@ -348,6 +432,25 @@ pub fn apply_windows_update_helper(
         .decode(proof_data.checksums)
         .map_err(|_| UpdateError::Signature)?;
     verify_pinned_checksums(&sums, &proof_data.signature)?;
+    let signed_version = STANDARD
+        .decode(proof_data.signed_version)
+        .map_err(|_| UpdateError::Signature)?;
+    verify_release_identity(
+        std::str::from_utf8(&sums).map_err(|_| UpdateError::Checksum)?,
+        &signed_version,
+        &proof_data.release_tag,
+        artifact_name()?,
+    )?;
+    let version_text = std::str::from_utf8(&signed_version)
+        .map_err(|_| UpdateError::Downgrade)?
+        .trim();
+    let version = version_text.strip_prefix('v').unwrap_or(version_text);
+    if !is_upgrade(env!("CARGO_PKG_VERSION"), version, false) {
+        return Err(UpdateError::Downgrade);
+    }
+    if proof_data.artifact != artifact_name()? {
+        return Err(UpdateError::Checksum);
+    }
     let binary = fs::read(source)?;
     if binary.len() > MAX_BINARY {
         return Err(UpdateError::ArchiveLimit);
@@ -366,14 +469,16 @@ pub fn apply_windows_update_helper(
             Err(error) => return Err(error),
         }
     }
-    let start = std::process::Command::new("sc.exe")
-        .args(windows_service_args("start"))
-        .output();
-    if !start.is_ok_and(|output| output.status.success()) {
-        let _ = windows_replace_file(target, &backup, source);
-        return Err(UpdateError::Io(std::io::Error::other(
-            "service restart failed; previous binary was restored",
-        )));
+    if proof_data.restart_service {
+        let start = std::process::Command::new("sc.exe")
+            .args(windows_service_args("start"))
+            .output();
+        if !start.is_ok_and(|output| output.status.success()) {
+            let _ = windows_replace_file(target, &backup, source);
+            return Err(UpdateError::Io(std::io::Error::other(
+                "service restart failed; previous binary was restored",
+            )));
+        }
     }
     let _ = fs::remove_file(proof);
     let _ = fs::remove_file(backup);
@@ -536,6 +641,17 @@ async fn fetch_bounded(
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+    #[test]
+    fn signed_version_and_platform_identity_are_bound_to_checksums() {
+        let version = b"v9.8.7\n";
+        let manifest = format!("{:x}  VERSION\n", Sha256::digest(version));
+        let artifact = artifact_name().unwrap();
+        assert!(verify_release_identity(&manifest, version, "v9.8.7", artifact).is_ok());
+        assert!(verify_release_identity(&manifest, version, "v9.8.8", artifact).is_err());
+        assert!(verify_release_identity(&manifest, b"v9.8.7\n", "v9.8.7", "wrong.exe").is_err());
+        assert!(verify_release_identity(&manifest, b"v9.8.6\n", "v9.8.6", artifact).is_err());
+    }
+
     #[test]
     fn signed_checksums_fail_closed_on_tamper_and_empty_digest() {
         assert_eq!(WINDOWS_UPDATE_HELPER_COMMAND, "update-helper");
