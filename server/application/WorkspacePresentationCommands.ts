@@ -1,4 +1,7 @@
 import { validationError } from '../domain/errors.ts';
+import { AppError } from '../domain/errors.ts';
+import { nowIso } from '../../src/domain/standards.ts';
+import type { IRuangKitCoreClient } from '../domain/ports.ts';
 import type { AppState } from '../../src/types/iot.ts';
 
 export function addWorkspaceScene(state: AppState, data: Record<string, unknown>): AppState {
@@ -45,4 +48,26 @@ export function addWorkspaceWidget(state: AppState, data: Record<string, unknown
 
 export function deleteWorkspaceWidget(state: AppState, widgetId: string): AppState {
   return { ...state, widgets: state.widgets.filter((widget) => widget.id !== widgetId) };
+}
+
+export async function runWorkspaceScene(
+  state: AppState,
+  userId: string,
+  sceneId: string,
+  traceparent: string,
+  requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
+  dispatchDeviceSwitch: (core: IRuangKitCoreClient, device: AppState['devices'][number], nextOn: boolean, traceparent: string) => Promise<void>,
+  applyDevicePower: (state: AppState, device: AppState['devices'][number], isOn: boolean, source: string, traceparent: string) => AppState,
+): Promise<AppState> {
+  const scene = state.scenes.find((item) => item.id === sceneId);
+  if (!scene) throw new AppError(404, 'Not Found', 'Scene not found.', 'scene-not-found');
+  for (const action of scene.actions) {
+    if (action.targetType !== 'device') continue;
+    const device = state.devices.find((item) => item.id === action.targetId);
+    if (!device || typeof action.value !== 'boolean') continue;
+    const core = requireCoreClient(userId, device.coreId || state.activeCoreId);
+    await dispatchDeviceSwitch(core, device, action.value, traceparent);
+    state = applyDevicePower(state, device, action.value, 'Scene', traceparent);
+  }
+  return { ...state, scenes: state.scenes.map((item) => item.id === sceneId ? { ...item, lastTriggered: nowIso() } : item) };
 }
