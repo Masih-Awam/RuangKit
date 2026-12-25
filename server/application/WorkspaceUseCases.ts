@@ -228,6 +228,7 @@ import { WorkspaceRuntimeUseCases } from './WorkspaceRuntimeUseCases.ts';
 import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from './WorkspaceProfileCommands.ts';
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
 import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from './WorkspaceAutomationCommands.ts';
+import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from './WorkspaceDeviceCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -503,13 +504,7 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'device:favorite': {
-        const deviceId = String(data.deviceId ?? '');
-        state = {
-          ...state,
-          devices: state.devices.map((d) =>
-            d.id === deviceId ? { ...d, isFavorite: !d.isFavorite } : d
-          ),
-        };
+        state = toggleWorkspaceDeviceFavorite(state, String(data.deviceId ?? ''));
         break;
       }
 
@@ -520,14 +515,7 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
           const core = this.getOwnedCoreClient(userId, target.coreId || state.activeCoreId);
           await core?.disconnectTuyaLocal(target.tuyaDeviceId, traceparent).catch(() => {});
         }
-        state = {
-          ...state,
-          devices: state.devices.filter((d) => d.id !== deviceId),
-          deviceGroups: state.deviceGroups.map((g) => ({
-            ...g,
-            deviceIds: g.deviceIds.filter((id) => id !== deviceId),
-          })),
-        };
+        state = removeWorkspaceDevice(state, deviceId);
         break;
       }
 
@@ -986,33 +974,12 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'group:add': {
-        const name = String(data.name ?? '').trim();
-        const deviceIds = Array.isArray(data.deviceIds) ? (data.deviceIds as string[]) : [];
-        if (!name) {
-          throw validationError('Group name required.', { name: 'Group name required.' });
-        }
-        state = {
-          ...state,
-          deviceGroups: [
-            ...state.deviceGroups,
-            {
-              id: `grp-${crypto.randomUUID()}`,
-              name,
-              roomId: String(data.roomId ?? 'all'),
-              deviceIds,
-              icon: 'cpu',
-            },
-          ],
-        };
+        state = addWorkspaceDeviceGroup(state, data);
         break;
       }
 
       case 'group:delete': {
-        const groupId = String(data.groupId ?? '');
-        state = {
-          ...state,
-          deviceGroups: state.deviceGroups.filter((g) => g.id !== groupId),
-        };
+        state = deleteWorkspaceDeviceGroup(state, String(data.groupId ?? ''));
         break;
       }
 
