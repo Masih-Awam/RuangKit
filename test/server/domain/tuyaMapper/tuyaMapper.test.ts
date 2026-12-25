@@ -32,6 +32,23 @@ describe('server/domain/tuyaMapper', () => {
       ]));
   });
 
+  it('applies a Tuya Cloud event only to the matching Core', () => {
+    const base = makeBaseState();
+    const seeded = upsertTuyaCloudDevices(base, [
+      { id: 'same-cloud-id', name: 'Cloud A', category: 'cz', online: true, status: [] },
+    ], () => false, undefined, 'core-a');
+    const both = upsertTuyaCloudDevices(seeded, [
+      { id: 'same-cloud-id', name: 'Cloud B', category: 'cz', online: true, status: [] },
+    ], () => false, undefined, 'core-b');
+    const updated = applyTuyaCloudEventToState(both, {
+      coreId: 'core-a', deviceId: 'same-cloud-id', online: false, status: [],
+    }).nextState;
+    expect(updated.devices.find((device) => device.coreId === 'core-a' && device.tuyaDeviceId === 'same-cloud-id')?.online)
+      .toBe(false);
+    expect(updated.devices.find((device) => device.coreId === 'core-b' && device.tuyaDeviceId === 'same-cloud-id')?.online)
+      .toBe(true);
+  });
+
   it('maps Tuya categories and extracts cloud status and local DPS metrics', () => {
     expect(mapTuyaCategory('DJ')).toBe('lighting');
     expect(mapTuyaCategory('unknown_cat')).toBe('switches');
@@ -198,7 +215,7 @@ describe('server/domain/tuyaMapper', () => {
     const evtRes2 = applyTuyaCloudEventToState(
       { ...evtRes1.nextState, devices: evtRes1.nextState.devices.map((d) => ({ ...d, metrics: undefined })) },
       {
-        coreId: 'c-explicit',
+        coreId: 'core-primary',
         deviceId: 'dev001',
         status: [
           { code: 'switch_1', value: false },
