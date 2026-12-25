@@ -401,7 +401,46 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
   async configure(
     config: CoreConfigureInput,
     traceparent = createTraceparent()
-  ): Promise<void> {
+  ): Promise<CoreStateSnapshot | undefined> {
+    const previous = {
+      name: this.name,
+      coreKey: this.coreKey,
+      transportMode: this.transportMode,
+      httpBaseUrl: this.httpBaseUrl,
+      token: this.token,
+      status: this.status,
+      mqttStatus: this.mqttStatus,
+      cloudMqttStatus: this.cloudMqttStatus,
+      tuyaStatus: this.tuyaStatus,
+      zigbeePermitJoinSeconds: this.zigbeePermitJoinSeconds,
+      cachedLogs: this.cachedLogs,
+    };
+    try {
+      return await this.configureCandidate(config, traceparent);
+    } catch (error) {
+      this.name = previous.name;
+      this.coreKey = previous.coreKey;
+      this.transportMode = previous.transportMode;
+      this.httpBaseUrl = previous.httpBaseUrl;
+      this.token = previous.token;
+      const failureStatus = this.status;
+      this.status = previous.status.status === 'unconfigured' && failureStatus.status === 'error'
+        ? failureStatus
+        : previous.status;
+      this.mqttStatus = previous.mqttStatus;
+      this.cloudMqttStatus = previous.cloudMqttStatus;
+      this.tuyaStatus = previous.tuyaStatus;
+      this.zigbeePermitJoinSeconds = previous.zigbeePermitJoinSeconds;
+      this.cachedLogs = previous.cachedLogs;
+      this.emitStatus(this.status);
+      throw error;
+    }
+  }
+
+  private async configureCandidate(
+    config: CoreConfigureInput,
+    traceparent: string
+  ): Promise<CoreStateSnapshot | undefined> {
     if (config.name?.trim()) {
       this.name = config.name.trim();
     }
@@ -455,7 +494,7 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
       if (brokerOnline) {
         await this.cloudMqtt?.publishCoreCommand(this.coreKey, 'state:sync', {}, traceparent).catch(() => {});
       }
-      return;
+      return undefined;
     }
 
     const check = validateCoreUrl(config.url || '', {
@@ -506,6 +545,7 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
       for (const listener of this.snapshotListeners) {
         listener(snap);
       }
+      return snap;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to reach RuangKitCore.';
       this.emitStatus({

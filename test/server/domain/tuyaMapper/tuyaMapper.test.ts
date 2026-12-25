@@ -17,6 +17,21 @@ function makeBaseState(): AppState {
 }
 
 describe('server/domain/tuyaMapper', () => {
+  it('keeps a repeated Tuya device ID separate across Cores', () => {
+    const base = makeBaseState();
+    const first = applyTuyaLocalDataToState(base, {
+      coreId: 'core-a', deviceId: 'same-device', dps: { '1': true }, online: true,
+    }).nextState;
+    const second = applyTuyaLocalDataToState(first, {
+      coreId: 'core-b', deviceId: 'same-device', dps: { '1': false }, online: false,
+    }).nextState;
+    expect(second.devices.filter((device) => device.tuyaDeviceId === 'same-device'))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'core-a-tuya-local-same-device', coreId: 'core-a', isOn: true }),
+        expect.objectContaining({ id: 'core-b-tuya-local-same-device', coreId: 'core-b', isOn: false }),
+      ]));
+  });
+
   it('maps Tuya categories and extracts cloud status and local DPS metrics', () => {
     expect(mapTuyaCategory('DJ')).toBe('lighting');
     expect(mapTuyaCategory('unknown_cat')).toBe('switches');

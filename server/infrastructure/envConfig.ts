@@ -22,7 +22,15 @@ export function resolveSafeDbPath(rawPath?: string): string {
   const candidate = rawPath?.trim() || path.join('data', 'ruangkit.db');
   if (candidate === ':memory:') return ':memory:';
   const resolved = path.resolve(cwd, candidate);
-  if (!resolved.startsWith(cwd + path.sep)) {
+  const dataRoot = path.resolve(cwd, 'data');
+  const relative = path.relative(dataRoot, resolved);
+  if (
+    !resolved.startsWith(dataRoot + path.sep) ||
+    relative.startsWith('..') ||
+    path.isAbsolute(relative) ||
+    relative.includes(path.sep) ||
+    path.extname(resolved).toLowerCase() !== '.db'
+  ) {
     return path.resolve(cwd, 'data', 'ruangkit.db');
   }
   return resolved;

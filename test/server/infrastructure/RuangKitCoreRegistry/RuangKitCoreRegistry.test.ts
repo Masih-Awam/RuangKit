@@ -123,8 +123,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     });
 
     // Add HTTP core succeeds
-    vi.spyOn(globalThis, 'fetch').mockImplementation(
-      async () =>
+    const fetchOnce = vi.fn(async () =>
         new Response(
           JSON.stringify({
             version: '1.3.0',
@@ -140,8 +139,8 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
             logs: [{ id: 'cl1', timestamp: '2026', level: 'info', module: 'core', message: 'boot' }],
           }),
           { status: 200 }
-        )
-    );
+        ));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(fetchOnce);
     const addedHttp = await registry.addOrConfigureCore({
       id: 'http-core',
       name: 'HTTP Core',
@@ -149,6 +148,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       token: 'tok',
     });
     expect(addedHttp.snapshot?.coreKey).toBe('http_01');
+    expect(fetchOnce).toHaveBeenCalledTimes(1);
     expect(registry.getAllCachedLogs()).toHaveLength(1);
 
     // HTTP core reconfigure when snapshot.logs is undefined & getCoreKey returns empty
@@ -171,6 +171,15 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       url: 'http://127.0.0.1:8080',
       token: 'tok',
     });
+    const oldUrlDisplay = reconf.client.getStatus().urlDisplay;
+    await expect(registry.addOrConfigureCore({
+      id: 'http-core',
+      name: 'Bad Reconfigure',
+      url: 'not-a-valid-url',
+      token: 'replacement-token',
+    })).rejects.toThrow();
+    expect(reconf.client.getStatus().urlDisplay).toBe(oldUrlDisplay);
+    expect(reconf.client.getName()).toBe('HTTP Core');
     const emptyRegistry = new RuangKitCoreRegistry({
       coreRepo: new SqliteCoreRepository(openSqliteDatabase(':memory:')),
     });

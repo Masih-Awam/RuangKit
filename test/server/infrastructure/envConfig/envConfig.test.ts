@@ -24,6 +24,8 @@ describe('server/infrastructure/envConfig', () => {
     expect(resolveSafeDbPath('../../etc/passwd')).toBe(
       path.resolve(process.cwd(), 'data', 'ruangkit.db')
     );
+    expect(resolveSafeDbPath('settings.json')).toBe(path.resolve(process.cwd(), 'data', 'ruangkit.db'));
+    expect(resolveSafeDbPath('data/nested/elsewhere.db')).toBe(path.resolve(process.cwd(), 'data', 'ruangkit.db'));
     expect(resolveSafeDbPath()).toBe(path.resolve(process.cwd(), 'data', 'ruangkit.db'));
 
     vi.stubEnv('PORT', '4567');

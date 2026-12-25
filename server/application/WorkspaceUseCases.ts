@@ -58,7 +58,7 @@ function makeLog(params: {
   traceparent?: string;
 }): ActivityLog {
   return {
-    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `log-${crypto.randomUUID()}`,
     timestamp: nowIso(),
     ...params,
   };
@@ -215,11 +215,11 @@ function pruneLegacyFactorySeeds(state: AppState): { nextState: AppState; change
   };
 }
 
-function countDevicesByCore(devices: Device[]): Record<string, number> {
-  const counts: Record<string, number> = {};
+function countDevicesByCore(devices: Device[]): Map<string, number> {
+  const counts = new Map<string, number>();
   for (const d of devices) {
     const cid = d.coreId || 'core-primary';
-    counts[cid] = (counts[cid] ?? 0) + 1;
+    counts.set(cid, (counts.get(cid) ?? 0) + 1);
   }
   return counts;
 }
@@ -231,6 +231,8 @@ export class WorkspaceUseCases {
   private readonly coreRegistry: ICoreRegistry;
   private readonly cloudMqttBridge?: ICloudMqttBridge;
   private readonly userMutationQueues = new Map<string, Promise<void>>();
+  private readonly userMutationQueueDepth = new Map<string, number>();
+  private readonly automationCooldowns = new Map<string, number>();
 
   constructor(
     workspaceRepo: IWorkspaceRepository,
@@ -253,6 +255,11 @@ export class WorkspaceUseCases {
   }
 
   private async withUserMutation<T>(userId: string, operation: () => Promise<T>): Promise<T> {
+    const depth = this.userMutationQueueDepth.get(userId) ?? 0;
+    if (depth >= 100) {
+      throw new AppError(429, 'Too Many Requests', 'Workspace is busy; retry this update shortly.', 'workspace-busy');
+    }
+    this.userMutationQueueDepth.set(userId, depth + 1);
     const previous = this.userMutationQueues.get(userId) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => { release = resolve; });
@@ -262,8 +269,34 @@ export class WorkspaceUseCases {
       return await operation();
     } finally {
       release();
-      if (this.userMutationQueues.get(userId) === current) this.userMutationQueues.delete(userId);
+      const remaining = (this.userMutationQueueDepth.get(userId) ?? 1) - 1;
+      if (remaining <= 0) {
+        this.userMutationQueueDepth.delete(userId);
+        this.userMutationQueues.delete(userId);
+      } else {
+        this.userMutationQueueDepth.set(userId, remaining);
+        if (this.userMutationQueues.get(userId) === current) this.userMutationQueues.delete(userId);
+      }
     }
+  }
+
+  private allowAutomationRun(userId: string, ruleId: string): boolean {
+    const key = `${userId}:${ruleId}`;
+    const now = Date.now();
+    const lastRun = this.automationCooldowns.get(key) ?? 0;
+    if (now - lastRun < 30_000) return false;
+    if (this.automationCooldowns.size >= 4096) {
+      for (const [entry, timestamp] of this.automationCooldowns) {
+        if (now - timestamp >= 30_000) this.automationCooldowns.delete(entry);
+      }
+      while (this.automationCooldowns.size >= 4096) {
+        const oldest = this.automationCooldowns.keys().next().value;
+        if (oldest === undefined) break;
+        this.automationCooldowns.delete(oldest);
+      }
+    }
+    this.automationCooldowns.set(key, now);
+    return true;
   }
 
   private updateWorkspaceNowOrQueue(
@@ -392,7 +425,7 @@ export class WorkspaceUseCases {
       const user = this.userRepo.findById(userId);
       const isAdmin = user?.role === 'Administrator';
       const cores = isAdmin
-        ? this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes({})
+        ? this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes(new Map())
         : [];
       const defaultCoreId = cores[0]?.id ?? '';
       state = createInitialAppState(
@@ -579,6 +612,7 @@ export class WorkspaceUseCases {
       for (const pkt of batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS)) {
         const receivedAtIso = pkt.receivedAtIso || batch.sentAtIso || nowIso();
         if (pkt.kind === 'mqtt' && pkt.topic && pkt.payloadText !== undefined) {
+          const priorMcuTopics = new Map(currentState.microcontrollers.map((mcu) => [mcu.id, mcu.mqttTopic]));
           const result = ingestMqttPacketIntoState(currentState, {
             coreId: client.id,
             topic: pkt.topic,
@@ -593,7 +627,9 @@ export class WorkspaceUseCases {
           for (const rule of currentState.automations) {
             if (!isSafeAutomationRule(rule)) continue;
             if (!rule.enabled || rule.trigger.type !== 'virtualPin' || !rule.trigger.pin) continue;
-            const mcu = currentState.microcontrollers.find((m) => m.id === rule.trigger.sourceId);
+            const mcu = currentState.microcontrollers.find(
+              (candidate) => candidate.id === rule.trigger.sourceId || candidate.id === `${client.id}-${rule.trigger.sourceId}`
+            );
             const pin = mcu?.pins.find((p) => p.pin === rule.trigger.pin);
             if (!pin || typeof pin.value !== 'number' || typeof rule.trigger.threshold !== 'number') {
               continue;
@@ -603,7 +639,10 @@ export class WorkspaceUseCases {
               (op === '>' && pin.value > rule.trigger.threshold) ||
               (op === '<' && pin.value < rule.trigger.threshold) ||
               (op === '==' && pin.value === rule.trigger.threshold);
-            if (triggered) {
+            if (
+              triggered && mcu?.coreId === client.id && priorMcuTopics.get(mcu.id) === pkt.topic &&
+              this.allowAutomationRun(userId, rule.id)
+            ) {
               currentState = await this.executeAutomationRule(userId, currentState, rule, result.traceparent);
             }
           }
@@ -700,6 +739,7 @@ export class WorkspaceUseCases {
       await this.withUserMutation(userId, async () => {
       const state = this.workspaceRepo.get(userId);
       if (!state) return;
+      const priorMcuTopics = new Map(state.microcontrollers.map((mcu) => [mcu.id, mcu.mqttTopic]));
       const result = ingestMqttPacketIntoState(state, { ...packet, coreId });
       if (!result) return;
 
@@ -708,7 +748,9 @@ export class WorkspaceUseCases {
       for (const rule of nextState.automations) {
         if (!isSafeAutomationRule(rule)) continue;
         if (!rule.enabled || rule.trigger.type !== 'virtualPin' || !rule.trigger.pin) continue;
-        const mcu = nextState.microcontrollers.find((m) => m.id === rule.trigger.sourceId);
+        const mcu = nextState.microcontrollers.find(
+          (candidate) => candidate.id === rule.trigger.sourceId || candidate.id === `${coreId}-${rule.trigger.sourceId}`
+        );
         const pin = mcu?.pins.find((p) => p.pin === rule.trigger.pin);
         if (!pin || typeof pin.value !== 'number' || typeof rule.trigger.threshold !== 'number') {
           continue;
@@ -718,7 +760,10 @@ export class WorkspaceUseCases {
           (op === '>' && pin.value > rule.trigger.threshold) ||
           (op === '<' && pin.value < rule.trigger.threshold) ||
           (op === '==' && pin.value === rule.trigger.threshold);
-        if (triggered) {
+        if (
+          triggered && mcu?.coreId === coreId && priorMcuTopics.get(mcu.id) === packet.topic &&
+          this.allowAutomationRun(userId, rule.id)
+        ) {
           nextState = await this.executeAutomationRule(userId, nextState, rule, result.traceparent);
         }
       }
@@ -1056,7 +1101,7 @@ export class WorkspaceUseCases {
             : `${topicPrefix}/${slug}/set`;
 
         const dev: Device = {
-          id: `dev-${Date.now()}`,
+          id: `dev-${requestedCoreId}-${crypto.randomUUID()}`,
           name,
           roomId,
           category,
@@ -1398,7 +1443,7 @@ export class WorkspaceUseCases {
           scenes: [
             ...state.scenes,
             {
-              id: `scene-${Date.now()}`,
+              id: `scene-${crypto.randomUUID()}`,
               name,
               accent,
               icon,
@@ -1428,7 +1473,7 @@ export class WorkspaceUseCases {
           widgets: [
             ...state.widgets,
             {
-              id: `wgt-${Date.now()}`,
+              id: `wgt-${crypto.randomUUID()}`,
               title,
               type: (data.type as AppState['widgets'][number]['type']) || 'value',
               mcuId: String(data.mcuId ?? ''),
@@ -1500,7 +1545,7 @@ export class WorkspaceUseCases {
         const rule = data as unknown as Omit<AutomationRule, 'id'>;
         state = {
           ...state,
-          automations: [...state.automations, { ...rule, id: `auto-${Date.now()}`, name }],
+          automations: [...state.automations, { ...rule, id: `auto-${crypto.randomUUID()}`, name }],
         };
         break;
       }
@@ -1524,7 +1569,7 @@ export class WorkspaceUseCases {
           rooms: [
             ...state.rooms,
             {
-              id: `room-${Date.now()}`,
+              id: `room-${crypto.randomUUID()}`,
               homeId: state.activeHomeId,
               name,
               floor: typeof data.floor === 'string' ? data.floor : 'F1',
@@ -1574,7 +1619,7 @@ export class WorkspaceUseCases {
           deviceGroups: [
             ...state.deviceGroups,
             {
-              id: `grp-${Date.now()}`,
+              id: `grp-${crypto.randomUUID()}`,
               name,
               roomId: String(data.roomId ?? 'all'),
               deviceIds,
@@ -1623,7 +1668,7 @@ export class WorkspaceUseCases {
           members: [
             ...state.members,
             {
-              id: `mem-${Date.now()}`,
+              id: `mem-${crypto.randomUUID()}`,
               name,
               email: String(data.email || `${name.toLowerCase().replace(/\s+/g, '.')}@ruangkit.io`),
               role: data.role === 'Administrator' || data.role === 'Guest' ? data.role : 'Member',
@@ -1663,11 +1708,18 @@ export class WorkspaceUseCases {
           profile: {
             ...state.profile,
             ...(typeof patch.name === 'string' && patch.name.trim() ? { name: patch.name.trim() } : {}),
-            ...(typeof patch.email === 'string' && patch.email.trim() ? { email: patch.email.trim() } : {}),
+            ...(typeof patch.email === 'string' && patch.email.trim() ? { email: patch.email.trim().toLowerCase() } : {}),
             ...(typeof patch.mqttBrokerHost === 'string' ? { mqttBrokerHost: patch.mqttBrokerHost } : {}),
             ...(typeof patch.twoFactorEnabled === 'boolean' ? { twoFactorEnabled: patch.twoFactorEnabled } : {}),
           },
         };
+        if (user) {
+          this.userRepo.save({
+            ...user,
+            name: state.profile.name,
+            email: state.profile.email,
+          });
+        }
         break;
       }
 
@@ -1852,7 +1904,7 @@ export class WorkspaceUseCases {
         const user = this.userRepo.findById(userId);
         state = createInitialAppState(
           { name: user?.name ?? 'User', email: user?.email ?? 'user@ruangkit.io' },
-          this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes({}),
+          this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes(new Map()),
           this.coreRegistry.listNodesForOwner?.(userId)[0]?.id ?? ''
         );
         break;

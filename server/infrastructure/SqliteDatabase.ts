@@ -75,6 +75,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
     );
 
     CREATE INDEX IF NOT EXISTS idx_core_logs_core_ts ON core_logs(core_id, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_core_logs_ts_id ON core_logs(timestamp ASC, id ASC);
 
     CREATE TABLE IF NOT EXISTS trace_errors (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

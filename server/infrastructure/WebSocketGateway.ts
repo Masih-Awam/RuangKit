@@ -382,6 +382,11 @@ export class WebSocketGateway implements IRealtimeHub {
     const serialized = JSON.stringify(frame);
     for (const client of this.clients.values()) {
       if (client.userId === userId && client.socket.readyState === WebSocket.OPEN) {
+        if (client.socket.bufferedAmount > 1_048_576) {
+          client.socket.close(1013, 'Client is too slow');
+          this.clients.delete(client.id);
+          continue;
+        }
         client.socket.send(serialized);
       }
     }

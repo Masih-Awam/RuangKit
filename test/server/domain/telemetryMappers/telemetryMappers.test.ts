@@ -9,6 +9,30 @@ function makeBaseState(): AppState {
 }
 
 describe('server/domain/telemetryMappers', () => {
+  it('keeps identical MQTT device and MCU sources isolated by Core', () => {
+    const base = makeBaseState();
+    const coreA = ingestMqttPacketIntoState(base, {
+      coreId: 'core-a', topic: 'gateway/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 10 }),
+    });
+    expect(coreA).not.toBeNull();
+    const coreB = ingestMqttPacketIntoState(coreA!.nextState, {
+      coreId: 'core-b', topic: 'gateway/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 20 }),
+    });
+    expect(coreB).not.toBeNull();
+    expect(coreB!.nextState.devices.filter((device) => device.mqttTopic === 'gateway/shelly/data'))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'core-a-mqtt-shelly', coreId: 'core-a', wattage: 10 }),
+        expect.objectContaining({ id: 'core-b-mqtt-shelly', coreId: 'core-b', wattage: 20 }),
+      ]));
+    expect(coreB!.nextState.microcontrollers.filter((mcu) => mcu.mqttTopic === 'gateway/shelly/data'))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'core-a-mcu-shelly', coreId: 'core-a' }),
+        expect.objectContaining({ id: 'core-b-mcu-shelly', coreId: 'core-b' }),
+      ]));
+  });
+
   it('keeps only the 100 most recently seen MQTT topics', () => {
     let state = makeBaseState();
     for (let index = 0; index < 105; index += 1) {
@@ -74,10 +98,10 @@ describe('server/domain/telemetryMappers', () => {
     expect(r1.traceparent).toBe(tp);
     expect(r1.packetLog.summary).toContain('Voltage_A:229.5');
     expect(r1.nextState.energySeries).toHaveLength(1);
-    expect(r1.nextState.devices.find((d) => d.id === 'mqtt-shelly')?.wattage).toBe(920.5);
+    expect(r1.nextState.devices.find((d) => d.id === 'core-primary-mqtt-shelly')?.wattage).toBe(920.5);
 
     const r2 = ingestMqttPacketIntoState(r1.nextState, {
-      coreId: 'core-a',
+      coreId: 'core-primary',
       topic: 'gw/shelly/data',
       receivedAtIso: '2026-01-01T10:00:02.000Z',
       payloadText: JSON.stringify({ _trace: 'not-obj' }),
@@ -86,13 +110,13 @@ describe('server/domain/telemetryMappers', () => {
     expect(r2.nextState.energySeries).toHaveLength(1);
 
     const r3 = ingestMqttPacketIntoState(r2.nextState, {
-      coreId: 'core-a',
+      coreId: 'core-primary',
       topic: 'gw/shelly/data',
       receivedAtIso: '2026-01-01T10:05:00.000Z',
       payloadText: JSON.stringify({ total_act_power: 1500, total_current: 6.5 }),
     })!;
     expect(r3.nextState.energySeries).toHaveLength(2);
-    expect(r3.nextState.devices.find((d) => d.id === 'mqtt-shelly')?.metrics?.amp).toBe(6.5);
+    expect(r3.nextState.devices.find((d) => d.id === 'core-primary-mqtt-shelly')?.metrics?.amp).toBe(6.5);
 
     // Non-matching prev metrics edge cases & blank gateway prefix & existing mcu missing pins
     const prevZeroState: AppState = {
@@ -102,12 +126,12 @@ describe('server/domain/telemetryMappers', () => {
         { label: '10:05:00Z', kwh: 12.345, watt: 1500, maxKwh: 120 },
       ],
       devices: r3.nextState.devices.map((d) =>
-        d.id === 'mqtt-shelly'
+        d.id === 'core-primary-mqtt-shelly'
           ? { ...d, metrics: { Voltage_A: 0, volt: 0, watt: 1500 } }
           : d
       ),
       microcontrollers: r3.nextState.microcontrollers.map((m) =>
-        m.id === 'mcu-shelly' ? { ...m, pins: [] } : m
+        m.id === 'core-primary-mcu-shelly' ? { ...m, pins: [] } : m
       ),
     };
     const r4 = ingestMqttPacketIntoState(prevZeroState, {
@@ -115,7 +139,7 @@ describe('server/domain/telemetryMappers', () => {
       payloadText: JSON.stringify({}),
       receivedAtIso: '2026-01-01T10:05:01.000Z',
     })!;
-    expect(r4.nextState.microcontrollers.find((m) => m.id === 'mcu-shelly')?.ipAddress).toBe('mqtt');
+    expect(r4.nextState.microcontrollers.find((m) => m.id === 'core-primary-mcu-shelly')?.ipAddress).toBe('mqtt');
     expect(r4.nextState.energySeries).toHaveLength(2);
   });
 
@@ -141,10 +165,10 @@ describe('server/domain/telemetryMappers', () => {
       receivedAtIso: '2026-01-01T10:01:00.000Z',
       payloadText: JSON.stringify({}),
     })!;
-    expect(r2.nextState.devices.find((d) => d.id === 'mqtt-power-meter-custom')?.name).toBe(
+    expect(r2.nextState.devices.find((d) => d.id === 'core-primary-mqtt-power-meter-custom')?.name).toBe(
       'power-meter-custom'
     );
-    expect(r2.nextState.microcontrollers.find((m) => m.id === 'mcu-power-meter-custom')?.mapX).toBe(
+    expect(r2.nextState.microcontrollers.find((m) => m.id === 'core-primary-mcu-power-meter-custom')?.mapX).toBe(
       41
     );
 
@@ -153,14 +177,14 @@ describe('server/domain/telemetryMappers', () => {
       receivedAtIso: '2026-01-01T10:02:00.000Z',
       payloadText: JSON.stringify({}),
     })!;
-    expect(r3.nextState.devices.find((d) => d.id === 'mqtt-power-meter-2')?.wattage).toBe(100);
+    expect(r3.nextState.devices.find((d) => d.id === 'core-primary-mqtt-power-meter-2')?.wattage).toBe(100);
 
     const r4 = ingestMqttPacketIntoState(base, {
       topic: '//power-meter-x/data',
       receivedAtIso: '',
       payloadText: JSON.stringify({}),
     })!;
-    expect(r4.nextState.devices[0].id).toBe('mqtt-power-meter');
+    expect(r4.nextState.devices[0].id).toBe('core-primary-mqtt-power-meter');
   });
 
   it('covers PlcControlMapper coils, indicators, heartbeat fallback, and updates', () => {
@@ -185,7 +209,7 @@ describe('server/domain/telemetryMappers', () => {
       receivedAtIso: '2026-01-01T10:01:00.000Z',
     })!;
     expect(r2.packetLog.summary).toBe('Heartbeat');
-    expect(r2.nextState.devices.find((d) => d.id === 'mqtt-plc-p1')?.isOn).toBe(true);
+    expect(r2.nextState.devices.find((d) => d.id === 'core-primary-mqtt-plc-p1')?.isOn).toBe(true);
     expect(r2.nextState.microcontrollers[0].ipAddress).toBe('mqtt');
   });
 
@@ -233,7 +257,7 @@ describe('server/domain/telemetryMappers', () => {
       ...base,
       devices: [
         {
-          id: 'mqtt-custom-room-node-data',
+          id: 'core-primary-mqtt-custom-room-node-data',
           name: 'Existing',
           roomId: 'deleted-room',
           category: 'sensors',
@@ -247,7 +271,7 @@ describe('server/domain/telemetryMappers', () => {
           metrics: undefined,
         },
         {
-          id: 'mqtt-shelly',
+          id: 'core-primary-mqtt-shelly',
           name: 'Shelly 3EM',
           roomId: '',
           category: 'meters',
@@ -267,7 +291,7 @@ describe('server/domain/telemetryMappers', () => {
       payloadText: JSON.stringify({ Voltage_A: 230 }),
       receivedAtIso: '2026-01-01T11:03:00.000Z',
     })!;
-    expect(sUndef.nextState.devices.find((d) => d.id === 'mqtt-shelly')?.roomId).toBe('');
+    expect(sUndef.nextState.devices.find((d) => d.id === 'core-primary-mqtt-shelly')?.roomId).toBe('');
 
     const g1 = ingestMqttPacketIntoState(z2.nextState, {
       topic: 'custom/living/sensor/data',
@@ -281,7 +305,7 @@ describe('server/domain/telemetryMappers', () => {
       receivedAtIso: '2026-01-01T11:04:00.000Z',
     })!;
     expect(g1.packetLog.summary).toBe('watt: 42');
-    expect(g1.nextState.devices.find((d) => d.id === 'mqtt-custom-living-sensor-data')?.wattage).toBe(
+    expect(g1.nextState.devices.find((d) => d.id === 'core-primary-mqtt-custom-living-sensor-data')?.wattage).toBe(
       42
     );
 

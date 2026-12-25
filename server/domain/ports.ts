@@ -202,7 +202,7 @@ export interface IRuangKitCoreClient {
   getCoreKey(): string;
   setCoreKey(coreKey: string): void;
   getTransportMode(): 'http' | 'cloud-mqtt' | 'hybrid';
-  configure(config: CoreConfigureInput, traceparent?: string): Promise<void>;
+  configure(config: CoreConfigureInput, traceparent?: string): Promise<CoreStateSnapshot | undefined>;
   disconnect(): void;
   ingestCloudMqttState(envelope: CloudCoreStateEnvelope, topicCoreKey?: string): CoreStateSnapshot | undefined;
   markCloudMqttPresence(online: boolean): void;
@@ -272,8 +272,8 @@ export interface IRuangKitCoreClient {
 }
 
 export interface ICoreRegistry {
-  listNodes(deviceCountByCore?: Record<string, number>): CoreNode[];
-  listNodesForOwner?(ownerId: string, deviceCountByCore?: Record<string, number>): CoreNode[];
+  listNodes(deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
+  listNodesForOwner?(ownerId: string, deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
   getClient(coreId: string): IRuangKitCoreClient | undefined;
   getOwnerId?(coreId: string): string | undefined;
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined;

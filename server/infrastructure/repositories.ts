@@ -257,6 +257,7 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
 
 export class SqliteCoreRepository implements ICoreRepository {
   private readonly db: DatabaseSync;
+  private logInsertCount = 0;
   private readonly secrets: SecretStore;
 
   constructor(db: DatabaseSync) {
@@ -395,13 +396,16 @@ export class SqliteCoreRepository implements ICoreRepository {
         entry.traceparent ?? null
       );
 
-    this.db
-      .prepare(
-        `DELETE FROM core_logs WHERE id NOT IN (
-           SELECT id FROM core_logs ORDER BY timestamp DESC LIMIT 300
+    this.logInsertCount += 1;
+    if (this.logInsertCount % 25 !== 0) return;
+    const total = this.db.prepare('SELECT COUNT(*) AS total FROM core_logs').get() as { total: number };
+    if (total.total > 350) {
+      this.db.prepare(
+        `DELETE FROM core_logs WHERE id IN (
+           SELECT id FROM core_logs ORDER BY timestamp ASC LIMIT ?
          )`
-      )
-      .run();
+      ).run(total.total - 300);
+    }
   }
 
   listLogs(coreId?: string, limit = 160): CoreLogEntry[] {
