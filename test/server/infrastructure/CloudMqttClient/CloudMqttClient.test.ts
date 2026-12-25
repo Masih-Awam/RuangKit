@@ -99,10 +99,14 @@ describe('server/infrastructure/CloudMqttClient', () => {
 
     const statuses: string[] = [];
     const telemetries: string[] = [];
+    const telemetryPacketCounts: number[] = [];
     const coreStates: string[] = [];
     const acks: string[] = [];
     const u1 = bridge.onStatus((s) => statuses.push(s.status));
-    const u2 = bridge.onTelemetry((k) => telemetries.push(k));
+    const u2 = bridge.onTelemetry((k, batch) => {
+      telemetries.push(k);
+      telemetryPacketCounts.push(batch.packets.length);
+    });
     const u3 = bridge.onCoreState((k) => coreStates.push(k));
     const u4 = bridge.onAck((k) => acks.push(k));
 
@@ -239,7 +243,24 @@ describe('server/infrastructure/CloudMqttClient', () => {
       Buffer.from(JSON.stringify({ notPackets: true }))
     );
     expect(telemetries).toEqual(['core_2', 'core_2']);
+    fakeMqtt.emit(
+      'message',
+      'ruangkit/v1/cores/core_2/telemetry',
+      Buffer.from(JSON.stringify({ packets: Array.from({ length: 300 }, () => ({ kind: 'mqtt' })) }))
+    );
+    expect(telemetryPacketCounts.at(-1)).toBe(256);
     expect(bridge.getStatus().connectedCoreKeys).toContain('core_2');
+
+    for (let i = 0; i < 1030; i += 1) {
+      const coreKey = `key_${i}`;
+      fakeMqtt.emit(
+        'message',
+        `ruangkit/v1/cores/${coreKey}/state`,
+        Buffer.from(JSON.stringify({ coreKey, online: true }))
+      );
+    }
+    expect(bridge.getStatus().connectedCoreKeys).toHaveLength(1024);
+    expect(bridge.getStatus().connectedCoreKeys).toContain('key_1029');
 
     fakeMqtt.emit(
       'message',

@@ -9,6 +9,22 @@ function makeBaseState(): AppState {
 }
 
 describe('server/domain/telemetryMappers', () => {
+  it('keeps only the 100 most recently seen MQTT topics', () => {
+    let state = makeBaseState();
+    for (let index = 0; index < 105; index += 1) {
+      const result = ingestMqttPacketIntoState(state, {
+        topic: `sensors/topic-${index}`,
+        payloadText: JSON.stringify({ value: index }),
+        receivedAtIso: `2026-01-01T00:00:${String(index % 60).padStart(2, '0')}Z`,
+      });
+      expect(result).not.toBeNull();
+      state = result!.nextState;
+    }
+    expect(state.mqttStatus.topicsSeen).toHaveLength(100);
+    expect(state.mqttStatus.topicsSeen).not.toContain('sensors/topic-0');
+    expect(state.mqttStatus.topicsSeen.at(-1)).toBe('sensors/topic-104');
+  });
+
   it('returns null on invalid JSON, null, or array payloads', () => {
     const state = makeBaseState();
     expect(ingestMqttPacketIntoState(state, { topic: 'a/b', payloadText: '{bad', receivedAtIso: '2026-01-01T00:00:00Z' })).toBeNull();

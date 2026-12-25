@@ -247,6 +247,77 @@ describe('server/application/WorkspaceUseCases', () => {
     return { uc, wsRepo, userRepo, registry, bridge, hub, db };
   }
 
+  it('serializes concurrent network and profile mutations for one user', async () => {
+    const core = makeMockCoreClient();
+    const { uc, wsRepo, db } = setup([core]);
+    uc.getOrCreateWorkspace('u1');
+    let releasePublish!: () => void;
+    vi.mocked(core.publishMqtt).mockImplementation(
+      () => new Promise<void>((resolve) => { releasePublish = resolve; })
+    );
+
+    const publish = uc.executeCommand('u1', 'mqtt:publish', {
+      topic: 'sensors/allowed',
+      payload: { state: true },
+    });
+    const profileUpdate = uc.executeCommand('u1', 'profile:update', { name: 'Updated Name' });
+    const coreLog = uc.handleCoreLog('core-1', {
+      id: 'queued-core-log',
+      timestamp: '2026-01-01T00:00:01Z',
+      level: 'info',
+      module: 'system',
+      message: 'arrived during publish',
+    });
+    await Promise.resolve();
+    expect(wsRepo.get('u1')?.profile.name).not.toBe('Updated Name');
+    releasePublish();
+    await Promise.all([publish, profileUpdate, coreLog]);
+    expect(wsRepo.get('u1')?.profile.name).toBe('Updated Name');
+    expect(wsRepo.get('u1')?.activityLogs).toHaveLength(1);
+    expect(wsRepo.get('u1')?.coreLogs.some((entry) => entry.id === 'queued-core-log')).toBe(true);
+    db.close();
+  });
+
+  it('rejects wildcard, null-byte, system, and reserved Cloud MQTT publish topics', async () => {
+    const { uc, db } = setup();
+    for (const topic of [
+      'sensors/+',
+      'sensors/#',
+      'sensors/\u0000value',
+      '$SYS',
+      '$SYS/broker/clients/connected',
+      'ruangkit/v1/cores',
+      'ruangkit/v1/cores/core_one/cmd',
+    ]) {
+      await expect(uc.executeCommand('u1', 'mqtt:publish', { topic, payload: { ok: true } }))
+        .rejects.toMatchObject({ status: 422 });
+    }
+    db.close();
+  });
+
+  it('bounds persisted activity logs and workspace entity collections', async () => {
+    const { uc, wsRepo, db } = setup();
+    const state = uc.getOrCreateWorkspace('u1');
+    const room = state.rooms[0];
+    const device = state.devices[0];
+    const log = {
+      id: 'old', timestamp: '2026-01-01T00:00:00Z', deviceOrPlace: 'x', roomName: 'x',
+      source: 'test', sourceDetail: 'test', statusLabel: 'test', badgeTone: 'blue' as const,
+    };
+    wsRepo.set('u1', {
+      ...state,
+      rooms: Array.from({ length: 501 }, (_, index) => ({ ...room, id: `room-${index}` })),
+      devices: Array.from({ length: 5001 }, (_, index) => ({ ...device, id: `device-${index}` })),
+      activityLogs: Array.from({ length: 61 }, (_, index) => ({ ...log, id: `log-${index}` })),
+    });
+    await uc.executeCommand('u1', 'unknown:action' as never, {});
+    const bounded = wsRepo.get('u1')!;
+    expect(bounded.rooms).toHaveLength(500);
+    expect(bounded.devices).toHaveLength(5000);
+    expect(bounded.activityLogs).toHaveLength(60);
+    db.close();
+  });
+
   it('prunes legacy seeds on existing workspace and returns clean existing workspace unchanged', () => {
     const { uc, wsRepo, db } = setup();
     const initial = uc.getOrCreateWorkspace('u1');

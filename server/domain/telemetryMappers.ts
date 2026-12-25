@@ -643,7 +643,7 @@ export function ingestMqttPacketIntoState(
   const prevTopics = Array.isArray(mappedState.mqttStatus?.topicsSeen)
     ? mappedState.mqttStatus.topicsSeen
     : [];
-  const topicsSeen = Array.from(new Set([...prevTopics, packet.topic]));
+  const topicsSeen = Array.from(new Set([...prevTopics, packet.topic])).slice(-100);
 
   return {
     nextState: {

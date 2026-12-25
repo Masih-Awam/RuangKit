@@ -27,6 +27,8 @@ interface CloudMqttBridgeOptions {
 }
 
 const GROUP_RE = /^[a-zA-Z0-9_-]{2,32}$/;
+const MAX_ACTIVE_CORE_KEYS = 1024;
+const MAX_CLOUD_TELEMETRY_PACKETS = 256;
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -126,6 +128,18 @@ export class CloudMqttClient implements ICloudMqttBridge {
         createTraceparent()
       ).catch(() => {});
     }
+  }
+
+  private rememberActiveCore(coreKey: string, isOnline: boolean): boolean | undefined {
+    const previous = this.activeCoreKeys.get(coreKey);
+    this.activeCoreKeys.delete(coreKey);
+    this.activeCoreKeys.set(coreKey, isOnline);
+    while (this.activeCoreKeys.size > MAX_ACTIVE_CORE_KEYS) {
+      const oldest = this.activeCoreKeys.keys().next().value;
+      if (oldest === undefined) break;
+      this.activeCoreKeys.delete(oldest);
+    }
+    return previous;
   }
 
   getStatus(): CloudMqttBrokerState {
@@ -333,8 +347,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
         return;
       }
       const isOnline = Boolean(env.online);
-      const prevOnline = this.activeCoreKeys.get(coreKey);
-      this.activeCoreKeys.set(coreKey, isOnline);
+      const prevOnline = this.rememberActiveCore(coreKey, isOnline);
       if (prevOnline !== isOnline) {
         this.emitStatus({});
       }
@@ -343,14 +356,16 @@ export class CloudMqttClient implements ICloudMqttBridge {
     }
 
     if (channel === 'telemetry') {
-      const wasOnline = this.activeCoreKeys.get(coreKey);
-      if (!wasOnline) {
-        this.activeCoreKeys.set(coreKey, true);
+      const wasOnline = this.rememberActiveCore(coreKey, true);
+      if (wasOnline !== true) {
         this.emitStatus({});
       }
       const batch = parsed as CloudTelemetryBatchEnvelope;
       if (Array.isArray(batch.packets)) {
-        for (const l of this.telemetryListeners) l(coreKey, batch);
+        const boundedBatch = batch.packets.length > MAX_CLOUD_TELEMETRY_PACKETS
+          ? { ...batch, packets: batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS) }
+          : batch;
+        for (const l of this.telemetryListeners) l(coreKey, boundedBatch);
       }
       return;
     }
