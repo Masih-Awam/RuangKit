@@ -57,6 +57,7 @@ describe('src/components/views/DevicesView', () => {
           isFavorite: false,
           online: true,
           wattage: 12,
+          level: 75,
           signalStrength: 88,
           lastSeen: '2026-01-10T10:00:00Z',
         },
@@ -150,8 +151,15 @@ describe('src/components/views/DevicesView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Star Ceiling Light' }));
     expect(onToggleFavorite).toHaveBeenCalledWith('d-light');
 
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Ceiling Light' }));
+    expect(onDeleteDevice).not.toHaveBeenCalled();
+    confirmSpy.mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: 'Remove Ceiling Light' }));
     expect(onDeleteDevice).toHaveBeenCalledWith('d-light');
+
+    fireEvent.change(screen.getByRole('slider', { name: 'Ceiling Light level' }), { target: { value: '42' } });
+    expect(onSetDeviceLevel).toHaveBeenCalledWith('d-light', 42);
 
     // Room buttons & Category filter
     fireEvent.click(screen.getByRole('button', { name: 'All Rooms' }));
@@ -162,6 +170,14 @@ describe('src/components/views/DevicesView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Meters' }));
     expect(screen.getByText('Main Meter')).toBeInTheDocument();
     expect(screen.queryByText('Wall Switch')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Lighting' }));
+    expect(screen.getByText('Ceiling Light')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Blinds' }));
+    expect(screen.getByText('Smart Blinds')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Climate' }));
+    expect(screen.getByText('AC Unit')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Meters' }));
 
     // Room-filtered view with no matching devices & empty groups
     rerender(

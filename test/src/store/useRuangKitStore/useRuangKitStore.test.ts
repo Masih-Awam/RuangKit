@@ -402,4 +402,17 @@ describe('src/store/useRuangKitStore', () => {
     expect(result.current.user?.name).toBe('New');
   });
 
+  it('clears toast timers when dismissing a toast and unmounting', () => {
+    vi.useFakeTimers();
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    const { result, unmount } = renderHook(() => useRuangKitStore());
+    act(() => result.current.notifyFormError('Temporary'));
+    const toastId = result.current.toasts[0].id;
+    act(() => result.current.dismissToast(toastId));
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    act(() => result.current.notifyFormError('Temporary again'));
+    unmount();
+    expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(1);
+  });
+
 });

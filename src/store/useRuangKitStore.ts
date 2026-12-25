@@ -65,10 +65,16 @@ export function useRuangKitStore() {
   tokenRef.current = token;
 
   const authRequestSequenceRef = useRef(0);
+  const toastTimersRef = useRef(new Map<string, number>());
 
   const wsClientRef = useRef<RuangKitWsClient | null>(null);
 
   const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
@@ -76,12 +82,19 @@ export function useRuangKitStore() {
     (toast: Omit<ToastItem, 'id'>) => {
       const id = `tst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setToasts((prev) => [{ ...toast, id }, ...prev].slice(0, 4));
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
         setToasts((prev) => prev.filter((t) => t.id !== id));
       }, 4500);
+      toastTimersRef.current.set(id, timer);
     },
     []
   );
+
+  useEffect(() => () => {
+    toastTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    toastTimersRef.current.clear();
+  }, []);
 
   const notifyFormError = useCallback(
     (title: string, message?: string) => {
@@ -283,12 +296,13 @@ export function useRuangKitStore() {
     syncCore: useCallback((coreId?: string) => send('core:sync', { coreId }), [send]),
     clearCoreLogs: useCallback((coreId?: string) => send('core:logs:clear', { coreId }), [send]),
     inspectCoreDb: useCallback(
-      async (coreId: string, table = 'core_logs', limit = 25) => {
+      async (coreId: string, table = 'core_logs', limit = 25, signal?: AbortSignal) => {
         const current = tokenRef.current;
         if (!current) return null;
         try {
-          return await inspectCoreDbRequest(current, coreId, table, limit);
+          return await inspectCoreDbRequest(current, coreId, table, limit, signal);
         } catch (err) {
+          if (signal?.aborted) return null;
           if (err instanceof ApiProblemError) {
             if (err.problem.status === 401) {
               if (current === tokenRef.current) handleUnauthorized();
@@ -309,12 +323,13 @@ export function useRuangKitStore() {
       [handleUnauthorized, pushToast]
     ),
     runCoreConsole: useCallback(
-      async (coreId: string, command: string) => {
+      async (coreId: string, command: string, signal?: AbortSignal) => {
         const current = tokenRef.current;
         if (!current) return null;
         try {
-          return await runCoreConsoleRequest(current, coreId, command);
+          return await runCoreConsoleRequest(current, coreId, command, signal);
         } catch (err) {
+          if (signal?.aborted) return null;
           if (err instanceof ApiProblemError) {
             if (err.problem.status === 401) {
               if (current === tokenRef.current) handleUnauthorized();

@@ -8,7 +8,7 @@ describe('src/components/views/HardwareHubView', () => {
   it('discards an in-flight DB response after switching active Core', async () => {
     let resolveDb!: (value: { dbPath: string; sizeBytes: number; tables: []; activeTable: string; rows: [] }) => void;
     const pending = new Promise<{ dbPath: string; sizeBytes: number; tables: []; activeTable: string; rows: [] }>((resolve) => { resolveDb = resolve; });
-    const inspect = vi.fn(() => pending);
+    const inspect = vi.fn((_coreId: string, _table: string, _limit: number, _signal?: AbortSignal) => pending);
     const core1 = createMockCoreNode({ id: 'core-1', status: 'connected' });
     const core2 = createMockCoreNode({ id: 'core-2', status: 'connected' });
     const base = createMockAppState({ activeCoreId: 'core-1', cores: [core1, core2], coreStatus: { ...createMockAppState().coreStatus, status: 'connected' } });
@@ -23,9 +23,110 @@ describe('src/components/views/HardwareHubView', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Core' })[0]);
     fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
     fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    const oldSignal = inspect.mock.calls[0]?.[3];
+    expect(oldSignal).toBeInstanceOf(AbortSignal);
     rerender(<HardwareHubView {...props({ ...base, activeCoreId: 'core-2' })} />);
+    expect(oldSignal?.aborted).toBe(true);
     resolveDb({ dbPath: '/old-core/private.db', sizeBytes: 10, tables: [], activeTable: 'core_logs', rows: [] });
     await waitFor(() => expect(screen.queryByText(/old-core/)).not.toBeInTheDocument());
+  });
+
+  it('blocks duplicate console submissions while a request is running and ignores its late result after Core switch', async () => {
+    let resolveConsole!: (value: { command: string; output: string; exitCode: number; timestamp: string; traceId: string }) => void;
+    const pendingConsole = new Promise<{ command: string; output: string; exitCode: number; timestamp: string; traceId: string }>((resolve) => {
+      resolveConsole = resolve;
+    });
+    const runConsole = vi.fn((_coreId: string, _command: string, _signal?: AbortSignal) => pendingConsole);
+    const first = createMockCoreNode({ id: 'core-1', status: 'connected' });
+    const second = createMockCoreNode({ id: 'core-2', status: 'connected' });
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [first, second],
+      coreStatus: { ...createMockAppState().coreStatus, status: 'connected' },
+    });
+    const viewProps = {
+      onUpdateVirtualPin: vi.fn(),
+      onPublishMqtt: vi.fn(),
+      onConfigureMqtt: vi.fn(),
+      onSelectCore: vi.fn(),
+      onAddCore: vi.fn(),
+      onConfigureCore: vi.fn(),
+      onSyncCore: vi.fn(),
+      onClearCoreLogs: vi.fn(),
+      onInspectCoreDb: vi.fn(async () => null),
+      onStartPermitJoin: vi.fn(),
+      onOpenProvision: vi.fn(),
+      onOpenAddWidget: vi.fn(),
+      onNotifyError: vi.fn(),
+    };
+    const { rerender } = render(
+      <HardwareHubView
+        {...viewProps}
+        state={state}
+        onRunCoreConsole={runConsole}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    const form = screen.getByPlaceholderText(/help \| status/i).closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(runConsole).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <HardwareHubView
+        {...viewProps}
+        state={{ ...state, activeCoreId: 'core-2' }}
+        onRunCoreConsole={runConsole}
+      />
+    );
+    expect(runConsole.mock.calls[0]?.[2]?.aborted).toBe(true);
+    resolveConsole({ command: 'status', output: 'stale', exitCode: 0, timestamp: 'same', traceId: 'old-trace' });
+    await waitFor(() => expect(screen.queryByText('$ status')).not.toBeInTheDocument());
+  });
+
+  it('preserves a console history row by traceId when newer rows are prepended', async () => {
+    const state = createMockAppState({
+      coreStatus: { ...createMockAppState().coreStatus, status: 'connected' },
+    });
+    const runConsole = vi.fn(async (_coreId: string, command: string) => ({
+      command,
+      output: `output ${command}`,
+      exitCode: 0,
+      timestamp: 'same-timestamp',
+      traceId: command === 'status' ? 'trace-status' : 'trace-version',
+    }));
+    render(
+      <HardwareHubView
+        state={state}
+        onUpdateVirtualPin={vi.fn()}
+        onPublishMqtt={vi.fn()}
+        onConfigureMqtt={vi.fn()}
+        onSelectCore={vi.fn()}
+        onAddCore={vi.fn()}
+        onConfigureCore={vi.fn()}
+        onSyncCore={vi.fn()}
+        onClearCoreLogs={vi.fn()}
+        onInspectCoreDb={vi.fn(async () => null)}
+        onRunCoreConsole={runConsole}
+        onStartPermitJoin={vi.fn()}
+        onOpenProvision={vi.fn()}
+        onOpenAddWidget={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    const commandInput = screen.getByPlaceholderText(/help \| status/i);
+    fireEvent.change(commandInput, { target: { value: 'status' } });
+    fireEvent.submit(commandInput.closest('form')!);
+    await waitFor(() => expect(screen.getByText('trace-status')).toBeInTheDocument());
+    const statusRow = screen.getByText('trace-status').closest('.space-y-1');
+
+    fireEvent.change(commandInput, { target: { value: 'version' } });
+    fireEvent.submit(commandInput.closest('form')!);
+    await waitFor(() => expect(screen.getByText('trace-version')).toBeInTheDocument());
+    expect(screen.getByText('trace-status').closest('.space-y-1')).toBe(statusRow);
   });
 
   it('covers MQTT stream, Core logs/console/DB inspector, Nodes virtual pins, Spatial Map, and empty/disconnected states', async () => {
@@ -163,7 +264,7 @@ describe('src/components/views/HardwareHubView', () => {
     // Console pane
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
     fireEvent.click(screen.getByRole('button', { name: 'help' }));
-    await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'help'));
+    await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'help', expect.any(AbortSignal)));
     expect(screen.getByText('$ help')).toBeInTheDocument();
 
     const consoleInput = screen.getByPlaceholderText(/help \| status/i);
@@ -173,16 +274,16 @@ describe('src/components/views/HardwareHubView', () => {
 
     fireEvent.change(consoleInput, { target: { value: 'status' } });
     fireEvent.submit(consoleInput.closest('form')!);
-    await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'status'));
+    await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'status', expect.any(AbortSignal)));
 
     // DB pane
     fireEvent.click(screen.getByRole('button', { name: 'DB' }));
     await waitFor(() => expect(screen.getByText('devices (3)')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'devices (3)' }));
-    await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledWith('core-1', 'devices', 25));
+    await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledWith('core-1', 'devices', 25, expect.any(AbortSignal)));
     onInspectCoreDb.mockResolvedValueOnce(null as never);
     fireEvent.click(screen.getByRole('button', { name: 'core_logs (2)' }));
-    await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledWith('core-1', 'core_logs', 25));
+    await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledWith('core-1', 'core_logs', 25, expect.any(AbortSignal)));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledTimes(4));
 

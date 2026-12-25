@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { EnergyView } from '../../../../../src/components/views/EnergyView';
 import { createMockAppState } from '../../../../fixtures/mockAppState';
 
 describe('src/components/views/EnergyView', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('renders empty and populated energy series/breakdown including peak bars and exports CSV', () => {
@@ -32,9 +33,12 @@ describe('src/components/views/EnergyView', () => {
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:energy');
     const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole('button', { name: 'CSV' }));
     expect(createUrlSpy).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
+    expect(revokeSpy).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1000));
     expect(revokeSpy).toHaveBeenCalledWith('blob:energy');
 
     const nonZeroBreakdown = createMockAppState({

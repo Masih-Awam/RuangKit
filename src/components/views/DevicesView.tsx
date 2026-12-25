@@ -30,6 +30,9 @@ interface DevicesViewProps {
 
 const CATEGORIES: Array<{ id: 'all' | DeviceCategory; label: string }> = [
   { id: 'all', label: 'All' },
+  { id: 'lighting', label: 'Lighting' },
+  { id: 'blinds', label: 'Blinds' },
+  { id: 'climate', label: 'Climate' },
   { id: 'switches', label: 'Switches' },
   { id: 'meters', label: 'Meters' },
   { id: 'sensors', label: 'Sensors' },
@@ -67,6 +70,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   selectedRoomId,
   onSelectRoom,
   onToggleDevice,
+  onSetDeviceLevel,
   onToggleFavorite,
   onDeleteDevice,
   onToggleGroup,
@@ -235,6 +239,22 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   {formatMetrics(device)}
                 </div>
 
+                {isControllable && typeof device.level === 'number' && (
+                  <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                    <span className="shrink-0">Level</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={Math.max(0, Math.min(100, device.level))}
+                      aria-label={`${device.name} level`}
+                      onChange={(event) => onSetDeviceLevel(device.id, Number(event.target.value))}
+                      className="min-w-0 flex-1 accent-[#559129]"
+                    />
+                    <span className="w-8 text-right tabular-nums">{device.level}%</span>
+                  </label>
+                )}
+
                 <div className="flex items-center justify-between text-[11px] text-[#6C796F] dark:text-[#98A69B] gap-2">
                   <span className="min-w-0 flex-1 truncate font-mono">
                     {device.mqttTopic || device.tuyaLocalIp || device.tuyaDeviceId || 'local'}
@@ -266,7 +286,11 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onDeleteDevice(device.id)}
+                      onClick={() => {
+                        if (window.confirm(`Remove ${device.name}? This action cannot be undone.`)) {
+                          onDeleteDevice(device.id);
+                        }
+                      }}
                       aria-label={`Remove ${device.name}`}
                       className="w-7 h-7 rounded-full text-[#9AA79D] dark:text-[#66756A] hover:text-[#D9482B] flex items-center justify-center"
                     >

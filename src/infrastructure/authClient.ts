@@ -230,7 +230,8 @@ export async function inspectCoreDbRequest(
   token: string,
   coreId: string,
   table: string,
-  limit = 25
+  limit = 25,
+  signal?: AbortSignal
 ): Promise<CoreDbInspection> {
   const q = new URLSearchParams({ table, limit: String(limit) });
   const res = await fetch(`/api/cores/${encodeURIComponent(coreId)}/db?${q.toString()}`, {
@@ -239,6 +240,7 @@ export async function inspectCoreDbRequest(
       Authorization: `Bearer ${token}`,
       traceparent: createTraceparent(),
     },
+    signal,
   });
   if (!res.ok) {
     throw new ApiProblemError(await parseProblemResponse(res, 'Core DB inspect failed.'));
@@ -249,7 +251,8 @@ export async function inspectCoreDbRequest(
 export async function runCoreConsoleRequest(
   token: string,
   coreId: string,
-  command: string
+  command: string,
+  signal?: AbortSignal
 ): Promise<CoreConsoleResult> {
   const res = await fetch(`/api/cores/${encodeURIComponent(coreId)}/console`, {
     method: 'POST',
@@ -259,6 +262,7 @@ export async function runCoreConsoleRequest(
       traceparent: createTraceparent(),
     },
     body: JSON.stringify({ command }),
+    signal,
   });
   if (!res.ok) {
     throw new ApiProblemError(await parseProblemResponse(res, 'Console command failed.'));

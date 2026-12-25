@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, RefreshCw, Terminal } from 'lucide-react';
 import { getSafeDownloadUrl } from '../../utils/secureUrls';
 
@@ -53,26 +53,40 @@ export const CoreInstallerCard: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const manifestControllerRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(false);
 
   const loadManifest = async () => {
+    manifestControllerRef.current?.abort();
+    const controller = new AbortController();
+    manifestControllerRef.current = controller;
+    const { signal } = controller;
     setLoading(true);
     setError('');
     try {
       const resp = await fetch('/api/installer/core/manifest', {
         headers: { Accept: 'application/json' },
+        signal,
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as CoreInstallerManifest;
-      setManifest(data);
+      if (!signal.aborted) setManifest(data);
     } catch {
-      setError('Unable to load installer right now.');
+      if (!signal.aborted) setError('Unable to load installer right now.');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadManifest();
+    return () => {
+      mountedRef.current = false;
+      manifestControllerRef.current?.abort();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   const osPackages = useMemo(
@@ -105,8 +119,13 @@ export const CoreInstallerCard: React.FC = () => {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(cliCommand);
+      if (!mountedRef.current) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       // Clipboard blocked; ignore
     }

@@ -69,6 +69,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       onNotifyError('Invalid rule', msg);
       return;
     }
+    const numericThreshold = Number(threshold);
+    if (!threshold.trim() || !Number.isFinite(numericThreshold)) {
+      const msg = 'Enter a valid numeric threshold.';
+      setRuleError(msg);
+      onNotifyError('Invalid rule', msg);
+      return;
+    }
     setRuleError('');
     const mcu = state.microcontrollers.find((m) => m.id === resolvedMcuId)!;
     const dev = state.devices.find((d) => d.id === resolvedTargetId)!;
@@ -82,7 +89,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
         sourceLabel: mcu.name,
         pin: pinName.trim(),
         operator,
-        threshold: Number(threshold) || 0,
+        threshold: numericThreshold,
       },
       action: {
         type: 'device',
@@ -393,7 +400,11 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onDeleteScene(scene.id)}
+                    onClick={() => {
+                      if (window.confirm(`Delete scene ${scene.name}? This action cannot be undone.`)) {
+                        onDeleteScene(scene.id);
+                      }
+                    }}
                     aria-label={`Delete scene ${scene.name}`}
                     className="w-7 h-7 rounded-full text-[#9AA79D] dark:text-[#66756A] hover:text-[#D9482B] flex items-center justify-center"
                   >
@@ -425,7 +436,10 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                     <div className="text-xs text-[#6C796F] dark:text-[#98A69B] mt-0.5 truncate">
                       {rule.trigger.sourceLabel} {rule.trigger.pin} {rule.trigger.operator}{' '}
                       {String(rule.trigger.threshold)} → {rule.action.targetLabel}{' '}
-                      {rule.action.value ? 'ON' : 'OFF'}
+                      {rule.action.value === false || rule.action.value === 0 ||
+                      (typeof rule.action.value === 'string' && ['false', 'off', '0', ''].includes(rule.action.value.trim().toLowerCase()))
+                        ? 'OFF'
+                        : 'ON'}
                     </div>
                   </div>
                   <ToggleSwitch
@@ -446,7 +460,11 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onDeleteAutomation(rule.id)}
+                    onClick={() => {
+                      if (window.confirm(`Delete automation ${rule.name}? This action cannot be undone.`)) {
+                        onDeleteAutomation(rule.id);
+                      }
+                    }}
                     aria-label={`Delete ${rule.name}`}
                     className="w-7 h-7 rounded-full text-[#9AA79D] dark:text-[#66756A] hover:text-[#D9482B] flex items-center justify-center"
                   >
