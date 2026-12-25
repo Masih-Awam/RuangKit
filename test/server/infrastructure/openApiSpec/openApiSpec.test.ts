@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   buildCloudOpenApiSpec,
@@ -7,6 +8,22 @@ import {
 import { WS_CLIENT_ACTIONS } from '../../../../src/domain/standards.ts';
 
 describe('server/infrastructure/openApiSpec', () => {
+  it('matches documented REST routes and Cloud MQTT actions to runtime declarations', () => {
+    const serverSource = fs.readFileSync(new URL('../../../../server.ts', import.meta.url), 'utf8');
+    const runtimeRoutes = [...serverSource.matchAll(/app\.(get|post|put|patch|delete)\(\s*['"]([^'"]+)['"]/g)]
+      .map(([, method, route]) => `${method.toUpperCase()} ${route.replace(/:([A-Za-z][A-Za-z0-9_]*)/g, '{$1}')}`)
+      .filter((entry) => !entry.endsWith(' *'))
+      .sort();
+    expect(runtimeRoutes).toEqual([...CLOUD_REST_ENDPOINTS].sort());
+
+    const coreSource = fs.readFileSync(new URL('../../../../server/infrastructure/RuangKitCoreClient.ts', import.meta.url), 'utf8');
+    const runtimeRpcActions = [...coreSource.matchAll(/dispatchCloudCommand\('([^']+)'/g)]
+      .map(([, action]) => action)
+      .filter((action, index, all) => all.indexOf(action) === index)
+      .sort();
+    expect(runtimeRpcActions).toEqual([...CLOUD_MQTT_CORE_RPC_ACTIONS].sort());
+  });
+
   it('documents every REST endpoint, WS action, JWKS, Cloud MQTT channel, and contains no secrets', () => {
     const spec = buildCloudOpenApiSpec();
     expect(spec.openapi).toBe('3.1.0');
