@@ -346,9 +346,17 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
     });
   }
 
-  ingestCloudMqttState(envelope: CloudCoreStateEnvelope): CoreStateSnapshot | undefined {
-    if (envelope.coreKey && isValidCoreKey(envelope.coreKey)) {
-      this.coreKey = envelope.coreKey;
+  ingestCloudMqttState(
+    envelope: CloudCoreStateEnvelope,
+    topicCoreKey = envelope.coreKey
+  ): CoreStateSnapshot | undefined {
+    if (
+      !isValidCoreKey(topicCoreKey) ||
+      topicCoreKey !== this.coreKey ||
+      envelope.coreKey !== topicCoreKey ||
+      (envelope.snapshot?.coreKey && envelope.snapshot.coreKey !== topicCoreKey)
+    ) {
+      return undefined;
     }
     if (!envelope.online) {
       this.emitStatus({

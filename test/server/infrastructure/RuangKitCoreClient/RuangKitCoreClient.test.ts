@@ -383,9 +383,10 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     client.syncState = origSync;
 
     // Cloud MQTT state envelope ingestion & markCloudMqttPresence (with and without timestamp)
-    client.ingestCloudMqttState({ coreKey: 'key-04', online: false, timestamp: '' });
+    client.setCoreKey('key-04');
+    client.ingestCloudMqttState({ coreKey: 'key-04', online: false, timestamp: '' }, 'key-04');
     expect(client.getStatus().status).toBe('disconnected');
-    client.ingestCloudMqttState({ coreKey: 'key-04', online: true, timestamp: '' });
+    client.ingestCloudMqttState({ coreKey: 'key-04', online: true, timestamp: '' }, 'key-04');
     expect(client.getStatus().status).toBe('connected');
     client.ingestCloudMqttState({
       coreKey: 'key-04',
@@ -411,7 +412,18 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
         zigbeeDevices: [],
         logs: [],
       },
-    });
+    }, 'key-04');
+    const currentKey = client.getCoreKey();
+    expect(client.ingestCloudMqttState({ coreKey: 'key-99', online: true, timestamp: '' }, 'key-04')).toBeUndefined();
+    expect(client.getCoreKey()).toBe(currentKey);
+    expect(client.ingestCloudMqttState({
+      coreKey: 'key-04', online: true, timestamp: '', snapshot: {
+        version: '1.3.0', coreKey: 'key-99', coreName: 'N', uptimeSec: 1, tuyaLocalOnline: 0,
+        discoveredLan: [], tuyaDevices: [], zigbeeOnline: false, zigbeePermitJoinSeconds: 0,
+        zigbeeDevices: [], logs: [],
+      },
+    }, 'key-04')).toBeUndefined();
+    expect(client.getCoreKey()).toBe(currentKey);
     client.markCloudMqttPresence(true);
     client.markCloudMqttPresence(true);
     client.markCloudMqttPresence(false);

@@ -75,6 +75,9 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     // Trigger status listener with changed coreKey so existing record is updated in repo
     registry.getClient('pre-saved')?.setCoreKey('pre_key_v2');
     expect(coreRepo.findById('pre-saved')?.coreKey).toBe('pre_key_v2');
+    await expect(
+      registry.addOrConfigureCore({ name: 'Duplicate Key', coreKey: 'pre_key_v2', transportMode: 'cloud-mqtt' })
+    ).rejects.toMatchObject({ slug: 'core-key-conflict', status: 409 });
 
     // New invalid core without name uses default "Core N" and empty URL -> 'http' mode, then rolls back registration
     await expect(registry.addOrConfigureCore({ url: '  ', token: '' })).rejects.toThrow();

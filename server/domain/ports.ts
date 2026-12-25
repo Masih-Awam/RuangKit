@@ -204,7 +204,7 @@ export interface IRuangKitCoreClient {
   getTransportMode(): 'http' | 'cloud-mqtt' | 'hybrid';
   configure(config: CoreConfigureInput, traceparent?: string): Promise<void>;
   disconnect(): void;
-  ingestCloudMqttState(envelope: CloudCoreStateEnvelope): CoreStateSnapshot | undefined;
+  ingestCloudMqttState(envelope: CloudCoreStateEnvelope, topicCoreKey?: string): CoreStateSnapshot | undefined;
   markCloudMqttPresence(online: boolean): void;
   syncState(traceparent: string): Promise<CoreStateSnapshot>;
   fetchLogs(

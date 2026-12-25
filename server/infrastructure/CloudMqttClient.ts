@@ -325,6 +325,13 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     if (channel === 'state') {
       const env = parsed as CloudCoreStateEnvelope;
+      if (
+        env.coreKey !== coreKey ||
+        !isValidCoreKey(env.coreKey) ||
+        (env.snapshot?.coreKey && env.snapshot.coreKey !== coreKey)
+      ) {
+        return;
+      }
       const isOnline = Boolean(env.online);
       const prevOnline = this.activeCoreKeys.get(coreKey);
       this.activeCoreKeys.set(coreKey, isOnline);

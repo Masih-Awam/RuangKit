@@ -206,6 +206,21 @@ describe('server/infrastructure/CloudMqttClient', () => {
       Buffer.from(JSON.stringify({ coreKey: 'core_1', online: false }))
     );
     expect(coreStates).toEqual(['core_1', 'core_1', 'core_1']);
+    fakeMqtt.emit(
+      'message',
+      'ruangkit/v1/cores/core_1/state',
+      Buffer.from(JSON.stringify({ coreKey: 'core_2', online: true }))
+    );
+    fakeMqtt.emit(
+      'message',
+      'ruangkit/v1/cores/core_1/state',
+      Buffer.from(JSON.stringify({
+        coreKey: 'core_1',
+        online: true,
+        snapshot: { coreKey: 'core_2' },
+      }))
+    );
+    expect(coreStates).toEqual(['core_1', 'core_1', 'core_1']);
 
     fakeMqtt.emit(
       'message',
