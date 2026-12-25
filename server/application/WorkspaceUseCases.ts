@@ -230,6 +230,7 @@ import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './Wo
 import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from './WorkspaceAutomationCommands.ts';
 import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from './WorkspaceDeviceCommands.ts';
 import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget } from './WorkspacePresentationCommands.ts';
+import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from './WorkspaceSettingsCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -775,29 +776,12 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'thermostat:set': {
-        const deltaOrValue = Number(data.deltaOrValue);
-        const isAbsolute = Boolean(data.isAbsolute);
-        if (!Number.isFinite(deltaOrValue)) {
-          throw validationError('Numeric temperature required.', {
-            targetTemp: 'Numeric temperature required.',
-          });
-        }
-        const targetTemp = Math.min(
-          30,
-          Math.max(16, isAbsolute ? deltaOrValue : state.thermostat.targetTemp + deltaOrValue)
-        );
-        state = {
-          ...state,
-          thermostat: { ...state.thermostat, targetTemp },
-        };
+        state = setWorkspaceThermostat(state, data);
         break;
       }
 
       case 'thermostat:toggle': {
-        state = {
-          ...state,
-          thermostat: { ...state.thermostat, isOn: !state.thermostat.isOn },
-        };
+        state = toggleWorkspaceThermostat(state);
         break;
       }
 
@@ -807,11 +791,7 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
           throw validationError('Invalid security mode.', { mode: 'Invalid security mode.' });
         }
         const activeCore = state.cores.find((c) => c.id === state.activeCoreId);
-        state = {
-          ...state,
-          securityMode: mode,
-          activityLogs: [
-            makeLog({
+        state = setWorkspaceSecurityMode(state, mode, makeLog({
               deviceOrPlace: 'Security',
               roomName: activeCore?.name || state.homes[0]?.name || 'Workspace',
               source: 'WebSocket',
@@ -819,10 +799,7 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
               statusLabel: mode,
               badgeTone: mode === 'Disarmed' ? 'neutral' : 'green',
               traceparent,
-            }),
-            ...state.activityLogs,
-          ],
-        };
+            }));
         break;
       }
 
@@ -932,37 +909,12 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'member:add': {
-        const name = String(data.name ?? '').trim();
-        if (!name) {
-          throw validationError('Member name required.', { name: 'Member name required.' });
-        }
-        const activeCore = state.cores.find((c) => c.id === state.activeCoreId);
-        state = {
-          ...state,
-          members: [
-            ...state.members,
-            {
-              id: `mem-${crypto.randomUUID()}`,
-              name,
-              email: String(data.email || `${name.toLowerCase().replace(/\s+/g, '.')}@ruangkit.io`),
-              role: data.role === 'Administrator' || data.role === 'Guest' ? data.role : 'Member',
-              avatarVariant: (data.avatarVariant as AppState['members'][number]['avatarVariant']) || 'nadia',
-              locationLabel: activeCore?.name || state.homes[0]?.name || 'Home',
-              atHome: true,
-              mapX: 46,
-              mapY: 74,
-            },
-          ],
-        };
+        state = addWorkspaceMember(state, data);
         break;
       }
 
       case 'member:delete': {
-        const memberId = String(data.memberId ?? '');
-        state = {
-          ...state,
-          members: state.members.filter((m) => m.id !== memberId),
-        };
+        state = deleteWorkspaceMember(state, String(data.memberId ?? ''));
         break;
       }
 
