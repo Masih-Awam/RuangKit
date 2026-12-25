@@ -78,6 +78,45 @@ const LEGACY_SEED_ROOM_IDS = new Set([
 const LEGACY_SEED_WIDGET_IDS = new Set(['wgt-shelly-watt', 'wgt-plc-p1']);
 const LEGACY_SEED_SCENE_IDS = new Set(['scene-all-off', 'scene-p1-on']);
 const LEGACY_SEED_AUTOMATION_IDS = new Set(['auto-co2-alert']);
+const MAX_ACTIVITY_LOGS = 60;
+const MAX_CLOUD_TELEMETRY_PACKETS = 256;
+const MAX_WORKSPACE_COLLECTIONS = {
+  homes: 50,
+  rooms: 500,
+  devices: 5000,
+  deviceGroups: 500,
+  microcontrollers: 500,
+  widgets: 500,
+  scenes: 200,
+  automations: 500,
+  members: 1000,
+  notifications: 200,
+} as const;
+
+function isSafeMqttPublishTopic(topic: string): boolean {
+  return topic.length > 0 &&
+    !/[+#\u0000]/.test(topic) &&
+    topic !== '$SYS' &&
+    !topic.startsWith('$SYS/') &&
+    topic !== 'ruangkit/v1/cores' &&
+    !topic.startsWith('ruangkit/v1/cores/');
+}
+
+function capWorkspaceCollections(state: AppState): AppState {
+  let next = state;
+  for (const [key, limit] of Object.entries(MAX_WORKSPACE_COLLECTIONS) as Array<
+    [keyof typeof MAX_WORKSPACE_COLLECTIONS, number]
+  >) {
+    const values = next[key];
+    if (values.length > limit) {
+      next = { ...next, [key]: values.slice(0, limit) };
+    }
+  }
+  if (next.activityLogs.length > MAX_ACTIVITY_LOGS) {
+    next = { ...next, activityLogs: next.activityLogs.slice(0, MAX_ACTIVITY_LOGS) };
+  }
+  return next;
+}
 
 function isSafeAutomationRule(value: unknown): value is AutomationRule {
   if (typeof value !== 'object' || value === null) return false;
@@ -191,6 +230,7 @@ export class WorkspaceUseCases {
   private readonly userRepo: IUserRepository;
   private readonly coreRegistry: ICoreRegistry;
   private readonly cloudMqttBridge?: ICloudMqttBridge;
+  private readonly userMutationQueues = new Map<string, Promise<void>>();
 
   constructor(
     workspaceRepo: IWorkspaceRepository,
@@ -198,7 +238,11 @@ export class WorkspaceUseCases {
     coreRegistry: ICoreRegistry,
     cloudMqttBridge?: ICloudMqttBridge
   ) {
-    this.workspaceRepo = workspaceRepo;
+    this.workspaceRepo = {
+      get: (userId) => workspaceRepo.get(userId),
+      set: (userId, state) => workspaceRepo.set(userId, capWorkspaceCollections(state)),
+      entries: () => workspaceRepo.entries(),
+    };
     this.userRepo = userRepo;
     this.coreRegistry = coreRegistry;
     this.cloudMqttBridge = cloudMqttBridge;
@@ -206,6 +250,39 @@ export class WorkspaceUseCases {
 
   attachRealtimeHub(hub: IRealtimeHub): void {
     this.hub = hub;
+  }
+
+  private async withUserMutation<T>(userId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.userMutationQueues.get(userId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    this.userMutationQueues.set(userId, current);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (this.userMutationQueues.get(userId) === current) this.userMutationQueues.delete(userId);
+    }
+  }
+
+  private updateWorkspaceNowOrQueue(
+    userId: string,
+    update: (state: AppState) => AppState,
+    afterUpdate?: (state: AppState) => void
+  ): Promise<void> {
+    const apply = () => {
+      const state = this.workspaceRepo.get(userId);
+      if (!state) return;
+      const next = update(state);
+      this.workspaceRepo.set(userId, next);
+      afterUpdate?.(next);
+    };
+    if (!this.userMutationQueues.has(userId)) {
+      apply();
+      return Promise.resolve();
+    }
+    return this.withUserMutation(userId, async () => apply()).then(() => {}, () => {});
   }
 
   private isWorkspaceAdmin(userId: string): boolean {
@@ -337,112 +414,124 @@ export class WorkspaceUseCases {
 
     const pruned = pruneLegacyFactorySeeds(state);
     if (pruned.changed) {
-      const synced = this.syncCoreMirrors(pruned.nextState, userId);
+      const synced = capWorkspaceCollections(this.syncCoreMirrors(pruned.nextState, userId));
       this.workspaceRepo.set(userId, synced);
       return synced;
     }
-    const synced = this.syncCoreMirrors(state, userId);
+    const synced = capWorkspaceCollections(this.syncCoreMirrors(state, userId));
     if (JSON.stringify(synced) !== JSON.stringify(state)) this.workspaceRepo.set(userId, synced);
     return synced;
   }
 
   handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): void {
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const next = this.syncCoreMirrors(state, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastWorkspaceState(userId, next);
+      this.updateWorkspaceNowOrQueue(
+        userId,
+        (state) => this.syncCoreMirrors(state, userId),
+        (next) => this.hub?.broadcastWorkspaceState(userId, next)
+      );
     }
   }
 
-  handleCoreLog(coreId: string, entry: CoreLogEntry): void {
+  async handleCoreLog(coreId: string, entry: CoreLogEntry): Promise<void> {
     const tagged = { ...entry, coreId };
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const next = this.syncCoreMirrors({
-        ...state,
-        coreLogs: [tagged, ...state.coreLogs].slice(0, 160),
-      }, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastWorkspaceState(userId, next);
+      await this.updateWorkspaceNowOrQueue(
+        userId,
+        (state) => this.syncCoreMirrors({
+          ...state,
+          coreLogs: [tagged, ...state.coreLogs].slice(0, 160),
+        }, userId),
+        (next) => this.hub?.broadcastWorkspaceState(userId, next)
+      );
     }
   }
 
   handleCoreSnapshot(coreId: string, snapshot: CoreStateSnapshot): void {
     const traceparent = createTraceparent();
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const merged = applyCoreSnapshotToState(state, snapshot, traceparent, coreId);
-      const next = this.syncCoreMirrors(merged, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastWorkspaceState(userId, next, traceparent);
+      this.updateWorkspaceNowOrQueue(
+        userId,
+        (state) => this.syncCoreMirrors(
+          applyCoreSnapshotToState(state, snapshot, traceparent, coreId), userId
+        ),
+        (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
+      );
     }
   }
 
   handleCoreZigbeeData(coreId: string, event: CoreZigbeeDeviceEvent): void {
     const traceparent = createTraceparent();
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const { nextState, eventLog } = applyCoreZigbeeDataToState(
-        state,
-        { ...event, coreId },
-        traceparent
-      );
-      const next = this.syncCoreMirrors(nextState, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
+      this.updateWorkspaceNowOrQueue(userId, (state) => {
+        const { nextState, eventLog } = applyCoreZigbeeDataToState(
+          state, { ...event, coreId }, traceparent
+        );
+        const next = this.syncCoreMirrors(nextState, userId);
+        this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
+        return next;
+      });
     }
   }
 
   handleTuyaLocalData(coreId: string, event: TuyaLocalDataEvent): void {
     const traceparent = createTraceparent();
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const { nextState, eventLog } = applyTuyaLocalDataToState(
-        state,
-        { ...event, coreId },
-        undefined,
-        traceparent
-      );
-      const next = this.syncCoreMirrors(nextState, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
+      this.updateWorkspaceNowOrQueue(userId, (state) => {
+        const { nextState, eventLog } = applyTuyaLocalDataToState(
+          state, { ...event, coreId }, undefined, traceparent
+        );
+        const next = this.syncCoreMirrors(nextState, userId);
+        this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
+        return next;
+      });
     }
   }
 
   handleTuyaLocalConnectionChange(coreId: string, deviceId: string, online: boolean): void {
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const next = this.syncCoreMirrors({
-        ...state,
-        devices: state.devices.map((d) =>
-          d.tuyaDeviceId === deviceId && (!d.coreId || d.coreId === coreId)
-            ? { ...d, online }
-            : d
-        ),
-      }, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastWorkspaceState(userId, next);
+      this.updateWorkspaceNowOrQueue(
+        userId,
+        (state) => this.syncCoreMirrors({
+          ...state,
+          devices: state.devices.map((d) =>
+            d.tuyaDeviceId === deviceId && (!d.coreId || d.coreId === coreId)
+              ? { ...d, online }
+              : d
+          ),
+        }, userId),
+        (next) => this.hub?.broadcastWorkspaceState(userId, next)
+      );
     }
   }
 
   handleMqttStatusUpdate(coreId: string): void {
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      const next = this.syncCoreMirrors(state, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastWorkspaceState(userId, next);
+      this.updateWorkspaceNowOrQueue(
+        userId,
+        (state) => this.syncCoreMirrors(state, userId),
+        (next) => this.hub?.broadcastWorkspaceState(userId, next)
+      );
     }
   }
 
   handleCloudMqttStatus(): void {
     const ownerId = this.cloudMqttBridge?.getPersistedConfig()?.ownerId;
     if (!ownerId) return;
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (userId !== ownerId) continue;
-      const next = this.syncCoreMirrors(state, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastWorkspaceState(userId, next);
+      this.updateWorkspaceNowOrQueue(
+        userId,
+        (state) => this.syncCoreMirrors(state, userId),
+        (next) => this.hub?.broadcastWorkspaceState(userId, next)
+      );
     }
   }
 
@@ -452,15 +541,16 @@ export class WorkspaceUseCases {
     const snapshot = client?.ingestCloudMqttState(envelope, coreKey);
     if (!client) return;
 
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, client.id)) continue;
-      const base =
-        client && snapshot
-          ? applyCoreSnapshotToState(state, snapshot, traceparent, client.id)
-          : state;
-      const next = this.syncCoreMirrors(base, userId);
-      this.workspaceRepo.set(userId, next);
-      this.hub?.broadcastWorkspaceState(userId, next, traceparent);
+      this.updateWorkspaceNowOrQueue(
+        userId,
+        (state) => this.syncCoreMirrors(
+          snapshot ? applyCoreSnapshotToState(state, snapshot, traceparent, client.id) : state,
+          userId
+        ),
+        (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
+      );
     }
   }
 
@@ -475,13 +565,16 @@ export class WorkspaceUseCases {
     const entries = this.workspaceRepo.entries();
     if (entries.length === 0) return;
 
-    for (const { userId, state: initialState } of entries) {
+    for (const { userId } of entries) {
       if (!this.ownsCore(userId, client.id)) continue;
+      await this.withUserMutation(userId, async () => {
+      const initialState = this.workspaceRepo.get(userId);
+      if (!initialState) return;
       let currentState = initialState;
       let lastDeltaLog: MqttPacketLog | null = null;
       let mutated = false;
 
-      for (const pkt of batch.packets) {
+      for (const pkt of batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS)) {
         const receivedAtIso = pkt.receivedAtIso || batch.sentAtIso || nowIso();
         if (pkt.kind === 'mqtt' && pkt.topic && pkt.payloadText !== undefined) {
           const result = ingestMqttPacketIntoState(currentState, {
@@ -587,7 +680,7 @@ export class WorkspaceUseCases {
         }
       }
 
-      if (!mutated) continue;
+      if (!mutated) return;
       const finalized = this.syncCoreMirrors(currentState, userId);
       this.workspaceRepo.set(userId, finalized);
       if (lastDeltaLog) {
@@ -595,14 +688,18 @@ export class WorkspaceUseCases {
       } else {
         this.hub?.broadcastWorkspaceState(userId, finalized);
       }
+      });
     }
   }
 
   async handleIncomingMqttPacket(coreId: string, packet: IncomingMqttPacket): Promise<void> {
-    for (const { userId, state } of this.workspaceRepo.entries()) {
+    for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
+      await this.withUserMutation(userId, async () => {
+      const state = this.workspaceRepo.get(userId);
+      if (!state) return;
       const result = ingestMqttPacketIntoState(state, { ...packet, coreId });
-      if (!result) continue;
+      if (!result) return;
 
       let nextState = this.syncCoreMirrors(result.nextState, userId);
 
@@ -626,6 +723,7 @@ export class WorkspaceUseCases {
 
       this.workspaceRepo.set(userId, nextState);
       this.hub?.broadcastTelemetryDelta(userId, result.packetLog, nextState);
+      });
     }
   }
 
@@ -634,6 +732,17 @@ export class WorkspaceUseCases {
     action: WsClientAction,
     data: Record<string, unknown>,
     traceparent = createTraceparent()
+  ): Promise<AppState> {
+    return this.withUserMutation(userId, () =>
+      this.executeCommandSerial(userId, action, data, traceparent)
+    );
+  }
+
+  private async executeCommandSerial(
+    userId: string,
+    action: WsClientAction,
+    data: Record<string, unknown>,
+    traceparent: string
   ): Promise<AppState> {
     let state = this.getOrCreateWorkspace(userId);
     const user = this.userRepo.findById(userId);
@@ -1042,6 +1151,11 @@ export class WorkspaceUseCases {
         const rawPayload = data.payload;
         if (!topic) {
           throw validationError('MQTT topic required.', { topic: 'MQTT topic required.' });
+        }
+        if (!isSafeMqttPublishTopic(topic)) {
+          throw validationError('MQTT topic is reserved or contains forbidden characters.', {
+            topic: 'Use a publish topic without wildcards, null bytes, or reserved prefixes.',
+          });
         }
 
         let parsed: Record<string, unknown>;
