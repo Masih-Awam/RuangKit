@@ -142,8 +142,19 @@ describe('server/infrastructure/repositories', () => {
     });
     expect(coreRepo.listLogs('c2', 10)[0].deviceId).toBe('dev1');
     expect(coreRepo.listLogs(undefined, 10)).toHaveLength(2);
+    for (let i = 0; i < 375; i += 1) {
+      coreRepo.appendLog('c1', {
+        id: `prune-${i}`,
+        coreId: 'c1',
+        timestamp: `2026-01-02T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z`,
+        level: 'info',
+        module: 'system',
+        message: 'retention check',
+      });
+    }
+    expect(coreRepo.listLogs(undefined, 1000)).toHaveLength(300);
     coreRepo.clearLogs('c1');
-    expect(coreRepo.listLogs()).toHaveLength(1);
+    expect(coreRepo.listLogs()).toHaveLength(0);
     coreRepo.clearLogs();
     expect(coreRepo.listLogs()).toHaveLength(0);
     expect(coreRepo.delete('c1')).toBe(true);

@@ -138,15 +138,15 @@ function makeRegistry(clients: IRuangKitCoreClient[] = []): ICoreRegistry {
   const map = new Map<string, IRuangKitCoreClient>(clients.map((c) => [c.id, c]));
   const owners = new Map<string, string>(clients.map((c) => [c.id, 'u1']));
   return {
-    listNodes: vi.fn((counts = {}) =>
-      Array.from(map.values()).map((c) => c.getNodeSummary(counts[c.id] ?? 0))
+    listNodes: vi.fn((counts = new Map<string, number>()) =>
+      Array.from(map.values()).map((c) => c.getNodeSummary(counts.get(c.id) ?? 0))
     ),
     getClient: vi.fn((id) => map.get(id)),
     getOwnerId: vi.fn((id) => owners.get(id)),
-    listNodesForOwner: vi.fn((ownerId, counts = {}) =>
+    listNodesForOwner: vi.fn((ownerId, counts = new Map<string, number>()) =>
       Array.from(map.values())
         .filter((c) => owners.get(c.id) === ownerId)
-        .map((c) => c.getNodeSummary(counts[c.id] ?? 0))
+        .map((c) => c.getNodeSummary(counts.get(c.id) ?? 0))
     ),
     findClientByCoreKey: vi.fn((key) =>
       Array.from(map.values()).find((c) => c.getCoreKey() === key)
@@ -249,7 +249,7 @@ describe('server/application/WorkspaceUseCases', () => {
 
   it('serializes concurrent network and profile mutations for one user', async () => {
     const core = makeMockCoreClient();
-    const { uc, wsRepo, db } = setup([core]);
+    const { uc, wsRepo, userRepo, db } = setup([core]);
     uc.getOrCreateWorkspace('u1');
     let releasePublish!: () => void;
     vi.mocked(core.publishMqtt).mockImplementation(
@@ -273,8 +273,84 @@ describe('server/application/WorkspaceUseCases', () => {
     releasePublish();
     await Promise.all([publish, profileUpdate, coreLog]);
     expect(wsRepo.get('u1')?.profile.name).toBe('Updated Name');
+    expect(userRepo.findById('u1')?.name).toBe('Updated Name');
     expect(wsRepo.get('u1')?.activityLogs).toHaveLength(1);
     expect(wsRepo.get('u1')?.coreLogs.some((entry) => entry.id === 'queued-core-log')).toBe(true);
+    db.close();
+  });
+
+  it('counts devices with prototype-like Core IDs through a Map', () => {
+    const { uc, wsRepo, registry, db } = setup([makeMockCoreClient()]);
+    const state = uc.getOrCreateWorkspace('u1');
+    wsRepo.set('u1', {
+      ...state,
+      devices: [{ ...state.devices[0], coreId: '__proto__' }],
+    });
+    uc.getOrCreateWorkspace('u1');
+    const counts = vi.mocked(registry.listNodesForOwner).mock.calls.at(-1)?.[1];
+    expect(counts).toBeInstanceOf(Map);
+    expect(counts?.get('__proto__')).toBe(1);
+    db.close();
+  });
+
+  it('bounds pending per-user mutation work with a retryable 429', async () => {
+    const core = makeMockCoreClient();
+    const { uc, db } = setup([core]);
+    let releasePublish!: () => void;
+    vi.mocked(core.publishMqtt).mockImplementation(
+      () => new Promise<void>((resolve) => { releasePublish = resolve; })
+    );
+    const active = uc.executeCommand('u1', 'mqtt:publish', {
+      topic: 'sensors/allowed', payload: { state: true },
+    });
+    const queued = Array.from({ length: 99 }, (_, index) =>
+      uc.executeCommand('u1', 'profile:update', { name: `Queued User ${index}` })
+    );
+    await expect(uc.executeCommand('u1', 'profile:update', { name: 'Overflow User' }))
+      .rejects.toMatchObject({ status: 429, slug: 'workspace-busy' });
+    releasePublish();
+    await Promise.all([active, ...queued]);
+    db.close();
+  });
+
+  it('requires the automation source topic and observes the cooldown', async () => {
+    const core = makeMockCoreClient();
+    const { uc, wsRepo, db } = setup([core]);
+    const state = uc.getOrCreateWorkspace('u1');
+    const target = { ...state.devices[0], id: 'target-device', coreId: 'core-1', protocol: 'mqtt', isOn: false };
+    const mcu = {
+      id: 'core-1-mcu-shelly', name: 'Source', boardModel: 'MQTT', roomId: 'all',
+      firmware: '1', ipAddress: 'mqtt', macAddress: 'source', authToken: 'tls', online: true,
+      rssi: -40, uptime: 'Live', freeHeapKb: 10, mqttTopic: 'gw/expected/shelly/data',
+      commandTopic: '', mapX: 1, mapY: 1,
+      pins: [{ pin: 'W', label: 'Power', dataType: 'float', direction: 'input', value: 50, lastUpdated: 'now' }],
+      coreId: 'core-1',
+    } as AppState['microcontrollers'][number];
+    const rule = {
+      id: 'source-rule', name: 'Source only', enabled: true,
+      trigger: { type: 'virtualPin', sourceId: 'mcu-shelly', sourceLabel: mcu.name, pin: 'W', operator: '>', threshold: 1 },
+      action: { type: 'device', targetId: target.id, targetLabel: target.name, value: true },
+    } as AppState['automations'][number];
+    wsRepo.set('u1', { ...state, devices: [target], microcontrollers: [mcu], automations: [rule] });
+
+    await uc.handleIncomingMqttPacket('core-1', {
+      coreId: 'core-1', topic: 'gw/unrelated/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 50 }),
+    });
+    expect(wsRepo.get('u1')?.automations[0].lastRun).toBeUndefined();
+
+    wsRepo.set('u1', { ...wsRepo.get('u1')!, microcontrollers: [mcu], devices: [target] });
+    await uc.handleIncomingMqttPacket('core-1', {
+      coreId: 'core-1', topic: 'gw/expected/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 50 }),
+    });
+    const firstRun = wsRepo.get('u1')?.automations[0].lastRun;
+    expect(firstRun).toBeTruthy();
+    await uc.handleIncomingMqttPacket('core-1', {
+      coreId: 'core-1', topic: 'gw/expected/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 50 }),
+    });
+    expect(wsRepo.get('u1')?.automations[0].lastRun).toBe(firstRun);
     db.close();
   });
 
@@ -406,7 +482,7 @@ describe('server/application/WorkspaceUseCases', () => {
   });
 
   it('covers all event handler methods, cloud telemetry batches, and automation evaluation rules', async () => {
-    const { uc, hub, registry, db } = setup();
+    const { uc, hub, registry, userRepo, db } = setup();
     uc.getOrCreateWorkspace('u1');
 
     uc.handleCoreStatusUpdate('core-1', {
@@ -700,7 +776,7 @@ describe('server/application/WorkspaceUseCases', () => {
   });
 
   it('covers every executeCommand action, MCU pin sync, group cleanup, and notifications', async () => {
-    const { uc, wsRepo, db } = setup();
+    const { uc, wsRepo, userRepo, db } = setup();
     uc.getOrCreateWorkspace('u1');
 
     const noCore = setup([], false);
@@ -755,7 +831,8 @@ describe('server/application/WorkspaceUseCases', () => {
 
     await expect(uc.executeCommand('u1', 'room:add', { name: '' })).rejects.toThrow();
     const sRoom = await uc.executeCommand('u1', 'room:add', { name: 'Studio', floor: 'F2' });
-    const studioId = sRoom.rooms[0].id;
+    const studioId = sRoom.rooms.find((room) => room.name === 'Studio')!.id;
+    expect(studioId).toMatch(/^room-[0-9a-f-]{36}$/i);
     await uc.executeCommand('u1', 'room:add', { name: 'Hall' });
 
     await expect(uc.executeCommand('u1', 'device:provision', { name: 'A' })).rejects.toThrow();
@@ -769,11 +846,13 @@ describe('server/application/WorkspaceUseCases', () => {
       uc.executeCommand('u1', 'device:level', { deviceId: 'x', level: 150 })
     ).rejects.toThrow();
 
-    await uc.executeCommand('u1', 'device:provision', {
+    const provisioned = await uc.executeCommand('u1', 'device:provision', {
       name: 'MQTT Switch',
       roomId: studioId,
       protocol: 'mqtt',
     });
+    expect(provisioned.devices.find((device) => device.name === 'MQTT Switch')?.id)
+      .toMatch(/^dev-core-1-[0-9a-f-]{36}$/i);
     await uc.executeCommand('u1', 'device:provision', {
       name: 'Zigbee Bulb',
       roomId: studioId,
@@ -814,7 +893,7 @@ describe('server/application/WorkspaceUseCases', () => {
     const zbDev = cur.devices.find((d) => d.name === 'Zigbee Bulb')!;
     const tuyaCloudDev = cur.devices.find((d) => d.tuyaDeviceId === 'tc-1')!;
     const tuyaLocalDev = cur.devices.find((d) => d.tuyaDeviceId === 'tl-99')!;
-    const plcP1 = cur.devices.find((d) => d.id === 'mqtt-plc-p1')!;
+    const plcP1 = cur.devices.find((d) => d.id === 'core-1-mqtt-plc-p1')!;
 
     await uc.executeCommand('u1', 'device:toggle', { deviceId: mqttDev.id, source: 'UI' });
     await uc.executeCommand('u1', 'device:toggle', { deviceId: zbDev.id });
@@ -846,7 +925,7 @@ describe('server/application/WorkspaceUseCases', () => {
       uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'missing', pinName: 'P1' })
     ).rejects.toThrow();
     await uc.executeCommand('u1', 'mcu:pin:set', {
-      mcuId: 'mcu-plc-control',
+      mcuId: 'core-1-mcu-plc-control',
       pinName: 'P1',
       value: true,
     });
@@ -894,7 +973,7 @@ describe('server/application/WorkspaceUseCases', () => {
       icon: 'moon',
       actions: [
         { targetType: 'device', targetId: mqttDev.id, value: true },
-        { targetType: 'virtualPin', targetId: 'mcu-plc-control', virtualPin: 'P1' },
+        { targetType: 'virtualPin', targetId: 'core-1-mcu-plc-control', virtualPin: 'P1' },
       ],
     });
     const sceneId = sScene.scenes[0].id;
@@ -904,7 +983,7 @@ describe('server/application/WorkspaceUseCases', () => {
     await expect(uc.executeCommand('u1', 'widget:add', { title: '' })).rejects.toThrow();
     const sWgt = await uc.executeCommand('u1', 'widget:add', {
       title: 'Power',
-      mcuId: 'mcu-plc-control',
+      mcuId: 'core-1-mcu-plc-control',
       virtualPin: 'P1',
       roomId: studioId,
       unit: 'W',
@@ -964,6 +1043,10 @@ describe('server/application/WorkspaceUseCases', () => {
       email: 'raka2@ruangkit.io',
       mqttBrokerHost: 'mqtts://b.test',
       twoFactorEnabled: true,
+    });
+    expect(userRepo.findById('u1')).toMatchObject({
+      name: 'Raka Updated',
+      email: 'raka2@ruangkit.io',
     });
 
     // Inject unread notification so notifications:read-all covers map callback

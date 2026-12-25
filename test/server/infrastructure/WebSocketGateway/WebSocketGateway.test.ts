@@ -20,6 +20,7 @@ import { createTraceparent } from '../../../../src/domain/standards.ts';
 
 interface FakeWsSocket extends EventEmitter {
   readyState: number;
+  bufferedAmount: number;
   send: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
   ping: ReturnType<typeof vi.fn>;
@@ -29,6 +30,7 @@ interface FakeWsSocket extends EventEmitter {
 function makeFakeWs(readyState: number = WebSocket.OPEN): FakeWsSocket {
   const ee = new EventEmitter() as FakeWsSocket;
   ee.readyState = readyState;
+  ee.bufferedAmount = 0;
   ee.send = vi.fn();
   ee.close = vi.fn();
   ee.ping = vi.fn();
@@ -298,6 +300,16 @@ describe('server/infrastructure/WebSocketGateway', () => {
     internal.sendFrame(fakeWsClosed as unknown as WebSocket, { type: 'pong' });
     gwTimed.broadcastWorkspaceState(regRes.user.id, state);
     gwTimed.broadcastAllWorkspaces(() => state);
+
+    const fakeWsSlow = makeFakeWs(WebSocket.OPEN);
+    fakeWsSlow.bufferedAmount = 1_048_577;
+    internal.handleConnection(fakeWsSlow as unknown as WebSocket);
+    for (const client of internal.clients.values()) {
+      if (client.socket === (fakeWsSlow as unknown as WebSocket)) client.userId = regRes.user.id;
+    }
+    gwTimed.broadcastWorkspaceState(regRes.user.id, state);
+    expect(fakeWsSlow.close).toHaveBeenCalledWith(1013, 'Client is too slow');
+    expect([...internal.clients.values()].some((client) => client.socket === (fakeWsSlow as unknown as WebSocket))).toBe(false);
 
     const fakeWs2 = makeFakeWs(WebSocket.OPEN);
     internal.handleConnection(fakeWs2 as unknown as WebSocket);

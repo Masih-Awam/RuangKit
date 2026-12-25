@@ -26,7 +26,8 @@ interface TelemetryMapperStrategy {
     topic: string,
     payload: Record<string, unknown>,
     traceparent: string,
-    timestamp: string
+    timestamp: string,
+    coreId: string
   ): { nextState: AppState; deviceId: string; summary: string; metrics: Record<string, number | boolean | string> };
 }
 
@@ -133,8 +134,8 @@ function updateEnergyFromState(state: AppState, timestamp: string): AppState {
 /** Strategy 1: Shelly 3EM (gateway-01/shelly/data) */
 const ShellyMapper: TelemetryMapperStrategy = {
   matches: (topic) => /\/shelly\/data$/i.test(topic),
-  apply: (state, topic, payload, traceparent, timestamp) => {
-    const prevDev = state.devices.find((d) => d.id === 'mqtt-shelly');
+  apply: (state, topic, payload, traceparent, timestamp, coreId) => {
+    const prevDev = state.devices.find((d) => d.id === `${coreId}-mqtt-shelly`);
     const prev = prevDev?.metrics ?? {};
 
     const vA = num(payload.Voltage_A) ?? (Number(prev.Voltage_A) || 0);
@@ -178,7 +179,7 @@ const ShellyMapper: TelemetryMapperStrategy = {
 
     const targetRoomId = resolveRoomId(state, prevDev?.roomId);
     const dev: Device = {
-      id: 'mqtt-shelly',
+      id: `${coreId}-mqtt-shelly`,
       name: 'Shelly 3EM',
       roomId: targetRoomId,
       category: 'meters',
@@ -189,7 +190,7 @@ const ShellyMapper: TelemetryMapperStrategy = {
       wattage: watt,
       level: volt,
       unit: 'V',
-      mcuId: 'mcu-shelly',
+      mcuId: `${coreId}-mcu-shelly`,
       signalStrength: -45,
       lastSeen: timestamp,
       mqttTopic: topic,
@@ -198,7 +199,7 @@ const ShellyMapper: TelemetryMapperStrategy = {
     };
 
     const mcu: Microcontroller = {
-      id: 'mcu-shelly',
+      id: `${coreId}-mcu-shelly`,
       name: 'Shelly 3EM',
       boardModel: 'Gateway MQTT',
       roomId: targetRoomId,
@@ -248,12 +249,12 @@ const ShellyMapper: TelemetryMapperStrategy = {
 /** Strategy 2: Power Meters (gateway-01/power-meter-+/data) */
 const PowerMeterMapper: TelemetryMapperStrategy = {
   matches: (topic) => /\/power-meter-[^/]+\/data$/i.test(topic),
-  apply: (state, topic, payload, traceparent, timestamp) => {
+  apply: (state, topic, payload, traceparent, timestamp, coreId) => {
     const slug = topic.split('/')[1] || 'power-meter';
     const numMatch = slug.match(/(\d+)$/);
     const label = numMatch ? `Meter ${numMatch[1]}` : slug;
-    const id = `mqtt-${slug}`;
-    const mcuId = `mcu-${slug}`;
+    const id = `${coreId}-mqtt-${slug}`;
+    const mcuId = `${coreId}-mcu-${slug}`;
 
     const prevDev = state.devices.find((d) => d.id === id);
     const watt = round(num(payload.watt) ?? (Number(prevDev?.metrics?.watt) || 0), 1);
@@ -340,7 +341,7 @@ const PowerMeterMapper: TelemetryMapperStrategy = {
 /** Strategy 3: PLC Control Coils & Indicators (gateway-01/plc-control/data) */
 const PlcControlMapper: TelemetryMapperStrategy = {
   matches: (topic) => /\/plc-control\/data$/i.test(topic),
-  apply: (state, topic, payload, traceparent, timestamp) => {
+  apply: (state, topic, payload, traceparent, timestamp, coreId) => {
     const commandTopic = topic.replace(/\/data$/i, '/set');
     const channels = [1, 2, 3];
     let devices = [...state.devices];
@@ -352,7 +353,7 @@ const PlcControlMapper: TelemetryMapperStrategy = {
     for (const ch of channels) {
       const coilKey = `P${ch} Coil`;
       const indKey = `P${ch} Indicator`;
-      const devId = `mqtt-plc-p${ch}`;
+      const devId = `${coreId}-mqtt-plc-p${ch}`;
       const existing = devices.find((d) => d.id === devId);
 
       const coilVal =
@@ -381,7 +382,7 @@ const PlcControlMapper: TelemetryMapperStrategy = {
         isFavorite: ch <= 2,
         online: true,
         wattage: coilVal ? 12 : 0,
-        mcuId: 'mcu-plc-control',
+        mcuId: `${coreId}-mcu-plc-control`,
         virtualPin: `P${ch}`,
         signalStrength: -42,
         lastSeen: timestamp,
@@ -413,7 +414,7 @@ const PlcControlMapper: TelemetryMapperStrategy = {
     }
 
     const mcu: Microcontroller = {
-      id: 'mcu-plc-control',
+      id: `${coreId}-mcu-plc-control`,
       name: 'PLC Control',
       boardModel: 'PLC Node',
       roomId: resolveRoomId(state),
@@ -438,7 +439,7 @@ const PlcControlMapper: TelemetryMapperStrategy = {
         devices,
         microcontrollers: upsertMcu(state.microcontrollers, mcu),
       },
-      deviceId: 'mcu-plc-control',
+      deviceId: `${coreId}-mcu-plc-control`,
       summary: summaryParts.join(' · ') || 'Heartbeat',
       metrics: mergedMetrics,
     };
@@ -448,11 +449,11 @@ const PlcControlMapper: TelemetryMapperStrategy = {
 /** Strategy 4: Zigbee2MQTT Sensor (gateway-01/0x.../data) */
 const ZigbeeSensorMapper: TelemetryMapperStrategy = {
   matches: (topic) => /\/0x[0-9a-f]+\/data$/i.test(topic),
-  apply: (state, topic, payload, traceparent, timestamp) => {
+  apply: (state, topic, payload, traceparent, timestamp, coreId) => {
     const ieee = topic.split('/').find((seg) => /^0x[0-9a-f]+$/i.test(seg))!;
     const shortId = ieee.slice(-4).toUpperCase();
-    const id = `mqtt-zigbee-${ieee.toLowerCase()}`;
-    const mcuId = `mcu-zigbee-${ieee.toLowerCase()}`;
+    const id = `${coreId}-mqtt-zigbee-${ieee.toLowerCase()}`;
+    const mcuId = `${coreId}-mcu-zigbee-${ieee.toLowerCase()}`;
 
     const prev = state.devices.find((d) => d.id === id);
     const temp = round(num(payload.temperature) ?? (Number(prev?.metrics?.temperature) || 0), 1);
@@ -541,9 +542,9 @@ const ZigbeeSensorMapper: TelemetryMapperStrategy = {
 /** Strategy 5: Generic MQTT JSON fallback (OCP extensible) */
 const GenericJsonMapper: TelemetryMapperStrategy = {
   matches: () => true,
-  apply: (state, topic, payload, traceparent, timestamp) => {
+  apply: (state, topic, payload, traceparent, timestamp, coreId) => {
     const cleanSlug = topic.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
-    const id = `mqtt-${cleanSlug}`;
+    const id = `${coreId}-mqtt-${cleanSlug}`;
     const shortName = topic.split('/').filter(Boolean).slice(-2, -1)[0] || topic;
 
     const cleanMetrics: Record<string, number | boolean | string> = {};
@@ -617,20 +618,23 @@ export function ingestMqttPacketIntoState(
     packet.topic,
     parsed,
     traceparent,
-    timestamp
+    timestamp,
+    coreId
   );
 
   const taggedDevices = mappedState.devices.map((d) =>
-    d.id === deviceId || d.mqttTopic === packet.topic
-      ? { ...d, coreId, coreManaged: true }
+    (d.id === deviceId || d.mqttTopic === packet.topic) && (!d.coreId || d.coreId === coreId)
+      ? { ...d, id: d.id.startsWith(`${coreId}-`) ? d.id : `${coreId}-${d.id}`, coreId, coreManaged: true }
       : d
   );
   const taggedMcus = mappedState.microcontrollers.map((m) =>
-    m.mqttTopic === packet.topic ? { ...m, coreId } : m
+    m.mqttTopic === packet.topic && (!m.coreId || m.coreId === coreId)
+      ? { ...m, id: m.id.startsWith(`${coreId}-`) ? m.id : `${coreId}-${m.id}`, coreId }
+      : m
   );
 
   const packetLog: MqttPacketLog = {
-    id: `pkt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `pkt-${crypto.randomUUID()}`,
     coreId,
     topic: packet.topic,
     deviceId,

@@ -170,8 +170,8 @@ export function upsertTuyaCloudDevices(
       continue;
     }
     const parsed = extractMetricsFromCloudStatus(snap.status);
-    const id = `tuya-${snap.id}`;
-    const idx = devices.findIndex((d) => d.id === id || d.tuyaDeviceId === snap.id);
+    const id = `${coreId}-tuya-${snap.id}`;
+    const idx = devices.findIndex((d) => d.coreId === coreId && (d.id === id || d.tuyaDeviceId === snap.id));
     const prev = idx >= 0 ? devices[idx] : undefined;
     const mode = prev?.tuyaMode ?? 'cloud';
     const fallbackName =
@@ -251,7 +251,7 @@ export function applyTuyaCloudEventToState(
       .join(' · ') || (event.online === false ? 'offline' : 'online');
 
   const eventLog: MqttPacketLog = {
-    id: `tuya-evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `tuya-evt-${crypto.randomUUID()}`,
     coreId,
     topic: `tuya/cloud/${event.deviceId}`,
     deviceId: `tuya-${event.deviceId}`,
@@ -291,13 +291,13 @@ export function applyTuyaLocalDataToState(
   const ts = event.receivedAtIso || nowIso();
   const coreId = event.coreId || state.activeCoreId || 'core-primary';
   const idx = state.devices.findIndex(
-    (d) => d.tuyaDeviceId === event.deviceId || d.id === `tuya-${event.deviceId}`
+    (d) => d.coreId === coreId && (d.tuyaDeviceId === event.deviceId || d.id === `${coreId}-tuya-local-${event.deviceId}`)
   );
   const devices = [...state.devices];
 
   if (idx === -1) {
     devices.push({
-      id: `tuya-${event.deviceId}`,
+      id: `${coreId}-tuya-local-${event.deviceId}`,
       name: meta?.name || `Tuya ${event.deviceId.slice(-4)}`,
       roomId: meta?.roomId || state.rooms[0]?.id || '',
       category: meta?.category || 'switches',
@@ -348,7 +348,7 @@ export function applyTuyaLocalDataToState(
       .join(' · ') || 'Local DPS';
 
   const eventLog: MqttPacketLog = {
-    id: `tuya-loc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `tuya-loc-${crypto.randomUUID()}`,
     coreId,
     topic: `tuya/local/${event.deviceId}`,
     deviceId: `tuya-${event.deviceId}`,
@@ -461,7 +461,7 @@ export function applyCoreZigbeeDataToState(
       .join(' · ') || 'Zigbee Core';
 
   const eventLog: MqttPacketLog = {
-    id: `core-zb-evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `core-zb-evt-${crypto.randomUUID()}`,
     coreId,
     topic: `core/zigbee/${event.friendlyName || event.ieeeAddress}`,
     deviceId: id,
@@ -544,7 +544,7 @@ export function applyCoreSnapshotToState(
     .map((l) => ({ ...l, coreId }));
   const otherCoreLogs = next.coreLogs.filter((l) => l.coreId && l.coreId !== coreId);
   const mergedLogs = [...incomingLogs, ...otherCoreLogs]
-    .sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1))
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
     .slice(0, 160);
 
   return {

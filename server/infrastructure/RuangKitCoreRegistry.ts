@@ -158,16 +158,16 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     this.unsubs.clear();
   }
 
-  listNodes(deviceCountByCore: Record<string, number> = {}): CoreNode[] {
+  listNodes(deviceCountByCore: ReadonlyMap<string, number> = new Map()): CoreNode[] {
     return Array.from(this.clients.values()).map((c) =>
-      c.getNodeSummary(deviceCountByCore[c.id] ?? 0)
+      c.getNodeSummary(deviceCountByCore.get(c.id) ?? 0)
     );
   }
 
-  listNodesForOwner(ownerId: string, deviceCountByCore: Record<string, number> = {}): CoreNode[] {
+  listNodesForOwner(ownerId: string, deviceCountByCore: ReadonlyMap<string, number> = new Map()): CoreNode[] {
     return this.coreRepo.listByOwner(ownerId).flatMap((record) => {
       const client = this.clients.get(record.id);
-      return client ? [client.getNodeSummary(deviceCountByCore[record.id] ?? 0)] : [];
+      return client ? [client.getNodeSummary(deviceCountByCore.get(record.id) ?? 0)] : [];
     });
   }
 
@@ -211,7 +211,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     const isNew = !requestedId || !this.clients.has(requestedId);
     const targetId =
       requestedId ||
-      `core-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      `core-${crypto.randomUUID()}`;
 
     const existingRecord = this.coreRepo.findById(targetId);
     if (input.ownerId && existingRecord && existingRecord.ownerId !== input.ownerId) {
@@ -267,7 +267,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
 
     try {
-      await client.configure(
+      const configuredSnapshot = await client.configure(
         {
           name: resolvedName,
           url: resolvedUrl,
@@ -294,7 +294,8 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         return { client };
       }
 
-      const snapshot = await client.syncState(traceparent);
+      const snapshot = configuredSnapshot;
+      if (!snapshot) throw new Error('Core configure completed without a state snapshot.');
 
       const ts = nowIso();
       this.coreRepo.upsert({
