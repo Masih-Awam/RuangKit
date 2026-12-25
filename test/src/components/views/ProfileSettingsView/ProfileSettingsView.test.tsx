@@ -17,6 +17,7 @@ describe('src/components/views/ProfileSettingsView', () => {
 
   it('handles profile editing, member management, 2FA, broker/core actions, and workspace actions', () => {
     vi.useFakeTimers();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onUpdateProfile = vi.fn();
     const onAddMember = vi.fn();
     const onRemoveMember = vi.fn();
@@ -98,9 +99,9 @@ describe('src/components/views/ProfileSettingsView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Nadia Kusuma' }));
     expect(onRemoveMember).toHaveBeenCalledWith('mem-2');
 
-    // 2FA, Cloud MQTT, Cores, Reset, Logout
-    fireEvent.click(screen.getByRole('switch', { name: 'Toggle 2FA' }));
-    expect(onUpdateProfile).toHaveBeenCalledWith({ twoFactorEnabled: false });
+    // 2FA is clearly disabled until real enrollment and login challenge support exists.
+    expect(screen.getByText('Coming soon')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Toggle 2FA' })).toBeNull();
 
     const configureButtons = screen.getAllByRole('button', { name: 'Configure' });
     fireEvent.click(configureButtons[0]);
@@ -168,5 +169,65 @@ describe('src/components/views/ProfileSettingsView', () => {
     expect(onAddMember).toHaveBeenLastCalledWith(
       expect.objectContaining({ locationLabel: 'Home' })
     );
+  });
+
+  it('syncs edited profile inputs with refreshed profile data and sanitizes generated emails', () => {
+    const onAddMember = vi.fn();
+    const props = {
+      state: createMockAppState(),
+      user: mockUser,
+      onUpdateProfile: vi.fn(),
+      onAddMember,
+      onRemoveMember: vi.fn(),
+      onOpenMqttConnect: vi.fn(),
+      onOpenCoreConnect: vi.fn(),
+      onSyncCore: vi.fn(),
+      onAddCore: vi.fn(),
+      onRemoveCore: vi.fn(),
+      onResetWorkspace: vi.fn(),
+      onLogout: vi.fn(),
+      onNotifyError: vi.fn(),
+    };
+    const { rerender } = render(<ProfileSettingsView {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Profile name'), { target: { value: 'Unsaved' } });
+    rerender(
+      <ProfileSettingsView
+        {...props}
+        state={{ ...props.state, profile: { ...props.state.profile, name: 'Updated Profile', email: 'updated@example.com' } }}
+      />
+    );
+    expect(screen.getByLabelText('Profile name')).toHaveValue('Updated Profile');
+    expect(screen.getByLabelText('Profile email')).toHaveValue('updated@example.com');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+    fireEvent.change(screen.getByLabelText('Member name'), { target: { value: "Ava O'Neil!" } });
+    fireEvent.submit(screen.getByLabelText('Member name').closest('form')!);
+    expect(onAddMember).toHaveBeenCalledWith(expect.objectContaining({ email: 'ava.o.neil@ruangkit.io' }));
+  });
+
+  it('cancels a destructive workspace reset when confirmation is declined', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const onResetWorkspace = vi.fn();
+    render(
+      <ProfileSettingsView
+        state={createMockAppState()}
+        user={mockUser}
+        onUpdateProfile={vi.fn()}
+        onAddMember={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onAddCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={onResetWorkspace}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
+    expect(confirm).toHaveBeenCalled();
+    expect(onResetWorkspace).not.toHaveBeenCalled();
   });
 });

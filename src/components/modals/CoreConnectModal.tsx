@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, RefreshCw, Server, Trash2, X } from 'lucide-react';
 import type { CoreNode } from '../../types/iot';
+import { validateCoreUrl } from '../../utils/secureUrls';
 
 interface CoreConnectModalProps {
   open: boolean;
@@ -82,6 +83,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     const cleanUrl = url.trim();
     const cleanToken = token.trim();
     const cleanCoreKey = coreKey.trim();
+    const coreUrlValidation = cleanUrl ? validateCoreUrl(cleanUrl) : null;
 
     if ((mode === 'add' || cleanName.length > 0) && (cleanName.length < 2 || cleanName.length > 80)) {
       errs.name = 'Core name min 2 characters.';
@@ -92,6 +94,9 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       : cleanCoreKey ? (cleanUrl ? 'hybrid' : 'cloud-mqtt') : 'http';
     if (nextTransport !== 'cloud-mqtt' && !cleanUrl) {
       errs.url = 'Core Domain URL required.';
+    }
+    if (cleanUrl && coreUrlValidation && !coreUrlValidation.valid) {
+      errs.url = coreUrlValidation.message;
     }
 
     if (nextTransport !== 'cloud-mqtt' && cleanUrl && (mode === 'add' || !coreNode?.tokenSet) && !cleanToken) {
@@ -105,12 +110,18 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       return;
     }
 
+    if (coreUrlValidation?.valid && !coreUrlValidation.secure && !window.confirm(
+      'This Core URL uses an unencrypted HTTP connection. Its bearer token and commands may be observed on the network. Continue?'
+    )) {
+      return;
+    }
+
     setFieldErrors({});
     if (mode === 'add') {
       onAdd({
         name: cleanName,
         transportMode: nextTransport,
-        url: cleanUrl,
+        url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
         token: cleanToken,
         coreKey: cleanCoreKey || undefined,
       });
@@ -119,7 +130,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
         coreId: coreNode.id,
         name: cleanName || undefined,
         transportMode: nextTransport,
-        url: cleanUrl,
+        url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
         token: cleanToken || undefined,
         coreKey: cleanCoreKey || undefined,
       });
@@ -127,6 +138,8 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     setToken('');
     onClose();
   };
+
+  const coreUrlValidation = url.trim() ? validateCoreUrl(url) : null;
 
   const modeLabel =
     coreNode?.transportMode === 'hybrid'
@@ -238,6 +251,11 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                 {fieldErrors.url}
               </p>
             )}
+            {coreUrlValidation?.valid && !coreUrlValidation.secure && (
+              <p role="note" className="mt-1 text-[11px] text-[#B45309] font-medium">
+                HTTP is unencrypted. Use HTTPS when available; local Core connections may use HTTP.
+              </p>
+            )}
           </div>
 
           <div>
@@ -314,6 +332,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
             <button
               type="button"
               onClick={() => {
+                if (!window.confirm(`Remove ${coreNode.name}? This action cannot be undone.`)) return;
                 onRemove(coreNode.id);
                 onClose();
               }}

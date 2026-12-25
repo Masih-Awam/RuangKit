@@ -97,5 +97,29 @@ describe('src/components/modals/WidgetBuilderModal', () => {
       />
     );
     fireEvent.change(screen.getByLabelText('Smart Hub'), { target: { value: 'mcu-1' } });
+    fireEvent.change(screen.getByLabelText('Control Name'), { target: { value: 'No pin widget' } });
+    fireEvent.submit(screen.getByRole('button', { name: 'Add to Dashboard' }).closest('form')!);
+    expect(screen.getByText('Select a valid virtual pin.')).toBeInTheDocument();
+    expect(onAddWidget).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <WidgetBuilderModal
+        open={false}
+        state={baseState}
+        onClose={onClose}
+        onAddWidget={onAddWidget}
+        onNotifyError={onNotifyError}
+      />
+    );
+    rerender(
+      <WidgetBuilderModal
+        open={true}
+        state={baseState}
+        onClose={onClose}
+        onAddWidget={onAddWidget}
+        onNotifyError={onNotifyError}
+      />
+    );
+    expect(screen.getByLabelText('Control Name')).toHaveValue('');
   });
 });

@@ -197,7 +197,31 @@ describe('src/components/settings/CoreInstallerCard', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Windows' }));
     expect(screen.getByRole('link', { name: 'install.ps1' })).toHaveAttribute(
       'href',
-      'https://ruangkit.io/install.ps1'
+      'https://ruangkit.io/install.ps1?download=1'
     );
+  });
+
+  it('does not render manifest download links with unsafe protocols', async () => {
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 (Windows NT 10.0; Win64)',
+      configurable: true,
+    });
+    const unsafeManifest = {
+      ...makeManifest({ withPackages: true }),
+      bundleZipUrl: 'javascript:alert(1)',
+      scripts: { unix: 'javascript:alert(1)', windows: 'data:text/html,unsafe' },
+      packages: [
+        {
+          id: 'unsafe', os: 'windows', arch: 'amd64', label: 'Unsafe Installer',
+          format: 'exe', filename: 'unsafe.exe', available: true, primary: true,
+          url: 'javascript:alert(1)',
+        },
+      ],
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => unsafeManifest })));
+    render(<CoreInstallerCard />);
+    await waitFor(() => expect(screen.queryByText('Unsafe Installer')).toBeNull());
+    expect(screen.queryByRole('link', { name: 'install.ps1' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Source Bundle (.zip)' })).toBeNull();
   });
 });

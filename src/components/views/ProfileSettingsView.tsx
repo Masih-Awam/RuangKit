@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, LogOut, Plus, RefreshCw, RotateCcw, Server, ShieldCheck, Trash2 } from 'lucide-react';
 import { AppState, AuthUser, HouseholdMember } from '../../types/iot';
 import { CoreInstallerCard } from '../settings/CoreInstallerCard';
-import { AvatarIllustration, ToggleSwitch } from '../ui/Primitives';
+import { AvatarIllustration } from '../ui/Primitives';
 
 interface ProfileSettingsViewProps {
   state: AppState;
@@ -46,6 +46,11 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   const [memRole, setMemRole] = useState<HouseholdMember['role']>('Member');
   const [memError, setMemError] = useState('');
 
+  useEffect(() => {
+    setNameInput(state.profile.name);
+    setEmailInput(state.profile.email);
+  }, [state.profile.name, state.profile.email]);
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const errs: Record<string, string> = {};
@@ -83,7 +88,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
       'Home';
     onAddMember({
       name: memName.trim(),
-      email: `${memName.trim().toLowerCase().replace(/\s+/g, '.')}@ruangkit.io`,
+      email: `${memName.trim().toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || `member-${state.members.length + 1}`}@ruangkit.io`,
       role: memRole,
       avatarVariant: variants[state.members.length % variants.length],
       locationLabel: activeCoreName,
@@ -134,7 +139,11 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onResetWorkspace}
+              onClick={() => {
+                if (window.confirm('Reset this workspace? This will remove its devices, rooms, groups, and automations.')) {
+                  onResetWorkspace();
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#EFF4F0] dark:bg-[#1E2822] text-[#556358] dark:text-[#98A69B] text-xs font-semibold"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Reset
@@ -272,7 +281,9 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
                 {member.role !== 'Administrator' && (
                   <button
                     type="button"
-                    onClick={() => onRemoveMember(member.id)}
+                    onClick={() => {
+                      if (window.confirm(`Remove ${member.name} from this household?`)) onRemoveMember(member.id);
+                    }}
                     aria-label={`Remove ${member.name}`}
                     className="w-8 h-8 rounded-full text-[#9AA79D] hover:text-[#D9482B] flex items-center justify-center"
                   >
@@ -303,17 +314,12 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
               </div>
               <div>
                 <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">2FA</div>
-                <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">Account lock</div>
+                <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">Two-factor sign-in protection</div>
               </div>
             </div>
-            <ToggleSwitch
-              checked={state.profile.twoFactorEnabled}
-              onChange={() =>
-                onUpdateProfile({ twoFactorEnabled: !state.profile.twoFactorEnabled })
-              }
-              ariaLabel="Toggle 2FA"
-              size="sm"
-            />
+            <span className="px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#6C796F] dark:text-[#98A69B] text-[10px] font-semibold whitespace-nowrap">
+              Coming soon
+            </span>
           </div>
 
           <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#E3EAE4] dark:border-[#2A362F]">
@@ -398,7 +404,9 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onRemoveCore(core.id)}
+                      onClick={() => {
+                        if (window.confirm(`Remove ${core.name}?`)) onRemoveCore(core.id);
+                      }}
                       aria-label={`Remove ${core.name}`}
                       className="w-8 h-8 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
                     >
