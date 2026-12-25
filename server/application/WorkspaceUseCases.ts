@@ -232,6 +232,7 @@ import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDev
 import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget } from './WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from './WorkspaceSettingsCommands.ts';
 import { setWorkspaceDeviceLevel, toggleWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
+import { clearWorkspaceCoreLogs, removeWorkspaceCore, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -276,11 +277,7 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
 
       case 'core:select': {
         const coreId = String(data.coreId ?? '').trim();
-        const client = this.getOwnedCoreClient(userId, coreId);
-        if (!client) {
-          throw validationError('Core node not found.', { coreId: 'Select a valid Core node.' });
-        }
-        state = { ...state, activeCoreId: coreId };
+        state = selectWorkspaceCore(state, userId, coreId, (owner, id) => this.getOwnedCoreClient(owner, id));
         break;
       }
 
@@ -399,52 +396,17 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
 
       case 'core:remove': {
         const coreId = String(data.coreId ?? '').trim();
-        if (!this.ownsCore(userId, coreId)) {
-          throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
-        }
-        const removed = this.coreRegistry.removeCore(coreId);
-        if (!removed) {
-          throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
-        }
-        const defaultId = this.coreRegistry.listNodesForOwner?.(userId)[0]?.id ?? '';
-        const keptDevices = state.devices.filter((d) => d.coreId !== coreId);
-        const keptDeviceIds = new Set(keptDevices.map((d) => d.id));
-        state = {
-          ...state,
-          activeCoreId: state.activeCoreId === coreId ? defaultId : state.activeCoreId,
-          devices: keptDevices,
-          deviceGroups: state.deviceGroups.map((g) => ({
-            ...g,
-            deviceIds: g.deviceIds.filter((id) => keptDeviceIds.has(id)),
-          })),
-          microcontrollers: state.microcontrollers.filter((m) => m.coreId !== coreId),
-          coreLogs: state.coreLogs.filter((l) => l.coreId !== coreId),
-        };
+        state = removeWorkspaceCore(state, userId, coreId, this.coreRegistry, (owner, id) => this.ownsCore(owner, id));
         break;
       }
 
       case 'core:sync': {
-        const client = this.requireCoreClient(userId, requestedCoreId);
-        const snap = await client.syncState(traceparent);
-        state = applyCoreSnapshotToState(state, snap, traceparent, client.id);
+        state = await syncWorkspaceCore(state, userId, requestedCoreId, traceparent, (owner, id) => this.requireCoreClient(owner, id));
         break;
       }
 
       case 'core:logs:clear': {
-        const target = typeof data.coreId === 'string' && data.coreId ? data.coreId : undefined;
-        if (target && !this.ownsCore(userId, target)) {
-          throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
-        }
-        if (target) this.coreRegistry.clearAllCachedLogs(target);
-        else {
-          for (const node of this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes()) {
-            this.coreRegistry.clearAllCachedLogs(node.id);
-          }
-        }
-        state = {
-          ...state,
-          coreLogs: target ? state.coreLogs.filter((l) => l.coreId !== target) : [],
-        };
+        state = clearWorkspaceCoreLogs(state, userId, data.coreId, this.coreRegistry, (owner, id) => this.ownsCore(owner, id));
         break;
       }
 
