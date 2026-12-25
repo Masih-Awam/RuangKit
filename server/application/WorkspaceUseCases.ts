@@ -234,7 +234,7 @@ import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, se
 import { setWorkspaceDeviceLevel, toggleWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
 import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, selectWorkspaceCore, syncWorkspaceCore } from './WorkspaceCoreCommands.ts';
 import { configureWorkspaceCloudMqtt, syncWorkspaceCloudMqtt } from './WorkspaceCloudMqttCommands.ts';
-import { discoverWorkspaceTuyaLocal, syncWorkspaceTuyaCloud } from './WorkspaceTuyaCommands.ts';
+import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from './WorkspaceTuyaCommands.ts';
 
 export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
   async executeCommand(
@@ -695,45 +695,7 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'tuya:cloud:configure': {
-        const region = (typeof data.region === 'string' ? data.region : 'sg') as TuyaRegion;
-        const clientId = typeof data.clientId === 'string' ? data.clientId.trim() : '';
-        const clientSecret = typeof data.clientSecret === 'string' ? data.clientSecret.trim() : '';
-        const uid = typeof data.uid === 'string' ? data.uid.trim() : undefined;
-
-        const fieldErrors: Record<string, string> = {};
-        if (!clientId) fieldErrors.clientId = 'Access ID required.';
-        if (!clientSecret) fieldErrors.clientSecret = 'Access Secret required.';
-        if (Object.keys(fieldErrors).length > 0) {
-          throw validationError(Object.values(fieldErrors)[0], fieldErrors);
-        }
-
-        const core = this.requireCoreClient(userId, requestedCoreId);
-        const snapshots = await core.configureTuyaCloud(
-          { region, clientId, clientSecret, uid },
-          traceparent
-        );
-        state = upsertTuyaCloudDevices(
-          state,
-          snapshots,
-          () => false,
-          traceparent,
-          core.id
-        );
-        state = {
-          ...state,
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: 'Tuya Cloud',
-              roomName: core.getName(),
-              source: core.getName(),
-              sourceDetail: `${snapshots.length} synced`,
-              statusLabel: 'Connected',
-              badgeTone: 'green',
-              traceparent,
-            }),
-            ...state.activityLogs,
-          ].slice(0, 60),
-        };
+        state = await configureWorkspaceTuyaCloud(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.requireCoreClient(owner, id), makeLog);
         break;
       }
 
@@ -748,98 +710,12 @@ export class WorkspaceUseCases extends WorkspaceRuntimeUseCases {
       }
 
       case 'tuya:local:connect': {
-        const core = this.requireCoreClient(userId, requestedCoreId);
-        const deviceId = String(data.deviceId ?? '').trim();
-        const localKey = typeof data.localKey === 'string' ? data.localKey.trim() : '';
-        const ip = typeof data.ip === 'string' ? data.ip.trim() : undefined;
-        const version = (typeof data.version === 'string' ? data.version : '3.3') as TuyaLocalVersion;
-        const dpIndex = Number(data.dpIndex) || 1;
-        const dpCode = typeof data.dpCode === 'string' ? data.dpCode.trim() : 'switch_1';
-        const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
-        const roomId = typeof data.roomId === 'string' ? data.roomId : state.rooms[0]?.id;
-        const category = (data.category as DeviceCategory) || 'switches';
-
-        if (!deviceId) {
-          throw validationError('Tuya Device ID required.', { deviceId: 'Device ID required.' });
-        }
-
-        const dps = await core.connectTuyaLocal(
-          {
-            deviceId,
-            localKey,
-            ip,
-            version,
-            name,
-            roomId,
-            category,
-            dpIndex,
-            dpCode,
-          },
-          traceparent
-        );
-
-        const applied = applyTuyaLocalDataToState(
-          state,
-          { coreId: core.id, deviceId, dps, online: true, receivedAtIso: nowIso() },
-          { name, roomId, category, ip, version, dpIndex, dpCode },
-          traceparent
-        );
-        state = {
-          ...applied.nextState,
-          activityLogs: [
-            makeLog({
-              deviceOrPlace: name || `Tuya ${deviceId.slice(-4)}`,
-              roomName: getRoomName(state, roomId || 'all'),
-              source: `${core.getName()} · v${version}`,
-              sourceDetail: ip || 'LAN TCP 6668',
-              statusLabel: 'Connected',
-              badgeTone: 'green',
-              traceparent,
-            }),
-            ...applied.nextState.activityLogs,
-          ].slice(0, 60),
-        };
+        state = await connectWorkspaceTuyaLocal(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.requireCoreClient(owner, id), getRoomName, makeLog);
         break;
       }
 
       case 'tuya:mode:switch': {
-        const deviceId = String(data.deviceId ?? '');
-        const nextMode = data.mode === 'local' ? 'local' : 'cloud';
-        const dev = state.devices.find((d) => d.id === deviceId);
-        if (!dev || !dev.tuyaDeviceId) {
-          throw new AppError(404, 'Not Found', 'Tuya device not found.', 'device-not-found');
-        }
-        const core = this.requireCoreClient(userId, dev.coreId || state.activeCoreId);
-
-        if (nextMode === 'local') {
-          const providedKey = typeof data.localKey === 'string' ? data.localKey.trim() : '';
-          await core.connectTuyaLocal(
-            {
-              deviceId: dev.tuyaDeviceId,
-              localKey: providedKey,
-              ip: dev.tuyaLocalIp,
-              version: dev.tuyaLocalVersion ?? '3.3',
-              name: dev.name,
-              dpIndex: dev.tuyaLocalDpIndex ?? 1,
-              dpCode: dev.tuyaDpCode ?? 'switch_1',
-            },
-            traceparent
-          );
-        }
-
-        state = {
-          ...state,
-          devices: state.devices.map((d) =>
-            d.id === deviceId
-              ? {
-                  ...d,
-                  tuyaMode: nextMode,
-                  protocol: nextMode === 'local' ? 'tuya_local' : 'tuya_cloud',
-                  coreManaged: true,
-                }
-              : d
-          ),
-        };
+        state = await switchWorkspaceTuyaMode(state, userId, data, traceparent, (owner, id) => this.requireCoreClient(owner, id));
         break;
       }
 
