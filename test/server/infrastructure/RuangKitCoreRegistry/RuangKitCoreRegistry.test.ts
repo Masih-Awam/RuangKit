@@ -278,4 +278,30 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     ).rejects.toThrow('A new Core token is required when the Core URL changes.');
     db.close();
   });
+
+  it('disconnects all registered Core clients on closeAll', () => {
+    const db = openSqliteDatabase(':memory:');
+    const coreRepo = new SqliteCoreRepository(db);
+    coreRepo.upsert({
+      id: 'close-core',
+      name: 'Close Core',
+      url: '',
+      token: '',
+      coreKey: 'close_key',
+      transportMode: 'cloud-mqtt',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    });
+    const registry = new RuangKitCoreRegistry({ coreRepo, cloudMqttBridge: makeMockBridge() });
+    const client = registry.getClient('close-core');
+    expect(client).toBeTruthy();
+    const disconnect = vi.spyOn(client!, 'disconnect');
+
+    registry.closeAll();
+
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(registry.getClient('close-core')).toBeUndefined();
+    expect(registry.getDefaultCoreId()).toBe('');
+    db.close();
+  });
 });

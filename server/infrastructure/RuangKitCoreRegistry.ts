@@ -151,6 +151,13 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
   }
 
+  closeAll(): void {
+    for (const coreId of [...this.clients.keys()]) {
+      this.unregisterClient(coreId);
+    }
+    this.unsubs.clear();
+  }
+
   listNodes(deviceCountByCore: Record<string, number> = {}): CoreNode[] {
     return Array.from(this.clients.values()).map((c) =>
       c.getNodeSummary(deviceCountByCore[c.id] ?? 0)

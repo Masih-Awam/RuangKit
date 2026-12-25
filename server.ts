@@ -87,6 +87,10 @@ export async function startServer() {
       upgradeInsecureRequests: null,
     } },
   }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   const httpServer = http.createServer(app);
 
   // Composition Root (Dual-Broker SQLite Persistence + Private GCS Cloud Backup + Multi-Core Gateway)
@@ -133,7 +137,14 @@ export async function startServer() {
   );
   const wsAllowedOrigins = new Set(env.allowedOrigins);
   try { if (env.publicBaseUrl) wsAllowedOrigins.add(new URL(env.publicBaseUrl).origin); } catch { /* invalid URL is rejected by installer origin handling */ }
-  const webSocketGateway = new WebSocketGateway(httpServer, authUseCases, workspaceUseCases, traceLogger, [...wsAllowedOrigins]);
+  const webSocketGateway = new WebSocketGateway(
+    httpServer,
+    authUseCases,
+    workspaceUseCases,
+    traceLogger,
+    [...wsAllowedOrigins],
+    () => gcsSqliteSync.scheduleSync(db, env.dbPath, 1000)
+  );
 
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
   cloudMqttClient.onStatus(() => {
@@ -628,6 +639,8 @@ export async function startServer() {
 
   const shutdown = () => {
     cloudMqttClient.close();
+    webSocketGateway.close();
+    coreRegistry.closeAll();
     const finish = () => {
       try {
         db.close();
@@ -655,6 +668,7 @@ export async function startServer() {
     db,
     coreRegistry,
     cloudMqttClient,
+    webSocketGateway,
     workspaceUseCases,
     traceLogger,
     shutdown,

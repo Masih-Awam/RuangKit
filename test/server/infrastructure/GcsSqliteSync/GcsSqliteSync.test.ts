@@ -125,17 +125,24 @@ describe('server/infrastructure/GcsSqliteSync', () => {
     expect(await sync.restoreIfMissing(dbPath)).toBe(false);
 
     // fs.existsSync throws -> handled cleanly -> valid restore succeeds
+    fs.writeFileSync(`${dbPath}-wal`, 'stale WAL bytes');
+    fs.writeFileSync(`${dbPath}-shm`, 'stale shared memory bytes');
     const existsSpy = vi.spyOn(fs, 'existsSync').mockImplementationOnce(() => {
       throw new Error('perm');
     });
-    fetchSpy.mockResolvedValueOnce(new Response(validSqliteBytes, { status: 200 }));
+    fetchSpy.mockResolvedValueOnce(new Response(validSqliteBytes, {
+      status: 200,
+      headers: { 'x-goog-generation': '42' },
+    }));
     expect(await sync.restoreIfMissing(dbPath)).toBe(true);
+    expect(fs.existsSync(`${dbPath}-wal`)).toBe(false);
+    expect(fs.existsSync(`${dbPath}-shm`)).toBe(false);
     existsSpy.mockRestore();
 
     // syncNow upload + unchanged skip + upload failure + non-Error throw + concurrent dedupe
     const liveDb = openSqliteDatabase(dbPath);
     const chmodSpy = vi.spyOn(fs, 'chmodSync');
-    fetchSpy.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ generation: '1' }), { status: 200 }));
     expect(await sync.syncNow(liveDb, dbPath)).toBe(true);
     expect(chmodSpy.mock.calls.some(([, mode]) => mode === 0o700)).toBe(true);
     expect(chmodSpy.mock.calls.some(([, mode]) => mode === 0o600)).toBe(true);
@@ -158,7 +165,7 @@ describe('server/infrastructure/GcsSqliteSync', () => {
     fetchSpy.mockImplementationOnce(
       () =>
         new Promise((resolve) =>
-          setTimeout(() => resolve(new Response('{}', { status: 200 })), 20)
+          setTimeout(() => resolve(new Response(JSON.stringify({ generation: '2' }), { status: 200 })), 20)
         )
     );
     const [resA, resB] = await Promise.all([
@@ -173,7 +180,7 @@ describe('server/infrastructure/GcsSqliteSync', () => {
     liveDb.exec(
       "INSERT INTO users (id, name, email, password_hash, role, created_at) VALUES ('u3','C','c@b.c','h','Member','2026')"
     );
-    fetchSpy.mockResolvedValue(new Response('{}', { status: 200 }));
+    fetchSpy.mockResolvedValue(new Response(JSON.stringify({ generation: '3' }), { status: 200 }));
     sync.scheduleSync(liveDb, dbPath, 500);
     sync.scheduleSync(liveDb, dbPath, 500);
     await vi.advanceTimersByTimeAsync(600);
@@ -220,5 +227,73 @@ describe('server/infrastructure/GcsSqliteSync', () => {
     expect(await sync.restoreIfMissing(path.join(dir, 'x.db'))).toBe(false);
     spyCfg.mockRestore();
     warnSpy.mockRestore();
+  });
+
+  it('uses GCS generation preconditions and repeats a sync when writes arrive in flight', async () => {
+    const dir = mkTempDir();
+    fs.writeFileSync(path.join(dir, 'gcp-sa.json'), JSON.stringify(makeRsaServiceAccount('proj-1')));
+    const dbPath = path.join(dir, 'race.db');
+    const db = openSqliteDatabase(dbPath);
+    db.exec("INSERT INTO users (id,name,email,password_hash,role,created_at) VALUES ('u1','A','a@b.c','h','Member','2026')");
+
+    let uploadStarted!: () => void;
+    const uploadStartedPromise = new Promise<void>((resolve) => { uploadStarted = resolve; });
+    let resolveFirstUpload!: (response: Response) => void;
+    const conditions: Array<string | null> = [];
+    let uploadCount = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'race-token', expires_in: 3600 }), { status: 200 });
+      }
+      if (url.includes('/storage/v1/b/') && !url.includes('/upload/')) {
+        return new Response('not found', { status: 404 });
+      }
+      if (url.includes('/upload/storage/v1/b/')) {
+        const parsed = new URL(url);
+        conditions.push(parsed.searchParams.get('ifGenerationMatch'));
+        uploadCount += 1;
+        if (uploadCount === 1) {
+          uploadStarted();
+          return new Promise<Response>((resolve) => { resolveFirstUpload = resolve; });
+        }
+        return new Response(JSON.stringify({ generation: '2' }), { status: 200 });
+      }
+      throw new Error(`Unexpected GCS fetch: ${url} (${init?.method || 'GET'})`);
+    });
+
+    const sync = new GcsSqliteSync({
+      workspaceRoot: dir,
+      serviceAccountPath: path.join(dir, 'gcp-sa.json'),
+    });
+    const first = sync.syncNow(db, dbPath);
+    await uploadStartedPromise;
+    db.exec("INSERT INTO users (id,name,email,password_hash,role,created_at) VALUES ('u2','B','b@b.c','h','Member','2026')");
+    const concurrent = sync.syncNow(db, dbPath);
+    resolveFirstUpload(new Response(JSON.stringify({ generation: '1' }), { status: 200 }));
+
+    const [firstResult, concurrentResult] = await Promise.all([first, concurrent]);
+    expect(firstResult).toBe(true);
+    expect(concurrentResult).toBe(true);
+    expect(uploadCount).toBe(2);
+    expect(conditions).toEqual(['0', '1']);
+    expect(fetchSpy.mock.calls.filter(([input]) => String(input).includes('/upload/storage/v1/b/'))).toHaveLength(2);
+    db.close();
+  });
+
+  it('aborts GCS OAuth requests after the configured timeout', async () => {
+    const dir = mkTempDir();
+    const saPath = path.join(dir, 'gcp-sa.json');
+    fs.writeFileSync(saPath, JSON.stringify(makeRsaServiceAccount('proj-1')));
+    const sync = new GcsSqliteSync({ workspaceRoot: dir, serviceAccountPath: saPath, requestTimeoutMs: 5 });
+    let observedSignal: AbortSignal | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      observedSignal = init?.signal as AbortSignal;
+      return new Promise<Response>((_resolve, reject) => {
+        observedSignal?.addEventListener('abort', () => reject(observedSignal?.reason), { once: true });
+      });
+    });
+    expect(await sync.restoreIfMissing(path.join(dir, 'missing.db'))).toBe(false);
+    expect(observedSignal?.aborted).toBe(true);
   });
 });

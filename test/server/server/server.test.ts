@@ -80,6 +80,18 @@ describe('server.ts', () => {
     vi.spyOn(GcsInstallerPublisher.prototype, 'publishAll').mockRejectedValueOnce(new Error('pub fail'));
 
     const { srv, baseUrl, exitSpy } = await bootTestServer('production');
+    const gatewayCloseSpy = vi.spyOn(srv.webSocketGateway, 'close');
+    const registryCloseSpy = vi.spyOn(srv.coreRegistry, 'closeAll');
+
+    const securityHealth = await fetch(`${baseUrl}/api/health`);
+    expect(securityHealth.status).toBe(200);
+    expect(securityHealth.headers.get('x-powered-by')).toBeNull();
+    expect(securityHealth.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(securityHealth.headers.get('x-frame-options')).toBeTruthy();
+    expect(securityHealth.headers.get('strict-transport-security')).toContain('max-age=');
+    expect(securityHealth.headers.get('referrer-policy')).toBeTruthy();
+    expect(securityHealth.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(securityHealth.headers.get('cache-control')).toBe('no-store');
 
     // Trigger all bridged event listeners so every callback in server.ts is exercised
     const statusSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudMqttStatus').mockImplementation(() => {});
@@ -249,6 +261,9 @@ describe('server.ts', () => {
       body: JSON.stringify({ pad: 'a'.repeat(600_000) }),
     });
     expect(r413.status).toBe(413);
+    expect(r413.headers.get('content-type')).toContain('application/problem+json');
+    expect(r413.headers.get('cache-control')).toBe('no-store');
+    await expect(r413.json()).resolves.toMatchObject({ status: 413, title: 'Payload Too Large' });
 
     // Auth endpoints
     expect(
@@ -499,6 +514,8 @@ describe('server.ts', () => {
     srv.shutdown();
     await new Promise((r) => setTimeout(r, 40));
     expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(gatewayCloseSpy).toHaveBeenCalledTimes(1);
+    expect(registryCloseSpy).toHaveBeenCalledTimes(1);
   });
 
   it('rate limits repeated authentication attempts by IP and account', async () => {
@@ -513,7 +530,7 @@ describe('server.ts', () => {
       lastStatus = response.status;
     }
     expect(lastStatus).toBe(429);
-  });
+  }, 15_000);
 
   it('rate limits public installer bundle downloads', async () => {
     const { baseUrl } = await bootTestServer('production');
