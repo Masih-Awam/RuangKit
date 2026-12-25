@@ -5,6 +5,8 @@ import { JwksService, type JwksDocument } from '../infrastructure/JwksService.ts
 
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+const DUMMY_PASSWORD_SALT = 'ruangkit-auth-dummy-salt-v1';
+const DUMMY_PASSWORD_HASH = `${DUMMY_PASSWORD_SALT}:${'00'.repeat(64)}`;
 
 export type AuthOutcome =
   | {
@@ -145,7 +147,10 @@ export class AuthUseCases {
     }
 
     const stored = this.userRepo.findByEmail(cleanEmail);
-    if (!stored || !(await this.verifyPassword(password, stored.passwordHash))) {
+    const passwordMatches = stored
+      ? await this.verifyPassword(password, stored.passwordHash)
+      : await this.verifyPassword(password, DUMMY_PASSWORD_HASH);
+    if (!stored || !passwordMatches) {
       return {
         ok: false,
         status: 401,

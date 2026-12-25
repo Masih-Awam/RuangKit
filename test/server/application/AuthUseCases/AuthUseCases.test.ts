@@ -9,6 +9,18 @@ import { JwksService } from '../../../../server/infrastructure/JwksService.ts';
 import { AuthUseCases } from '../../../../server/application/AuthUseCases.ts';
 
 describe('server/application/AuthUseCases', () => {
+  it('performs dummy scrypt work for unknown login emails', async () => {
+    const db = openSqliteDatabase(':memory:');
+    const users = new SqliteUserRepository(db);
+    const auth = new AuthUseCases(users, new SqliteSessionRepository(db), new JwksService(undefined, db));
+    const scryptSpy = vi.spyOn(crypto, 'scrypt');
+    const result = await auth.login({ email: 'missing@example.com', password: 'not-a-real-password' });
+    expect(result.ok).toBe(false);
+    expect(scryptSpy).toHaveBeenCalledTimes(1);
+    scryptSpy.mockRestore();
+    db.close();
+  });
+
   it('seeds at most one Administrator through the explicit bootstrap path', async () => {
     const db = openSqliteDatabase(':memory:');
     const users = new SqliteUserRepository(db);
@@ -160,5 +172,5 @@ describe('server/application/AuthUseCases', () => {
     auth.logout(lOk3.token);
     expect(auth.authenticateBearer(lOk3.token)).toBeNull();
     db.close();
-  });
+  }, 15000);
 });

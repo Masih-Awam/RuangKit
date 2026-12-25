@@ -175,10 +175,13 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined {
     const clean = coreKey.trim();
     if (!clean) return undefined;
+    let match: IRuangKitCoreClient | undefined;
     for (const client of this.clients.values()) {
-      if (client.getCoreKey() === clean) return client;
+      if (client.getCoreKey() !== clean) continue;
+      if (match) return undefined;
+      match = client;
     }
-    return undefined;
+    return match;
   }
 
   getDefaultCoreId(): string {
@@ -226,6 +229,14 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
     const resolvedToken = input.token?.trim() || (originChanged ? '' : existingRecord?.token || '');
     const resolvedCoreKey = input.coreKey?.trim() || existingRecord?.coreKey || '';
+    if (resolvedCoreKey) {
+      const duplicate = [...this.clients.values()].find(
+        (candidate) => candidate.id !== targetId && candidate.getCoreKey() === resolvedCoreKey
+      );
+      if (duplicate) {
+        throw new AppError(409, 'Conflict', 'Core Key is already assigned to another Core.', 'core-key-conflict');
+      }
+    }
     const resolvedMode: 'http' | 'cloud-mqtt' | 'hybrid' =
       resolvedUrl && resolvedCoreKey
         ? 'hybrid'

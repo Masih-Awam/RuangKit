@@ -135,8 +135,8 @@ export function validateBrokerUrl(rawUrl: string): { ok: true; url: URL } | { ok
     return { ok: false, reason: 'Invalid MQTT broker URL syntax.' };
   }
 
-  if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(parsed.protocol)) {
-    return { ok: false, reason: 'Protocol must be mqtts:, mqtt:, wss:, or ws:.' };
+  if (!['mqtts:', 'wss:'].includes(parsed.protocol)) {
+    return { ok: false, reason: 'Cloud MQTT requires TLS via mqtts: or wss:.' };
   }
 
   if (!parsed.hostname || isPrivateOrLoopbackIp(parsed.hostname)) {

@@ -56,15 +56,40 @@ describe('server/infrastructure/JwksService', () => {
     const jwksWithKid = new JwksService(JSON.stringify(jwkWithKid));
     expect(jwksWithKid.getJwks().keys[0].kid).toBe('custom-kid');
 
-    // Non-matching env JWK shape falls back to DB/generation
-    const jwksWrongType = new JwksService(JSON.stringify({ kty: 'RSA' }));
-    expect(jwksWrongType.getJwks().keys[0].kty).toBe('EC');
+    // Explicitly configured malformed JWK must not silently rotate/fallback.
+    expect(() => new JwksService(JSON.stringify({ kty: 'RSA' }))).toThrow('AUTH_JWKS_PRIVATE_JWK');
+    expect(() => new JwksService('{not-valid-json')).toThrow('AUTH_JWKS_PRIVATE_JWK');
 
     const db = openSqliteDatabase(':memory:');
-    const jwksDb1 = new JwksService('{not-valid-json', db);
+    const jwksDb1 = new JwksService(undefined, db);
     const kid1 = jwksDb1.getJwks().keys[0].kid;
+    const tokenBeforeRotation = jwksDb1.signJwt({
+      sub: 'usr-rotation',
+      name: 'Before Rotation',
+      email: 'before@example.com',
+      role: 'Member',
+      jti: 'rotation-jti',
+      ttlSeconds: 3600,
+    });
     const jwksDb2 = new JwksService(undefined, db);
     expect(jwksDb2.getJwks().keys[0].kid).toBe(kid1);
+    expect(jwksDb2.verifyJwt(tokenBeforeRotation)?.sub).toBe('usr-rotation');
+
+    const { privateKey: rotatedPrivate } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const rotatedJwk = rotatedPrivate.export({ format: 'jwk' });
+    expect(() => new JwksService(JSON.stringify({ ...rotatedJwk, kid: kid1 }), db)).toThrow('kid collides');
+    const jwksRotated = new JwksService(JSON.stringify(rotatedJwk), db);
+    expect(jwksRotated.getJwks().keys).toHaveLength(2);
+    expect(jwksRotated.verifyJwt(tokenBeforeRotation)?.sub).toBe('usr-rotation');
+    const newRotationToken = jwksRotated.signJwt({
+      sub: 'usr-new',
+      name: 'After Rotation',
+      email: 'after@example.com',
+      role: 'Member',
+      jti: 'rotation-jti-new',
+      ttlSeconds: 3600,
+    });
+    expect(jwksRotated.verifyJwt(newRotationToken)?.sub).toBe('usr-new');
 
     const brokenDb = {
       prepare: () => {
@@ -116,20 +141,11 @@ describe('server/infrastructure/JwksService', () => {
     expect(jwksWithKid.verifyJwt(`${h}.${p}.AAAA`)).toBeNull();
     bufFromSpy.mockRestore();
 
-    const badClaimsTok = (() => {
+    const signClaims = (claims: Record<string, unknown>) => {
       const hdr = Buffer.from(
         JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: 'custom-kid' })
       ).toString('base64url');
-      const pay = Buffer.from(
-        JSON.stringify({
-          iss: 'wrong',
-          aud: 'ruangkit-api',
-          sub: 'u1',
-          jti: 'j1',
-          exp: 9999999999,
-          iat: 1,
-        })
-      ).toString('base64url');
+      const pay = Buffer.from(JSON.stringify(claims)).toString('base64url');
       const sig = crypto
         .sign('sha256', Buffer.from(`${hdr}.${pay}`, 'utf8'), {
           key: privateKey,
@@ -137,8 +153,17 @@ describe('server/infrastructure/JwksService', () => {
         })
         .toString('base64url');
       return `${hdr}.${pay}.${sig}`;
-    })();
+    };
+    const badClaimsTok = signClaims({
+      iss: 'wrong', aud: 'ruangkit-api', sub: 'u1', jti: 'j1', exp: 9999999999, iat: 1,
+    });
     expect(jwksWithKid.verifyJwt(badClaimsTok)).toBeNull();
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const claimBase = { iss: 'ruangkit-cloud', aud: 'ruangkit-api', sub: 'u1', jti: 'j1', exp: nowSec + 300 };
+    expect(jwksWithKid.verifyJwt(signClaims({ ...claimBase, iat: nowSec + 61 }))).toBeNull();
+    expect(jwksWithKid.verifyJwt(signClaims({ ...claimBase, iat: nowSec, nbf: nowSec + 61 }))).toBeNull();
+    expect(jwksWithKid.verifyJwt(signClaims({ ...claimBase, iat: nowSec, nbf: 'soon' }))).toBeNull();
 
     const expiredTok = jwksWithKid.signJwt({
       sub: 'u1',

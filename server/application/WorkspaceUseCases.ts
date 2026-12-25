@@ -449,7 +449,7 @@ export class WorkspaceUseCases {
   handleCloudCoreState(coreKey: string, envelope: CloudCoreStateEnvelope): void {
     const client = this.coreRegistry.findClientByCoreKey(coreKey);
     const traceparent = createTraceparent();
-    const snapshot = client?.ingestCloudMqttState(envelope);
+    const snapshot = client?.ingestCloudMqttState(envelope, coreKey);
     if (!client) return;
 
     for (const { userId, state } of this.workspaceRepo.entries()) {
