@@ -282,7 +282,9 @@ export class WorkspaceUseCases {
       apply();
       return Promise.resolve();
     }
-    return this.withUserMutation(userId, async () => apply()).then(() => {}, () => {});
+    return this.withUserMutation(userId, async () => apply()).catch(() => {
+      console.error('Queued workspace update failed.');
+    });
   }
 
   private isWorkspaceAdmin(userId: string): boolean {
