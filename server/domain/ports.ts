@@ -4,6 +4,7 @@ import type {
   CloudMqttBrokerState,
   CoreCloudMqttStatus,
   CoreConnectionState,
+  CoreTransportMode,
   CoreLogEntry,
   CoreNode,
   DeviceCategory,
@@ -130,7 +131,7 @@ export interface CoreConfigureInput {
   url?: string;
   token?: string;
   coreKey?: string;
-  transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+  transportMode?: CoreTransportMode;
 }
 
 export interface CoreZigbeeDeviceEvent {
@@ -287,7 +288,7 @@ export interface ICoreRegistry {
       url?: string;
       token?: string;
       coreKey?: string;
-      transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+      transportMode?: CoreTransportMode;
       ownerId?: string;
     },
     traceparent: string
@@ -391,7 +392,7 @@ export interface StoredCoreRecord {
   url: string;
   token: string;
   coreKey: string;
-  transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
+  transportMode: CoreTransportMode;
   createdAt: string;
   updatedAt: string;
 }

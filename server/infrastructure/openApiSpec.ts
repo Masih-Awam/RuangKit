@@ -1,11 +1,13 @@
 import { WS_CLIENT_ACTIONS, type WsClientAction } from '../../src/domain/standards.ts';
 import {
   ACCOUNT_ROLES,
+  CORE_TRANSPORT_MODES,
   DEVICE_CATEGORIES,
   INTEGRATION_PROTOCOLS,
   SCENE_ICONS,
   SECURITY_MODES,
   TUYA_LOCAL_VERSIONS,
+  TUYA_MODES,
   TUYA_REGIONS,
   WIDGET_ACCENTS,
   WIDGET_TYPES,
@@ -67,7 +69,7 @@ const WS_ACTION_DESCRIPTIONS: Record<
       required: ['name'],
       properties: {
         name: { type: 'string', minLength: 2 },
-        transportMode: { type: 'string', enum: ['cloud-mqtt', 'http', 'hybrid'] },
+        transportMode: { type: 'string', enum: [...CORE_TRANSPORT_MODES] },
         coreKey: { type: 'string', pattern: '^[a-zA-Z0-9_-]{3,48}$' },
         url: { type: 'string', format: 'uri' },
         token: { type: 'string', writeOnly: true },
@@ -86,7 +88,7 @@ const WS_ACTION_DESCRIPTIONS: Record<
       properties: {
         coreId: { type: 'string' },
         name: { type: 'string' },
-        transportMode: { type: 'string', enum: ['cloud-mqtt', 'http', 'hybrid'] },
+        transportMode: { type: 'string', enum: [...CORE_TRANSPORT_MODES] },
         coreKey: { type: 'string' },
         url: { type: 'string', format: 'uri' },
         token: { type: 'string', writeOnly: true },
@@ -379,7 +381,7 @@ const WS_ACTION_DESCRIPTIONS: Record<
       required: ['deviceId', 'mode'],
       properties: {
         deviceId: { type: 'string' },
-        mode: { type: 'string', enum: ['local', 'cloud'] },
+        mode: { type: 'string', enum: [...TUYA_MODES] },
         localKey: { type: 'string', writeOnly: true },
       },
     },
