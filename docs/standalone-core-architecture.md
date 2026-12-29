@@ -186,12 +186,14 @@ break legacy flows.
 
 ## 8. Known limitations & future work
 
-- No physical Tuya/Zigbee hardware, real Home Assistant instance or cold Docker
-  build was available in this environment; end-to-end hardware/HA/broker
-  checks are **Partial/Blocked** and rely on deterministic unit/contract
-  tests. Broker integration with authenticated Mosquitto is tested via parser,
-  lifecycle/unit tests and documented interop; run against a real Mosquitto
-  with the provided ACL before production.
+- Real Mosquitto 2.0.22 and Home Assistant 2026.12.4 container runtime tests
+  pass locally and in GitHub Actions (`scripts/mosquitto-runtime-test.mjs`,
+  `scripts/home-assistant-runtime-test.mjs`). Physical Tuya/Zigbee hardware,
+  Zigbee2MQTT live duplicate-discovery testing, native Windows/macOS service
+  installs and cold Docker Core image builds remain **Partial/Blocked** in
+  this environment. Resource simulation results are recorded in
+  `docs/standalone-release-notes.md` (WSL2 results are I/O-environment
+  specific, not a target).
 - Zigbee2MQTT owns discovery for Zigbee devices by default; enabling Core
   export for Zigbee requires disabling/disambiguating Z2M discovery manually.
 - Tuya devices without explicit capability profiles expose metadata only
