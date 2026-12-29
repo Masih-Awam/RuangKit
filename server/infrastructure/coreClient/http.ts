@@ -1,0 +1,141 @@
+import type { ProblemDetail } from '../../../src/domain/standards.ts';
+import type { MqttConnectionState, TuyaConnectionState } from '../../../src/types/iot.ts';
+import { AppError, badGatewayError } from '../../domain/errors.ts';
+import { createPinnedPublicDispatcher } from '../envConfig.ts';
+
+export const DEFAULT_MQTT_STATUS: MqttConnectionState = {
+  status: 'needs_credentials',
+  brokerUrl: '',
+  protocolVersion: 5,
+  messageCount: 0,
+  topicsSeen: [],
+};
+
+export const DEFAULT_TUYA_STATUS: TuyaConnectionState = {
+  cloudStatus: 'needs_credentials',
+  region: 'sg',
+  pulsarStatus: 'disconnected',
+  clientIdSet: false,
+  localDevicesOnline: 0,
+  discoveredLan: [],
+};
+
+export class CoreHttpTransportError extends AppError {
+  public readonly isTransportOutage = true;
+
+  constructor(detail: string) {
+    super(502, 'Upstream Core Error', detail, 'upstream-core-error');
+  }
+}
+
+export function summarizeUpstreamError(
+  res: Response,
+  text: string,
+  parsed: unknown
+): { detail: string; isHtmlProxyError: boolean } {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const trimmed = text.trim();
+  const isHtml =
+    contentType.includes('text/html') ||
+    /^<(?:!doctype|html|head|body)\b/i.test(trimmed) ||
+    (trimmed.startsWith('<') && trimmed.includes('</'));
+
+  if (isHtml) {
+    const detail = `Upstream proxy returned HTTP ${res.status} HTML error page. Direct Core HTTP origin is unreachable.`;
+    return { detail, isHtmlProxyError: true };
+  }
+
+  const problem = (parsed && typeof parsed === 'object' ? parsed : {}) as Partial<ProblemDetail>;
+  const rawDetail = String(problem.detail || problem.title || `Core HTTP ${res.status}`)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+
+  return {
+    detail: rawDetail || `Core HTTP ${res.status}`,
+    isHtmlProxyError: false,
+  };
+}
+
+
+export async function performCoreHttpRequest<T>(opts: {
+  baseUrl: string;
+  token: string;
+  name: string;
+  allowLoopbackForTest: boolean;
+  method: string;
+  path: string;
+  traceparent: string;
+  body?: unknown;
+  timeoutMs: number;
+}): Promise<{ data: T; latencyMs: number }> {
+  const { baseUrl, token, name, allowLoopbackForTest, method, path, traceparent, body, timeoutMs } = opts;
+    if (!baseUrl || !token) {
+      throw new AppError(
+        400,
+        'Core HTTP Unavailable',
+        `Core "${name}" is linked via Cloud MQTT.`,
+        'core-unconfigured',
+        { coreId: 'Direct HTTP URL required for DB/Console tools.' }
+      );
+    }
+
+    const started = Date.now();
+    let res: Response;
+    const dispatcher = allowLoopbackForTest
+      ? undefined
+      : await createPinnedPublicDispatcher(new URL(baseUrl).hostname);
+    try {
+      res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          traceparent,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'error',
+        ...(dispatcher ? { dispatcher } : {}),
+      });
+    } catch (err) {
+      await dispatcher?.close().catch(() => {});
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      throw new CoreHttpTransportError(`Core "${name}" unreachable on ${path}: ${rawMsg}`);
+    }
+    const latencyMs = Date.now() - started;
+
+    let text: string;
+    try { text = await res.text(); } finally { await dispatcher?.close().catch(() => {}); }
+    let parsed: unknown = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = {};
+      }
+    }
+
+    if (!res.ok) {
+      const problem = (parsed && typeof parsed === 'object' ? parsed : {}) as Partial<ProblemDetail>;
+      const { detail, isHtmlProxyError } = summarizeUpstreamError(res, text, parsed);
+      if (isHtmlProxyError && res.status >= 502 && res.status <= 504) {
+        throw new CoreHttpTransportError(
+          `Core "${name}" HTTP ${res.status} on ${path}: ${detail}`
+        );
+      }
+      if (res.status >= 500) {
+        throw badGatewayError(`Core "${name}" HTTP ${res.status} on ${path}: ${detail}`);
+      }
+      throw new AppError(
+        res.status,
+        problem.title || 'Core Request Error',
+        detail,
+        'core-client-error',
+        problem.fieldErrors
+      );
+    }
+
+    return { data: parsed as T, latencyMs };
+  
+}
