@@ -153,12 +153,13 @@ describe('src/components/settings/CoreInstallerCard', () => {
       expect(screen.getByText('Source Bundle (.zip)')).toBeInTheDocument();
     });
     expect(screen.getByText('install.ps1')).toBeInTheDocument();
+    expect(screen.getByText(/cargo build --release --bin ruangkit-core/)).toBeInTheDocument();
     expect(screen.getByText(/ruangkit-core\.exe tui/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Linux' }));
     expect(screen.getByText('Source Bundle (.tar.gz)')).toBeInTheDocument();
     expect(screen.getByText('install.sh')).toBeInTheDocument();
-    expect(screen.getByText(/\.\/ruangkit-core tui/)).toBeInTheDocument();
+    expect(screen.getByText(/\.\/target\/release\/ruangkit-core tui/)).toBeInTheDocument();
   });
 
   it('handles Linux UA detection, http-prefixed scripts without prebuilt packages, and copy reset timer', async () => {

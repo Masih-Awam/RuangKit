@@ -38,7 +38,7 @@ export CORE_SIGNING_PUBLIC_KEY
 
 mkdir -p "$DIST_DIR"
 export DIST_DIR
-# Remove obsolete Go outputs and previous manifests so they cannot be signed accidentally.
+# Remove previous release artifacts and manifests so they cannot be signed accidentally.
 rm -f "$DIST_DIR"/ruangkit-core-* "$DIST_DIR"/ruangkit-core_*.deb \
   "$DIST_DIR"/SHA256SUMS "$DIST_DIR"/SHA256SUMS.sig
 printf '%s\n' "$RELEASE_TAG" > "$DIST_DIR/VERSION"

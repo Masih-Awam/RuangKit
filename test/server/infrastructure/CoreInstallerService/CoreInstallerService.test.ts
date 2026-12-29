@@ -27,14 +27,15 @@ describe('server/infrastructure/CoreInstallerService', () => {
     temps.push(dir);
     fs.mkdirSync(path.join(dir, 'ruangkit-core', 'dist'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'ruangkit-core', 'installer'), { recursive: true });
-    fs.mkdirSync(path.join(dir, 'ruangkit-core', 'internal', 'domain'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'ruangkit-core', 'src'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'ruangkit-core', 'node_modules'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'ruangkit-core', 'sub.dir'), { recursive: true });
 
     fs.writeFileSync(
-      path.join(dir, 'ruangkit-core', 'internal', 'domain', 'models.go'),
-      'package domain\nconst CoreVersion = "2.1.0"\n'
+      path.join(dir, 'ruangkit-core', 'Cargo.toml'),
+      '[package]\nname = "ruangkit-core"\nversion = "2.1.0"\n'
     );
+    fs.writeFileSync(path.join(dir, 'ruangkit-core', 'src', 'main.rs'), 'fn main() {}\n');
     fs.writeFileSync(
       path.join(dir, 'ruangkit-core', 'installer', 'install.sh'),
       'echo __RUANGKIT_CLOUD_URL__ __RUANGKIT_CLOUD_MQTT_URL__ __RUANGKIT_ASSET_BASE_URL__'
@@ -299,13 +300,13 @@ describe('server/infrastructure/CoreInstallerService', () => {
 
     // resolveDebAsset invalid version & path escape
     fs.writeFileSync(
-      path.join(ws, 'ruangkit-core', 'internal', 'domain', 'models.go'),
-      'package domain\nconst CoreVersion = "bad ver"\n'
+      path.join(ws, 'ruangkit-core', 'Cargo.toml'),
+      '[package]\nname = "ruangkit-core"\nversion = "bad ver"\n'
     );
     expect(svc.buildClickablePackage('linux-amd64-deb', 'https://cloud.example.com')).toBeNull();
     fs.writeFileSync(
-      path.join(ws, 'ruangkit-core', 'internal', 'domain', 'models.go'),
-      'package domain\nconst CoreVersion = "2.1.0"\n'
+      path.join(ws, 'ruangkit-core', 'Cargo.toml'),
+      '[package]\nname = "ruangkit-core"\nversion = "2.1.0"\n'
     );
     const longSubDir = path.join(ws, 'ruangkit-core', 'd1234567890', 'd1234567890', 'd1234567890', 'd1234567890', 'd1234567890');
     fs.mkdirSync(longSubDir, { recursive: true });

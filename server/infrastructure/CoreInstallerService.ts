@@ -233,12 +233,9 @@ const ALLOWED_BUNDLE_FILE_NAMES = new Set([
   'cargo.lock',
   'cargo.toml',
   'cargo.toml.orig',
-  'docker-compose.lan.yml',
   'docker-compose.usb.yml',
   'docker-compose.yml',
   'dockerfile',
-  'go.mod',
-  'go.sum',
   'license',
   'license.md',
   'makefile',
@@ -250,7 +247,6 @@ const ALLOWED_BUNDLE_FILE_NAMES = new Set([
 ]);
 
 const ALLOWED_BUNDLE_EXTENSIONS = new Set([
-  '.go',
   '.md',
   '.ps1',
   '.rs',
@@ -563,15 +559,7 @@ export class CoreInstallerService {
       const version = parseCargoPackageVersion(cargoText);
       if (version) return version;
     } catch {
-      // Go fixture/version fallback for legacy installer tests only.
-    }
-    try {
-      const modelsPath = path.resolve(this.coreDir, 'internal', 'domain', 'models.go');
-      const text = fs.readFileSync(modelsPath, 'utf8');
-      const match = /CoreVersion\s*=\s*"([^"]+)"/.exec(text);
-      if (match?.[1]) return match[1].trim();
-    } catch {
-      // fallback
+      // fall back to the last verified package version when Cargo.toml is absent
     }
     return '1.3.0';
   }

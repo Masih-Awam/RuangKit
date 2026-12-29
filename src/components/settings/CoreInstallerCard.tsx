@@ -276,8 +276,8 @@ export const CoreInstallerCard: React.FC = () => {
             Download the Source Bundle above, extract it, and run:{' '}
             <code className="font-mono text-[#142217] dark:text-[#EEF4EF] select-all">
               {selectedOS === 'windows'
-                ? 'go build -o ruangkit-core.exe ./cmd/ruangkit-core; .\\ruangkit-core.exe tui'
-                : 'go build -o ruangkit-core ./cmd/ruangkit-core; ./ruangkit-core tui'}
+                ? 'cargo build --release --bin ruangkit-core; .\\target\\release\\ruangkit-core.exe tui'
+                : 'cargo build --release --bin ruangkit-core; ./target/release/ruangkit-core tui'}
             </code>
           </p>
         </div>

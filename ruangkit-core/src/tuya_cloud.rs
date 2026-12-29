@@ -251,7 +251,7 @@ impl TuyaCloudClient {
     }
 
     /// Fetches devices using the compatible associated-user API, with the
-    /// v2.0 Thing API fallback used by the Go implementation.
+    /// v2.0 Thing API fallback retained for compatibility with legacy devices.
     pub async fn sync_devices(
         &self,
         uid: Option<&str>,
