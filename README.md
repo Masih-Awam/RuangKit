@@ -48,3 +48,12 @@ and excludes declarative data/config, lockfiles, documentation, static assets,
 generated output and vendored dependencies. CI (`.github/workflows/ci.yml`)
 runs the line check, checker tests, Node lint/tests, and the Rust format,
 clippy, and test gates.
+
+## Standalone Core & integrations
+
+RuangKit Core can run independently of the Web app with local SQLite, a
+generated OpenAPI/AsyncAPI contract, optional generic MQTT and optional Home
+Assistant MQTT Discovery. See
+[docs/standalone-core-architecture.md](docs/standalone-core-architecture.md),
+[docs/integrations/mqtt-contract.md](docs/integrations/mqtt-contract.md), and
+[docs/integrations/home-assistant.md](docs/integrations/home-assistant.md).

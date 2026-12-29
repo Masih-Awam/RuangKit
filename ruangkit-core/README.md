@@ -118,3 +118,49 @@ All `/api/v1/*` routes require `Authorization: Bearer <CORE_AUTH_TOKEN>`.
 - `POST /api/v1/tuya/*` and `POST /api/v1/zigbee/*` — device control
 
 Errors use RFC 9457 problem+json responses with W3C `traceparent` propagation.
+
+
+## Standalone / vendor-agnostic Core (issue #2)
+
+RuangKit Core boots and operates without RuangKit Web, accounts, cloud enrollment
+or internet. Local SQLite is the source of truth; generic MQTT and Home Assistant
+are optional and disabled by default.
+
+- Canonical model: opaque persisted `coreId` (`c_*`), stable device IDs (`d_*`),
+  per-device revision/observedAt/availability (online/offline/unknown/stale),
+  explicit capability mappings, tombstones for removed devices.
+- Universal REST (additive, under `/api/v1`): `GET /devices`, `GET /devices/{id}`,
+  `GET /devices/{id}/state`, `POST /devices/{id}/command`,
+  `GET /commands/{id}`, `GET /adapters`, `GET /capabilities`; admin profile,
+  removal/restore, generic MQTT registration, association, integration config
+  and scoped token endpoints. Errors use RFC 9457 `problem+json`; OpenAPI is
+  generated from schemas (`/openapi.json`).
+- Auth scopes: `CORE_AUTH_TOKEN` remains admin; optional `CORE_READ_TOKEN`,
+  `CORE_CONTROL_TOKEN`, and hashed persisted tokens via
+  `ruangkit-core tokens create --name NAME --scope read|control|admin --output FILE`
+  (secret written only to a 0600 file).
+- CLI: `ruangkit-core devices <list|get|state|command|remove|restore|profile|register-generic>`,
+  `ruangkit-core integration <status|configure-mqtt|configure-ha>`,
+  `ruangkit-core tokens <create|list|revoke>`,
+  `ruangkit-core identity <show|regenerate --confirm>`.
+- Northbound MQTT: `PUT /api/v1/integrations/mqtt` or
+  `integration configure-mqtt`; namespace `ruangkit/v1/gateways/{coreId}`;
+  AsyncAPI in [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) and fixtures
+  in [`contracts/fixtures/`](contracts/fixtures/).
+- Home Assistant: optional native MQTT Discovery + JSON light/switch/sensor/
+  binary_sensor/event translation via `PUT /api/v1/integrations/home-assistant`
+  or `integration configure-ha`; requires the northbound MQTT broker.
+
+Documentation: [architecture ADR](../docs/standalone-core-architecture.md),
+[MQTT contract](../docs/integrations/mqtt-contract.md),
+[Home Assistant](../docs/integrations/home-assistant.md),
+[Mosquitto ACL](../docs/integrations/mosquitto-acl.example),
+[Node-RED flow](../docs/integrations/node-red-flow.json),
+[openHAB Thing](../docs/integrations/openhab-mqtt-thing.md), and
+[local SQLite persistence/backup](../docs/local-sqlite-persistence.md).
+
+Known validation gaps: no physical Tuya/Zigbee hardware, real Home Assistant
+instance or Docker runtime build was available in the implementation
+environment; those acceptance items remain Partial/Blocked and are backed by
+deterministic unit/contract tests plus documented real-broker verification
+steps.

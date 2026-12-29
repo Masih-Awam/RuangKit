@@ -1,0 +1,78 @@
+[
+  {
+    "id": "rk-observe",
+    "type": "mqtt in",
+    "name": "RuangKit state",
+    "topic": "ruangkit/v1/gateways/+/devices/+/state",
+    "qos": "1",
+    "datatype": "json",
+    "broker": "rk-broker",
+    "x": 180,
+    "y": 80,
+    "wires": [["rk-debug"]]
+  },
+  {
+    "id": "rk-debug",
+    "type": "debug",
+    "name": "state",
+    "active": true,
+    "tosidebar": true,
+    "tostatus": false,
+    "complete": "payload",
+    "x": 420,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "rk-inject",
+    "type": "inject",
+    "name": "Power ON (edit topic/value)",
+    "props": [{ "p": "payload" }],
+    "payload": "{\"requestId\":\"node-red-demo-1\",\"capability\":\"power\",\"value\":true}",
+    "payloadType": "json",
+    "topic": "ruangkit/v1/gateways/REPLACE_CORE_ID/devices/REPLACE_DEVICE_ID/set",
+    "x": 180,
+    "y": 180,
+    "wires": [["rk-publish"]]
+  },
+  {
+    "id": "rk-publish",
+    "type": "mqtt out",
+    "name": "MQTT command",
+    "topic": "",
+    "qos": "1",
+    "retain": "false",
+    "broker": "rk-broker",
+    "x": 430,
+    "y": 180,
+    "wires": []
+  },
+  {
+    "id": "rk-ack",
+    "type": "mqtt in",
+    "name": "RuangKit ack",
+    "topic": "ruangkit/v1/gateways/+/devices/+/ack",
+    "qos": "1",
+    "datatype": "json",
+    "broker": "rk-broker",
+    "x": 180,
+    "y": 280,
+    "wires": [["rk-debug"]]
+  },
+  {
+    "id": "rk-broker",
+    "type": "mqtt-broker",
+    "name": "User-selected Mosquitto",
+    "broker": "broker.local",
+    "port": "1883",
+    "clientid": "",
+    "autoConnect": false,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "60",
+    "cleansession": true,
+    "birthTopic": "",
+    "willTopic": "",
+    "credentials": { "user": "node-red-client", "password": "REPLACE_VIA_CREDENTIAL_STORE" }
+  }
+]
