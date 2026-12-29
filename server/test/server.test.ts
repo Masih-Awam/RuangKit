@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { AppError } from '../domain/errors.ts';
 import { createTraceparent } from '../../src/domain/standards.ts';
@@ -10,13 +10,24 @@ import { GcsInstallerPublisher } from '../infrastructure/GcsInstallerPublisher.t
 import { CoreInstallerService } from '../infrastructure/CoreInstallerService.ts';
 import { startServer } from '../../server.ts';
 
+async function allocateFreePort(): Promise<number> {
+  const probe = net.createServer();
+  await new Promise<void>((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = probe.address() as AddressInfo;
+  await new Promise<void>((resolve, reject) => probe.close((error) => (error ? reject(error) : resolve())));
+  return address.port;
+}
+
 describe('server.ts', () => {
   const origEnv = { ...process.env };
   const cleanups: Array<() => Promise<void>> = [];
 
   async function bootTestServer(nodeEnv: 'production' | 'development') {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-srv-'));
-    const port = 39000 + Math.floor(Math.random() * 5000);
+    const port = await allocateFreePort();
     process.env.NODE_ENV = nodeEnv;
     process.env.PORT = String(port);
     process.env.RUANGKIT_DB_PATH = ':memory:';
@@ -580,7 +591,7 @@ describe('server.ts', () => {
     let srv: Awaited<ReturnType<typeof startServer>> | undefined;
     try {
       process.chdir(tmpDir);
-      process.env.PORT = String(42000 + Math.floor(Math.random() * 2000));
+      process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
       await waitListening(srv.httpServer);
       const firstBase = `http://127.0.0.1:${(srv.httpServer.address() as AddressInfo).port}`;
@@ -600,7 +611,7 @@ describe('server.ts', () => {
         expect(fs.statSync(dbFile).mode & 0o777).toBe(0o600);
       }
 
-      process.env.PORT = String(42500 + Math.floor(Math.random() * 2000));
+      process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
       await waitListening(srv.httpServer);
       const secondBase = `http://127.0.0.1:${(srv.httpServer.address() as AddressInfo).port}`;
@@ -654,7 +665,7 @@ describe('server.ts', () => {
     process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
     process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 7).toString('base64');
     process.env.GCS_USE_ADC = 'false';
-    process.env.PORT = String(45000 + Math.floor(Math.random() * 4000));
+    process.env.PORT = String(await allocateFreePort());
     process.env.RUANGKIT_DB_PATH = ':memory:';
     delete process.env.CLOUD_MQTT_URL;
 
