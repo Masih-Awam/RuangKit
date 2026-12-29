@@ -75,3 +75,27 @@ fn capability_catalog_documents_canonical_units_and_ranges() {
     assert_eq!(energy["unit"], "kWh");
     assert_eq!(energy["deviceClass"], "sensor");
 }
+
+#[test]
+fn numeric_json_values_compare_equal_across_integer_and_float() {
+    assert!(super::values_equal(
+        &serde_json::json!(55),
+        &serde_json::json!(55.0)
+    ));
+    assert!(super::values_equal(
+        &serde_json::json!(55.0),
+        &serde_json::json!(55)
+    ));
+    assert!(!super::values_equal(
+        &serde_json::json!(55),
+        &serde_json::json!(56.0)
+    ));
+    assert!(super::values_equal(
+        &serde_json::json!(true),
+        &serde_json::json!(true)
+    ));
+    assert!(!super::values_equal(
+        &serde_json::json!(true),
+        &serde_json::json!(1)
+    ));
+}

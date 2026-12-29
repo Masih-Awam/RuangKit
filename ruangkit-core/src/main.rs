@@ -233,7 +233,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 
 async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    serve_until(tokio::signal::ctrl_c()).await
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        serve_until(async move {
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = terminate.recv() => Ok(()),
+            }
+        })
+        .await
+    }
+    #[cfg(not(unix))]
+    {
+        serve_until(tokio::signal::ctrl_c()).await
+    }
 }
 
 async fn serve_until(
