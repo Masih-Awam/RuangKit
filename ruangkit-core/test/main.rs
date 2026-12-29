@@ -1,7 +1,4 @@
 use super::*;
-use std::sync::Mutex;
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn clap_preserves_env_service_and_setup_argument_forms() {
@@ -41,7 +38,9 @@ fn clap_preserves_env_service_and_setup_argument_forms() {
 
 #[test]
 fn env_commands_mutate_values_and_hide_secrets_without_reveal() {
-    let _lock = ENV_LOCK.lock().unwrap();
+    let _lock = crate::CLI_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("core.env");
     let args = vec![
@@ -125,7 +124,9 @@ fn env_commands_mutate_values_and_hide_secrets_without_reveal() {
 
 #[test]
 fn env_and_setup_report_invalid_arguments_and_initialize_without_secret_output() {
-    let _lock = ENV_LOCK.lock().unwrap();
+    let _lock = crate::CLI_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _vars = RestoreEnv::capture(&[
         "CORE_AUTH_TOKEN",
         "CLOUD_MQTT_CORE_KEY",
@@ -189,7 +190,9 @@ fn env_and_setup_report_invalid_arguments_and_initialize_without_secret_output()
 }
 #[test]
 fn install_copies_binary_and_bootstraps_native_data_without_launching_tui() {
-    let _lock = ENV_LOCK.lock().unwrap();
+    let _lock = crate::CLI_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _vars = RestoreEnv::capture(&[
         "CORE_AUTH_TOKEN",
         "CLOUD_MQTT_CORE_KEY",
@@ -275,5 +278,25 @@ impl Drop for RestoreEnv {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn clap_accepts_standalone_command_forms() {
+    for args in [
+        vec!["ruangkit-core", "devices", "list"],
+        vec![
+            "ruangkit-core",
+            "devices",
+            "command",
+            "d_0123456789abcdef01234567",
+            "power",
+            "true",
+        ],
+        vec!["ruangkit-core", "integration", "status"],
+        vec!["ruangkit-core", "tokens", "list"],
+        vec!["ruangkit-core", "identity", "show"],
+    ] {
+        assert!(Cli::try_parse_from(args).is_ok());
     }
 }

@@ -103,6 +103,7 @@ pub(crate) async fn tuya_cloud_sync(State(state): State<AppState>) -> Response {
             let _ = sender.try_send(format!("tuya_conn::{}:", device.id), packet);
         }
     }
+    super::util::resync_registry_and_emit(&state).await;
     Json(json!({"ok":true,"devices":devices,"tuyaCloudStatus":{"cloudStatus":"connected","region":region,"pulsarStatus":"disconnected","clientIdSet":true}})).into_response()
 }
 pub(crate) async fn tuya_cloud_command(

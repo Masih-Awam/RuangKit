@@ -21,6 +21,8 @@ async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
             cloud_mqtt_password: None,
             cloud_mqtt_core_key: None,
             coalesce_ms: 100,
+            read_token: None,
+            control_token: None,
         }),
         db: std::sync::Arc::new(tokio::sync::Mutex::new(db)),
         booted_at: std::time::Instant::now(),
@@ -37,6 +39,11 @@ async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
             tokio::sync::Mutex::new(std::collections::HashMap::new()),
         ),
         secrets,
+        core_id: "c_0123456789abcdef01234567".into(),
+        events: tokio::sync::broadcast::channel(16).0,
+        command_locks: std::sync::Arc::new(crate::command::CommandLocks::default()),
+        northbound: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let error = super::restore_saved_sessions(&state).await.unwrap_err();
     assert!(error.contains("decrypt saved Tuya key for device-restore"));

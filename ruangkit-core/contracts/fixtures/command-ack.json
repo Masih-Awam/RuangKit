@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "coreId": "c_01a2b3c4d5e6f708192a3b4c",
+  "deviceId": "d_017ab4c5d6e7f8091a2b3c4d",
+  "requestId": "a-client-generated-unique-id",
+  "commandId": "cmd_0123456789abcdef0123456789abcdef",
+  "status": "accepted",
+  "error": null,
+  "timestamp": "2026-12-29T12:00:00.000Z"
+}

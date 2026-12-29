@@ -60,14 +60,31 @@ pub(crate) fn dashboard_lines(
         let sql = format!("SELECT COUNT(*) FROM {table}");
         db.query_row(&sql, [], |row| row.get(0)).unwrap_or(0)
     };
+    let core_id = ruangkit_core::registry::ensure_core_id(&db)?;
+    let status =
+        ruangkit_core::northbound::integration_status(&db, &secrets, &core_id, &Default::default());
+    let mqtt_status = status["northboundMqtt"]["status"]
+        .as_str()
+        .unwrap_or("unknown");
+    let ha_status = status["homeAssistant"]["status"]
+        .as_str()
+        .unwrap_or("unknown");
     Ok(vec![
         format!("{} · v{} · ready", config.name, env!("CARGO_PKG_VERSION")),
+        format!("Core ID: {core_id}"),
         format!("HTTP bind: {}:{}", config.bind_host, config.port),
         format!("SQLite: {}", config.db_path.display()),
-        format!("Tuya cloud devices: {}", count("tuya_cloud_devices")),
-        format!("Tuya local devices: {}", count("tuya_local_devices")),
-        format!("Zigbee devices: {}", count("zigbee_devices")),
+        format!("Canonical devices: {}", count("devices")),
+        format!(
+            "Adapters: Tuya cloud {}, Tuya local {}, Zigbee {}, Generic MQTT {}",
+            count("tuya_cloud_devices"),
+            count("tuya_local_devices"),
+            count("zigbee_devices"),
+            count("generic_mqtt_devices")
+        ),
+        format!("Integrations: northbound MQTT={mqtt_status}, Home Assistant={ha_status}"),
         format!("Recent Core logs: {}", count("core_logs")),
+        "Manage via CLI: ruangkit-core devices|integration|tokens|identity help".into(),
         "Press r to refresh · q or Esc to quit".into(),
     ])
 }

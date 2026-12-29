@@ -1,8 +1,13 @@
 pub mod api;
+pub mod command;
 pub mod config;
+pub mod domain;
 pub mod envfile;
+pub mod home_assistant;
 pub mod mqtt;
+pub mod northbound;
 pub mod persistence;
+pub mod registry;
 pub mod secret_store;
 pub mod security;
 pub mod service;
@@ -31,11 +36,41 @@ pub struct AppState {
     >,
     pub local_status: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
     pub secrets: Arc<secret_store::SecretStore>,
+    pub core_id: String,
+    pub events: tokio::sync::broadcast::Sender<domain::CanonicalEvent>,
+    pub command_locks: Arc<command::CommandLocks>,
+    pub northbound: Arc<tokio::sync::Mutex<Option<northbound::NorthboundHandle>>>,
+    pub shutdown: tokio_util::sync::CancellationToken,
 }
 
-pub async fn router(
+impl AppState {
+    pub fn emit_events(&self, events: impl IntoIterator<Item = domain::CanonicalEvent>) {
+        for event in events {
+            let _ = self.events.send(event);
+        }
+    }
+
+    pub async fn shutdown_workers(&self) {
+        self.shutdown.cancel();
+        northbound::stop_northbound(self).await;
+        for (_, token) in self.local_mqtt_stop.lock().await.drain() {
+            token.cancel();
+        }
+        for (_, token) in self.tuya_sessions.lock().await.drain() {
+            token.cancel();
+        }
+        if let Some(session) = self.cloud_mqtt.lock().await.take() {
+            session.stop.cancel();
+            let _ = session.client.disconnect().await;
+        }
+        let db = self.db.lock().await;
+        let _ = db.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+    }
+}
+
+pub async fn build_state(
     config: config::CoreConfig,
-) -> Result<Router, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
     let secrets = Arc::new(
         secret_store::SecretStore::from_environment(
             config.db_path == std::path::Path::new(":memory:"),
@@ -50,6 +85,9 @@ pub async fn router(
         config.cloud_mqtt_core_key.as_deref(),
         config.db_path == std::path::Path::new(":memory:"),
     )?;
+    let core_id = registry::ensure_core_id(&db)?;
+    registry::sync_legacy_devices(&db, &core_id).map_err(std::io::Error::other)?;
+    let (events, _) = tokio::sync::broadcast::channel(512);
     let state = AppState {
         config: Arc::new(config),
         db: Arc::new(tokio::sync::Mutex::new(db)),
@@ -61,10 +99,37 @@ pub async fn router(
         tuya_sessions: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         local_status: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         secrets,
+        core_id,
+        events,
+        command_locks: Arc::new(command::CommandLocks::default()),
+        northbound: Arc::new(tokio::sync::Mutex::new(None)),
+        shutdown: tokio_util::sync::CancellationToken::new(),
     };
-    api::restore_saved_sessions(&state)
-        .await
-        .map_err(std::io::Error::other)?;
+    // Optional adapter/session restoration failures are recorded as degraded
+    // adapter status and must not prevent the local REST API from starting.
+    if let Err(error) = api::restore_saved_sessions(&state).await {
+        state
+            .local_status
+            .lock()
+            .await
+            .insert("restore".into(), "degraded".into());
+        tracing::warn!(%error, "optional Core session restore was incomplete");
+    }
+    if let Err(error) = northbound::start_northbound(&state).await {
+        state
+            .local_status
+            .lock()
+            .await
+            .insert("northbound".into(), "error".into());
+        tracing::warn!(%error, "northbound MQTT integration did not start");
+    }
+    Ok(state)
+}
+
+pub async fn router(
+    config: config::CoreConfig,
+) -> Result<Router, Box<dyn std::error::Error + Send + Sync>> {
+    let state = build_state(config).await?;
     Ok(api::router(state))
 }
 
@@ -145,6 +210,9 @@ fn seed_environment_config_from(
         let encrypted = encrypt(client_secret)?;
         db.execute("INSERT OR IGNORE INTO tuya_cloud_config(id,region,client_id,client_secret,uid,updated_at) VALUES('default',?1,?2,?3,?4,?5)", rusqlite::params![env.get("TUYA_REGION").map(String::as_str).unwrap_or("sg"),client_id,encrypted,env.get("TUYA_UID").map(String::as_str).unwrap_or(""),chrono::Utc::now().to_rfc3339()])?;
     }
+    northbound::seed_integration_config(db, secrets, &env).map_err(|error| {
+        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(error)))
+    })?;
     Ok(())
 }
 

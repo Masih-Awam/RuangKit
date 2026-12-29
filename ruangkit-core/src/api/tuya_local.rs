@@ -103,6 +103,7 @@ pub(crate) async fn connect(State(state): State<AppState>, Json(body): Json<Valu
                     .send(format!("tuya_local:::{}:", device_id), packet)
                     .await;
             }
+            super::util::resync_registry_and_emit(&state).await;
             (StatusCode::OK, Json(json!({"dps":dps}))).into_response()
         }
         Err(_) => problem(
@@ -257,10 +258,14 @@ pub(crate) async fn tuya_dps(State(state): State<AppState>, Json(body): Json<Val
                 object.insert(dp_index.to_string(), value);
             }
             let serialized = dps.to_string();
-            let db = state.db.lock().await;
-            if db.execute("UPDATE tuya_local_devices SET dps_json=?2,online=1,updated_at=?3 WHERE device_id=?1", rusqlite::params![device_id, serialized, now_iso()]).is_err() {
+            let persisted = {
+                let db = state.db.lock().await;
+                db.execute("UPDATE tuya_local_devices SET dps_json=?2,online=1,updated_at=?3 WHERE device_id=?1", rusqlite::params![device_id, serialized, now_iso()])
+            };
+            if persisted.is_err() {
                 return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":"Command sent but could not persist Tuya device state"}))).into_response();
             }
+            super::util::resync_registry_and_emit(&state).await;
             Json(json!({"ok":true,"deviceId":device_id,"dpIndex":dp_index})).into_response()
         }
         Err(_) => (
@@ -284,20 +289,21 @@ pub(crate) async fn disconnect(State(state): State<AppState>, Path(id): Path<Str
     };
     match cancelled {
         true => {
-            let db = state.db.lock().await;
-            if db
-                .execute(
+            let persisted = {
+                let db = state.db.lock().await;
+                db.execute(
                     "UPDATE tuya_local_devices SET online=0,updated_at=?2 WHERE device_id=?1",
                     rusqlite::params![id, now_iso()],
                 )
-                .is_err()
-            {
+            };
+            if persisted.is_err() {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({"ok":false,"error":"Could not persist Tuya disconnect"})),
                 )
                     .into_response();
             }
+            super::util::resync_registry_and_emit(&state).await;
             Json(json!({"ok":true,"deviceId":id})).into_response()
         }
         false => (

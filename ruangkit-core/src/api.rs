@@ -2,7 +2,7 @@ use crate::AppState;
 use axum::{
     http::{header, HeaderValue, StatusCode},
     middleware::{self},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Router,
 };
 use std::sync::Arc;
@@ -12,9 +12,12 @@ use tower_http::{
     trace::TraceLayer,
 };
 
+mod admin;
 mod auth;
 mod brokers;
 mod cloud;
+mod devices;
+mod integrations;
 mod openapi;
 mod state;
 mod tuya;
@@ -34,6 +37,10 @@ use tuya_local::{connect, disconnect, tuya_dps};
 use zigbee::{mqtt_publish, permit_join, zigbee_command};
 
 pub(crate) use brokers::restore_saved_sessions;
+
+pub(crate) use cloud::tuya_cloud_client;
+pub(crate) use tuya_local::decode_tuya_local_key;
+pub(crate) use zigbee::{publish_configured_mqtt, zigbee_base_topic};
 
 pub fn router(state: AppState) -> Router {
     let governor = Arc::new(
@@ -65,6 +72,53 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/zigbee/configure", post(configure))
         .route("/api/v1/zigbee/permit-join", post(permit_join))
         .route("/api/v1/zigbee/command", post(zigbee_command))
+        .route("/api/v1/devices", get(devices::list_devices))
+        .route(
+            "/api/v1/devices/:id",
+            get(devices::get_device).delete(admin::remove_device),
+        )
+        .route("/api/v1/devices/:id/state", get(devices::get_device_state))
+        .route(
+            "/api/v1/devices/:id/command",
+            post(devices::post_device_command),
+        )
+        .route("/api/v1/commands/:id", get(devices::get_command))
+        .route("/api/v1/adapters", get(devices::get_adapters))
+        .route("/api/v1/capabilities", get(devices::get_capabilities))
+        .route(
+            "/api/v1/admin/devices/:id/profile",
+            put(admin::put_device_profile),
+        )
+        .route(
+            "/api/v1/admin/devices/:id/restore",
+            post(admin::restore_device),
+        )
+        .route(
+            "/api/v1/admin/devices/:id/ha-export",
+            post(admin::set_ha_export),
+        )
+        .route(
+            "/api/v1/admin/devices/generic-mqtt",
+            post(admin::register_generic_mqtt_device),
+        )
+        .route(
+            "/api/v1/admin/devices/associate",
+            post(admin::associate_device),
+        )
+        .route("/api/v1/integrations", get(integrations::get_integrations))
+        .route(
+            "/api/v1/integrations/mqtt",
+            put(integrations::put_mqtt_integration),
+        )
+        .route(
+            "/api/v1/integrations/home-assistant",
+            put(integrations::put_ha_integration),
+        )
+        .route(
+            "/api/v1/tokens",
+            get(integrations::list_tokens).post(integrations::create_token),
+        )
+        .route("/api/v1/tokens/:id", delete(integrations::delete_token))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             trace_and_auth,
@@ -90,3 +144,7 @@ pub fn router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
+
+#[cfg(test)]
+#[path = "../test/api.rs"]
+mod tests;

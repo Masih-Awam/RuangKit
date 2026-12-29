@@ -92,6 +92,68 @@ fn persistent_database_protects_files_in_existing_shared_directory() {
     }
 }
 
+#[test]
+fn legacy_schema_migration_is_additive_idempotent_and_preserves_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("legacy.db");
+    {
+        // Build a database that only has the original legacy tables/rows.
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+                .execute_batch(
+                    "CREATE TABLE tuya_local_devices(device_id TEXT PRIMARY KEY,local_key TEXT NOT NULL,ip TEXT NOT NULL,version TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',dp_index INTEGER NOT NULL DEFAULT 1,dp_code TEXT NOT NULL DEFAULT '',dps_json TEXT NOT NULL DEFAULT '{}',online INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
+                     CREATE TABLE zigbee_devices(ieee_address TEXT PRIMARY KEY,friendly_name TEXT NOT NULL,online INTEGER NOT NULL DEFAULT 0,metrics_json TEXT NOT NULL DEFAULT '{}',model TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+                     INSERT INTO tuya_local_devices(device_id,local_key,ip,version,name,online,updated_at) VALUES('legacy-tuya','0123456789abcdef','192.168.1.5','3.3','Legacy Lamp',1,'2026-01-01T00:00:00Z');
+                     INSERT INTO zigbee_devices(ieee_address,friendly_name,online,updated_at) VALUES('0x00124b0000000001','Legacy Zigbee',1,'2026-01-01T00:00:00Z');",
+                )
+                .unwrap();
+    }
+    let store = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    {
+        let db = open_with_secrets(&path, &store).unwrap();
+        let name: String = db
+            .query_row(
+                "SELECT name FROM tuya_local_devices WHERE device_id='legacy-tuya'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(name, "Legacy Lamp");
+        let friendly: String = db
+            .query_row(
+                "SELECT friendly_name FROM zigbee_devices WHERE ieee_address='0x00124b0000000001'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(friendly, "Legacy Zigbee");
+        let exposes: String = db
+            .query_row(
+                "SELECT exposes_json FROM zigbee_devices WHERE ieee_address='0x00124b0000000001'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(exposes, "");
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+    }
+    // Re-opening applies the same migration without errors or duplicates.
+    let reopened = open_with_secrets(&path, &store).unwrap();
+    let migrated: i64 = reopened
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(migrated, 1);
+    let devices: i64 = reopened
+        .query_row("SELECT COUNT(*) FROM devices", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(devices, 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn bare_database_filename_uses_current_directory_and_private_sidecars() {

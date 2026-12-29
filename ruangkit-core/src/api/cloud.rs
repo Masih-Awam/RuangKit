@@ -14,7 +14,6 @@ use super::tuya_cloud::{tuya_cloud_configure, tuya_cloud_sync};
 use super::util::now_iso;
 use super::zigbee::{publish_configured_mqtt, zigbee_base_topic};
 
-use super::state::get_state;
 use super::tuya::discover_devices;
 use super::tuya_local::{connect, disconnect, tuya_dps};
 pub(crate) async fn cloud_configure(
@@ -451,7 +450,7 @@ pub(crate) async fn publish_node_state(
     core_key: &str,
     core_name: &str,
 ) -> Result<(), String> {
-    let snapshot = get_state(State(state.clone())).await.0;
+    let snapshot = super::state::collect_state(state).await;
     let payload = json!({"online":true,"coreKey":core_key,"coreName":core_name,"timestamp":now_iso(),"snapshot":snapshot});
     crate::mqtt::publish_core_topic(
         client,

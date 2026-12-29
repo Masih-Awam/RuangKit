@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "coreId": "c_01a2b3c4d5e6f708192a3b4c",
+  "id": "d_017ab4c5d6e7f8091a2b3c4d",
+  "name": "Living Room Lamp",
+  "adapter": "generic_mqtt",
+  "type": "light",
+  "manufacturer": "Example",
+  "model": "Lamp-1",
+  "capabilities": [
+    {
+      "id": "power",
+      "kind": "property",
+      "access": "read_write",
+      "valueType": "boolean"
+    },
+    {
+      "id": "brightness",
+      "kind": "property",
+      "access": "read_write",
+      "valueType": "number",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "step": 1
+    }
+  ],
+  "availability": "online",
+  "revision": 42,
+  "state": {
+    "power": true,
+    "brightness": 80
+  },
+  "observedAt": "2026-12-29T12:00:00.000Z"
+}

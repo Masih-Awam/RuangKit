@@ -13,6 +13,8 @@ pub struct CoreConfig {
     pub cloud_mqtt_password: Option<SecretString>,
     pub cloud_mqtt_core_key: Option<String>,
     pub coalesce_ms: u64,
+    pub read_token: Option<SecretString>,
+    pub control_token: Option<SecretString>,
 }
 
 impl CoreConfig {
@@ -103,6 +105,14 @@ impl CoreConfig {
                 .map(|value| SecretString::new(value.into())),
             cloud_mqtt_core_key: env::var("CLOUD_MQTT_CORE_KEY").ok(),
             coalesce_ms: coalesce_ms.clamp(20, 5000),
+            read_token: env::var("CORE_READ_TOKEN")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| SecretString::new(value.into())),
+            control_token: env::var("CORE_CONTROL_TOKEN")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| SecretString::new(value.into())),
         })
     }
 }

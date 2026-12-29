@@ -51,6 +51,8 @@ fn environment_seed_is_idempotent_and_keeps_secrets_encrypted() {
         cloud_mqtt_password: Some(secrecy::SecretString::new("cloud-pass".into())),
         cloud_mqtt_core_key: Some("core_0123456789abcdef0123456789abcdef".into()),
         coalesce_ms: 120,
+        read_token: None,
+        control_token: None,
     };
     let first = std::collections::BTreeMap::from([
         ("LOCAL_MQTT_URL".into(), "mqtt://127.0.0.1:1883".into()),
