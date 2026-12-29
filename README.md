@@ -32,3 +32,19 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 cargo audit
 ```
+
+## Repository checks
+
+The repository enforces component-local mirrored tests and an 800-line cap for
+first-party hand-maintained source and test files (see `AGENTS.md`).
+
+```bash
+npm run check:lines   # dependency-free 800-line check; prints violating paths
+npm run test:scripts  # boundary tests for the line-limit checker
+```
+
+The line checker scans tracked/untracked first-party files via `git ls-files`
+and excludes declarative data/config, lockfiles, documentation, static assets,
+generated output and vendored dependencies. CI (`.github/workflows/ci.yml`)
+runs the line check, checker tests, Node lint/tests, and the Rust format,
+clippy, and test gates.
