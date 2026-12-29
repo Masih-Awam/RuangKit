@@ -20,31 +20,10 @@ import {
   CoreLogModule,
 } from '../../types/iot';
 import { AvatarIllustration, ToggleSwitch } from '../ui/Primitives';
+import { useHardwareHub } from './hardwareHub/useHardwareHub';
+import type { HardwareHubViewProps } from './hardwareHub/types';
 
-interface HardwareHubViewProps {
-  state: AppState;
-  onUpdateVirtualPin: (mcuId: string, pinName: string, value: number | boolean | string) => void;
-  onPublishMqtt: (topic: string, payload: Record<string, unknown>, coreId?: string) => void;
-  onConfigureMqtt: () => void;
-  onSelectCore: (coreId: string) => void;
-  onAddCore: () => void;
-  onConfigureCore: (coreId?: string) => void;
-  onSyncCore: (coreId?: string) => void;
-  onClearCoreLogs: (coreId?: string) => void;
-  onInspectCoreDb: (
-    coreId: string,
-    table?: string,
-    limit?: number,
-    signal?: AbortSignal
-  ) => Promise<CoreDbInspection | null>;
-  onRunCoreConsole: (coreId: string, command: string, signal?: AbortSignal) => Promise<CoreConsoleResult | null>;
-  onStartPermitJoin: (coreId?: string) => void;
-  onOpenProvision: () => void;
-  onOpenAddWidget: () => void;
-  onNotifyError: (title: string, message?: string) => void;
-}
 
-type HubSubTab = 'stream' | 'core' | 'nodes' | 'map';
 
 export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   state,
@@ -63,133 +42,13 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   onOpenAddWidget,
   onNotifyError,
 }) => {
-  const [subTab, setSubTab] = useState<HubSubTab>('stream');
-  const [corePane, setCorePane] = useState<'logs' | 'console' | 'db'>('logs');
-  const [coreModuleFilter, setCoreModuleFilter] = useState<'all' | CoreLogModule>('all');
-  const [consoleCmd, setConsoleCmd] = useState('status');
-  const [consoleError, setConsoleError] = useState('');
-  const [consoleRunning, setConsoleRunning] = useState(false);
-  const [consoleHistory, setConsoleHistory] = useState<CoreConsoleResult[]>([]);
-  const [dbTable, setDbTable] = useState('core_logs');
-  const [dbLoading, setDbLoading] = useState(false);
-  const [dbSnapshot, setDbSnapshot] = useState<CoreDbInspection | null>(null);
-  const [selectedMcuId, setSelectedMcuId] = useState<string>(
-    state.microcontrollers[0]?.id ?? ''
-  );
-  const [pubTopic, setPubTopic] = useState('');
-  const [pubPayload, setPubPayload] = useState('');
-  const [pubErrors, setPubErrors] = useState<Record<string, string>>({});
-  const [selectedMapEntity, setSelectedMapEntity] = useState<string | null>(null);
-  const dbRequestSequence = useRef(0);
-  const consoleRequestSequence = useRef(0);
-  const dbAbortControllerRef = useRef<AbortController | null>(null);
-  const consoleAbortControllerRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    dbAbortControllerRef.current?.abort();
-    consoleAbortControllerRef.current?.abort();
-    dbRequestSequence.current += 1;
-    consoleRequestSequence.current += 1;
-    setDbSnapshot(null);
-    setConsoleHistory([]);
-    setDbLoading(false);
-    setConsoleRunning(false);
-    return () => {
-      dbRequestSequence.current += 1;
-      consoleRequestSequence.current += 1;
-      dbAbortControllerRef.current?.abort();
-      consoleAbortControllerRef.current?.abort();
-      dbAbortControllerRef.current = null;
-      consoleAbortControllerRef.current = null;
-    };
-  }, [state.activeCoreId]);
-
-  const activeCore =
-    state.cores.find((c) => c.id === state.activeCoreId) ?? state.cores[0];
-
-  const scopedMcus = state.microcontrollers.filter(
-    (m) => !m.coreId || m.coreId === state.activeCoreId
-  );
-  const selectedMcu = scopedMcus.find((m) => m.id === selectedMcuId) ?? scopedMcus[0];
-
-  const runConsole = async (command: string) => {
-    const coreId = state.activeCoreId;
-    if (!coreId || state.coreStatus.status !== 'connected' || consoleRunning) return;
-    consoleAbortControllerRef.current?.abort();
-    const controller = new AbortController();
-    consoleAbortControllerRef.current = controller;
-    const sequence = ++consoleRequestSequence.current;
-    setConsoleRunning(true);
-    setConsoleError('');
-    try {
-      const result = await onRunCoreConsole(coreId, command, controller.signal);
-      if (!controller.signal.aborted && sequence === consoleRequestSequence.current && coreId === state.activeCoreId && result) {
-        setConsoleHistory((prev) => [result, ...prev].slice(0, 12));
-      }
-    } catch {
-      if (!controller.signal.aborted && sequence === consoleRequestSequence.current) setConsoleError('Core console request failed.');
-    } finally {
-      if (sequence === consoleRequestSequence.current) setConsoleRunning(false);
-      if (consoleAbortControllerRef.current === controller) consoleAbortControllerRef.current = null;
-    }
-  };
-
-  const inspectDb = async (table: string) => {
-    const coreId = state.activeCoreId;
-    if (!coreId || state.coreStatus.status !== 'connected' || dbLoading) return;
-    dbAbortControllerRef.current?.abort();
-    const controller = new AbortController();
-    dbAbortControllerRef.current = controller;
-    const sequence = ++dbRequestSequence.current;
-    setDbLoading(true);
-    try {
-      const result = await onInspectCoreDb(coreId, table, 25, controller.signal);
-      if (!controller.signal.aborted && sequence === dbRequestSequence.current && coreId === state.activeCoreId && result) setDbSnapshot(result);
-    } catch {
-      if (!controller.signal.aborted && sequence === dbRequestSequence.current) onNotifyError('Core database request failed');
-    } finally {
-      if (sequence === dbRequestSequence.current) setDbLoading(false);
-      if (dbAbortControllerRef.current === controller) dbAbortControllerRef.current = null;
-    }
-  };
-
-  const scopedPackets = state.mqttEvents.filter(
-    (pkt) => !pkt.coreId || pkt.coreId === state.activeCoreId
-  );
-  const scopedLogs = state.coreLogs.filter(
-    (l) =>
-      (!l.coreId || l.coreId === state.activeCoreId) &&
-      (coreModuleFilter === 'all' || l.module === coreModuleFilter)
-  );
-
-  const handlePublish = (e: React.FormEvent) => {
-    e.preventDefault();
-    const errs: Record<string, string> = {};
-    if (!pubTopic.trim()) {
-      errs.topic = 'Topic required.';
-    }
-    let parsedObj: Record<string, unknown> | null = null;
-    try {
-      const parsed = JSON.parse(pubPayload);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        errs.payload = 'JSON object required.';
-      } else {
-        parsedObj = parsed as Record<string, unknown>;
-      }
-    } catch {
-      errs.payload = 'Valid JSON required.';
-    }
-
-    if (Object.keys(errs).length > 0 || !parsedObj) {
-      const msg = Object.values(errs)[0];
-      setPubErrors(errs);
-      onNotifyError('Invalid MQTT form', msg);
-      return;
-    }
-
-    setPubErrors({});
-    onPublishMqtt(pubTopic.trim(), parsedObj, state.activeCoreId);
-  };
+  const hub = useHardwareHub({
+    state,
+    onInspectCoreDb,
+    onRunCoreConsole,
+    onPublishMqtt,
+    onNotifyError,
+  });
 
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
@@ -199,7 +58,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
             Hardware Hub
           </h1>
           <p className="text-xs text-[#6B7A6E] dark:text-[#96A69B] font-mono">
-            {activeCore ? `${activeCore.name} · ${state.coreStatus.status}` : 'No Core'} · Cloud MQTT{' '}
+            {hub.activeCore ? `${hub.activeCore.name} · ${state.coreStatus.status}` : 'No Core'} · Cloud MQTT{' '}
             {state.cloudMqtt?.status || 'unconfigured'}
           </p>
         </div>
@@ -207,19 +66,19 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => (activeCore ? onConfigureCore(activeCore.id) : onAddCore())}
+            onClick={() => (hub.activeCore ? onConfigureCore(hub.activeCore.id) : onAddCore())}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD]/70 dark:border-[#2A362F] hover:border-[#559129]/40 transition-colors"
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                !activeCore
+                !hub.activeCore
                   ? 'bg-[#A6B3A8]'
                   : state.coreStatus.status === 'connected'
                   ? 'bg-[#559129]'
                   : 'bg-[#D9482B]'
               }`}
             />
-            <HardDrive className="w-3.5 h-3.5" /> {activeCore ? 'Core' : 'Add Core'}
+            <HardDrive className="w-3.5 h-3.5" /> {hub.activeCore ? 'Core' : 'Add Core'}
           </button>
           <button
             type="button"
@@ -228,10 +87,10 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           >
             <Server className="w-3.5 h-3.5" /> Cloud Broker
           </button>
-          {activeCore && (
+          {hub.activeCore && (
             <button
               type="button"
-              onClick={() => onSyncCore(activeCore.id)}
+              onClick={() => onSyncCore(hub.activeCore.id)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD]/70 dark:border-[#2A362F] hover:border-[#559129]/40 transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5" /> Sync Core
@@ -301,12 +160,12 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
-          const active = subTab === tab.id;
+          const active = hub.subTab === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
-              onClick={() => setSubTab(tab.id)}
+              onClick={() => hub.setSubTab(tab.id)}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                 active
                   ? 'bg-[#559129] text-white'
@@ -321,7 +180,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
       </div>
 
       {/* TAB 1: Live MQTT Stream & Command Publisher */}
-      {subTab === 'stream' && (
+      {hub.subTab === 'stream' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <section className="lg:col-span-5 rk-card p-5 space-y-4">
             <div className="flex items-center justify-between">
@@ -335,7 +194,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handlePublish} className="space-y-3" noValidate>
+            <form onSubmit={hub.handlePublish} className="space-y-3" noValidate>
               <div>
                 <label htmlFor="pub-topic" className="block text-[11px] font-semibold text-[#6B7A6E] dark:text-[#96A69B] mb-1">
                   Topic
@@ -343,17 +202,17 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 <input
                   id="pub-topic"
                   type="text"
-                  aria-invalid={Boolean(pubErrors.topic)}
-                  value={pubTopic}
-                  onChange={(e) => setPubTopic(e.target.value)}
+                  aria-invalid={Boolean(hub.pubErrors.topic)}
+                  value={hub.pubTopic}
+                  onChange={(e) => hub.setPubTopic(e.target.value)}
                   placeholder="topic/set"
                   className={`w-full px-3 py-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF] placeholder:text-[#8D9C90] border text-xs font-mono focus:outline-none focus:border-[#559129] ${
-                    pubErrors.topic ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                    hub.pubErrors.topic ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
                   }`}
                 />
-                {pubErrors.topic && (
+                {hub.pubErrors.topic && (
                   <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
-                    {pubErrors.topic}
+                    {hub.pubErrors.topic}
                   </p>
                 )}
               </div>
@@ -364,17 +223,17 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 <textarea
                   id="pub-payload"
                   rows={3}
-                  aria-invalid={Boolean(pubErrors.payload)}
-                  value={pubPayload}
-                  onChange={(e) => setPubPayload(e.target.value)}
+                  aria-invalid={Boolean(hub.pubErrors.payload)}
+                  value={hub.pubPayload}
+                  onChange={(e) => hub.setPubPayload(e.target.value)}
                   placeholder='{"state": true}'
                   className={`w-full px-3 py-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF] placeholder:text-[#8D9C90] border text-xs font-mono focus:outline-none focus:border-[#559129] ${
-                    pubErrors.payload ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                    hub.pubErrors.payload ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
                   }`}
                 />
-                {pubErrors.payload && (
+                {hub.pubErrors.payload && (
                   <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
-                    {pubErrors.payload}
+                    {hub.pubErrors.payload}
                   </p>
                 )}
               </div>
@@ -404,13 +263,13 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
 
           <section className="lg:col-span-7 rk-card p-5 space-y-3">
             <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">Live Stream</h2>
-            {scopedPackets.length === 0 ? (
+            {hub.scopedPackets.length === 0 ? (
               <div className="py-12 text-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
-                Waiting for {activeCore?.name || 'Core'} telemetry...
+                Waiting for {hub.activeCore?.name || 'Core'} telemetry...
               </div>
             ) : (
               <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                {scopedPackets.map((pkt) => (
+                {hub.scopedPackets.map((pkt) => (
                   <div
                     key={pkt.id}
                     className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 flex items-center justify-between gap-3"
@@ -436,7 +295,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
       )}
 
       {/* TAB 2: RuangKitCore Logs, Console & SQLite DB Inspector */}
-      {subTab === 'core' && (
+      {hub.subTab === 'core' && (
         <section className="rk-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0">
@@ -447,7 +306,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   }`}
                 />
                 <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
-                  {activeCore?.name || 'RuangKitCore'} · {state.coreStatus.status}
+                  {hub.activeCore?.name || 'RuangKitCore'} · {state.coreStatus.status}
                 </h2>
                 {state.coreStatus.latencyMs !== undefined && (
                   <span className="text-[11px] font-mono text-[#6B7A6E] dark:text-[#96A69B]">
@@ -473,13 +332,13 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     key={pane.id}
                     type="button"
                     onClick={async () => {
-                      setCorePane(pane.id);
+                      hub.setCorePane(pane.id);
                       if (pane.id === 'db' && state.activeCoreId && state.coreStatus.status === 'connected') {
-                        await inspectDb(dbTable);
+                        await hub.inspectDb(hub.dbTable);
                       }
                     }}
                     className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                      corePane === pane.id
+                      hub.corePane === pane.id
                         ? 'bg-[#559129] text-white'
                         : 'text-[#5B6B5E] dark:text-[#96A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF]'
                     }`}
@@ -497,7 +356,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   >
                     <RefreshCw className="w-3.5 h-3.5" /> Sync
                   </button>
-                  {corePane === 'logs' && (
+                  {hub.corePane === 'logs' && (
                     <button
                       type="button"
                       onClick={() => onClearCoreLogs(state.activeCoreId)}
@@ -510,24 +369,24 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => (activeCore ? onConfigureCore(activeCore.id) : onAddCore())}
+                onClick={() => (hub.activeCore ? onConfigureCore(hub.activeCore.id) : onAddCore())}
                 className="px-3.5 py-1.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold transition-colors"
               >
-                {activeCore ? 'Core Setup' : 'Add Core'}
+                {hub.activeCore ? 'Core Setup' : 'Add Core'}
               </button>
             </div>
           </div>
 
-          {corePane === 'logs' && (
+          {hub.corePane === 'logs' && (
             <>
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {(['all', 'cloud-mqtt', 'mqtt', 'tuya-cloud', 'tuya-local', 'zigbee', 'http', 'system'] as const).map((mod) => (
                   <button
                     key={mod}
                     type="button"
-                    onClick={() => setCoreModuleFilter(mod)}
+                    onClick={() => hub.setCoreModuleFilter(mod)}
                     className={`px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                      coreModuleFilter === mod
+                      hub.coreModuleFilter === mod
                         ? 'bg-[#559129] text-white'
                         : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#5B6B5E] dark:text-[#96A69B]'
                     }`}
@@ -537,7 +396,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 ))}
               </div>
 
-              {scopedLogs.length === 0 ? (
+              {hub.scopedLogs.length === 0 ? (
                 <div className="py-12 text-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
                   {state.coreStatus.status === 'connected'
                     ? 'No Core logs yet.'
@@ -545,7 +404,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                  {scopedLogs.map((entry) => (
+                  {hub.scopedLogs.map((entry) => (
                     <div
                       key={entry.id}
                       className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 flex items-center justify-between gap-3"
@@ -587,17 +446,17 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
             </>
           )}
 
-          {corePane === 'console' && (
+          {hub.corePane === 'console' && (
             <div className="space-y-3">
               <div className="flex flex-wrap gap-1.5">
                 {['help', 'status', 'db tables', 'logs all all 20', 'tuya scan', 'tuya list', 'z2m list'].map((preset) => (
                   <button
                     key={preset}
                     type="button"
-                    disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || consoleRunning}
+                    disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.consoleRunning}
                     onClick={async () => {
-                      setConsoleCmd(preset);
-                      await runConsole(preset);
+                      hub.setConsoleCmd(preset);
+                      await hub.runConsole(preset);
                     }}
                     className="px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[11px] font-mono font-semibold text-[#142217] dark:text-[#EEF4EF] hover:bg-[#E1EBE3] dark:hover:bg-[#2A3830] disabled:opacity-40 transition-colors"
                   >
@@ -609,12 +468,12 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!consoleCmd.trim()) {
-                    setConsoleError('Command required.');
+                  if (!hub.consoleCmd.trim()) {
+                    hub.setConsoleError('Command required.');
                     onNotifyError('Invalid console command', 'Command required.');
                     return;
                   }
-                  await runConsole(consoleCmd.trim());
+                  await hub.runConsole(hub.consoleCmd.trim());
                 }}
                 className="flex flex-col sm:flex-row gap-2"
                 noValidate
@@ -622,40 +481,40 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 <div className="flex-1 min-w-0">
                   <input
                     type="text"
-                    value={consoleCmd}
-                    onChange={(e) => setConsoleCmd(e.target.value)}
-                    aria-invalid={Boolean(consoleError)}
+                    value={hub.consoleCmd}
+                    onChange={(e) => hub.setConsoleCmd(e.target.value)}
+                    aria-invalid={Boolean(hub.consoleError)}
                     placeholder="help | status | db tables | db read core_logs 20"
                     className={`w-full px-3.5 py-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF] placeholder:text-[#8D9C90] border text-xs font-mono focus:outline-none focus:border-[#559129] ${
-                      consoleError ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                      hub.consoleError ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
                     }`}
                   />
-                  {consoleError && (
+                  {hub.consoleError && (
                     <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
-                      {consoleError}
+                      {hub.consoleError}
                     </p>
                   )}
                 </div>
                 <button
                   type="submit"
-                  disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || consoleRunning}
+                  disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.consoleRunning}
                   className="px-4 py-2 rounded-xl bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold disabled:opacity-40 shrink-0 transition-colors"
                 >
-                  {consoleRunning ? '...' : 'Run'}
+                  {hub.consoleRunning ? '...' : 'Run'}
                 </button>
               </form>
 
               <div className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-xs max-h-[380px] overflow-y-auto space-y-3 border border-[#24322A]">
-                {consoleHistory.length === 0 ? (
+                {hub.consoleHistory.length === 0 ? (
                   <div className="text-[#889B8E]">
-                    {!activeCore?.urlSet
+                    {!hub.activeCore?.urlSet
                       ? 'Direct HTTP Core URL is required for remote terminal access (commands & telemetry still run via Cloud MQTT).'
                       : state.coreStatus.status === 'connected'
                       ? 'Ready. Run help, status, db tables, tuya scan, or z2m list.'
                       : 'Connect RuangKitCore first.'}
                   </div>
                 ) : (
-                  consoleHistory.map((item) => (
+                  hub.consoleHistory.map((item) => (
                     <div key={item.traceId} className="space-y-1 border-b border-white/10 pb-2.5 last:border-b-0 last:pb-0">
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[#889B8E]">
                         <span className="text-[#A3E635] min-w-0 truncate">$ {item.command}</span>
@@ -671,22 +530,22 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
             </div>
           )}
 
-          {corePane === 'db' && (
+          {hub.corePane === 'db' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {dbSnapshot?.tables.length ? (
-                    dbSnapshot.tables.map((tbl) => (
+                  {hub.dbSnapshot?.tables.length ? (
+                    hub.dbSnapshot.tables.map((tbl) => (
                       <button
                         key={tbl.name}
                         type="button"
-                        disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || dbLoading}
+                        disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.dbLoading}
                         onClick={async () => {
-                          setDbTable(tbl.name);
-                          await inspectDb(tbl.name);
+                          hub.setDbTable(tbl.name);
+                          await hub.inspectDb(tbl.name);
                         }}
                         className={`px-3 py-1 rounded-full text-[11px] font-mono font-semibold disabled:opacity-40 transition-colors ${
-                          dbTable === tbl.name
+                          hub.dbTable === tbl.name
                             ? 'bg-[#559129] text-white'
                             : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#5B6B5E] dark:text-[#96A69B]'
                         }`}
@@ -703,26 +562,26 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
 
                 <button
                   type="button"
-                  disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || dbLoading}
-                  onClick={() => void inspectDb(dbTable)}
+                  disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.dbLoading}
+                  onClick={() => void hub.inspectDb(hub.dbTable)}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] disabled:opacity-40 transition-colors"
                 >
-                  <Database className="w-3.5 h-3.5" /> {dbLoading ? '...' : 'Refresh'}
+                  <Database className="w-3.5 h-3.5" /> {hub.dbLoading ? '...' : 'Refresh'}
                 </button>
               </div>
 
-              {dbSnapshot ? (
+              {hub.dbSnapshot ? (
                 <div className="space-y-2">
                   <div className="text-[11px] font-mono text-[#6B7A6E] dark:text-[#96A69B]">
-                    {dbSnapshot.dbPath} · {(dbSnapshot.sizeBytes / 1024).toFixed(1)} KB · {dbSnapshot.rows.length} row(s)
+                    {hub.dbSnapshot.dbPath} · {(hub.dbSnapshot.sizeBytes / 1024).toFixed(1)} KB · {hub.dbSnapshot.rows.length} row(s)
                   </div>
                   <pre className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-[11px] leading-relaxed max-h-[360px] overflow-auto border border-[#24322A]">
-                    {JSON.stringify(dbSnapshot.rows, null, 2)}
+                    {JSON.stringify(hub.dbSnapshot.rows, null, 2)}
                   </pre>
                 </div>
               ) : (
                 <div className="py-10 text-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
-                  {!activeCore?.urlSet
+                  {!hub.activeCore?.urlSet
                     ? 'Direct HTTP Core URL required to inspect remote SQLite tables.'
                     : state.coreStatus.status === 'connected'
                     ? 'Select a table to inspect sanitized SQLite rows.'
@@ -735,19 +594,19 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
       )}
 
       {/* TAB 3: Nodes & Virtual Pins */}
-      {subTab === 'nodes' && (
+      {hub.subTab === 'nodes' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="lg:col-span-4 space-y-2.5">
-            {scopedMcus.length === 0 ? (
+            {hub.scopedMcus.length === 0 ? (
               <div className="rk-card p-6 text-xs text-[#6B7A6E] dark:text-[#96A69B]">No active nodes yet.</div>
             ) : (
-              scopedMcus.map((mcu) => (
+              hub.scopedMcus.map((mcu) => (
                 <button
                   key={mcu.id}
                   type="button"
-                  onClick={() => setSelectedMcuId(mcu.id)}
+                  onClick={() => hub.setSelectedMcuId(mcu.id)}
                   className={`w-full rk-card p-4 text-left transition-all ${
-                    selectedMcu?.id === mcu.id ? 'ring-2 ring-[#559129]' : ''
+                    hub.selectedMcu?.id === mcu.id ? 'ring-2 ring-[#559129]' : ''
                   }`}
                 >
                   <div className="flex items-center justify-between">
@@ -765,20 +624,20 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           </div>
 
           <div className="lg:col-span-8">
-            {selectedMcu ? (
+            {hub.selectedMcu ? (
               <div className="rk-card p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{selectedMcu.name}</h2>
-                    <div className="text-xs text-[#6B7A6E] dark:text-[#96A69B] font-mono truncate">{selectedMcu.mqttTopic}</div>
+                    <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{hub.selectedMcu.name}</h2>
+                    <div className="text-xs text-[#6B7A6E] dark:text-[#96A69B] font-mono truncate">{hub.selectedMcu.mqttTopic}</div>
                   </div>
                   <span className="px-3 py-1 rounded-full bg-[#E9F4DF] dark:bg-[#1E2E1E] text-[#457A20] dark:text-[#8CE63C] text-xs font-semibold shrink-0">
-                    {selectedMcu.firmware}
+                    {hub.selectedMcu.firmware}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {selectedMcu.pins.map((pin) => (
+                  {hub.selectedMcu.pins.map((pin) => (
                     <div key={pin.pin} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
@@ -795,7 +654,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                       {pin.direction === 'bidirectional' && typeof pin.value === 'boolean' && (
                         <ToggleSwitch
                           checked={pin.value}
-                          onChange={() => onUpdateVirtualPin(selectedMcu.id, pin.pin, !pin.value)}
+                          onChange={() => onUpdateVirtualPin(hub.selectedMcu.id, pin.pin, !pin.value)}
                           ariaLabel={`Toggle ${pin.label}`}
                           size="sm"
                         />
@@ -814,7 +673,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
       )}
 
       {/* TAB 4: Spatial Floorplan Map */}
-      {subTab === 'map' && (
+      {hub.subTab === 'map' && (
         <section className="rk-card overflow-hidden">
           <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] min-h-[300px] max-h-[460px] bg-[#E8F0EA] dark:bg-[#111814] overflow-hidden">
             <svg
@@ -870,23 +729,23 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 );
               })}
 
-              {state.rooms.length === 0 && scopedMcus.length === 0 && state.members.length === 0 && (
+              {state.rooms.length === 0 && hub.scopedMcus.length === 0 && state.members.length === 0 && (
                 <div className="absolute inset-0 flex items-center justify-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
                   No rooms or hardware nodes configured yet.
                 </div>
               )}
 
-              {scopedMcus.map((mcu) => (
+              {hub.scopedMcus.map((mcu) => (
                 <button
                   key={mcu.id}
                   type="button"
-                  onClick={() => setSelectedMapEntity(mcu.id)}
+                  onClick={() => hub.setSelectedMapEntity(mcu.id)}
                   style={{ left: `${mcu.mapX}%`, top: `${mcu.mapY}%` }}
                   className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
                 >
                   <div
                     className={`w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#1E2822] shadow-md border-2 flex items-center justify-center ${
-                      selectedMapEntity === mcu.id ? 'border-[#559129]' : 'border-[#142217] dark:border-[#8CE63C]'
+                      hub.selectedMapEntity === mcu.id ? 'border-[#559129]' : 'border-[#142217] dark:border-[#8CE63C]'
                     }`}
                   >
                     <Cpu className="w-4 h-4 text-[#142217] dark:text-[#EEF4EF]" />
@@ -901,7 +760,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 <button
                   key={member.id}
                   type="button"
-                  onClick={() => setSelectedMapEntity(member.id)}
+                  onClick={() => hub.setSelectedMapEntity(member.id)}
                   style={{ left: `${member.mapX}%`, top: `${member.mapY}%` }}
                   className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
                 >
