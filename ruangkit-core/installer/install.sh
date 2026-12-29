@@ -10,7 +10,7 @@ DEFAULT_CLOUD_URL="__RUANGKIT_CLOUD_URL__"
 DEFAULT_CLOUD_MQTT_URL="__RUANGKIT_CLOUD_MQTT_URL__"
 # This raw 32-byte Ed25519 public key is pinned by a trusted source change.
 # It is intentionally never fetched from the release being verified.
-CORE_SIGNING_PUBLIC_KEY_B64="__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__"
+CORE_SIGNING_PUBLIC_KEY_B64="PJ1EilHdo7NQsCjAYbk72h/JhonKLWDEY6GJAD8z/i0="
 
 RUANGKIT_CLOUD_URL="${RUANGKIT_CLOUD_URL:-$DEFAULT_CLOUD_URL}"
 RUANGKIT_CLOUD_MQTT_URL="${RUANGKIT_CLOUD_MQTT_URL:-$DEFAULT_CLOUD_MQTT_URL}"
@@ -182,9 +182,11 @@ b64_decode_to_file() {
 verify_signed_checksums() {
   SUMS_FILE="$1"
   SIG_B64_FILE="$2"
-  if [ "$CORE_SIGNING_PUBLIC_KEY_B64" = "__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__" ] || [ -z "$CORE_SIGNING_PUBLIC_KEY_B64" ]; then
-    fail "Installer signing key is not configured. Maintainers must pin CORE_SIGNING_PUBLIC_KEY_B64 in this script."
-  fi
+  case "$CORE_SIGNING_PUBLIC_KEY_B64" in
+    ""|__RUANGKIT_*)
+      fail "Installer signing key is not configured. Maintainers must pin CORE_SIGNING_PUBLIC_KEY_B64 in this script."
+      ;;
+  esac
   command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 is required to verify the signed release checksums."
   case "$(openssl version 2>/dev/null)" in
     "OpenSSL 3."*) ;;

@@ -23,7 +23,7 @@ $DefaultCloudUrl = "__RUANGKIT_CLOUD_URL__"
 $DefaultCloudMqttUrl = "__RUANGKIT_CLOUD_MQTT_URL__"
 # This raw 32-byte Ed25519 public key is pinned by a trusted source change.
 # It is intentionally never fetched from the release being verified.
-$CoreSigningPublicKeyB64 = "__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__"
+$CoreSigningPublicKeyB64 = "PJ1EilHdo7NQsCjAYbk72h/JhonKLWDEY6GJAD8z/i0="
 
 if ([string]::IsNullOrWhiteSpace($CloudUrl)) {
     if (-not [string]::IsNullOrWhiteSpace($env:RUANGKIT_CLOUD_URL)) {
@@ -100,7 +100,7 @@ try {
         }
         $BinaryReady = $true
     } else {
-        if ($CoreSigningPublicKeyB64 -eq "__RUANGKIT_CORE_SIGNING_PUBLIC_KEY__" -or [string]::IsNullOrWhiteSpace($CoreSigningPublicKeyB64)) {
+        if ([string]::IsNullOrWhiteSpace($CoreSigningPublicKeyB64) -or $CoreSigningPublicKeyB64 -like "__RUANGKIT_*") {
             throw "Installer signing key is not configured. Maintainers must pin CORE_SIGNING_PUBLIC_KEY_B64 in this script."
         }
         $OpenSsl = Get-Command openssl -ErrorAction SilentlyContinue

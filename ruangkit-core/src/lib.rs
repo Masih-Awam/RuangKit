@@ -134,7 +134,7 @@ fn seed_environment_config_from(
                 .unwrap_or(""),
         )?;
         let key = encrypt(config.cloud_mqtt_core_key.as_deref().unwrap_or(""))?;
-        db.execute("INSERT OR IGNORE INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default',?1,?2,?3,?4,?5,?6)", rusqlite::params![url,username,password,key,config.coalesce_ms,chrono::Utc::now().to_rfc3339()])?;
+        db.execute("INSERT OR IGNORE INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default',?1,?2,?3,?4,?5,?6)", rusqlite::params![url,username,password,key,config.coalesce_ms as i64,chrono::Utc::now().to_rfc3339()])?;
     }
     let client_id = env.get("TUYA_CLIENT_ID").map(String::as_str).unwrap_or("");
     let client_secret = env

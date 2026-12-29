@@ -217,7 +217,7 @@ impl TelemetrySender {
 }
 
 /// Starts a bounded, coalescing Cloud MQTT telemetry publisher. Telemetry uses
-/// QoS 0, matching the Go implementation; queue saturation is observable via
+/// QoS 0, matching the legacy contract; queue saturation is observable via
 /// `try_send` and `dropped_packets`.
 pub fn start_telemetry_publisher(
     client: AsyncClient,

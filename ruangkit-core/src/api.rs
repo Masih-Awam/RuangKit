@@ -344,7 +344,7 @@ async fn admin_db(
     }
     let mut rows = Vec::new();
     if let Ok(mut stmt) = db.prepare(&format!("SELECT * FROM {table} LIMIT {limit}")) {
-        let columns: Vec<String> = stmt.column_names().iter().map(|v| v.to_string()).collect();
+        let columns: Vec<String> = stmt.column_names().map(|v| v.to_string()).collect();
         if let Ok(mut query_rows) = stmt.query([]) {
             while let Ok(Some(row)) = query_rows.next() {
                 let mut item = serde_json::Map::new();
@@ -519,7 +519,6 @@ async fn console_read_table(state: &AppState, table: &str, limit: usize) -> Resu
         .map_err(|_| "Could not read database table".to_owned())?;
     let names = statement
         .column_names()
-        .iter()
         .map(|name| name.to_string())
         .collect::<Vec<_>>();
     let mut rows = statement

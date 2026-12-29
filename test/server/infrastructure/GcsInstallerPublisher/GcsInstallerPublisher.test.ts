@@ -66,11 +66,12 @@ describe('server/infrastructure/GcsInstallerPublisher', () => {
 
     fs.mkdirSync(path.join(dir, 'ruangkit-core', 'dist'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'ruangkit-core', 'installer'), { recursive: true });
-    fs.mkdirSync(path.join(dir, 'ruangkit-core', 'internal', 'domain'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'ruangkit-core', 'src'), { recursive: true });
     fs.writeFileSync(
-      path.join(dir, 'ruangkit-core', 'internal', 'domain', 'models.go'),
-      'package domain\nconst CoreVersion = "1.3.0"\n'
+      path.join(dir, 'ruangkit-core', 'Cargo.toml'),
+      '[package]\nname = "ruangkit-core"\nversion = "1.3.0"\n'
     );
+    fs.writeFileSync(path.join(dir, 'ruangkit-core', 'src', 'main.rs'), 'fn main() {}\n');
     fs.writeFileSync(path.join(dir, 'ruangkit-core', 'installer', 'install.sh'), 'sh');
     fs.writeFileSync(path.join(dir, 'ruangkit-core', 'installer', 'install.ps1'), 'ps1');
     fs.writeFileSync(path.join(dir, 'ruangkit-core', 'dist', 'ruangkit-core-linux-amd64'), 'ELF');
