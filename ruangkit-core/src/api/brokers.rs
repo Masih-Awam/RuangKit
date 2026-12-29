@@ -206,6 +206,8 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) -> 
     let telemetry = state.telemetry.clone();
     let status = state.local_status.clone();
     let database = state.db.clone();
+    let events = state.events.clone();
+    let core_id = state.core_id.clone();
     let status_key = status_key.to_owned();
     let filter = filter.to_owned();
     let base_topic = filter.trim_end_matches("/#").to_owned();
@@ -229,14 +231,40 @@ async fn start_local_telemetry(state: &AppState, zigbee: bool, filter: &str) -> 
                         let device_id = topic.rsplit('/').next().unwrap_or("").to_owned();
                         let item = json!({"kind":kind,"topic":topic,"payloadText":payload_text,"deviceId":device_id,"receivedAtIso":now_iso()});
                         let safe_log = format!("topic={topic} payloadBytes={}", packet.payload.len());
-                        {
+                        let (persisted, canonical_events) = {
                             let db = database.lock().await;
-                            let persisted = insert_core_log(&db, kind, &device_id, &safe_log)
-                                .and_then(|_| if zigbee { persist_zigbee_packet(&db, &base_topic, &topic, &payload_text) } else { Ok(()) });
-                            if persisted.is_err() {
-                                status.lock().await.insert(status_key.clone(), "error".into());
-                                break;
+                            let persisted = insert_core_log(&db, kind, &device_id, &safe_log);
+                            let mut canonical_events = Vec::new();
+                            if persisted.is_ok() {
+                                if zigbee {
+                                    if let Ok(events) = crate::registry::update_zigbee_metrics(
+                                        &db,
+                                        &core_id,
+                                        &base_topic,
+                                        &topic,
+                                        &payload_text,
+                                    ) {
+                                        canonical_events.extend(events);
+                                    }
+                                } else if let Ok(events) =
+                                    crate::registry::handle_generic_mqtt_state(
+                                        &db,
+                                        &core_id,
+                                        &topic,
+                                        &packet.payload,
+                                    )
+                                {
+                                    canonical_events.extend(events);
+                                }
                             }
+                            (persisted, canonical_events)
+                        };
+                        if persisted.is_err() {
+                            status.lock().await.insert(status_key.clone(), "error".into());
+                            break;
+                        }
+                        for event in canonical_events {
+                            let _ = events.send(event);
                         }
                         if let Some(sender) = telemetry.lock().await.clone() {
                             let key = format!("{kind}:{topic}:{device_id}:");
@@ -273,6 +301,7 @@ pub(crate) fn insert_core_log(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn persist_zigbee_packet(
     db: &rusqlite::Connection,
     base_topic: &str,
@@ -313,6 +342,7 @@ pub(crate) fn persist_zigbee_packet(
 }
 
 pub(crate) async fn restore_saved_sessions(state: &AppState) -> Result<(), String> {
+    let mut errors: Vec<String> = Vec::new();
     let (mqtt_configured, zigbee_base, cloud) = {
         let db = state.db.lock().await;
         let mqtt = db
@@ -338,33 +368,69 @@ pub(crate) async fn restore_saved_sessions(state: &AppState) -> Result<(), Strin
         .as_deref()
         .is_some_and(|url| !url.is_empty())
     {
-        start_local_telemetry(state, false, "#").await?;
+        if let Err(error) = start_local_telemetry(state, false, "#").await {
+            state
+                .local_status
+                .lock()
+                .await
+                .insert("mqtt".into(), "error".into());
+            errors.push(error);
+        }
     }
     if let Some((url, base)) = zigbee_base.filter(|(url, _)| !url.is_empty()) {
         let _ = url;
-        start_local_telemetry(state, true, &format!("{base}/#")).await?;
+        if let Err(error) = start_local_telemetry(state, true, &format!("{base}/#")).await {
+            state
+                .local_status
+                .lock()
+                .await
+                .insert("zigbee".into(), "error".into());
+            errors.push(error);
+        }
     }
     if let Some((broker, username, password, stored_key, coalesce)) =
         cloud.filter(|(url, ..)| !url.is_empty())
     {
-        let username = state
-            .secrets
-            .decrypt(&username)
-            .map_err(|_| "decrypt saved Cloud MQTT username".to_owned())?;
-        let password = state
-            .secrets
-            .decrypt(&password)
-            .map_err(|_| "decrypt saved Cloud MQTT password".to_owned())?;
-        let key = state
-            .secrets
-            .decrypt(&stored_key)
-            .map_err(|_| "decrypt saved Cloud MQTT core key".to_owned())?;
-        let response = cloud_configure(State(state.clone()), Json(json!({"brokerUrl":broker,"username":username,"password":password,"coreKey":key,"coalesceMs":coalesce}))).await;
-        if !response.status().is_success() {
-            return Err(format!(
-                "restore Cloud MQTT session failed with HTTP {}",
-                response.status()
-            ));
+        let restored = (|| -> Result<serde_json::Value, String> {
+            let username = state
+                .secrets
+                .decrypt(&username)
+                .map_err(|_| "decrypt saved Cloud MQTT username".to_owned())?;
+            let password = state
+                .secrets
+                .decrypt(&password)
+                .map_err(|_| "decrypt saved Cloud MQTT password".to_owned())?;
+            let key = state
+                .secrets
+                .decrypt(&stored_key)
+                .map_err(|_| "decrypt saved Cloud MQTT core key".to_owned())?;
+            Ok(
+                json!({"brokerUrl":broker,"username":username,"password":password,"coreKey":key,"coalesceMs":coalesce}),
+            )
+        })();
+        match restored {
+            Ok(body) => {
+                let response = cloud_configure(State(state.clone()), Json(body)).await;
+                if !response.status().is_success() {
+                    state
+                        .local_status
+                        .lock()
+                        .await
+                        .insert("cloud-mqtt".into(), "error".into());
+                    errors.push(format!(
+                        "restore Cloud MQTT session failed with HTTP {}",
+                        response.status()
+                    ));
+                }
+            }
+            Err(error) => {
+                state
+                    .local_status
+                    .lock()
+                    .await
+                    .insert("cloud-mqtt".into(), "error".into());
+                errors.push(error);
+            }
         }
     }
     let devices = {
@@ -389,17 +455,37 @@ pub(crate) async fn restore_saved_sessions(state: &AppState) -> Result<(), Strin
         restored
     };
     for (device_id, encrypted_key, ip, version) in devices {
-        let key_text = state
-            .secrets
-            .decrypt(&encrypted_key)
-            .map_err(|_| format!("decrypt saved Tuya key for {device_id}"))?;
-        let version = crate::tuya_local::parse_version(&version)
-            .map_err(|error| format!("invalid saved Tuya version for {device_id}: {error}"))?;
-        let key = decode_tuya_local_key(&key_text)
-            .ok_or_else(|| format!("invalid saved Tuya key for {device_id}"))?;
-        start_tuya_session(state, device_id, ip, key, version).await;
+        let restored = (|| -> Result<[u8; 16], String> {
+            let key_text = state
+                .secrets
+                .decrypt(&encrypted_key)
+                .map_err(|_| format!("decrypt saved Tuya key for {device_id}"))?;
+            crate::tuya_local::parse_version(&version)
+                .map_err(|error| format!("invalid saved Tuya version for {device_id}: {error}"))?;
+            decode_tuya_local_key(&key_text)
+                .ok_or_else(|| format!("invalid saved Tuya key for {device_id}"))
+        })();
+        match restored {
+            Ok(key) => {
+                let version = crate::tuya_local::parse_version(&version)
+                    .expect("saved Tuya version was validated");
+                start_tuya_session(state, device_id, ip, key, version).await;
+            }
+            Err(error) => {
+                state
+                    .local_status
+                    .lock()
+                    .await
+                    .insert(format!("tuya-local:{device_id}"), "error".into());
+                errors.push(error);
+            }
+        }
     }
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 #[cfg(test)]

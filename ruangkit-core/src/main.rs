@@ -84,6 +84,22 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    Devices {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    Integration {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    Tokens {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    Identity {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     Version,
     Healthcheck,
 }
@@ -97,6 +113,7 @@ use cli::setup::install_command;
 pub(crate) use cli::setup::setup_command;
 #[cfg(test)]
 use cli::setup::{install_command_at, InstallOptions};
+use cli::standalone::{devices_command, identity_command, integration_command, tokens_command};
 use cli::tui::tui_command;
 
 #[tokio::main]
@@ -115,6 +132,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             run_windows_service_dispatcher()?;
             #[cfg(not(windows))]
             return Err("service-run is available only to Windows Service Control Manager".into());
+        }
+        Command::Devices { args } => {
+            devices_command(&args, &mut io::stdout(), &mut io::stderr()).await?;
+        }
+        Command::Integration { args } => {
+            integration_command(&args, &mut io::stdout(), &mut io::stderr())?;
+        }
+        Command::Tokens { args } => {
+            tokens_command(&args, &mut io::stdout(), &mut io::stderr())?;
+        }
+        Command::Identity { args } => {
+            identity_command(&args, &mut io::stdout(), &mut io::stderr())?;
         }
         Command::Version => println!("ruangkit-core v{}", env!("CARGO_PKG_VERSION")),
         Command::Healthcheck => healthcheck().await?,
@@ -212,8 +241,9 @@ async fn serve_until(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = CoreConfig::from_env().map_err(std::io::Error::other)?;
     let addr: SocketAddr = format!("{}:{}", config.bind_host, config.port).parse()?;
-    let app = ruangkit_core::router(config).await?;
-    match (
+    let state = ruangkit_core::build_state(config).await?;
+    let app = ruangkit_core::api::router(state.clone());
+    let serve_result = match (
         std::env::var("CORE_TLS_CERT").ok(),
         std::env::var("CORE_TLS_KEY").ok(),
     ) {
@@ -229,7 +259,7 @@ async fn serve_until(
             axum_server::bind_rustls(addr, tls)
                 .handle(handle)
                 .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-                .await?;
+                .await
         }
         (None, None) => {
             let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -240,10 +270,15 @@ async fn serve_until(
             .with_graceful_shutdown(async move {
                 let _ = shutdown.await;
             })
-            .await?;
+            .await
         }
-        _ => return Err("CORE_TLS_CERT and CORE_TLS_KEY must be configured together".into()),
-    }
+        _ => {
+            state.shutdown_workers().await;
+            return Err("CORE_TLS_CERT and CORE_TLS_KEY must be configured together".into());
+        }
+    };
+    state.shutdown_workers().await;
+    serve_result?;
     Ok(())
 }
 
@@ -331,3 +366,6 @@ fn windows_service_main(_arguments: Vec<std::ffi::OsString>) {
 #[cfg(test)]
 #[path = "../test/main.rs"]
 mod cli_tests;
+
+#[cfg(test)]
+pub(crate) static CLI_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

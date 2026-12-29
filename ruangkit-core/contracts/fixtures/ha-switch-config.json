@@ -1,0 +1,19 @@
+{
+  "name": "Smart Plug Power",
+  "unique_id": "c_01a2b3c4d5e6f708192a3b4c_d_017ab4c5d6e7f8091a2b3c4d_power",
+  "command_topic": "ruangkit/v1/gateways/c_01a2b3c4d5e6f708192a3b4c/ha/d_017ab4c5d6e7f8091a2b3c4d/power/set",
+  "state_topic": "ruangkit/v1/gateways/c_01a2b3c4d5e6f708192a3b4c/ha/d_017ab4c5d6e7f8091a2b3c4d/power/state",
+  "payload_on": "ON",
+  "payload_off": "OFF",
+  "state_on": "ON",
+  "state_off": "OFF",
+  "optimistic": false,
+  "retain": false,
+  "qos": 1,
+  "availability": [
+    { "topic": "ruangkit/v1/gateways/c_01a2b3c4d5e6f708192a3b4c/availability" },
+    { "topic": "ruangkit/v1/gateways/c_01a2b3c4d5e6f708192a3b4c/devices/d_017ab4c5d6e7f8091a2b3c4d/availability" }
+  ],
+  "availability_mode": "all",
+  "device": { "identifiers": ["c_01a2b3c4d5e6f708192a3b4c_d_017ab4c5d6e7f8091a2b3c4d"], "name": "Smart Plug" }
+}

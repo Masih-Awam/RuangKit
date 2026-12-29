@@ -1,0 +1,303 @@
+asyncapi: 3.0.0
+info:
+  title: RuangKit Core Generic MQTT Interface
+  version: 1.0.0
+  description: >-
+    Versioned northbound generic MQTT contract for RuangKit Core under
+    {topicRoot}/{coreId} (default topicRoot: ruangkit/v1/gateways). Distinct
+    from legacy RuangKit Cloud MQTT topics ruangkit/v1/cores/{coreKey}/*.
+servers:
+  broker:
+    host: '{brokerHost}:{brokerPort}'
+    protocol: mqtt
+    protocolVersion: '3.1.1'
+    description: User-selected authenticated broker (TLS required for WAN).
+    security:
+      - $ref: '#/components/securitySchemes/brokerAuth'
+defaultContentType: application/json
+channels:
+  gatewayAvailability:
+    address: '{topicRoot}/{coreId}/availability'
+    messages:
+      availability:
+        $ref: '#/components/messages/Availability'
+  deviceInfo:
+    address: '{topicRoot}/{coreId}/devices/{deviceId}/info'
+    messages:
+      info:
+        $ref: '#/components/messages/DeviceInfo'
+  deviceState:
+    address: '{topicRoot}/{coreId}/devices/{deviceId}/state'
+    messages:
+      state:
+        $ref: '#/components/messages/DeviceState'
+  deviceAvailability:
+    address: '{topicRoot}/{coreId}/devices/{deviceId}/availability'
+    messages:
+      availability:
+        $ref: '#/components/messages/Availability'
+  deviceSet:
+    address: '{topicRoot}/{coreId}/devices/{deviceId}/set'
+    messages:
+      command:
+        $ref: '#/components/messages/DeviceCommand'
+  deviceAck:
+    address: '{topicRoot}/{coreId}/devices/{deviceId}/ack'
+    messages:
+      ack:
+        $ref: '#/components/messages/CommandAck'
+  deviceEvent:
+    address: '{topicRoot}/{coreId}/devices/{deviceId}/event'
+    messages:
+      event:
+        $ref: '#/components/messages/ActionEvent'
+  deviceRemoved:
+    address: '{topicRoot}/{coreId}/devices/{deviceId}/removed'
+    messages:
+      removed:
+        $ref: '#/components/messages/DeviceRemoved'
+  haCommand:
+    address: '{topicRoot}/{coreId}/ha/{deviceId}/{entityId}/set'
+    messages:
+      haSet:
+        $ref: '#/components/messages/HaSet'
+  haState:
+    address: '{topicRoot}/{coreId}/ha/{deviceId}/{entityId}/state'
+    messages:
+      haState:
+        $ref: '#/components/messages/HaState'
+operations:
+  publishGatewayAvailability:
+    action: send
+    channel:
+      $ref: '#/channels/gatewayAvailability'
+    messages:
+      - $ref: '#/channels/gatewayAvailability/messages/availability'
+  publishDeviceInfo:
+    action: send
+    channel:
+      $ref: '#/channels/deviceInfo'
+  publishDeviceState:
+    action: send
+    channel:
+      $ref: '#/channels/deviceState'
+  publishDeviceAvailability:
+    action: send
+    channel:
+      $ref: '#/channels/deviceAvailability'
+  receiveDeviceCommand:
+    action: receive
+    channel:
+      $ref: '#/channels/deviceSet'
+  publishDeviceAck:
+    action: send
+    channel:
+      $ref: '#/channels/deviceAck'
+  publishDeviceEvent:
+    action: send
+    channel:
+      $ref: '#/channels/deviceEvent'
+  publishDeviceRemoved:
+    action: send
+    channel:
+      $ref: '#/channels/deviceRemoved'
+  receiveHaCommand:
+    action: receive
+    channel:
+      $ref: '#/channels/haCommand'
+  publishHaState:
+    action: send
+    channel:
+      $ref: '#/channels/haState'
+components:
+  securitySchemes:
+    brokerAuth:
+      type: userPassword
+      description: Dedicated MQTT broker username/password scoped by broker ACL.
+  messages:
+    Availability:
+      name: Availability
+      payload:
+        type: string
+        enum: [online, offline]
+      traits:
+        - $ref: '#/components/messageTraits/RetainedQos1'
+    DeviceInfo:
+      name: DeviceInfo
+      payload:
+        $ref: '#/components/schemas/DeviceInfo'
+      traits:
+        - $ref: '#/components/messageTraits/RetainedQos1'
+    DeviceState:
+      name: DeviceState
+      payload:
+        $ref: '#/components/schemas/DeviceState'
+      traits:
+        - $ref: '#/components/messageTraits/RetainedQos1'
+    DeviceCommand:
+      name: DeviceCommand
+      payload:
+        $ref: '#/components/schemas/DeviceCommand'
+      traits:
+        - $ref: '#/components/messageTraits/NonRetainedQos1'
+    CommandAck:
+      name: CommandAck
+      payload:
+        $ref: '#/components/schemas/CommandAck'
+      traits:
+        - $ref: '#/components/messageTraits/NonRetainedQos1'
+    ActionEvent:
+      name: ActionEvent
+      payload:
+        $ref: '#/components/schemas/ActionEvent'
+      traits:
+        - $ref: '#/components/messageTraits/NonRetainedQos1'
+    DeviceRemoved:
+      name: DeviceRemoved
+      payload:
+        $ref: '#/components/schemas/DeviceRemoved'
+      traits:
+        - $ref: '#/components/messageTraits/NonRetainedQos1'
+    HaSet:
+      name: HaSet
+      payload:
+        oneOf:
+          - type: string
+            enum: [ON, OFF]
+          - $ref: '#/components/schemas/HaLightCommand'
+    HaState:
+      name: HaState
+      payload:
+        oneOf:
+          - type: string
+          - $ref: '#/components/schemas/HaLightState'
+  messageTraits:
+    RetainedQos1:
+      contentType: application/json
+      bindings:
+        mqtt:
+          qos: 1
+          retain: true
+    NonRetainedQos1:
+      contentType: application/json
+      bindings:
+        mqtt:
+          qos: 1
+          retain: false
+  schemas:
+    DeviceInfo:
+      type: object
+      required: [schemaVersion, coreId, id, name, adapter, type, capabilities, availability]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        coreId: { type: string, pattern: '^c_[a-z0-9]{24}$' }
+        id: { type: string, pattern: '^d_[a-z0-9]{24}$' }
+        name: { type: string }
+        adapter: { type: string, enum: [tuya_local, tuya_cloud, zigbee, generic_mqtt] }
+        type: { type: string }
+        manufacturer: { type: string }
+        model: { type: string }
+        capabilities:
+          type: array
+          items:
+            type: object
+            required: [id, kind, access, valueType]
+            properties:
+              id: { type: string }
+              kind: { type: string, enum: [property, action, event] }
+              access: { type: string, enum: [read_only, write_only, read_write] }
+              valueType: { type: string, enum: [boolean, number, integer, string, object] }
+              unit: { type: string }
+              min: { type: number }
+              max: { type: number }
+              step: { type: number }
+              enum: { type: array }
+              deviceClass: { type: string }
+              fields: { type: array, items: { type: string } }
+        availability: { type: string, enum: [online, offline, unknown, stale] }
+    DeviceState:
+      type: object
+      required: [schemaVersion, coreId, id, availability, revision, state]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        coreId: { type: string }
+        id: { type: string }
+        availability: { type: string, enum: [online, offline, unknown, stale] }
+        revision: { type: integer, minimum: 0 }
+        state: { type: object, additionalProperties: true }
+        observedAt: { type: string, format: date-time }
+        stale: { type: boolean }
+    DeviceCommand:
+      type: object
+      additionalProperties: false
+      required: [requestId, capability, value]
+      properties:
+        requestId: { type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]+$' }
+        capability: { type: string, pattern: '^[a-z0-9_]+$' }
+        value: {}
+        endpoint: { type: string, pattern: '^[a-z0-9_]*$' }
+        expiresAt: { type: string, format: date-time }
+        timestamp: { type: string, format: date-time }
+        deviceId: { type: string, description: Optional; if present must match topic deviceId }
+        coreId: { type: string, description: Optional; if present must match gateway coreId }
+    CommandAck:
+      type: object
+      required: [schemaVersion, coreId, deviceId, requestId, status, timestamp]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        coreId: { type: string }
+        deviceId: { type: string }
+        requestId: { type: string }
+        commandId: { type: [string, 'null'] }
+        status:
+          type: string
+          enum: [accepted, dispatched, confirmed, failed, timeout, unknown]
+        error: { type: [string, 'null'] }
+        timestamp: { type: string, format: date-time }
+    ActionEvent:
+      type: object
+      required: [schemaVersion, coreId, deviceId, eventType, timestamp]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        coreId: { type: string }
+        deviceId: { type: string }
+        eventType: { type: string, const: action }
+        capability: { type: string }
+        value: {}
+        timestamp: { type: string, format: date-time }
+    DeviceRemoved:
+      type: object
+      required: [schemaVersion, coreId, deviceId, removedAt]
+      properties:
+        schemaVersion: { type: integer, const: 1 }
+        coreId: { type: string }
+        deviceId: { type: string }
+        removedAt: { type: string, format: date-time }
+    HaLightCommand:
+      type: object
+      additionalProperties: false
+      properties:
+        state: { type: string, enum: [ON, OFF] }
+        brightness: { type: integer, minimum: 0, maximum: 255 }
+        color_temp_kelvin: { type: integer, minimum: 1 }
+        color:
+          type: object
+          additionalProperties: false
+          required: [r, g, b]
+          properties:
+            r: { type: integer, minimum: 0, maximum: 255 }
+            g: { type: integer, minimum: 0, maximum: 255 }
+            b: { type: integer, minimum: 0, maximum: 255 }
+    HaLightState:
+      type: object
+      required: [state]
+      properties:
+        state: { type: string, enum: [ON, OFF] }
+        brightness: { type: integer, minimum: 0, maximum: 255 }
+        color_temp_kelvin: { type: integer }
+        color:
+          type: object
+          properties:
+            r: { type: integer }
+            g: { type: integer }
+            b: { type: integer }

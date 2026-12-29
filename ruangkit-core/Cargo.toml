@@ -63,3 +63,7 @@ windows-service = "0.7"
 [dev-dependencies]
 http-body-util = "0.1"
 tokio-test = "0.4"
+
+[[test]]
+name = "mqtt_contract"
+path = "test/contract/mqtt_contract.rs"

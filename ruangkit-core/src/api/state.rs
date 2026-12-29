@@ -1,20 +1,22 @@
+use crate::domain::PrincipalScope;
 use crate::AppState;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+use super::auth::AuthContext;
 use super::brokers::insert_core_log;
 use super::util::now_iso;
 
 use super::tuya::discover_devices;
 use super::zigbee::{publish_configured_mqtt, zigbee_base_topic};
-pub(crate) async fn get_state(State(state): State<AppState>) -> Json<Value> {
+pub(crate) async fn collect_state(state: &AppState) -> Value {
     let db = state.db.lock().await;
     let mqtt = db
         .query_row(
@@ -81,13 +83,38 @@ pub(crate) async fn get_state(State(state): State<AppState>) -> Json<Value> {
         .get("zigbee")
         .map(String::as_str)
         .unwrap_or("disconnected");
-    Json(json!({
-        "version": env!("CARGO_PKG_VERSION"), "coreName": state.config.name, "uptimeSec": state.booted_at.elapsed().as_secs(),
+    json!({
+        "version": env!("CARGO_PKG_VERSION"), "coreName": state.config.name, "coreId": state.core_id, "uptimeSec": state.booted_at.elapsed().as_secs(),
         "coreKey": cloud_key.as_deref(),
         "mqttStatus": {"status":mqtt_state,"brokerUrl":mqtt.as_ref().map(|v|v.0.as_str()).unwrap_or(""),"usernameSet":mqtt.as_ref().is_some_and(|v|v.1),"protocolVersion":5,"messageCount":0,"topicsSeen":[]},
         "cloudMqttStatus":{"status":if cloud.is_some(){"connecting"}else{"disconnected"},"brokerUrl":cloud.as_ref().map(|v|v.0.as_str()).unwrap_or(""),"coreKey":cloud_key.as_deref().unwrap_or(""),"usernameSet":cloud.as_ref().is_some_and(|v|v.1),"coalesceMs":cloud.as_ref().map(|v|v.3).unwrap_or(120),"bridgedCount":0,"droppedCount":0,"commandsCount":0},
         "tuyaCloudStatus":{"cloudStatus":if tuya_config.as_ref().is_some_and(|config| config.1){"configured"}else{"needs_credentials"},"region":tuya_config.as_ref().map(|config|config.0.as_str()).unwrap_or("sg"),"pulsarStatus":"disconnected","clientIdSet":tuya_config.as_ref().is_some_and(|config|config.1)},"tuyaCloudDevices":tuya_cloud_devices,"tuyaLocalOnline":tuya_local_online,"discoveredLan":[],"tuyaDevices":tuya_devices,"zigbeeOnline":zigbee_state=="connected","zigbeePermitJoinSeconds":0,"zigbeeDevices":zigbee_devices,"logs":logs
-    }))
+    })
+}
+
+pub(super) async fn get_state(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Json<Value> {
+    let mut value = collect_state(&state).await;
+    if auth.scope != PrincipalScope::Admin {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("coreKey");
+            if let Some(cloud) = object
+                .get_mut("cloudMqttStatus")
+                .and_then(Value::as_object_mut)
+            {
+                cloud.insert("coreKey".into(), Value::String(String::new()));
+            }
+            if let Some(cloud) = object
+                .get_mut("tuyaCloudStatus")
+                .and_then(Value::as_object_mut)
+            {
+                cloud.remove("clientIdSet");
+            }
+        }
+    }
+    Json(value)
 }
 
 pub(crate) async fn get_logs(
@@ -211,7 +238,7 @@ pub(crate) async fn admin_console(
     let output: Result<String, String> = match normalized.first().map(String::as_str) {
         Some("help") | Some("?") => Ok("RuangKitCore Console (safe allowlisted commands):\n  status | health\n  logs [mod] [lvl] [n]\n  db tables | db read <table> [n]\n  mqtt status\n  cloud-mqtt status\n  tuya scan | tuya list | tuya cloud\n  z2m list | z2m permit [sec]".into()),
         Some("version") => Ok(format!("RuangKitCore v{}", env!("CARGO_PKG_VERSION"))),
-        Some("status") | Some("health") => serde_json::to_string_pretty(&get_state(State(state.clone())).await.0).map_err(|_| "Could not serialize Core status".into()),
+        Some("status") | Some("health") => serde_json::to_string_pretty(&collect_state(&state).await).map_err(|_| "Could not serialize Core status".into()),
         Some("logs") => console_logs(&state, words.get(1).copied().unwrap_or("all"), words.get(2).copied().unwrap_or("all"), words.get(3).and_then(|value| value.parse::<i64>().ok()).unwrap_or(25).clamp(1,200)).await,
         Some("db") if normalized.get(1).map(String::as_str).unwrap_or("tables") == "tables" => console_table_counts(&state).await,
         Some("db") if matches!(normalized.get(1).map(String::as_str), Some("read") | Some("dump")) => console_read_table(&state, words.get(2).copied().unwrap_or(""), words.get(3).and_then(|value|value.parse::<usize>().ok()).unwrap_or(20).clamp(1,100)).await,

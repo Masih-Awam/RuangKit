@@ -1,3 +1,4 @@
+use crate::AppState;
 use axum::{
     http::{header, StatusCode},
     response::{IntoResponse, Response},
@@ -45,4 +46,24 @@ pub(crate) fn unsupported(message: &str) -> (StatusCode, Json<Value>) {
 
 pub(crate) fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Re-sync legacy adapter tables into the canonical registry and notify
+/// enabled integrations (generic MQTT/HA) with a bounded device_updated event
+/// per active device.
+pub(crate) async fn resync_registry_and_emit(state: &AppState) {
+    let ids = {
+        let db = state.db.lock().await;
+        let _ = crate::registry::sync_legacy_devices(&db, &state.core_id);
+        crate::registry::active_device_ids(&db).unwrap_or_default()
+    };
+    for id in ids.into_iter().take(1000) {
+        let _ = state.events.send(crate::domain::CanonicalEvent {
+            event_type: "device_updated".into(),
+            core_id: state.core_id.clone(),
+            device_id: id,
+            payload: json!({"resyncedAt": now_iso()}),
+            timestamp: now_iso(),
+        });
+    }
 }

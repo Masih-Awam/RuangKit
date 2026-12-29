@@ -47,7 +47,8 @@ describe('Node RuangKitCoreClient ↔ Rust binary contract', () => {
     let ready = false;
     let startError: Error | undefined;
     child.on('error', (error) => { startError = error; });
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    // Allow slow CI/container hosts extra time for the fresh binary to bind.
+    for (let attempt = 0; attempt < 600; attempt += 1) {
       if (startError || child.exitCode !== null) break;
       try {
         const health = await fetch(`${baseUrl}/health`);
