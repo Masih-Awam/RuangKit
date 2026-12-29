@@ -13,7 +13,9 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "check:lines": "node scripts/check-line-limit.mjs",
-    "test:scripts": "node --test scripts/test/*.test.mjs"
+    "test:scripts": "node --test scripts/test/*.test.mjs",
+    "test:mosquitto": "node scripts/mosquitto-runtime-test.mjs",
+    "test:homeassistant": "node scripts/home-assistant-runtime-test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

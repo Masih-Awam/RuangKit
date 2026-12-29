@@ -48,10 +48,27 @@ false/zero.
 - Two Core instances sharing a broker are isolated by `coreId` in topic and
   unique IDs.
 
-## Verification limits
+## Verification
 
 Unit/contract tests cover discovery configs, state/command translation,
 brightness rounding, contact semantics, availability, cleanup manifests,
-duplicate-default behavior and the supplied fixtures. A real Home Assistant
-instance was not available in this environment; validate against your HA
-version and broker before production (mark Partial/Blocked until then).
+duplicate-default behavior and the supplied fixtures (including
+`test/contract/mqtt_contract.rs`).
+
+A real Home Assistant runtime integration script is provided:
+`npm run test:homeassistant` (`scripts/home-assistant-runtime-test.mjs`).
+It requires podman (or Docker with `RUANGKIT_CONTAINER_RUNTIME=docker`) and
+pinned image references via `RUANGKIT_MOSQUITTO_IMAGE` and
+`RUANGKIT_HOMEASSISTANT_IMAGE`. It starts Mosquitto with authentication/ACLs,
+Home Assistant (pinned 2026.12.4 image), configures the HA MQTT integration via
+config flow, and verifies:
+
+- discovery of a JSON light entity from Core retained discovery,
+- canonical brightness 80% -> HA brightness 204,
+- HA `light.turn_on` service call -> Core command router -> local MQTT command
+  (HA 128 -> canonical 50%),
+- confirmed local state round trip back to HA (canonical 50% -> HA 128),
+- disabling HA export clears discovery and removes the HA entity.
+
+The script passed against the pinned images in the implementation environment;
+GitHub Actions runs it in `.github/workflows/runtime-integration.yml`.

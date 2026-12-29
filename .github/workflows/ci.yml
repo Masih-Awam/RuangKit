@@ -43,6 +43,16 @@ jobs:
           npm run check:lines
           npm test -- --reporter=dot
 
+      - name: Install Mosquitto for runtime integration
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mosquitto mosquitto-clients
+
+      - name: Real Mosquitto runtime integration
+        env:
+          RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/debug/ruangkit-core
+        run: npm run test:mosquitto
+
       - name: Rust format, lint, and tests
         working-directory: ruangkit-core
         run: |
