@@ -155,6 +155,10 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const overLimit = await connectWs().then(() => false, () => true);
     expect(overLimit).toBe(true);
     for (const ws of idleSockets) ws.terminate();
+    await waitFor(
+      () => (gw as unknown as { clients: Map<string, unknown> }).clients.size === 0,
+      5000
+    );
 
     const cInvalidToken = await connectWs();
     cInvalidToken.ws.send(JSON.stringify({ type: 'auth', payload: { token: 123 } }));
