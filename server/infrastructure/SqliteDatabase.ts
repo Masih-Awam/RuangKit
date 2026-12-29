@@ -2,19 +2,85 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export function openSqliteDatabase(dbPath: string): DatabaseSync {
-  if (dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+const SQLITE_FILE_SUFFIXES = ['', '-wal', '-shm'] as const;
+
+function assertRegularSqliteFile(filePath: string): void {
+  const stat = fs.lstatSync(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`SQLite database path must be a regular file: ${filePath}`);
+  }
+}
+
+function secureSqliteFile(filePath: string): void {
+  if (process.platform !== 'win32') {
+    fs.chmodSync(filePath, 0o600);
+  }
+}
+
+function prepareSqliteStorage(dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  const parent = path.dirname(dbPath);
+  const parentExisted = fs.existsSync(parent);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (!parentExisted && process.platform !== 'win32') {
+    fs.chmodSync(parent, 0o700);
   }
 
-  const db = new DatabaseSync(dbPath);
-  if (dbPath !== ':memory:') {
-    db.exec('PRAGMA journal_mode = WAL;');
+  try {
+    assertRegularSqliteFile(dbPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const descriptor = fs.openSync(dbPath, 'a', 0o600);
+    fs.closeSync(descriptor);
+  }
+  secureSqliteFile(dbPath);
+
+  // Existing sidecars must also be regular private files. Missing sidecars
+  // are created by SQLite under a restrictive temporary umask while opening.
+  for (const suffix of ['-wal', '-shm'] as const) {
+    const filePath = `${dbPath}${suffix}`;
+    try {
+      assertRegularSqliteFile(filePath);
+      secureSqliteFile(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+function secureSqliteStorage(dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  for (const suffix of SQLITE_FILE_SUFFIXES) {
+    const filePath = `${dbPath}${suffix}`;
+    try {
+      assertRegularSqliteFile(filePath);
+      secureSqliteFile(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+export function openSqliteDatabase(dbPath: string): DatabaseSync {
+  prepareSqliteStorage(dbPath);
+
+  const previousUmask = dbPath !== ':memory:' && process.platform !== 'win32' ? process.umask(0o077) : undefined;
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(dbPath);
+    if (dbPath !== ':memory:') {
+      db.exec('PRAGMA journal_mode = WAL;');
+    }
+  } finally {
+    if (previousUmask !== undefined) process.umask(previousUmask);
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
+  secureSqliteStorage(dbPath);
 
-  db.exec(`
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -117,13 +183,19 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
     `ALTER TABLE core_nodes ADD COLUMN core_key TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE core_nodes ADD COLUMN transport_mode TEXT NOT NULL DEFAULT 'http'`,
   ];
-  for (const sql of safeMigrations) {
-    try {
-      db.exec(sql);
-    } catch {
-      // Column already exists
+    for (const sql of safeMigrations) {
+      try {
+        db.exec(sql);
+      } catch {
+        // Column already exists
+      }
     }
+    db.exec('COMMIT;');
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore rollback failure */ }
+    throw error;
   }
 
+  secureSqliteStorage(dbPath);
   return db;
 }

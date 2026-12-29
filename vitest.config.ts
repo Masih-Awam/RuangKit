@@ -13,6 +13,10 @@ export default defineConfig({
     environment: 'node',
     include: ['test/**/*.test.{ts,tsx}'],
     setupFiles: ['./test/setup.ts'],
+    // scrypt password work (N=2^17) and real SQLite WAL files make the full
+    // server integration test exceed Vitest's 5s default on slower hosts.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary'],

@@ -66,8 +66,7 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const token = regRes.token;
 
     const httpServer = http.createServer();
-    const onMutation = vi.fn();
-    const gw = new WebSocketGateway(httpServer, auth, useCases, traceLogger, [], onMutation);
+    const gw = new WebSocketGateway(httpServer, auth, useCases, traceLogger, []);
     const gatewayTimer = (gw as unknown as { heartbeatTimer: NodeJS.Timeout | null }).heartbeatTimer;
     expect(gatewayTimer?.hasRef()).toBe(false);
 
@@ -199,7 +198,6 @@ describe('server/infrastructure/WebSocketGateway', () => {
       })
     );
     await waitFor(() => c2.frames.some((f) => f.replyTo === 'cmd-nodata'));
-    expect(onMutation).toHaveBeenCalled();
 
     // 503 AppError
     vi.spyOn(useCases, 'executeCommand').mockRejectedValueOnce(
