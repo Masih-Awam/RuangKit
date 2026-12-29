@@ -142,7 +142,43 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn persistent_database_protects_files_in_existing_go_or_docker_directory() {
+    fn persistent_database_recovers_rows_after_reopen_without_cloud_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data/ruangkit-core.db");
+        let store = crate::secret_store::SecretStore::from_environment(true).unwrap();
+        {
+            let db = open_with_secrets(&path, &store).unwrap();
+            db.execute(
+                "INSERT INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default','mqtts://broker.example:8883','user','pass','core_key_local',120,'2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            let mode: String = db
+                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+        }
+        let reopened = open_with_secrets(&path, &store).unwrap();
+        let row: (String, String, String, i64) = reopened
+            .query_row(
+                "SELECT broker_url,username,password,coalesce_ms FROM cloud_mqtt_config WHERE id='default'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row.0, "mqtts://broker.example:8883");
+        assert_eq!(row.3, 120);
+        assert_eq!(store.decrypt(&row.1).unwrap(), "user");
+        assert_eq!(store.decrypt(&row.2).unwrap(), "pass");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_database_protects_files_in_existing_shared_directory() {
         let directory = tempfile::tempdir().unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
         let path = directory.path().join("core.db");

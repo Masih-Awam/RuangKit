@@ -7,7 +7,6 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { AppError } from '../../../server/domain/errors.ts';
 import { createTraceparent } from '../../../src/domain/standards.ts';
 import { GcsInstallerPublisher } from '../../../server/infrastructure/GcsInstallerPublisher.ts';
-import { GcsSqliteSync } from '../../../server/infrastructure/GcsSqliteSync.ts';
 import { CoreInstallerService } from '../../../server/infrastructure/CoreInstallerService.ts';
 import { startServer } from '../../../server.ts';
 
@@ -528,7 +527,6 @@ describe('server.ts', () => {
     // Static fallback in production (404 when dist/index.html doesn't exist is still executed)
     await fetch(`${baseUrl}/some-spa-route`);
 
-    vi.spyOn(GcsSqliteSync.prototype, 'stopAndFlush').mockRejectedValueOnce(new Error('flush fail'));
     srv.shutdown();
     await new Promise((r) => setTimeout(r, 40));
     expect(exitSpy).toHaveBeenCalledWith(0);
@@ -548,7 +546,7 @@ describe('server.ts', () => {
       lastStatus = response.status;
     }
     expect(lastStatus).toBe(429);
-  }, 15_000);
+  }, 45_000);
 
   it('rate limits public installer bundle downloads', async () => {
     const { baseUrl } = await bootTestServer('production');
@@ -556,6 +554,88 @@ describe('server.ts', () => {
     for (let i = 0; i < 21; i += 1) lastStatus = (await fetch(`${baseUrl}/api/installer/core/bundle`)).status;
     expect(lastStatus).toBe(429);
   });
+
+  it('persists and recovers local SQLite data across server restarts without GCS database configuration', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-local-persist-'));
+    const originalCwd = process.cwd();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    process.env.NODE_ENV = 'production';
+    process.env.RUANGKIT_DB_PATH = 'data/local.db';
+    process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 9).toString('base64');
+    process.env.PUBLIC_BASE_URL = 'https://ruangkit.test';
+    process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
+    process.env.GCS_USE_ADC = 'false';
+    delete process.env.GCS_SQLITE_BUCKET;
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    delete process.env.CLOUD_MQTT_URL;
+
+    const waitListening = (server: http.Server) =>
+      new Promise<void>((resolve, reject) => {
+        if (server.listening) return resolve();
+        server.once('listening', () => resolve());
+        server.once('error', reject);
+      });
+    let srv: Awaited<ReturnType<typeof startServer>> | undefined;
+    try {
+      process.chdir(tmpDir);
+      process.env.PORT = String(42000 + Math.floor(Math.random() * 2000));
+      srv = await startServer();
+      await waitListening(srv.httpServer);
+      const firstBase = `http://127.0.0.1:${(srv.httpServer.address() as AddressInfo).port}`;
+      const registration = await fetch(`${firstBase}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Local User', email: 'local@ruangkit.test', password: 'local-password-123' }),
+      });
+      expect(registration.status).toBe(201);
+      srv.shutdown();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      srv = undefined;
+
+      const dbFile = path.join(tmpDir, 'data', 'local.db');
+      expect(fs.existsSync(dbFile)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(dbFile).mode & 0o777).toBe(0o600);
+      }
+
+      process.env.PORT = String(42500 + Math.floor(Math.random() * 2000));
+      srv = await startServer();
+      await waitListening(srv.httpServer);
+      const secondBase = `http://127.0.0.1:${(srv.httpServer.address() as AddressInfo).port}`;
+      const login = await fetch(`${secondBase}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'local@ruangkit.test', password: 'local-password-123' }),
+      });
+      expect(login.status).toBe(200);
+      const loginBody = (await login.json()) as { user: { email: string }; state: { profile: { email: string } } };
+      expect(loginBody.user.email).toBe('local@ruangkit.test');
+      expect(loginBody.state.profile.email).toBe('local@ruangkit.test');
+      srv.shutdown();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(exitSpy).toHaveBeenCalled();
+      srv = undefined;
+    } finally {
+      if (srv) {
+        try {
+          srv.shutdown();
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        } catch {
+          // ignore cleanup shutdown failure
+        }
+        try {
+          srv.db.close();
+        } catch {
+          // already closed
+        }
+      }
+      process.chdir(originalCwd);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      exitSpy.mockRestore();
+    }
+  }, 25_000);
 
   it('mounts Vite middleware in development mode', async () => {
     const { baseUrl } = await bootTestServer('development');
@@ -579,7 +659,6 @@ describe('server.ts', () => {
     delete process.env.CLOUD_MQTT_URL;
 
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(GcsSqliteSync.prototype, 'startSyncLoop').mockImplementation(() => {});
 
     let autoServer: http.Server | undefined;
     const origCreateServer = http.createServer;

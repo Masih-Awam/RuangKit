@@ -16,7 +16,6 @@ import { CloudMqttClient } from './server/infrastructure/CloudMqttClient.ts';
 import { CoreInstallerService, sanitizeOrigin } from './server/infrastructure/CoreInstallerService.ts';
 import { loadServerEnv } from './server/infrastructure/envConfig.ts';
 import { GcsInstallerPublisher } from './server/infrastructure/GcsInstallerPublisher.ts';
-import { GcsSqliteSync } from './server/infrastructure/GcsSqliteSync.ts';
 import { JwksService } from './server/infrastructure/JwksService.ts';
 import { buildCloudOpenApiSpec } from './server/infrastructure/openApiSpec.ts';
 import {
@@ -114,12 +113,10 @@ export async function startServer() {
   });
   const httpServer = http.createServer(app);
 
-  // Composition Root (Dual-Broker SQLite Persistence + Private GCS Cloud Backup + Multi-Core Gateway)
-  const gcsSqliteSync = new GcsSqliteSync({ workspaceRoot: __dirname });
-  await gcsSqliteSync.restoreIfMissing(env.dbPath);
-
+  // Composition Root (Local SQLite Persistence + Multi-Core Gateway)
+  // Database files must live on persistent local storage; run a single backend
+  // process per database file and take local backups before upgrades.
   const db = openSqliteDatabase(env.dbPath);
-  gcsSqliteSync.startSyncLoop(db, env.dbPath, 5000);
   const traceLogger = new TraceErrorLogger(db);
   const userRepo = new SqliteUserRepository(db);
   const sessionRepo = new SqliteSessionRepository(db);
@@ -163,8 +160,7 @@ export async function startServer() {
     authUseCases,
     workspaceUseCases,
     traceLogger,
-    [...wsAllowedOrigins],
-    () => gcsSqliteSync.scheduleSync(db, env.dbPath, 1000)
+    [...wsAllowedOrigins]
   );
 
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
@@ -217,15 +213,8 @@ export async function startServer() {
     next();
   });
 
-  // Schedule fast Cloud SQLite snapshot after API mutations + RFC 9110 Content-Type 415 enforcement
+  // RFC 9110 Content-Type 415 enforcement for JSON API mutations
   app.use('/api', (req: TracedRequest, res: Response, next: NextFunction) => {
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-      res.on('finish', () => {
-        if (res.statusCode < 500) {
-          gcsSqliteSync.scheduleSync(db, env.dbPath, 1000);
-        }
-      });
-    }
     if (!['POST', 'PUT', 'PATCH'].includes(req.method)) {
       next();
       return;
@@ -709,10 +698,7 @@ export async function startServer() {
     const safetyTimer = setTimeout(finish, 4000);
     safetyTimer.unref?.();
     httpServer.close(() => {
-      void gcsSqliteSync
-        .stopAndFlush(db, env.dbPath)
-        .catch(() => {})
-        .finally(finish);
+      finish();
     });
     httpServer.closeAllConnections?.();
   };

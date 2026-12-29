@@ -41,8 +41,7 @@ export class WebSocketGateway implements IRealtimeHub {
     authUseCases: AuthUseCases,
     workspaceUseCases: WorkspaceUseCases,
     traceLogger: TraceErrorLogger = new TraceErrorLogger(),
-    private readonly allowedOrigins: string[] = [],
-    private readonly onMutation?: () => void
+    private readonly allowedOrigins: string[] = []
   ) {
     this.authUseCases = authUseCases;
     this.workspaceUseCases = workspaceUseCases;
@@ -234,7 +233,6 @@ export class WebSocketGateway implements IRealtimeHub {
         }
         try {
           await this.workspaceUseCases.executeCommand(session.userId, action, data, traceparent);
-          this.onMutation?.();
           this.sendFrame(ws, {
             type: 'command:ok',
             timestamp: nowIso(),

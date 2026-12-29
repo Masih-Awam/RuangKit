@@ -37,4 +37,48 @@ describe('server/infrastructure/SqliteDatabase', () => {
     expect(fs.existsSync(dbFile)).toBe(true);
     disk.close();
   });
+
+  it('persists local data across restarts in WAL mode with private file permissions', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sqlite-persist-'));
+    dirs.push(dir);
+    const dbFile = path.join(dir, 'nested', 'app.db');
+    const first = openSqliteDatabase(dbFile);
+    const journalMode = (first.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
+    expect(journalMode).toBe('wal');
+    first
+      .prepare("INSERT INTO users (id, name, email, password_hash, role, created_at) VALUES ('u1','Local User','local@test.io','hash','Member','2026')")
+      .run();
+    first
+      .prepare("INSERT INTO workspaces (user_id, state_json, updated_at) VALUES ('u1','{\"rooms\":[]}','2026')")
+      .run();
+    if (process.platform !== 'win32') {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const dbFileWithSuffix = `${dbFile}${suffix}`;
+        expect(fs.existsSync(dbFileWithSuffix), dbFileWithSuffix).toBe(true);
+        expect(fs.statSync(dbFileWithSuffix).mode & 0o777, dbFileWithSuffix).toBe(0o600);
+      }
+      expect(fs.statSync(path.dirname(dbFile)).mode & 0o777).toBe(0o700);
+    }
+    first.close();
+
+    // A new process opening the same local file must recover persisted data
+    // without any GCS database bucket or cloud credentials.
+    const second = openSqliteDatabase(dbFile);
+    const user = second.prepare("SELECT email FROM users WHERE id = 'u1'").get() as { email: string };
+    const workspace = second.prepare("SELECT state_json FROM workspaces WHERE user_id = 'u1'").get() as { state_json: string };
+    expect(user.email).toBe('local@test.io');
+    expect(workspace.state_json).toBe('{"rooms":[]}');
+    second.close();
+  });
+
+  it('rejects symlinked SQLite database paths', () => {
+    if (process.platform === 'win32') return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sqlite-link-'));
+    dirs.push(dir);
+    const target = path.join(dir, 'target.db');
+    const link = path.join(dir, 'link.db');
+    fs.writeFileSync(target, '', { mode: 0o600 });
+    fs.symlinkSync(target, link);
+    expect(() => openSqliteDatabase(link)).toThrow(/regular file/);
+  });
 });
