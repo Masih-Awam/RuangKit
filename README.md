@@ -41,6 +41,8 @@ first-party hand-maintained source and test files (see `AGENTS.md`).
 ```bash
 npm run check:lines   # dependency-free 800-line check; prints violating paths
 npm run test:scripts  # boundary tests for the line-limit checker
+npm run test:mosquitto # real authenticated Mosquitto runtime integration (host binary or RUANGKIT_MOSQUITTO_IMAGE)
+npm run test:homeassistant # real Home Assistant MQTT discovery runtime test (requires container images)
 ```
 
 The line checker scans tracked/untracked first-party files via `git ls-files`
