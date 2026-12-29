@@ -32,6 +32,10 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      - name: Build Rust Core for contract tests
+        working-directory: ruangkit-core
+        run: cargo build --bin ruangkit-core
+
       - name: Node lint, modularity checks, and tests
         run: |
           npm run lint
