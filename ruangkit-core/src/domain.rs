@@ -394,6 +394,17 @@ pub fn valid_request_id(value: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
 }
 
+/// Compare JSON values with numeric equivalence (55 and 55.0 are equal).
+pub fn values_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => a == b,
+            _ => a == b,
+        },
+        _ => left == right,
+    }
+}
+
 pub fn state_key(endpoint: &str, capability: &str) -> String {
     if endpoint.is_empty() {
         capability.to_owned()

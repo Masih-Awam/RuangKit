@@ -206,7 +206,7 @@ pub async fn submit_command(
         if existing.device_id == device_id
             && existing.capability == capability_id
             && existing_endpoint == endpoint
-            && existing.value == value
+            && crate::domain::values_equal(&existing.value, &value)
         {
             let mut replay = existing;
             replay.idempotent_replay = Some(true);

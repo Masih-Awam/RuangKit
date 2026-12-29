@@ -236,13 +236,26 @@ async fn observed_state_confirms_dispatched_commands_and_response_status_transit
         json!({
             "nativeId": "confirm-device-1",
             "name": "Confirm Plug",
-            "capabilities": [{
-                "id": "power",
-                "kind": "property",
-                "access": "read_write",
-                "valueType": "boolean",
-                "mapping": { "stateTopic": "home/confirm/state", "commandTopic": "home/confirm/set" }
-            }]
+            "capabilities": [
+                {
+                    "id": "power",
+                    "kind": "property",
+                    "access": "read_write",
+                    "valueType": "boolean",
+                    "mapping": { "stateTopic": "home/confirm/state", "commandTopic": "home/confirm/set" }
+                },
+                {
+                    "id": "brightness",
+                    "kind": "property",
+                    "access": "read_write",
+                    "valueType": "number",
+                    "unit": "%",
+                    "min": 0,
+                    "max": 100,
+                    "step": 1,
+                    "mapping": { "stateTopic": "home/confirm/state", "commandTopic": "home/confirm/set", "valuePath": "brightness" }
+                }
+            ]
         }),
     )
     .await;
@@ -280,6 +293,40 @@ async fn observed_state_confirms_dispatched_commands_and_response_status_transit
     assert_eq!(confirmed.principal, "tester");
     assert_eq!(confirmed.request_id, "confirm-req");
     assert!(confirmed.idempotent_replay.is_none());
+    // Numeric integer command value confirms against a floating-point observation.
+    let numeric = registry::insert_command(
+        &db,
+        &device_id,
+        "tester",
+        "confirm-numeric",
+        "brightness",
+        "",
+        &json!(55),
+        3600,
+    )
+    .unwrap();
+    registry::update_command_status(&db, &numeric.id, CommandStatus::Dispatched, None).unwrap();
+    let mut numeric_values = Map::new();
+    numeric_values.insert("brightness".into(), json!(55.0));
+    let observed = registry::observe_state(
+        &db,
+        &state.core_id,
+        &device_id,
+        &numeric_values,
+        Some(Availability::Online),
+        &registry::now_iso(),
+    )
+    .unwrap();
+    assert!(observed.confirmed_commands.contains(&numeric.id));
+    let confirmed_numeric = registry::get_command(&db, &numeric.id).unwrap().unwrap();
+    assert_eq!(confirmed_numeric.status, CommandStatus::Confirmed);
+    let numeric_event = observed
+        .events
+        .iter()
+        .find(|event| event.event_type == "command_updated")
+        .unwrap();
+    assert_eq!(numeric_event.payload["requestId"], "confirm-numeric");
+    assert_eq!(numeric_event.payload["principal"], "tester");
     assert!(PrincipalScope::Control.allows(PrincipalScope::Read));
     assert!(!PrincipalScope::Read.allows(PrincipalScope::Control));
     assert!(!PrincipalScope::Control.allows(PrincipalScope::Admin));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::values_equal;
 
 pub struct ObservationOutcome {
     pub changed: bool,
@@ -69,7 +70,10 @@ pub fn observe_state(
             continue;
         }
         processed = true;
-        if state.get(raw_key) != Some(value) {
+        let unchanged = state
+            .get(raw_key)
+            .is_some_and(|existing| values_equal(existing, value));
+        if !unchanged {
             state.insert(raw_key.clone(), value.clone());
             changed = true;
         }
@@ -131,7 +135,7 @@ fn confirm_matching_commands(
 ) -> Result<Vec<String>, String> {
     let mut statement = db
         .prepare(
-            "SELECT id,capability,endpoint,value_json FROM command_journal WHERE device_id=?1 AND status='dispatched'",
+            "SELECT id,capability,endpoint,value_json,request_id,principal FROM command_journal WHERE device_id=?1 AND status='dispatched'",
         )
         .map_err(|error| error.to_string())?;
     let pending = statement
@@ -141,18 +145,23 @@ fn confirm_matching_commands(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })
         .map_err(|error| error.to_string())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
     let mut confirmed = Vec::new();
-    for (id, capability, endpoint, value_json) in pending {
+    for (id, capability, endpoint, value_json, request_id, principal) in pending {
         let Ok(expected) = serde_json::from_str::<Value>(&value_json) else {
             continue;
         };
         let key = state_key(&endpoint, &capability);
-        if state.get(&key) == Some(&expected) {
+        if state
+            .get(&key)
+            .is_some_and(|observed| values_equal(observed, &expected))
+        {
             db.execute(
                 "UPDATE command_journal SET status='confirmed', updated_at=?2 WHERE id=?1 AND status='dispatched'",
                 params![id, now],
@@ -163,7 +172,13 @@ fn confirm_matching_commands(
                 event_type: "command_updated".into(),
                 core_id: core_id.to_owned(),
                 device_id: device_id.to_owned(),
-                payload: json!({"id": id, "status": "confirmed"}),
+                payload: json!({
+                    "id": id,
+                    "requestId": request_id,
+                    "principal": principal,
+                    "status": "confirmed",
+                    "error": null,
+                }),
                 timestamp: now.to_owned(),
             });
         }

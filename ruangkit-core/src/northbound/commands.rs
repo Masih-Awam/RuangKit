@@ -71,11 +71,20 @@ pub(super) async fn handle_generic_set(
                 .await;
         }
     };
+    let request_id_best_effort = serde_json::from_slice::<Value>(&packet.payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("requestId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
     if packet.retain {
         publish_ack(ack_payload(
             &state.core_id,
             &device_id,
-            "",
+            &request_id_best_effort,
             None,
             "failed",
             Some("Retained command messages are rejected"),
@@ -87,7 +96,7 @@ pub(super) async fn handle_generic_set(
         publish_ack(ack_payload(
             &state.core_id,
             &device_id,
-            "",
+            &request_id_best_effort,
             None,
             "failed",
             Some("Command payload exceeds 64 KiB"),
@@ -95,15 +104,6 @@ pub(super) async fn handle_generic_set(
         .await;
         return;
     }
-    let request_id_best_effort = serde_json::from_slice::<Value>(&packet.payload)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("requestId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
     let parsed: Result<GenericSetBody, _> = serde_json::from_slice(&packet.payload);
     let body = match parsed {
         Ok(body) => body,

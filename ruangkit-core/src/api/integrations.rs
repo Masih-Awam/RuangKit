@@ -130,12 +130,20 @@ pub(super) async fn put_ha_integration(
         Ok(request) => request,
         Err(response) => return response,
     };
-    let update = json!({
-        "enabled": request.enabled,
-        "discoveryPrefix": request.discovery_prefix,
-        "statusTopic": request.status_topic,
-        "exportZigbee": request.export_zigbee,
-    });
+    let mut update = serde_json::Map::new();
+    if let Some(enabled) = request.enabled {
+        update.insert("enabled".into(), Value::Bool(enabled));
+    }
+    if let Some(prefix) = request.discovery_prefix {
+        update.insert("discoveryPrefix".into(), Value::String(prefix));
+    }
+    if let Some(topic) = request.status_topic {
+        update.insert("statusTopic".into(), Value::String(topic));
+    }
+    if let Some(export_zigbee) = request.export_zigbee {
+        update.insert("exportZigbee".into(), Value::Bool(export_zigbee));
+    }
+    let update = Value::Object(update);
     let (ha, mqtt_enabled) = {
         let db = state.db.lock().await;
         let mqtt = crate::northbound::load_mqtt_config(&db, &state.secrets)
