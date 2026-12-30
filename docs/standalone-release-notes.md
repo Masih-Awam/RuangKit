@@ -34,9 +34,9 @@
 | Existing DB migration, idempotence, restart, identity stability | Fixed (automated) | `test/persistence.rs` legacy fixture + reopen tests; `test/registry.rs` identity/backfill/reopen |
 | Adapter mapping (Tuya Local/Cloud, Zigbee2MQTT, generic MQTT) | Fixed for deterministic protocol fixtures; **Partial** for real hardware | Registry/command/API tests; explicit profile mappings; no physical Tuya/Zigbee hardware available |
 | Universal REST scopes, pagination, command lifecycle/errors/idempotency/OpenAPI | Fixed (automated) | `test/api.rs`, `test/api/openapi.rs`, `test/command.rs` |
-| Authenticated Mosquitto integration + ACL | Fixed (real runtime test run locally with pinned Mosquitto 2.0.22 container; CI installs Mosquitto and runs same script) | `npm run test:mosquitto` (`scripts/mosquitto-runtime-test.mjs`) verified authenticated broker + ACL users, retained info/state, local state -> northbound state, northbound set -> local command -> confirmed ack, retained replay rejection on reconnect, expired request, unauthorized/cross-core rejection, removal retained cleanup, graceful SIGTERM offline; also parser/worker unit tests |
+| Authenticated Mosquitto integration + ACL | Fixed (real runtime test run locally with pinned Mosquitto 2.0.22 container; the manually dispatched CI/release checks run the same script) | `npm run test:mosquitto` (`scripts/mosquitto-runtime-test.mjs`) verified authenticated broker + ACL users, retained info/state, local state -> northbound state, northbound set -> local command -> confirmed ack, retained replay rejection on reconnect, expired request, unauthorized/cross-core rejection, removal retained cleanup, graceful SIGTERM offline; also parser/worker unit tests |
 | MQTT reconnect/LWT/outage/queue/dedup/retained replay/stale | Fixed (deterministic + real Mosquitto runtime replay/cleanup/offline; sustained outage soak **Partial**) | Worker unit/contract tests + real Mosquitto runtime test (reconnect via integration restart, retained replay rejection, removal cleanup, offline LWT/shutdown) |
-| Real Home Assistant discovery/state/command round trip | Fixed (real runtime test run locally with pinned Home Assistant 2026.12.4 + Mosquitto 2.0.22 containers; automated workflow added) | `npm run test:homeassistant` verified discovery -> HA light entity, 80% <-> brightness 204, HA service call -> Core -> local command (HA 128 <-> 50%), confirmed state round trip, disable cleanup removing entity; plus deterministic unit/contract tests |
+| Real Home Assistant discovery/state/command round trip | Fixed (real runtime test run locally with pinned Home Assistant 2026.12.4 + Mosquitto 2.0.22 containers; manual-dispatch runtime workflow added) | `npm run test:homeassistant` verified discovery -> HA light entity, 80% <-> brightness 204, HA service call -> Core -> local command (HA 128 <-> 50%), confirmed state round trip, disable cleanup removing entity; plus deterministic unit/contract tests |
 | HA/Core/broker restarts, rename, endpoint, removal, prefix change, Z2M coexistence, two cores | Fixed (deterministic mapping/manifest/rename tests + real HA discovery disable removal); **Partial** for full restart matrix | Manifest cleanup + stable IDs/unique IDs tests; real HA discovery disable removal verified; full HA/broker restart matrix and Z2M duplicate live test still to run with real Z2M |
 | Same validation/router for REST/MQTT/HA; legacy Web compatibility | Fixed (automated) | Shared `command` router tests; Node 144 tests incl. Rust contract pass |
 | Secret redaction/ACL/scopes/legacy security | Fixed (automated) | Auth/API tests, redaction asserts, ACL example, existing security tests |
@@ -191,6 +191,21 @@ and exit codes `0`/`1`/`2`.
   generate random credentials; no real credential was exposed. Rewriting
   history/force-pushing is disallowed by repository policy, so maintainer
   dismissal/resolution of the test-fixture findings is required.
+
+### Manual workflow policy and known warnings
+
+- Per maintainer update `ab2e5fc`, CI, Runtime Integration, Verify Core signing
+  key pin, and the Core release workflow are `workflow_dispatch` only; no
+  automatic push, PR, tag, or scheduled triggers remain. The release workflow
+  keeps its explicit `release_tag` input and all signing/security gates. No
+  release tag, workflow run, or publish was performed after this policy change.
+- Remaining local warnings are genuine upstream/unfixable items, not
+  suppressed: the vendored `rumqttc` crate emits two `rustls` deprecation
+  warnings (`ClientConfig::builder`), `cargo audit` reports two unmaintained
+  crates (`chrono` RUSTSEC-2026-0543, `rustls-pemfile` RUSTSEC-2025-0134) with no
+  fixed upgrade, and GitHub Dependabot has four stale Go-module alerts for the
+  removed legacy Go Core on `main` (no Go files/manifests remain on `dev`).
+  Frontend duplicate-key warning in the HardwareHub test fixture was fixed.
 
 ### Remaining beta limitations / open issue #3 items
 

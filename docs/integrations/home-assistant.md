@@ -71,4 +71,4 @@ config flow, and verifies:
 - disabling HA export clears discovery and removes the HA entity.
 
 The script passed against the pinned images in the implementation environment;
-GitHub Actions runs it in `.github/workflows/runtime-integration.yml`.
+The manually dispatched workflow `.github/workflows/runtime-integration.yml` runs it.

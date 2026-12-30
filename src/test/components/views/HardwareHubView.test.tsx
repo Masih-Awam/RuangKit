@@ -153,7 +153,7 @@ describe('src/components/views/HardwareHubView', () => {
       output: 'OK',
       exitCode: 0,
       timestamp: '2026-01-10T10:00:00.000Z',
-      traceId: 'tr-cmd',
+      traceId: `tr-cmd-${cmd}`,
     }));
     const onStartPermitJoin = vi.fn();
     const onOpenProvision = vi.fn();
