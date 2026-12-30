@@ -7,307 +7,318 @@ references. There is no service split, no independent per-feature database and
 no runtime plugin loading.
 
 This document is the maintained ownership, dependency and verification guide
-for the refactor.
+for the refactor, including the bounded corrective pass for reviewer findings
+R1–R6.
 
 ## 1. Starting point
 
 Baseline: `dev` at `6bb94794b3e17292cbfef16dccd4161fbf1bfe4d` (clean).
 Local environment: Linux 6.18.58.1 (WSL2), x86_64, 4 CPU, 7.8 GiB RAM; rustc/cargo
-1.101.0, Node v26.15.1, npm 12.2.3. Remote verification host (`ssh sandbox`):
-Linux 6.18.60, x86_64, 4 CPU, 7.8 GiB RAM, 20 GiB disk; rustc/cargo 1.99.0,
-Node v22.23.5, npm 10.9.9. `rsync` and `cargo-audit` are not installed on the
-remote host; snapshots were transferred as checksum-verified `tar.gz` streams
-over SSH and a temporary copy of the local `cargo-audit` 0.23.0 binary was used
-without modifying the remote toolchain or system.
+1.101.0, Node v26.15.1, npm 12.2.3.
+Remote verification host (`ssh sandbox`): Linux 6.18.60, x86_64, 4 CPU,
+7.8 GiB RAM, 20 GiB `/data` workspace, Docker 29.8.2; rustc/cargo 1.99.0,
+Node v22.23.5, npm 10.9.9. `rsync` and `cargo-audit` are not installed remotely;
+snapshots use the checked allowlist/sync script below, and a temporary copy of
+the local `cargo-audit` 0.23.0 was used only for the audit and removed. No
+system packages, sudo, server-wide changes or persistent remote services were
+used. Local remains authoritative for source edits, Git and runtime smoke.
 
 Baseline verification: `npm test` 55 files / 144 tests; coverage 94.6% stmts,
 93.11% branch, 95.99% funcs, 95.92% lines; Rust `cargo test --all-targets` 119
-tests (104 lib, 13 binary CLI, 2 MQTT contract); Cargo metadata resolved 411
-nodes; Vite produced one 429.18 kB JS chunk. The command parser, routes,
-OpenAPI/AsyncAPI contracts, SQLite schema and MQTT/HA/Tuya behavior were the
-compatibility baseline.
+tests; Cargo metadata resolved 411 nodes; Vite produced one 429.18 kB JS chunk.
 
 ## 2. Rust Cargo workspace (`ruangkit-core/`)
 
-The existing root package remains `ruangkit-core` (library `ruangkit_core`,
-binary `ruangkit-core`, version 1.3.0, root `Cargo.lock` and shared target
-directory). Workspace members live under `crates/`; `vendor/rumqttc` is
-excluded from members and remains the `[patch.crates-io]` source. Shared
-dependency versions are declared in `[workspace.dependencies]`; members opt in
-only to what they use. Resolver is `2`, edition remains `2021`.
+Root package `ruangkit-core` (library `ruangkit_core`, binary `ruangkit-core`,
+version 1.3.0, one `Cargo.lock`, shared target, `[patch.crates-io]` vendor
+patch and profiles) plus members under `crates/`. Resolver 2, edition 2021;
+shared versions in `[workspace.dependencies]`; `vendor/rumqttc` excluded from
+members.
 
-| Crate | Responsibility | Allowed first-party deps | Public surface | Tests |
+| Crate | Responsibility | Allowed first-party normal/build deps | Public surface | Tests |
 | --- | --- | --- | --- | --- |
-| `rk-domain` | Canonical device/command model, validation, identity, topic and command policy; optional `schema` feature adds `utoipa` derives | none | `rk_domain::*` (`domain` module) | 4 |
-| `rk-security` | Core key generation, token constant-time comparison, hashing | none | `rk_security::*` | 1 |
-| `rk-storage` | SQLite schema/migrations, registry, command journal, scoped tokens, legacy sync, encrypted secret store; uses `rk-adapter-zigbee` for pure exposes translation | `rk-domain`, `rk-security`, `rk-adapter-zigbee` | `rk_storage::{registry,persistence,secret_store}` | 17 |
-| `rk-adapter-tuya-local` | Tuya LAN framing, v3.3/3.4/3.5 crypto/session, bounded private-IP TCP exchange and local-key decoding | none | `rk_adapter_tuya_local::{tuya,tuya_local}` | 19 |
-| `rk-adapter-tuya-cloud` | Region-allowlisted signed Tuya OpenAPI v2 HTTP client | none | `rk_adapter_tuya_cloud::*` | 5 |
-| `rk-adapter-zigbee` | Pure Zigbee2MQTT `exposes` → canonical capability translation | `rk-domain` | `rk_adapter_zigbee::derive_zigbee_capabilities` | 2 |
-| `rk-mqtt` | Broker URL/TLS validation, rumqttc client setup, Cloud MQTT envelopes/telemetry coalescing and publish helpers | none | `rk_mqtt::*` | 17 |
+| `rk-domain` | Canonical device/command model, validation, identity, topic/command policy; optional `schema` feature | none | `rk_domain::*` | 4 |
+| `rk-security` | Core key, constant-time token checks, hashing | none | `rk_security::*` | 1 |
+| `rk-storage` | SQLite schema/migrations, registry, journal, tokens, legacy sync, encrypted secret store | `rk-domain`, `rk-security`, `rk-adapter-zigbee` | `rk_storage::{registry,persistence,secret_store}` | 17 |
+| `rk-adapter-tuya-local` | Tuya LAN framing, v3.3/3.4/3.5 crypto/session, bounded private-IP TCP and local-key decode | none | `rk_adapter_tuya_local::{tuya,tuya_local}` | 19 |
+| `rk-adapter-tuya-cloud` | Region-allowlisted signed Tuya OpenAPI v2 client | none | `rk_adapter_tuya_cloud::*` | 5 |
+| `rk-adapter-zigbee` | Pure Zigbee2MQTT exposes → canonical capability translation | `rk-domain` | `rk_adapter_zigbee::derive_zigbee_capabilities` | 2 |
+| `rk-mqtt` | Broker URL/TLS validation, rumqttc client, Cloud MQTT envelopes/coalescing | none | `rk_mqtt::*` | 17 |
 | `rk-integration-ha` | Pure Home Assistant MQTT Discovery/state/command translation | `rk-domain` | `rk_integration_ha::*` | 6 |
-| `rk-application` | Canonical command router against application-owned repository, adapter-dispatch and event ports; idempotency, per-device locks, timeouts | `rk-domain` | `rk_application::{CommandService,CommandRepository,CommandDispatcher,CommandEvents,CommandLocks,...}` | 3 |
-| `rk-integration-northbound` | Northbound MQTT/HA config, topics, inbound set handling and worker using an injected `NorthboundHost` port | `rk-domain`, `rk-storage`, `rk-mqtt`, `rk-integration-ha`, `rk-application` | `rk_integration_northbound::*` | 6 |
-| `ruangkit-core` (root) | Composition root/binary, compatibility re-exports, `AppState` runtime wiring, REST API, CLI/TUI/router/updater/service maintenance modules | all workspace crates | `ruangkit_core::{api,cli,config,envfile,service,updater,runtime,...}` | 27 lib + 13 CLI + 2 contract |
+| `rk-application` | Canonical command router against application-owned ports (`CommandRepository`, `CommandDispatcher`, `CommandEvents`); locks/idempotency/timeouts | `rk-domain` | `rk_application::*` | 3 |
+| `rk-integration-northbound` | Northbound MQTT/HA config, topics, worker and inbound sets through `NorthboundHost` | `rk-domain`, `rk-storage`, `rk-mqtt`, `rk-integration-ha`, `rk-application` | `rk_integration_northbound::*` | 6 |
+| `ruangkit-core` root | Composition/binary, compatibility re-exports, runtime services, REST API, CLI/TUI/updater/service modules | all workspace crates | `ruangkit_core::{api,cli,config,envfile,service,updater,runtime,...}` | 27 lib + 13 CLI + 2 contract |
 
-Prohibited edges enforced by `scripts/check-boundaries.mjs`: cycles; unknown
-crate edges; domain/security/storage/adapters importing HTTP server, CLI/TUI or
-unrelated adapters (for example Tuya Local cannot import Tuya Cloud, SQLite,
-Axum, rumqttc, CLI or HA; HA cannot import storage or Tuya; application cannot
-import storage/adapters/HTTP/CLI/TUI; northbound cannot import Axum/TUI/CLI).
-The focused dependency trees exclude those forbidden packages (verified with
-`cargo tree -p <crate> -e normal,build`: Tuya Local 70 nodes, Tuya Cloud 147,
+**Cargo boundary policy (R1):** `scripts/check-boundaries.mjs` validates normal/
+build edges against explicit allowed edges, validates every test-only
+dependency against an explicit per-crate allowlist (`rk-application` may dev-depend
+on `rk-storage`, `rusqlite`, `secrecy`, `serde_json`, `tokio`; `rk-storage` on
+`tempfile`; root on `http-body-util`, `tokio-test`; all other crates have an
+empty dev allowlist), rejects unknown workspace members/crate edges, detects
+cycles including dev edges, and walks resolved Cargo metadata normal/build
+reachability to reject direct **and transitive** forbidden dependencies.
+Evidence: ceiling counts in focused trees are Tuya Local 70, Tuya Cloud 147,
 Zigbee 29, HA 29, Domain 27, Security 32, Application 43, Storage 79, MQTT 183,
-Northbound 232; root tree 395, workspace metadata 421).
+Northbound 232; root tree 395 / workspace metadata 421 nodes.
 
-### Runtime services and deviations
+**Rust boundary guard (R1):** TypeScript/JS sources (including tooling/config)
+are parsed with the installed TypeScript compiler API (`typescript/sync` +
+`typescript/ast`), not a fragile regex. It resolves relative, `@/` alias and
+workspace-package specifiers and covers `import`, `import type`, named/type/
+star re-exports, import-equals/require, literal dynamic imports and non-literal
+dynamic/require rejection, plus JSX/template text without false positives.
+Prohibited edges include cross-app imports, direct contracts internals,
+`@ruangkit/contracts` subpaths, unknown/undeclared workspace packages, package
+level cycles (imports + manifests + tsconfig references), file cycles, web
+feature cross-imports, server feature edges outside the explicit allowlist, and
+server domain implementation imports. Tooling/config files are audited against
+the root package manifest (`mqtt` is declared as root tooling devDependency).
+Tests in `scripts/test/check-boundaries.test.mjs` exercise the real parser and
+guard through temporary fixtures (positive + negative cases).
 
-- Command routing now lives in `rk-application`; concrete storage, adapter
-  dispatch and event ports are implemented in the root runtime
-  (`src/runtime/command.rs`) and wired to `AppState`. The compatibility
-  function `ruangkit_core::command::submit_command` delegates to that service.
-- Optional session lifecycle (`start_local_telemetry`, `start_tuya_session`,
-  `restore_saved_sessions`) moved from API handlers to
-  `src/runtime/sessions.rs`; adapter configuration lookup/decryption/publish
-  helpers moved to `src/runtime/adapters.rs`. Cloud broker configuration remains
-  in the API integration handler and is injected into session restore as a
-  callback from the composition root, avoiding a runtime→API import.
-- Northbound worker consumes `NorthboundHost`; `AppState` implements it in
-  `src/runtime/northbound_host.rs`. Session restoration and degraded optional
-  integration behaviour are preserved.
-- The root package retains REST/CLI/TUI/updater/service delivery modules rather
-  than creating one crate per delivery surface. Protocol/domain crates never
-  depend on the root, so focused member checks do not build those capabilities.
-- `AppState` still aggregates root runtime handles for the delivery modules in
-  the root package (lower crates use narrow ports instead). Splitting every
-  delivery handler onto independently typed handles remains a follow-up
-  hardening item; it does not leak into feature crates or their dependency trees.
-- Zigbee pure translation is a standalone crate; the SQLite registry remains
-  the owner of persisted device bindings/metrics. Generic MQTT state mapping
-  remains in storage/root runtime services and has no standalone crate yet.
+### Runtime wiring and deviations
+
+- `src/runtime/command.rs` implements command ports on `AppState`;
+  `src/runtime/sessions.rs` owns local MQTT/Zigbee telemetry sessions, Tuya
+  Local polling sessions, and restore orchestration; `src/runtime/adapters.rs`
+  owns adapter config lookup/decrypt/publish helpers; northbound worker uses
+  `NorthboundHost` implemented in `src/runtime/northbound_host.rs`.
+- Cloud MQTT configure orchestration remains in the API integration handler and
+  is injected into runtime session restoration as a callback (no runtime→API
+  import). Generic MQTT state mapping has no standalone adapter crate yet.
+- Root delivery modules still aggregate `AppState`; lower crates never depend
+  on root and use narrow ports. Splitting every delivery handler onto separate
+  typed handles remains follow-up hardening, not needed for feature isolation.
 
 ## 3. npm workspaces and TypeScript projects
 
-Root `package.json` is private workspace orchestration over
-`packages/contracts`, `apps/web` and `apps/server`; `package-lock.json` is the
-single canonical lock. `bun.lock` was removed after auditing the repository:
-there are no Bun scripts, docs or CI references, and CI uses `npm ci`.
+Private root `package.json` workspaces: `packages/contracts` (`@ruangkit/contracts`),
+`apps/web` (`@ruangkit/web`), `apps/server` (`@ruangkit/server`); single
+`package-lock.json`; stale `bun.lock` removed after audit (no Bun scripts/docs/
+CI references). Unused baseline dependencies removed; each package declares
+its own direct dependencies. Root devDependencies include shared orchestration
+tooling (`typescript`, `vitest`, `tsx`, `@vitejs/plugin-react`,
+`@vitest/coverage-v8`) and `mqtt` for runtime test scripts.
 
-| Package | Responsibility | Direct runtime dependencies | Dev/tooling dependencies |
+| Package | Responsibility | Runtime deps | Dev/tooling deps |
 | --- | --- | --- | --- |
-| `@ruangkit/contracts` (`packages/contracts`) | Neutral wire types, problem/trace/WS helpers and standards; no DOM/Node/frontend runtime imports | none | typescript, vitest |
-| `@ruangkit/web` (`apps/web`) | React/Vite app: `src/app` shell/session composition, `src/features/*`, `src/shared/*` | `@ruangkit/contracts`, react, react-dom, lucide-react | vite, plugin-react, tailwind, testing-library, jsdom, typescript, vitest |
-| `@ruangkit/server` (`apps/server`) | Express server: `src/features/*` vertical slices, `src/domain`, `src/infrastructure`, thin `src/server.ts` | `@ruangkit/contracts`, express, helmet, dotenv, mqtt, ws, undici, google-auth-library, vite (dev middleware) | tsx, typescript, vitest, @types/* |
+| `@ruangkit/contracts` | Neutral wire types and problem/trace/WS/standards helpers | none | typescript, vitest |
+| `@ruangkit/web` | `src/app` shell/session composition, `src/features/*`, `src/shared/*` | contracts, react, react-dom, lucide-react | vite, plugin-react, tailwind, testing-library, jsdom, typescript, vitest |
+| `@ruangkit/server` | `src/features/*`, `src/domain`, `src/infrastructure`, thin `src/server.ts` | contracts, express, helmet, dotenv, mqtt, ws, undici, google-auth-library, vite (dev middleware) | tsx, typescript, vitest, @types/* |
 
-Unused baseline dependencies (`@google/genai`, `motion`, `autoprefixer`,
-`esbuild`, `@testing-library/user-event`) were removed after source/import
-audit. Every external import is checked against the owning package manifest.
+TypeScript: `tsconfig.base.json`; composite contracts library emitting JS +
+declarations to `dist/`; web/server composite declaration-only projects under
+`.tsbuild/`; separate test tsconfigs; root references. Contracts public root is
+the only export. `packages/contracts/test/standards.test.ts` imports the public
+source entry `../src/index.ts` (so coverage includes contracts).
 
-TypeScript layout: `tsconfig.base.json` holds shared strict/ES2022 settings;
-`packages/contracts/tsconfig.json` is a composite library emitting JS +
-declarations into `dist/` with relative `.ts` import rewrite; web and server
-production projects are composite declaration-only configs under `.tsbuild/`;
-each has a separate `tsconfig.test.json` type-checking tests without emitting
-them into production bundles. Root `tsconfig.json` references the three
-production projects. `packages/contracts` exports only its public root (`.`),
-and web/server consume `@ruangkit/contracts` through package exports rather than
-root path aliases. `npm run build:contracts` is the prerequisite for TS project
-commands; changes to contracts invalidate consumers through project references
-and package export consumption.
+**Clean focused builds (R4):** root `build:web` and package `@ruangkit/web`
+build explicitly compile contracts (`tsc -b packages/contracts/tsconfig.json`)
+before Vite; root/package test entrypoints build contracts before Vitest; root
+`build:server`/`lint:web`/`lint:server` use project references. Verified from a
+fresh job without outputs: `npm ci` (plain documented/CI command), clean
+`npm run build:web` creates contracts dist and web dist, and a controlled
+contracts source change (`__r6BenchmarkMarker`) appeared in
+`packages/contracts/dist/standards.js/.d.ts` and the consumer
+`npm run lint:web` passed. Root `test:web`/`test:server`/`test:contracts`
+delegate to `scripts/run-tests.mjs` project selection. `npm test` arguments are
+validated: `--coverage`, `--reporter <value>`/`--reporter=...` and project names
+are supported; unknown flags reject with exit 2 (regression tested in
+`scripts/test/run-tests.test.mjs`).
 
 ### Web architecture
 
-`apps/web/src/app` owns shell composition (`App.tsx`, navigation controls,
-`useRuangKitStore.ts`, selectors/session wiring). Feature slices under
-`apps/web/src/features/<feature>` own views, modals, hooks and command action
-hooks for auth, dashboard, devices, automations, hardware, energy, activity,
-profile/settings, presentation (rooms/widgets) and overlays. Shared UI
-primitives, transport/auth clients, utilities, navigation type and toast
-messages live under `apps/web/src/shared`. One session hook still owns the single
-token/WebSocket/toast lifecycle; feature action hooks own their command
-payloads and pure selectors live in `shared/session/selectors.ts`.
-Views and modals are declared at module scope with `React.lazy` and rendered
-inside `Suspense`, preserving existing interaction/tests. The production build
-now emits lazy chunks for every view/modal (initial JS 271.40 kB vs baseline
-429.18 kB, with separate chunks for DashboardView, HardwareHubView, modals,
-etc.).
+`apps/web/src/app` shell (`App.tsx`, lazy module-scope views/modals with
+Suspense, `useRuangKitStore.ts` session composition, selectors/session wiring).
+Feature slices under `src/features/<feature>` for auth, dashboard, devices,
+automations, hardware, energy, activity, profile/settings, presentation and
+overlays; shared UI/transport/utils/navigation/toast messages under
+`src/shared`. One authoritative token/WebSocket/toast lifecycle remains in the
+session hook; feature action hooks own their command payloads. Production build
+emits lazy chunks (initial JS 271.40 kB vs baseline 429.18 kB).
 
 ### Server architecture
 
 `apps/server/src/server.ts` is a thin composition/middleware entrypoint;
-feature route modules own HTTP registration:
-`features/auth/authRoutes.ts`, `features/integrations/*`, `features/core/coreRoutes.ts`,
-`features/installer/installerRoutes.ts`, `app/systemRoutes.ts` and shared
-`app/http.ts`. Use-case command modules live in their vertical feature folders
-(devices, automations, presentation, integrations, core, settings, workspace,
-telemetry); auth lives in `features/auth`. `WorkspaceUseCases` now composes
-`WorkspaceRuntimeUseCases` rather than extending it; the runtime class exposes
-the shared workspace mutation queue/state and forwards the public bridge API.
-Shared infrastructure (SQLite, repositories, realtime gateway, core registry,
-MQTT/cloud clients, secret store, OpenAPI generation) remains in
-`infrastructure/`.
+feature route modules (`features/auth/authRoutes.ts`,
+`features/installer/installerRoutes.ts`, `features/core/coreRoutes.ts`,
+`app/systemRoutes.ts`, `app/http.ts`) mount HTTP routes. Use-case commands live
+in vertical features; `WorkspaceUseCases` composes `WorkspaceRuntimeUseCases`.
+Shared SQLite/realtime/registry/MQTT infrastructure stays centralized.
 
 ## 4. Focused commands and tooling
 
-Root commands:
-
 ```bash
-npm ci
-npm run lint                     # contracts build + all production/test TS projects
-npm run lint:web
-npm run lint:server
-npm run build                    # contracts + web + server validation
-npm run build:web
-npm run build:server
-npm test                         # aggregate: contracts + web + server unit + integration
-npm run test:web                 # Vitest web project only
-npm run test:server              # Vitest backend unit project only
-npm run test:contracts           # Vitest neutral contracts project only
-npm run test:integration         # Node ↔ Rust binary contract (builds/finds Core once)
+npm ci                           # verified plain command (no --ignore-scripts)
+npm run lint | lint:web | lint:server
+npm run build | build:web | build:server
+npm test                         # aggregate 4 Vitest projects incl. Core contract
+npm run test:web                 # no Cargo/server/Vite build
+npm run test:server
+npm run test:contracts
+npm run test:integration         # builds/finds verified Core binary
 npm run test:coverage
-npm run check:lines
-npm run check:boundaries
+npm run check:lines | check:boundaries
 npm run test:scripts
-npm run test:mosquitto
-npm run test:homeassistant
-npm run test:resource-sim
 npm run affected -- --local --dry-run
-npm run affected -- --base <ref> --head <ref> --dry-run   # add --run to execute
-```
-
-Rust commands from `ruangkit-core/`:
-
-```bash
+npm run affected -- --base <ref> --head <ref> --dry-run   # --run executes
+node scripts/core-provenance.mjs digest|build|verify ...
+node scripts/sync-remote.mjs --host sandbox --remote-root rk-issue5 --run 'npm ci && npm test'
+# ruangkit-core/
 cargo fmt --all --check
 cargo check --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo build --locked --release -p ruangkit-core --bin ruangkit-core
 cargo audit
-# focused examples
-cargo test --locked -p rk-adapter-tuya-local --all-targets
-cargo check --locked -p rk-adapter-tuya-local --all-targets
-cargo clippy --locked -p rk-adapter-tuya-local --all-targets -- -D warnings
-cargo tree --locked -p rk-adapter-tuya-local -e normal,build
 ```
 
-- `RustCoreContract.test.ts` no longer runs `cargo build`. It requires
-  `RUANGKIT_CORE_BIN`, verifies the file exists, is no older than first-party
-  Rust sources/`Cargo.lock`, and reports the expected `ruangkit-core v1.3.0`
-  version before spawning; missing/stale/incompatible binaries fail clearly.
-  Aggregate `npm test` and `test:integration` build at most one Core binary
-  through `scripts/run-tests.mjs`, while `test:web`, `test:server` and
-  `test:contracts` never invoke Cargo.
-- `scripts/check-boundaries.mjs` reads Cargo metadata plus TypeScript/TSX
-  import/export/dynamic-import/type-import specifiers using the installed
-  TypeScript scanner, checks package manifests, cycles, feature isolation,
-  contract neutrality and allowed Cargo edges, and has negative fixtures in
-  `scripts/test/check-boundaries.test.mjs`.
-- `scripts/affected.mjs` maps changed paths through Cargo metadata, npm package
-  boundaries and the TS import graph, computes reverse transitive dependents +
-  prerequisites, prints selected/skipped tasks with reasons, and conservatively
-  selects full verification for root configs/lockfiles/unknown paths/renames.
-  Unit tests cover dashboard/auth/contracts/domain/Tuya/docs/config/local-git
-  and invalid-ref scenarios; `--run` is the explicit execution mode.
-- `scripts/check-line-limit.mjs` now excludes generated `.tsbuild/` caches too,
-  so the check behaves identically with or without a `.git` checkout (remote
-  snapshots).
-- Dockerfile copies `Cargo.toml`/`Cargo.lock`, `crates/`, `src/`, vendor patch
-  and the explicit contract target directory; final runtime remains binary-only
-  on the pinned distroless image. Installer source bundle filtering now includes
-  legitimate Rust `secret_store.rs` source while continuing to exclude actual
-  credential/key/DB files; the bundled workspace builds successfully with
-  `cargo check --locked --offline --bin ruangkit-core`.
-- All workflows remain `workflow_dispatch` only. CI/release/runtime workflows
-  were updated to workspace Cargo flags and boundary checks; no remote workflow
-  was dispatched, no tag/release was created.
+**Core provenance (R2):** `scripts/lib/core-provenance.mjs` computes a
+content digest over `ruangkit-core/Cargo.toml`, `Cargo.lock`, crate manifests,
+`src`/crate `src` Rust files, `vendor` build sources, build/config inputs
+(`build.rs`, `.cargo/config*`, rust-toolchain), and records manifest version,
+binary SHA-256, target triple/ABI, profile, feature list, toolchain release/host,
+git commit/dirty and snapshot identifier (or `snapshot:<digest>` without Git).
+`RustCoreContract.test.ts` requires `RUANGKIT_CORE_BIN` plus a valid provenance
+manifest next to it (or `RUANGKIT_CORE_PROVENANCE`) and runs the verifier; it
+never accepts mtime/version alone. `scripts/run-tests.mjs` generates the
+manifest after its build and verifies externally supplied binaries before use;
+runtime scripts (`test:mosquitto`, `test:homeassistant`, `test:resource-sim`)
+verify provenance too. No timestamps are trusted for freshness. Negative tests
+in `scripts/test/core-provenance.test.mjs` cover same-version stale source,
+changed Cargo.toml/source, tampered artifact, missing manifest, incompatible
+version/target/profile/features, timestamp/copy changes, valid artifact and CLI
+failure. CI prebuild generates the manifest for `RUANGKIT_CORE_BIN`.
+
+**Snapshot sync (R2):** `scripts/sync-remote.mjs` replaces unsafe tar
+extraction over an existing tree. It collects tracked files plus untracked,
+allowlisted source files (`git ls-files`), denies `.env*` except `.env.example`,
+keys/certs/DB/log/credential/secret/data/generated directories, creates a
+deterministic-per-content tar preserving source mtimes, verifies SHA-256 on the
+remote **before** extraction, extracts into a fresh `jobs/<digest>` directory
+(pruning only previous job directories in our own remote root), and leaves
+persistent `caches/cargo-target` and `caches/npm` separate. Remote job metadata
+contains only digest/archive hash/file count/commit/dirty/job id (no secrets).
+Fixture tests in `scripts/test/sync-remote.test.mjs` verify renamed/deleted
+files disappear from snapshots, untracked `.env.local`/credentials/keys/DB/
+outside-allowlist files are excluded, mtimes survive archive extraction, no-HEAD
+repositories work and arguments validate. The remote workflow used:
+
+```bash
+node scripts/sync-remote.mjs --host sandbox --remote-root rk-issue5 \
+  --run 'npm ci --no-audit --no-fund && npm run lint && npm test'
+```
+
+**Affected planner (R3):** `scripts/affected.mjs` combines Cargo metadata
+(normal + dev dependents), TS import graph, workspace manifests and tsconfig
+project references; rejects unknown package edges/graphs and package cycles
+with conservative full verification; uses NUL-separated `git diff
+--name-status -z -M`/`git status --porcelain=v1 -z`; unions worktree, cached
+(staged, including staged-then-reverted-in-worktree), rename old/new, deletion
+and untracked paths; handles no-HEAD repositories; validates base/head
+freshness against the checked-out HEAD and clean worktree (conservative full on
+mismatch/dirty); classifies only the explicit harmless docs allowlist as
+docs-only (docs/integrations executable fixtures, AGENTS, etc. stay
+conservative). Source changes always select `repo:lines` and `repo:boundaries`.
+Cross-boundary Core client/coreClient/registry/cloud-producer changes reverse
+closure and integration tests select `integration:test`. Full conservative
+plans select true aggregate static gates (`repo:lines`, `repo:boundaries`,
+`repo:scripts`, `repo:npm-audit`, `contracts:build/test`, web/server
+lint/test/build, `cargo:fmt`, `cargo:check`, `cargo:clippy`, `cargo:test`,
+`cargo:release`, `cargo:audit`, `integration:test`) and print an explicit note
+that runtime/Docker acceptance remains separately documented. Per-package Cargo
+commands use `cargo check|test|clippy --locked -p <crate> --all-targets` in
+dependency order; integration runs last. `--run` smoke tests in
+`scripts/test/affected.test.mjs` use real temporary Git/package/Cargo fixtures
+and a fake Cargo command logger to verify ordering, exit propagation (exit 7/23
+stops later tasks) and no duplicate package commands. Planner scope is
+package-level for web/server; focused filtered tests remain documented/runnable.
 
 ## 5. Compatibility invariants
 
-Preserved: REST route paths/methods, bearer scopes and error problem JSON,
-OpenAPI/AsyncAPI fixtures, WS envelopes/actions, SQLite schema/migrations/WAL
-and file permissions, encrypted secret format, command idempotency/journal,
-MQTT/HA topic and validation rules, Tuya LAN v3.3/v3.4/v3.5 + Cloud security,
-Zigbee duplicate defaults, installer artifact naming/version/signing inputs,
-Core CLI commands/help/JSON/exit codes, and same-origin web serving. No new
-mandatory configuration was introduced.
+Preserved REST paths/methods, bearer scopes and RFC 9457 problem details,
+OpenAPI/AsyncAPI/fixtures, WS envelopes/actions, SQLite schema/WAL/migrations
+and file modes, encrypted secrets, command idempotency/journal, MQTT/HA topic/
+ACL rules, Tuya LAN v3.3/3.4/3.5 + Cloud security, Zigbee/HA defaults,
+installer artifact/version/signing inputs, CLI commands/JSON/exit codes and
+same-origin web serving. No new mandatory configuration or wire version.
 
-## 6. Verification and benchmarks
+## 6. Verification, benchmarks and runtime integration
 
-### Remote verification workflow
+### Remote checks (final corrective snapshot)
 
-Source remains local and authoritative. Sync command used (excludes `.git`,
-dependencies, build outputs, generated bundles, `.env`, local databases/logs):
+Environment: remote sandbox as in section 1, fresh isolated job created by
+`scripts/sync-remote.mjs`, plain `npm ci` (272 packages, exit 0), persistent
+`CARGO_TARGET_DIR`/npm cache under `rk-issue5/caches` (preserved across syncs).
 
-```bash
-tar -czf /tmp/rk-sync.tgz --exclude='./.git' --exclude='./node_modules' \
-  --exclude='./apps/*/node_modules' --exclude='./packages/*/node_modules' \
-  --exclude='./ruangkit-core/target' --exclude='./dist' --exclude='./apps/web/dist' \
-  --exclude='./apps/web/.tsbuild' --exclude='./apps/server/.tsbuild' \
-  --exclude='./packages/contracts/dist' --exclude='./packages/contracts/.tsbuild' \
-  --exclude='./coverage' --exclude='./ruangkit-core/.env' \
-  --exclude='./ruangkit-core/data' --exclude='./data' --exclude='./.env' \
-  --exclude='./ruangkit-core/.cargo' --exclude='*.db' --exclude='*.db-shm' \
-  --exclude='*.db-wal' --exclude='*.log' .
-sha256sum /tmp/rk-sync.tgz
-ssh sandbox 'cat > /tmp/rk-sync.tgz' < /tmp/rk-sync.tgz
-ssh sandbox 'sha256sum /tmp/rk-sync.tgz && mkdir -p ~/rk-issue5 && tar -xzf /tmp/rk-sync.tgz -C ~/rk-issue5 && rm -f /tmp/rk-sync.tgz'
-ssh sandbox 'cd ~/rk-issue5 && npm ci --ignore-scripts && npm run lint && npm test ...'
-```
+| Check | Result |
+| --- | --- |
+| `npm ci --no-audit --no-fund` in fresh job | PASS (plain documented command verified; no ignore-scripts) |
+| `npm run lint` / `check:lines` / `check:boundaries` | PASS; 0 lines violations; boundary guard passes real repo |
+| `npm run test:scripts` | PASS, 46/46 (boundary real fixtures, affected real `--run` fixtures, provenance, sync, line, run-tests) |
+| `npm run build` / `build:web` from no outputs | PASS; lazy web chunks; contracts prebuild verified; contracts change propagated |
+| `npm test` / `npm test -- --reporter=dot` | PASS, 55 files / 144 tests; reporter forwarded; unknown args exit 2 tested (message verified remotely) |
+| `npm run test:coverage` | PASS; 95.62% stmts / 94.04% branch / 97.28% funcs / 97.02% lines (baseline 94.6 / 93.11 / 95.99 / 95.92) |
+| `npm audit --omit=dev` | PASS, 0 vulnerabilities |
+| Rust fmt/check/clippy/test workspace all-targets | PASS; 122 tests (baseline 119: +2 Zigbee tests, +1 preserved Tuya Local regression test) |
+| `cargo build --locked --release -p ruangkit-core --bin ruangkit-core` | PASS, 103.405 s, 742,488 KB RSS (local artifact) |
+| `cargo audit` (temporary local tool copy) | PASS, 0 vulnerabilities; 2 allowed unmaintained warnings: chrono RUSTSEC-2026-0543, rustls-pemfile RUSTSEC-2025-0134 (no fixed upgrade) |
+| Runtime: `test:mosquitto` (Docker, pinned eclipse-mosquitto digest) | PASS: authenticated northbound/local MQTT, command -> observed state -> confirmed ack, retained replay/expiry/ACL/cross-core rejected, cleanup, SIGTERM offline |
+| Runtime: `test:homeassistant` (Docker, pinned HA + Mosquitto digests) | PASS: discovery, 80% <-> HA 204, service round trip, disable cleanup/entity removal |
+| Runtime: `test:resource-sim` (Docker Mosquitto) | PASS: 5 devices/20 state messages, 321 ms outage detection, reconnect, REST p95 5 ms, Core RSS 27.9 MB |
+| Docker: `docker build --target runtime` | PASS on pinned Rust 1.90.0 builder (1m34s build); distroless nonroot image; `/app/ruangkit-core` entrypoint |
+| Docker Compose: config/build/up/runtime smoke | PASS: temporary isolated project/volumes/credentials, `/health` 200 and `/openapi.json` valid, Core user 65532:65532, Mosquitto user 1883:1883; down/cleanup removed containers/networks/volumes |
+| Local server smoke (dev/production) and CLI | PASS: health/openapi/root assets; CLI version/help/setup(0600)/healthcheck exit codes |
+| Source bundle | PASS: includes all 10 crate manifests/sources, excludes test/cert files, extracted bundle `cargo check` succeeds (fixed `secret_store.rs` false-positive exclusion) |
 
-Remote dependencies/caches (`~/rk-issue5/node_modules`, `ruangkit-core/target`)
-are retained between syncs; no remote service was deployed and no system package
-was installed. Temporary `cargo-audit` 0.23.0 was copied to `/tmp` and removed.
-On the remote snapshot `npm ci` added 272 packages; Node 22.23.5 ran all JS
-projects; Rust 1.99.0 compiled and tested the workspace (compatibility verified).
+Not run: native Windows/macOS installer lifecycle, physical device/LAN E2E,
+real credentials/release signing (all deferred to #3; no hardware, release,
+tag, CI, merge or publish action). Docker/runtime tests used temporary isolated
+containers/networks/volumes/credentials; all test containers, volumes, networks,
+images and Docker cache created for this pass were removed afterwards (no
+persistent service or image remains on the sandbox). Runtime provenance was
+regenerated after the final Rust test build because the build changed the
+debug binary SHA; the stale manifest was correctly rejected fail-closed before
+regeneration.
 
-### Remote benchmark table (same remote host for baseline and final)
+### Controlled edit benchmarks (R6)
 
-Samples are wall seconds; peak RSS is Python `resource` child maxrss (KB).
-Cold Cargo builds used disposable target directories outside `/tmp` (remote
-`/tmp` is a 985 MiB tmpfs); warm measurements reused existing targets.
+Same remote host, baseline `6bb9479` snapshot in a separate synced job/cache,
+final snapshot in another; each scenario applies an identical harmless comment
+edit locally, syncs, installs with `npm ci`, then runs the listed command 3
+times. Sample 1 after each edit is the fresh compile (Cargo `Compiling` lines
+verified); samples 2–3 are warm. Values are wall seconds (median of 3; RSS KB
+from first sample); baseline uses filtered equivalent tests where the old
+monolith had no focused command.
 
-| Scenario | Baseline (remote) | Final (remote) | Notes |
+| Scenario | Baseline command / result | Final command / result | Notes |
 | --- | --- | --- | --- |
-| Warm `npm run build` (Vite) | 0.613 / 0.504 / 0.535 s; median 0.535 s | `build:web` 0.688 / 0.629 / 0.673 s; median 0.673 s; full `npm run build` (contracts+web+server) 1.062/0.987/1.059 median 1.059 s | Final build also validates server + contracts and emits lazy chunks; initial JS 271.40 kB vs 429.18 kB |
-| Focused web tests | N/A (single shared suite) | 9.907 / 9.266 / 9.646 s; median 9.646 s; RSS ~189 MB | `npm run test:web`, 27 files / 63 tests; no Cargo or server build |
-| Focused server unit tests | N/A | 6.930 / 7.016 / 6.940 s; median 6.940 s; RSS ~289 MB | `npm run test:server`, 26 files / 77 tests; no Vite/Cargo |
-| Aggregate `npm test` | warm 13.109 s; first sample 55.349 s (includes compiling Rust debug) | 14.339 / 14.222 / 13.741 s; median 14.222 s; RSS ~291 MB | 55 files / 144 tests; final runs 4 named projects incl. contract integration; slight overhead vs one monolithic Vitest run, but focused web/server are independently runnable and faster than aggregate |
-| Rust warm binary build | 0.229 / 0.143 / 0.117 s; median 0.143 s; RSS ~86 MB | 0.144 / 0.173 / 0.150 s; median 0.150 s; RSS ~87 MB | `cargo build --locked --bin ruangkit-core` |
-| Rust cold binary build | 51.173 s; RSS 928,576 KB | 44.978 s; RSS 987,756 KB | disposed targets, `--offline` registry; same host/toolchain; local WSL2 run was 125.3 s baseline vs 153.6 s final, showing environment/filesystem noise—report both raw |
-| Rust release binary build | not re-measured remotely | 103.405 s; RSS 742,488 KB | `cargo build --locked --release -p ruangkit-core --bin ruangkit-core` |
-| Focused Tuya Local test | full package only | 0.217 / 0.197 / 0.201 s; median 0.201 s; RSS ~60 MB | 19 tests; dependency tree 70 nodes, zero forbidden packages |
-| Focused Tuya Cloud test | full package only | 0.429 / 0.387 / 0.386 s; median 0.387 s; RSS ~67 MB | 5 tests; tree 147 nodes, no LAN/HA/CLI/API |
-| Focused Zigbee test | full package only | 0.055 / 0.057 / 0.057 s; median 0.057 s; RSS ~60 MB | 2 tests; tree 29 nodes |
-| Focused HA test | full package only | 0.055 / 0.052 / 0.056 s; median 0.055 s; RSS ~60 MB | 6 tests; tree 29 nodes, no SQLite/Tuya/Axum |
-| Focused application test | full package only | 0.077 / 0.069 / 0.069 s; median 0.069 s; RSS ~61 MB | 3 tests; tree 43 nodes |
-| Focused storage/domain/mqtt tests | full package only | storage median 0.092 s, domain 0.056 s, mqtt 0.160 s (warm) | first samples included recompilation (3.69 s / 0.39 s / 7.06 s) |
+| Tuya Local test edit | `cargo test --locked --lib tuya_local`: fresh 9.514 s (1 crate compile, 14 tests), warm 0.294/0.271 (median 0.2825 s), RSS 927,592 KB | `cargo test --locked -p rk-adapter-tuya-local --all-targets`: fresh 1.589 s (1 crate compile, 19 tests), warm 0.208/0.213 (median 0.2105 s), RSS 243,804 KB | ~83% faster fresh, ~25% faster warm; focused crate avoids root compilation |
+| Tuya Local binary rebuild | `cargo build --locked --bin ruangkit-core`: fresh 10.986 s (1 crate compile), warm 0.145/0.136 (median 0.1405 s), RSS 929,428 KB | same command: fresh 12.068 s (6 crates compiled), warm 0.187/0.155 (median 0.171 s), RSS 985,344 KB | Full relink remains mandatory; final fresh full binary rebuild is ~1.1 s slower than monolith; crate test is the fast focused path (no universal speed-up claim) |
+| Zigbee edit | `cargo test --locked --lib profile_validation_zigbee`: fresh 8.460 s (1 test), warm 0.136/0.132 (median 0.134 s), RSS 917,932 KB | `cargo test --locked -p rk-adapter-zigbee --all-targets`: fresh 0.420 s (2 tests), warm 0.063/0.069 (median 0.066 s), RSS 163,232 KB | Independent adapter crate; ~95% faster fresh |
+| HA mapping edit | `cargo test --locked --lib home_assistant`: fresh 8.623 s (7 tests), warm 0.151/0.134 (median 0.1425 s), RSS 930,400 KB | `cargo test --locked -p rk-integration-ha --all-targets`: fresh 0.470 s (6 tests), warm 0.066/0.070 (median 0.068 s), RSS 184,232 KB | No runtime/SQLite/Tuya graph; ~95% faster fresh |
+| Dashboard edit | `npx vitest run src/test/components/views/DashboardView.test.tsx`: 1.268/1.173/1.227 → median 1.227 s (2 tests); `npm run build`: 0.607/0.613/0.621 → median 0.613 s; `npx tsc --noEmit`: 0.508/0.465/0.462 → median 0.465 s | `npx vitest run --project web apps/web/test/features/dashboard/DashboardView.test.tsx`: 1.387/1.303/1.267 → median 1.303 s (2 tests); `npm run build:web`: 1.071/0.943/0.723 → median 0.943 s; `npm run lint:web`: 0.641/0.347/0.323 → median 0.347 s | Filtered test ~6% slower (Vitest project overhead); typecheck ~25% faster. Final `build:web` includes explicit contracts prebuild + lazy chunks; baseline `build` is Vite-only—not strictly like-for-like |
+| Auth edit | `npx vitest run server/test/application/AuthUseCases.test.ts`: 4.090/4.060/3.829 → median 4.060 s (5 tests); `npx tsc --noEmit`: 0.578/0.455/0.539 → median 0.539 s | `npx vitest run --project server apps/server/test/features/auth/AuthUseCases.test.ts`: 3.826/3.769/4.332 → median 3.826 s (5 tests); `npm run lint:server`: 0.620/0.507/0.288 → median 0.507 s | ~6% faster filtered test; baseline tsc covers whole repo while final lint is server project only—scope difference documented |
 
-Additional final checks (remote unless noted): lint/contracts/typechecks pass;
-`check:lines` pass; `check:boundaries` pass; `test:scripts` 20/20; `npm test`
-55 files / 144 tests; coverage 95.62% stmts, 94.04% branch, 97.28% funcs, 97.02%
-lines (baseline 94.6 / 93.11 / 95.99 / 95.92); `npm audit --omit=dev` 0
-vulnerabilities; Rust fmt/check/clippy/workspace tests pass with 122 tests
-baseline 119: +2 Zigbee adapter tests and one preserved Tuya Local regression
-test from the moved suite; `cargo audit` 0 vulnerabilities, 2 allowed
-upstream unmaintained warnings (`chrono` RUSTSEC-2026-0543,
-`rustls-pemfile` RUSTSEC-2025-0134, no fixed upgrade); local isolated CLI smoke
-(version/help/setup 0600 env/healthcheck exit 0/1/2) and installer bundle
-build/listing passed; production/dev server smoke served `/api/health`,
-`/api/openapi.json` and `/` with same-origin assets.
-
-Not executed in this environment: Docker image build/Compose runtime (local no
-docker/podman; remote docker daemon exists but no image pulls were performed),
-real Mosquitto/Home Assistant runtime tests (local no mosquitto/container
-runtime), and physical Tuya/Zigbee/hardware E2E (tracked by #3). These are
-missing-evidence items, not passing tests.
+Earlier warm aggregate measurements remain: remote warm `npm test` baseline
+13.109 s vs final 14.222 s median (+8.5%, four isolated projects/contract
+startup) while focused web/server tests are independently runnable; full
+`npm run build` final does extra contracts/server validation, so not like-for-like
+with baseline Vite-only build. Cold Cargo baseline 51.173 s vs final 44.978 s
+(remote single sample, disposable targets); local WSL2 cold showed the opposite
+direction (125.3 vs 153.6 s), demonstrating filesystem/CPU noise. Peak RSS from
+the controlled samples above is reported per scenario; no unmeasured claim of
+universal speed-up is made.
 
 ## 7. Risks and follow-up
 
-- Root delivery modules still access the aggregated `AppState`; narrowing each
-  delivery handler onto typed service handles is recommended follow-up.
-- Cloud MQTT configure orchestration remains in the API integration handler;
-  session restoration is already in runtime with injected configuration.
-- Generic MQTT state handling has no standalone adapter crate yet.
-- Remote runtime integration containers and real-device evidence remain for #3;
-  no release/signing/main-merge changes were performed.
+- Root delivery modules still aggregate `AppState`; typed per-delivery handles
+  remain follow-up hardening. Cloud configure core remains in API; generic MQTT
+  state mapping has no standalone adapter crate yet (not needed for current
+  isolation gates).
+- Affected planning is package-level for web/server; focused feature tests
+  remain explicit commands. Deterministic full rebuilds/caches can require root
+  relinking after Rust feature edits (measured above).
+- Native Windows/macOS installers, physical Tuya/Zigbee hardware, live LAN
+  discovery, installed-service lifecycle and release-signing end-to-end remain
+  #3 acceptance items; no release or remote CI was triggered.

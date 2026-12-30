@@ -12,11 +12,13 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -b tsconfig.json --pretty false",
     "lint": "tsc -b tsconfig.json --pretty false && tsc -p tsconfig.test.json --pretty false",
-    "test": "vitest run --config ../../vitest.config.ts --project contracts"
+    "test": "node ../../scripts/run-tests.mjs contracts"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

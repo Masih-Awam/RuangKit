@@ -35,9 +35,10 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Build Core binary
-        working-directory: ruangkit-core
-        run: cargo build --locked --bin ruangkit-core
+      - name: Build Core binary and provenance
+        run: |
+          cargo build --locked --manifest-path ruangkit-core/Cargo.toml --bin ruangkit-core
+          node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --binary "$GITHUB_WORKSPACE/ruangkit-core/target/debug/ruangkit-core" --profile debug
 
       - name: Pull pinned integration images
         run: |

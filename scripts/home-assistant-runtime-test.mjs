@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assertValidCoreProvenance } from './lib/core-provenance.mjs';
 import {
   api,
   connectClient,
@@ -142,6 +143,9 @@ function writeHaConfig(dir) {
 
 async function main() {
   assert.ok(fs.existsSync(coreBin), `Core binary not found at ${coreBin}`);
+  assertValidCoreProvenance(repoRoot, coreBin, {
+    provenancePath: process.env.RUANGKIT_CORE_PROVENANCE?.trim() || undefined,
+  });
   assert.ok(brokerImage, 'RUANGKIT_MOSQUITTO_IMAGE is required (pinned Eclipse Mosquitto 2.x podman image)');
   assert.ok(homeAssistantImage, 'RUANGKIT_HOMEASSISTANT_IMAGE is required (Home Assistant podman image)');
 

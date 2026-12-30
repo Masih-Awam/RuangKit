@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "tsc -b ../../packages/contracts/tsconfig.json --pretty false && vite build",
     "preview": "vite preview",
     "lint": "tsc -b tsconfig.json --pretty false && tsc -p tsconfig.test.json --pretty false",
-    "test": "vitest run --config ../../vitest.config.ts --project web"
+    "test": "node ../../scripts/run-tests.mjs web"
   },
   "dependencies": {
     "@ruangkit/contracts": "1.0.0",

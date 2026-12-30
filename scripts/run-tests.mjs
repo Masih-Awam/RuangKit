@@ -1,61 +1,145 @@
 #!/usr/bin/env node
 // Focused or aggregate Vitest orchestration. Builds the shared contracts
 // package and, only when integration tests are selected, prepares at most one
-// Rust Core binary (reusing RUANGKIT_CORE_BIN when supplied).
-import { execFileSync, spawnSync } from 'node:child_process';
-import fs from 'node:fs';
+// Rust Core binary (reusing RUANGKIT_CORE_BIN when supplied) plus verified
+// content provenance.
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  assertValidCoreProvenance,
+  defaultProvenancePath,
+  writeCoreProvenance,
+} from './lib/core-provenance.mjs';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const projects = ['web', 'server', 'contracts', 'integration'];
-const args = process.argv.slice(2);
-const coverage = args.includes('--coverage');
-const requested = args.filter((arg) => !arg.startsWith('--'));
-const selected = requested.length > 0 ? requested : projects;
-for (const project of selected) {
-  if (!projects.includes(project)) {
-    console.error(`Unknown Vitest project: ${project}. Expected one of: ${projects.join(', ')}`);
-    process.exit(2);
+export const VITEST_PROJECTS = ['web', 'server', 'contracts', 'integration'];
+
+export function parseRunArgs(argv) {
+  const selected = [];
+  const extraVitestArgs = [];
+  let coverage = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--coverage') {
+      coverage = true;
+      continue;
+    }
+    if (arg === '--reporter') {
+      const value = argv[index + 1];
+      if (!value || value.startsWith('--')) {
+        throw new Error('--reporter requires a value');
+      }
+      extraVitestArgs.push('--reporter', value);
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--reporter=')) {
+      if (arg.length <= '--reporter='.length) throw new Error('--reporter requires a value');
+      extraVitestArgs.push(arg);
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      throw new Error(`Unsupported test wrapper argument: ${arg}. Supported: --coverage, --reporter <value>, and Vitest project names (${VITEST_PROJECTS.join(', ')}).`);
+    }
+    if (!VITEST_PROJECTS.includes(arg)) {
+      throw new Error(`Unknown Vitest project: ${arg}. Expected one of: ${VITEST_PROJECTS.join(', ')}`);
+    }
+    selected.push(arg);
   }
+  return {
+    coverage,
+    extraVitestArgs,
+    selected: selected.length > 0 ? [...new Set(selected)] : VITEST_PROJECTS,
+  };
 }
+
 function run(command, commandArgs, options = {}) {
   const result = spawnSync(command, commandArgs, {
-    cwd: root,
-    stdio: 'inherit',
+    cwd: options.cwd,
+    stdio: options.stdio || 'inherit',
+    encoding: options.encoding,
     env: { ...process.env, ...(options.env || {}) },
   });
   if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (result.status !== 0) {
+    const error = new Error(`${command} ${commandArgs.join(' ')} exited with status ${result.status}`);
+    error.status = result.status ?? 1;
+    throw error;
+  }
+  return result;
 }
-const tsc = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
-run(tsc, ['-b', 'packages/contracts/tsconfig.json', '--pretty', 'false']);
 
-let env = {};
-if (selected.includes('integration')) {
+function prepareIntegrationBinary(root) {
   const supplied = process.env.RUANGKIT_CORE_BIN?.trim();
   if (supplied) {
-    env = { RUANGKIT_CORE_BIN: path.resolve(root, supplied) };
-  } else {
-    const cargo = process.env.CARGO || 'cargo';
-    run(cargo, ['build', '--locked', '--bin', 'ruangkit-core', '--manifest-path', path.join(root, 'ruangkit-core', 'Cargo.toml')], { env: { CARGO_TERM_COLOR: 'never' } });
-    const targetDir = process.env.CARGO_TARGET_DIR
-      ? path.resolve(root, process.env.CARGO_TARGET_DIR)
-      : path.join(root, 'ruangkit-core', 'target');
-    const binary = path.join(targetDir, 'debug', `ruangkit-core${process.platform === 'win32' ? '.exe' : ''}`);
-    env = { RUANGKIT_CORE_BIN: binary };
+    const binary = path.resolve(root, supplied);
+    const provenancePath = process.env.RUANGKIT_CORE_PROVENANCE?.trim()
+      ? path.resolve(root, process.env.RUANGKIT_CORE_PROVENANCE)
+      : undefined;
+    assertValidCoreProvenance(root, binary, { provenancePath });
+    return {
+      RUANGKIT_CORE_BIN: binary,
+      RUANGKIT_CORE_PROVENANCE: provenancePath || defaultProvenancePath(binary),
+    };
+  }
+  const cargo = process.env.CARGO || 'cargo';
+  run(
+    cargo,
+    ['build', '--locked', '--bin', 'ruangkit-core', '--manifest-path', path.join(root, 'ruangkit-core', 'Cargo.toml')],
+    { cwd: root, env: { CARGO_TERM_COLOR: 'never' } }
+  );
+  const targetDir = process.env.CARGO_TARGET_DIR
+    ? path.resolve(root, process.env.CARGO_TARGET_DIR)
+    : path.join(root, 'ruangkit-core', 'target');
+  const binary = path.join(targetDir, 'debug', `ruangkit-core${process.platform === 'win32' ? '.exe' : ''}`);
+  const { output } = writeCoreProvenance(root, binary, { profile: 'debug', features: [] });
+  return {
+    RUANGKIT_CORE_BIN: binary,
+    RUANGKIT_CORE_PROVENANCE: output,
+  };
+}
+
+export function runTests(root, argv, options = {}) {
+  let parsed;
+  try {
+    parsed = parseRunArgs(argv);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  const tsc = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+  try {
+    run(tsc, ['-b', 'packages/contracts/tsconfig.json', '--pretty', 'false'], { cwd: root });
+    let env = {};
+    if (parsed.selected.includes('integration')) {
+      env = prepareIntegrationBinary(root);
+    }
+    const vitest = path.join(
+      root,
+      'node_modules',
+      '.bin',
+      process.platform === 'win32' ? 'vitest.cmd' : 'vitest'
+    );
+    const vitestArgs = ['run'];
+    for (const project of parsed.selected) vitestArgs.push('--project', project);
+    if (parsed.coverage) vitestArgs.push('--coverage');
+    vitestArgs.push(...parsed.extraVitestArgs);
+    const command = options.vitestCommand || vitest;
+    const result = spawnSync(command, vitestArgs, {
+      cwd: root,
+      stdio: 'inherit',
+      env: { ...process.env, ...env },
+    });
+    if (result.error) throw result.error;
+    return result.status ?? 1;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return typeof error.status === 'number' ? error.status : 1;
   }
 }
-const vitest = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'vitest.cmd' : 'vitest');
-const vitestArgs = ['run'];
-for (const project of selected) vitestArgs.push('--project', project);
-if (coverage) vitestArgs.push('--coverage');
-try {
-  execFileSync(vitest, vitestArgs, {
-    cwd: root,
-    stdio: 'inherit',
-    env: { ...process.env, ...env },
-  });
-} catch (error) {
-  process.exit(typeof error.status === 'number' ? error.status : 1);
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  process.exit(runTests(root, process.argv.slice(2)));
 }

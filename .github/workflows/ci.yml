@@ -30,9 +30,10 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Build Rust Core for contract tests
-        working-directory: ruangkit-core
-        run: cargo build --locked --bin ruangkit-core
+      - name: Build Rust Core and provenance for contract tests
+        run: |
+          cargo build --locked --manifest-path ruangkit-core/Cargo.toml --bin ruangkit-core
+          node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --binary "$GITHUB_WORKSPACE/ruangkit-core/target/debug/ruangkit-core" --profile debug
 
       - name: Node lint, modularity checks, and tests
         env:
