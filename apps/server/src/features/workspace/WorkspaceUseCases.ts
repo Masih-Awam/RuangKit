@@ -1,0 +1,455 @@
+import {
+  createTraceparent,
+  nowIso,
+  type WsClientAction,
+} from '@ruangkit/contracts';
+import { AppError, validationError } from '../../domain/errors.ts';
+import { ingestMqttPacketIntoState } from '../telemetry/telemetryMappers.ts';
+import {
+  applyCoreSnapshotToState,
+  applyCoreZigbeeDataToState,
+  applyTuyaLocalDataToState,
+  upsertTuyaCloudDevices,
+} from '../telemetry/tuyaMapper.ts';
+import {
+  createInitialAppState,
+  DEFAULT_CLOUD_MQTT_STATUS,
+  DEFAULT_CORE_STATUS,
+  DEFAULT_MQTT_STATUS,
+  DEFAULT_TUYA_STATUS,
+} from '../../domain/workspaceFactory.ts';
+import type {
+  CloudCoreStateEnvelope,
+  CloudTelemetryBatchEnvelope,
+  CoreStateSnapshot,
+  CoreZigbeeDeviceEvent,
+  ICloudMqttBridge,
+  ICoreRegistry,
+  IncomingMqttPacket,
+  IRealtimeHub,
+  IRuangKitCoreClient,
+  IUserRepository,
+  IWorkspaceRepository,
+  TuyaLocalDataEvent,
+} from '../../domain/ports.ts';
+import { isValidCoreKey } from '../../infrastructure/envConfig.ts';
+import type {
+  ActivityBadgeTone,
+  ActivityLog,
+  AppState,
+  AutomationRule,
+  CoreConnectionState,
+  CoreLogEntry,
+  CoreNode,
+  Device,
+  DeviceCategory,
+  MqttPacketLog,
+  TuyaLocalVersion,
+  TuyaRegion,
+} from '@ruangkit/contracts';
+
+import { WorkspaceRuntimeUseCases } from './WorkspaceRuntimeUseCases.ts';
+import { getRoomName, makeLog } from './workspaceRuntime/helpers.ts';
+import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from '../settings/WorkspaceProfileCommands.ts';
+import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
+import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from '../automations/WorkspaceAutomationCommands.ts';
+import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from '../devices/WorkspaceDeviceCommands.ts';
+import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene } from '../presentation/WorkspacePresentationCommands.ts';
+import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from '../settings/WorkspaceSettingsCommands.ts';
+import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from '../devices/WorkspaceDeviceIoCommands.ts';
+import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, resetWorkspaceState, selectWorkspaceCore, syncWorkspaceCore } from '../core/WorkspaceCoreCommands.ts';
+import { configureWorkspaceCloudMqtt, syncWorkspaceCloudMqtt } from '../integrations/WorkspaceCloudMqttCommands.ts';
+import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from '../integrations/WorkspaceTuyaCommands.ts';
+
+export class WorkspaceUseCases {
+  private readonly runtime: WorkspaceRuntimeUseCases;
+
+  constructor(
+    workspaceRepo: IWorkspaceRepository,
+    userRepo: IUserRepository,
+    coreRegistry: ICoreRegistry,
+    cloudMqttBridge?: ICloudMqttBridge
+  ) {
+    this.runtime = new WorkspaceRuntimeUseCases(
+      workspaceRepo,
+      userRepo,
+      coreRegistry,
+      cloudMqttBridge
+    );
+  }
+
+  attachRealtimeHub(hub: IRealtimeHub): void {
+    this.runtime.attachRealtimeHub(hub);
+  }
+
+  getOrCreateWorkspace(userId: string): AppState {
+    return this.runtime.getOrCreateWorkspace(userId);
+  }
+
+  handleCoreStatusUpdate(...args: Parameters<WorkspaceRuntimeUseCases['handleCoreStatusUpdate']>): ReturnType<WorkspaceRuntimeUseCases['handleCoreStatusUpdate']> {
+    return this.runtime.handleCoreStatusUpdate(...args);
+  }
+
+  handleCoreLog(...args: Parameters<WorkspaceRuntimeUseCases['handleCoreLog']>): ReturnType<WorkspaceRuntimeUseCases['handleCoreLog']> {
+    return this.runtime.handleCoreLog(...args);
+  }
+
+  handleCoreSnapshot(...args: Parameters<WorkspaceRuntimeUseCases['handleCoreSnapshot']>): ReturnType<WorkspaceRuntimeUseCases['handleCoreSnapshot']> {
+    return this.runtime.handleCoreSnapshot(...args);
+  }
+
+  handleCoreZigbeeData(...args: Parameters<WorkspaceRuntimeUseCases['handleCoreZigbeeData']>): ReturnType<WorkspaceRuntimeUseCases['handleCoreZigbeeData']> {
+    return this.runtime.handleCoreZigbeeData(...args);
+  }
+
+  handleTuyaLocalData(...args: Parameters<WorkspaceRuntimeUseCases['handleTuyaLocalData']>): ReturnType<WorkspaceRuntimeUseCases['handleTuyaLocalData']> {
+    return this.runtime.handleTuyaLocalData(...args);
+  }
+
+  handleTuyaLocalConnectionChange(...args: Parameters<WorkspaceRuntimeUseCases['handleTuyaLocalConnectionChange']>): ReturnType<WorkspaceRuntimeUseCases['handleTuyaLocalConnectionChange']> {
+    return this.runtime.handleTuyaLocalConnectionChange(...args);
+  }
+
+  handleMqttStatusUpdate(...args: Parameters<WorkspaceRuntimeUseCases['handleMqttStatusUpdate']>): ReturnType<WorkspaceRuntimeUseCases['handleMqttStatusUpdate']> {
+    return this.runtime.handleMqttStatusUpdate(...args);
+  }
+
+  handleCloudMqttStatus(...args: Parameters<WorkspaceRuntimeUseCases['handleCloudMqttStatus']>): ReturnType<WorkspaceRuntimeUseCases['handleCloudMqttStatus']> {
+    return this.runtime.handleCloudMqttStatus(...args);
+  }
+
+  handleCloudCoreState(...args: Parameters<WorkspaceRuntimeUseCases['handleCloudCoreState']>): ReturnType<WorkspaceRuntimeUseCases['handleCloudCoreState']> {
+    return this.runtime.handleCloudCoreState(...args);
+  }
+
+  handleCloudTelemetryBatch(...args: Parameters<WorkspaceRuntimeUseCases['handleCloudTelemetryBatch']>): ReturnType<WorkspaceRuntimeUseCases['handleCloudTelemetryBatch']> {
+    return this.runtime.handleCloudTelemetryBatch(...args);
+  }
+
+  handleIncomingMqttPacket(...args: Parameters<WorkspaceRuntimeUseCases['handleIncomingMqttPacket']>): ReturnType<WorkspaceRuntimeUseCases['handleIncomingMqttPacket']> {
+    return this.runtime.handleIncomingMqttPacket(...args);
+  }
+
+  async executeCommand(
+    userId: string,
+    action: WsClientAction,
+    data: Record<string, unknown>,
+    traceparent = createTraceparent()
+  ): Promise<AppState> {
+    return this.runtime.withUserMutation(userId, () =>
+      this.executeCommandSerial(userId, action, data, traceparent)
+    );
+  }
+
+  private async executeCommandSerial(
+    userId: string,
+    action: WsClientAction,
+    data: Record<string, unknown>,
+    traceparent: string
+  ): Promise<AppState> {
+    let state = this.runtime.getOrCreateWorkspace(userId);
+    const user = this.runtime.userRepo.findById(userId);
+    const adminOnlyActions = new Set<string>([
+      'core:select', 'core:add', 'core:configure', 'core:remove', 'core:sync', 'core:logs:clear',
+      'cloud-mqtt:configure', 'cloud-mqtt:sync', 'mqtt:publish',
+      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:local:connect', 'tuya:local:discover',
+      'tuya:mode:switch', 'zigbee:permit-join',
+      'device:toggle', 'device:level', 'scene:run', 'automation:test',
+    ]);
+    if (adminOnlyActions.has(action) && user?.role !== 'Administrator') {
+      throw new AppError(403, 'Forbidden', 'Administrator role required for Core infrastructure operations.', 'forbidden');
+    }
+    const requestedCoreId =
+      typeof data.coreId === 'string' && data.coreId.trim()
+        ? data.coreId.trim()
+        : state.activeCoreId;
+
+    switch (action) {
+      case 'home:select': {
+        state = selectWorkspaceHome(state, String(data.homeId ?? ''));
+        break;
+      }
+
+      case 'core:select': {
+        const coreId = String(data.coreId ?? '').trim();
+        state = selectWorkspaceCore(state, userId, coreId, (owner, id) => this.runtime.getOwnedCoreClient(owner, id));
+        break;
+      }
+
+      case 'core:add': {
+        state = await addWorkspaceCore(state, userId, data, traceparent, this.runtime.coreRegistry);
+        break;
+      }
+
+      case 'core:configure': {
+        state = await configureWorkspaceCore(state, userId, data, traceparent, this.runtime.coreRegistry);
+        break;
+      }
+
+      case 'core:remove': {
+        const coreId = String(data.coreId ?? '').trim();
+        state = removeWorkspaceCore(state, userId, coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
+        break;
+      }
+
+      case 'core:sync': {
+        state = await syncWorkspaceCore(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        break;
+      }
+
+      case 'core:logs:clear': {
+        state = clearWorkspaceCoreLogs(state, userId, data.coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
+        break;
+      }
+
+      case 'device:toggle': {
+        const deviceId = String(data.deviceId ?? '');
+        const source = typeof data.source === 'string' ? data.source : 'WebSocket';
+        state = await toggleWorkspaceDevice(state, userId, deviceId, source, traceparent, {
+          requireCoreClient: (owner, coreId) => this.runtime.requireCoreClient(owner, coreId),
+          dispatchDeviceSwitch: (core, device, nextOn, trace) => this.runtime.dispatchDeviceSwitch(core, device, nextOn, trace),
+          applyDevicePower: (current, device, isOn, eventSource, trace) => this.runtime.applyDevicePower(current, device, isOn, eventSource, trace),
+        });
+        break;
+      }
+
+      case 'device:level': {
+        const deviceId = String(data.deviceId ?? '');
+        state = await setWorkspaceDeviceLevel(state, userId, deviceId, data.level, traceparent, {
+          requireCoreClient: (owner, coreId) => this.runtime.requireCoreClient(owner, coreId),
+          dispatchDeviceSwitch: (core, device, nextOn, trace) => this.runtime.dispatchDeviceSwitch(core, device, nextOn, trace),
+          applyDevicePower: (current, device, isOn, eventSource, trace) => this.runtime.applyDevicePower(current, device, isOn, eventSource, trace),
+        });
+        break;
+      }
+
+      case 'device:favorite': {
+        state = toggleWorkspaceDeviceFavorite(state, String(data.deviceId ?? ''));
+        break;
+      }
+
+      case 'device:delete': {
+        const deviceId = String(data.deviceId ?? '');
+        const target = state.devices.find((d) => d.id === deviceId);
+        if (target?.tuyaDeviceId && target.tuyaMode === 'local') {
+          const core = this.runtime.getOwnedCoreClient(userId, target.coreId || state.activeCoreId);
+          await core?.disconnectTuyaLocal(target.tuyaDeviceId, traceparent).catch(() => {});
+        }
+        state = removeWorkspaceDevice(state, deviceId);
+        break;
+      }
+
+      case 'device:provision': {
+        state = await provisionWorkspaceDevice(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id), getRoomName, makeLog);
+        break;
+      }
+
+      case 'mcu:pin:set': {
+        state = await setWorkspaceMcuPin(state, userId, String(data.mcuId ?? ''), String(data.pinName ?? ''), data.value as number | boolean | string, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id), getRoomName, makeLog);
+        break;
+      }
+
+      case 'mqtt:publish': {
+        state = await publishWorkspaceMqtt(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id), makeLog);
+        break;
+      }
+
+      case 'cloud-mqtt:configure': {
+        state = await configureWorkspaceCloudMqtt(
+          state, userId, data, traceparent, this.runtime.cloudMqttBridge, this.runtime.coreRegistry,
+          (owner, id) => this.runtime.getOwnedCoreClient(owner, id), makeLog,
+        );
+        break;
+      }
+
+      case 'cloud-mqtt:sync': {
+        const requestedKey = typeof data.coreKey === 'string' ? data.coreKey.trim() : '';
+        await syncWorkspaceCloudMqtt(userId, requestedKey, this.runtime.cloudMqttBridge, this.runtime.coreRegistry, traceparent);
+        break;
+      }
+
+      case 'thermostat:set': {
+        state = setWorkspaceThermostat(state, data);
+        break;
+      }
+
+      case 'thermostat:toggle': {
+        state = toggleWorkspaceThermostat(state);
+        break;
+      }
+
+      case 'security:set': {
+        const mode = data.mode;
+        if (mode !== 'Armed Away' && mode !== 'Armed Home' && mode !== 'Disarmed') {
+          throw validationError('Invalid security mode.', { mode: 'Invalid security mode.' });
+        }
+        const activeCore = state.cores.find((c) => c.id === state.activeCoreId);
+        state = setWorkspaceSecurityMode(state, mode, makeLog({
+              deviceOrPlace: 'Security',
+              roomName: activeCore?.name || state.homes[0]?.name || 'Workspace',
+              source: 'WebSocket',
+              sourceDetail: 'Mode',
+              statusLabel: mode,
+              badgeTone: mode === 'Disarmed' ? 'neutral' : 'green',
+              traceparent,
+            }));
+        break;
+      }
+
+      case 'scene:run': {
+        state = await runWorkspaceScene(state, userId, String(data.sceneId ?? ''), traceparent,
+          (owner, id) => this.runtime.requireCoreClient(owner, id),
+          (core, device, nextOn, trace) => this.runtime.dispatchDeviceSwitch(core, device, nextOn, trace),
+          (current, device, isOn, eventSource, trace) => this.runtime.applyDevicePower(current, device, isOn, eventSource, trace));
+        break;
+      }
+
+      case 'scene:add': {
+        state = addWorkspaceScene(state, data);
+        break;
+      }
+
+      case 'scene:delete': {
+        state = deleteWorkspaceScene(state, String(data.sceneId ?? ''));
+        break;
+      }
+
+      case 'widget:add': {
+        state = addWorkspaceWidget(state, data);
+        break;
+      }
+
+      case 'widget:delete': {
+        state = deleteWorkspaceWidget(state, String(data.widgetId ?? ''));
+        break;
+      }
+
+      case 'automation:toggle': {
+        state = toggleWorkspaceAutomation(state, String(data.ruleId ?? ''));
+        break;
+      }
+
+      case 'automation:test': {
+        const ruleId = String(data.ruleId ?? '');
+        const rule = state.automations.find((a) => a.id === ruleId);
+        if (rule) {
+          state = await this.runtime.executeAutomationRule(userId, state, rule, traceparent);
+        }
+        break;
+      }
+
+      case 'automation:add': {
+        state = addWorkspaceAutomation(state, data);
+        break;
+      }
+
+      case 'automation:delete': {
+        state = deleteWorkspaceAutomation(state, String(data.ruleId ?? ''));
+        break;
+      }
+
+      case 'room:add': {
+        state = addWorkspaceRoom(state, data);
+        break;
+      }
+
+      case 'room:delete': {
+        state = deleteWorkspaceRoom(state, String(data.roomId ?? ''));
+        break;
+      }
+
+      case 'group:add': {
+        state = addWorkspaceDeviceGroup(state, data);
+        break;
+      }
+
+      case 'group:delete': {
+        state = deleteWorkspaceDeviceGroup(state, String(data.groupId ?? ''));
+        break;
+      }
+
+      case 'group:toggle': {
+        state = await toggleWorkspaceDeviceGroup(state, userId, String(data.groupId ?? ''), traceparent, {
+          requireCoreClient: (owner, coreId) => this.runtime.requireCoreClient(owner, coreId),
+          dispatchDeviceSwitch: (core, device, nextOn, trace) => this.runtime.dispatchDeviceSwitch(core, device, nextOn, trace),
+          applyDevicePower: (current, device, isOn, eventSource, trace) => this.runtime.applyDevicePower(current, device, isOn, eventSource, trace),
+        });
+        break;
+      }
+
+      case 'member:add': {
+        state = addWorkspaceMember(state, data);
+        break;
+      }
+
+      case 'member:delete': {
+        state = deleteWorkspaceMember(state, String(data.memberId ?? ''));
+        break;
+      }
+
+      case 'profile:update': {
+        state = updateWorkspaceProfile(state, data as Partial<AppState['profile']>, (profile) => {
+          if (!user) return;
+          this.runtime.userRepo.save({ ...user, name: profile.name, email: profile.email });
+        });
+        break;
+      }
+
+      case 'notifications:read-all': {
+        state = markWorkspaceNotificationsRead(state);
+        break;
+      }
+
+      case 'zigbee:permit-join': {
+        const core = this.runtime.requireCoreClient(userId, requestedCoreId);
+        await core.permitZigbeeJoin(60, traceparent);
+        state = {
+          ...state,
+          zigbee: { ...state.zigbee, permitJoinSeconds: 60 },
+        };
+        break;
+      }
+
+      case 'tuya:cloud:configure': {
+        state = await configureWorkspaceTuyaCloud(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id), makeLog);
+        break;
+      }
+
+      case 'tuya:cloud:sync': {
+        state = await syncWorkspaceTuyaCloud(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        break;
+      }
+
+      case 'tuya:local:discover': {
+        state = await discoverWorkspaceTuyaLocal(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        break;
+      }
+
+      case 'tuya:local:connect': {
+        state = await connectWorkspaceTuyaLocal(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id), getRoomName, makeLog);
+        break;
+      }
+
+      case 'tuya:mode:switch': {
+        state = await switchWorkspaceTuyaMode(state, userId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        break;
+      }
+
+      case 'workspace:reset': {
+        const user = this.runtime.userRepo.findById(userId);
+        state = resetWorkspaceState(user, userId, this.runtime.coreRegistry);
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    state = this.runtime.syncCoreMirrors(state, userId);
+    this.runtime.workspaceRepo.set(userId, state);
+    this.runtime.hub?.broadcastWorkspaceState(userId, state, traceparent);
+    return state;
+  }
+
+
+}

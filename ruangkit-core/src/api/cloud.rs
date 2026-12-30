@@ -225,34 +225,7 @@ pub(crate) fn parse_tuya_commands(
         .collect()
 }
 
-pub(crate) async fn tuya_cloud_client(
-    state: &AppState,
-) -> Result<(crate::tuya_cloud::TuyaCloudClient, String, String), String> {
-    let row = {
-        let db = state.db.lock().await;
-        db.query_row(
-            "SELECT region,client_id,client_secret,uid FROM tuya_cloud_config WHERE id='default'",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .map_err(|_| "Tuya Cloud credentials are not configured".to_owned())?
-    };
-    let secret = state
-        .secrets
-        .decrypt(&row.2)
-        .map_err(|_| "Tuya Cloud credential cannot be decrypted".to_owned())?;
-    let client =
-        crate::tuya_cloud::TuyaCloudClient::new(&row.0, row.1, SecretString::new(secret.into()))
-            .map_err(|_| "Tuya Cloud region or credentials are invalid".to_owned())?;
-    Ok((client, row.3, row.0))
-}
+pub(crate) use crate::runtime::adapters::tuya_cloud_client;
 
 pub(super) async fn dispatch_cloud_command(
     state: AppState,

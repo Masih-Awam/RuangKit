@@ -1,0 +1,17 @@
+[package]
+name = "rk-security"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rk_security"
+path = "src/lib.rs"
+
+[dependencies]
+rand.workspace = true
+secrecy.workspace = true
+sha2.workspace = true
+subtle = "2"
+zeroize.workspace = true

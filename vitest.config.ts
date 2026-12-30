@@ -2,31 +2,71 @@ import path from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+const root = import.meta.dirname;
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@': path.resolve(import.meta.dirname, '.'),
+      '@': path.resolve(root, 'apps/web/src'),
     },
   },
   test: {
-    environment: 'node',
-    include: ['server/test/**/*.test.{ts,tsx}', 'src/test/**/*.test.{ts,tsx}'],
-    setupFiles: ['./server/test/setup.ts', './src/test/setup.ts'],
-    // scrypt password work (N=2^17) and real SQLite WAL files make the full
-    // server integration test exceed Vitest's 5s default on slower hosts.
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    projects: [
+      {
+        test: {
+          name: 'web',
+          environment: 'jsdom',
+          include: ['apps/web/test/**/*.test.{ts,tsx}'],
+          setupFiles: ['apps/web/test/setup.ts'],
+        },
+      },
+      {
+        test: {
+          name: 'server',
+          environment: 'node',
+          include: ['apps/server/test/**/*.test.ts'],
+          exclude: ['apps/server/test/integration/**'],
+          setupFiles: ['apps/server/test/setup.ts'],
+        },
+      },
+      {
+        test: {
+          name: 'contracts',
+          environment: 'node',
+          include: ['packages/contracts/test/**/*.test.ts'],
+        },
+      },
+      {
+        test: {
+          name: 'integration',
+          environment: 'node',
+          include: ['apps/server/test/integration/**/*.test.ts'],
+          setupFiles: ['apps/server/test/setup.ts'],
+          testTimeout: 300_000,
+          hookTimeout: 300_000,
+        },
+      },
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary'],
-      include: ['server.ts', 'server/**/*.ts', 'src/**/*.ts', 'src/**/*.tsx'],
+      include: [
+        'apps/server/src/**/*.ts',
+        'apps/web/src/**/*.ts',
+        'apps/web/src/**/*.tsx',
+        'packages/contracts/src/**/*.ts',
+      ],
       exclude: [
-        'src/types/**',
-        'server/domain/ports.ts',
-        'server/test/**',
-        'src/test/**',
+        'packages/contracts/src/iot.ts',
+        'apps/server/src/domain/ports.ts',
+        'apps/server/test/**',
+        'apps/web/test/**',
+        'packages/contracts/test/**',
         '**/*.test.*',
+        '**/*.d.ts',
       ],
     },
   },

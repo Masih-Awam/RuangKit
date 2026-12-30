@@ -74,6 +74,7 @@ const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   'build',
   'coverage',
   '.vite',
+  '.tsbuild',
   '.next',
   '.cache',
 ]);

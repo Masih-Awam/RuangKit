@@ -1,0 +1,21 @@
+[package]
+name = "rk-domain"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rk_domain"
+path = "src/lib.rs"
+
+[features]
+default = []
+schema = ["dep:utoipa"]
+
+[dependencies]
+chrono.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+utoipa = { version = "5", features = ["axum_extras"], optional = true }

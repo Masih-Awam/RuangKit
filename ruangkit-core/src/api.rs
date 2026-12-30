@@ -24,23 +24,17 @@ mod tuya;
 mod tuya_cloud;
 mod tuya_local;
 mod util;
-mod zigbee;
+pub(crate) mod zigbee;
 
 use auth::trace_and_auth;
 use brokers::configure;
-use cloud::cloud_configure;
+pub(crate) use cloud::cloud_configure;
 use openapi::{documented_health, openapi, root_meta};
 use state::{admin_console, admin_db, get_logs, get_state};
 use tuya::discover;
 use tuya_cloud::{tuya_cloud_command, tuya_cloud_configure, tuya_cloud_sync};
 use tuya_local::{connect, disconnect, tuya_dps};
 use zigbee::{mqtt_publish, permit_join, zigbee_command};
-
-pub(crate) use brokers::restore_saved_sessions;
-
-pub(crate) use cloud::tuya_cloud_client;
-pub(crate) use tuya_local::decode_tuya_local_key;
-pub(crate) use zigbee::{publish_configured_mqtt, zigbee_base_topic};
 
 pub fn router(state: AppState) -> Router {
     let governor = Arc::new(

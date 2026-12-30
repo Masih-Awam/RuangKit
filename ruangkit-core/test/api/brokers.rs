@@ -45,7 +45,9 @@ async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
         northbound: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
-    let error = super::restore_saved_sessions(&state).await.unwrap_err();
+    let error = super::restore_saved_sessions(&state, |_, _| async { Ok(()) })
+        .await
+        .unwrap_err();
     assert!(error.contains("decrypt saved Tuya key for device-restore"));
 }
 

@@ -1,0 +1,28 @@
+import type { WsClientAction } from '@ruangkit/contracts';
+
+export const SUCCESS_TOAST_MAP: Partial<Record<WsClientAction, { title: string; message?: string }>> = {
+  'core:add': { title: 'Core linked' },
+  'core:configure': { title: 'Core updated', message: 'Connection active' },
+  'core:sync': { title: 'Core synced' },
+  'core:remove': { title: 'Core removed' },
+  'core:logs:clear': { title: 'Core logs cleared' },
+  'cloud-mqtt:configure': { title: 'Cloud Broker saved', message: 'Dual-broker bridge active' },
+  'cloud-mqtt:sync': { title: 'Cloud MQTT synced' },
+  'mqtt:publish': { title: 'MQTT sent' },
+  'zigbee:permit-join': { title: 'Zigbee pairing', message: 'Join open for 60s' },
+  'tuya:cloud:configure': { title: 'Tuya Cloud linked' },
+  'tuya:cloud:sync': { title: 'Tuya synced' },
+  'tuya:local:discover': { title: 'LAN scan complete' },
+  'tuya:local:connect': { title: 'Tuya Local connected' },
+  'tuya:mode:switch': { title: 'Tuya mode updated' },
+  'device:provision': { title: 'Device added' },
+  'room:add': { title: 'Room added' },
+  'group:add': { title: 'Group created' },
+  'widget:add': { title: 'Widget pinned' },
+  'scene:add': { title: 'Scene saved' },
+  'scene:delete': { title: 'Scene removed' },
+  'automation:add': { title: 'Rule saved' },
+  'member:add': { title: 'Member added' },
+  'profile:update': { title: 'Profile updated' },
+  'workspace:reset': { title: 'Workspace reset' },
+};

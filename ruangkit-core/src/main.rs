@@ -112,6 +112,11 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Inspect, sync, discover and control Tuya devices (run `tuya help`)
+    Tuya {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Print the Core version
     Version,
     /// Container health probe against the local /health endpoint
@@ -129,6 +134,7 @@ use cli::standalone::{
     devices_command, extract_env_arg, identity_command, integration_command, tokens_command,
 };
 use cli::tui::tui_command;
+use cli::tuya::tuya_command;
 
 #[tokio::main]
 async fn main() {
@@ -178,6 +184,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let (env, args) = extract_env_arg(&args)?;
             let _guard = set_env_path(env.as_deref());
             identity_command(&args, &mut io::stdout(), &mut io::stderr())?;
+        }
+        Command::Tuya { args } => {
+            let (env, args) = extract_env_arg(&args)?;
+            let _guard = set_env_path(env.as_deref());
+            tuya_command(&args, &mut io::stdout(), &mut io::stderr()).await?;
         }
         Command::Version => println!("ruangkit-core v{}", env!("CARGO_PKG_VERSION")),
         Command::Healthcheck => healthcheck().await?,

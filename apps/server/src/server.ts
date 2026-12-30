@@ -1,0 +1,317 @@
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
+import {
+  createTraceparent,
+  isValidTraceparent,
+} from '@ruangkit/contracts';
+import { AuthUseCases } from './features/auth/AuthUseCases.ts';
+import { registerAuthRoutes } from './features/auth/authRoutes.ts';
+import { registerSystemRoutes } from './app/systemRoutes.ts';
+import { sendProblem, type TracedRequest } from './app/http.ts';
+import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
+import { registerCoreRoutes } from './features/core/coreRoutes.ts';
+import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
+import { AppError } from './domain/errors.ts';
+import { CloudMqttClient } from './infrastructure/CloudMqttClient.ts';
+import { CoreInstallerService } from './features/installer/CoreInstallerService.ts';
+import { loadServerEnv } from './infrastructure/envConfig.ts';
+import { GcsInstallerPublisher } from './features/installer/GcsInstallerPublisher.ts';
+import { JwksService } from './infrastructure/JwksService.ts';
+import { buildCloudOpenApiSpec } from './infrastructure/openApiSpec.ts';
+import {
+  SqliteCloudMqttRepository,
+  SqliteCoreRepository,
+  SqliteSessionRepository,
+  SqliteUserRepository,
+  SqliteWorkspaceRepository,
+} from './infrastructure/repositories.ts';
+import { RuangKitCoreRegistry } from './infrastructure/RuangKitCoreRegistry.ts';
+import { openSqliteDatabase } from './infrastructure/SqliteDatabase.ts';
+import { TraceErrorLogger } from './infrastructure/TraceErrorLogger.ts';
+import { WebSocketGateway } from './infrastructure/WebSocketGateway.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const workspaceRoot = path.resolve(__dirname, '../../..');
+const webRoot = path.resolve(workspaceRoot, 'apps/web');
+
+export async function startServer() {
+  const env = loadServerEnv();
+  if (process.env.NODE_ENV === 'production') {
+    if (!env.publicBaseUrl) throw new Error('PUBLIC_BASE_URL must be configured in production.');
+    const configured = new URL(env.publicBaseUrl);
+    if (configured.protocol !== 'https:' || configured.username || configured.password) {
+      throw new Error('PUBLIC_BASE_URL must be an HTTPS origin without credentials in production.');
+    }
+  }
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(helmet({
+    contentSecurityPolicy: { directives: {
+      defaultSrc: ["'self'"], frameAncestors: ["'none'"], objectSrc: ["'none'"],
+      scriptSrc: ["'self'", "'unsafe-inline'"], styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:', 'blob:'], connectSrc: ["'self'", 'ws:', 'wss:'],
+      upgradeInsecureRequests: null,
+    } },
+  }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  const httpServer = http.createServer(app);
+
+  // Composition Root (Local SQLite Persistence + Multi-Core Gateway)
+  // Database files must live on persistent local storage; run a single backend
+  // process per database file and take local backups before upgrades.
+  const db = openSqliteDatabase(env.dbPath);
+  const traceLogger = new TraceErrorLogger(db);
+  const userRepo = new SqliteUserRepository(db);
+  const sessionRepo = new SqliteSessionRepository(db);
+  const workspaceRepo = new SqliteWorkspaceRepository(db);
+  const coreRepo = new SqliteCoreRepository(db);
+  const cloudMqttRepo = new SqliteCloudMqttRepository(db);
+
+  const cloudMqttClient = new CloudMqttClient({
+    repo: cloudMqttRepo,
+    envSeed: {
+      brokerUrl: env.cloudMqttUrl,
+      username: env.cloudMqttUsername,
+      password: env.cloudMqttPassword,
+    },
+  });
+
+  const coreRegistry = new RuangKitCoreRegistry({
+    coreRepo,
+    cloudMqttBridge: cloudMqttClient,
+  });
+
+  const jwksService = new JwksService(process.env.AUTH_JWKS_PRIVATE_JWK, db);
+  const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService);
+  if (env.bootstrapAdminEmail && env.bootstrapAdminPassword) {
+    await authUseCases.bootstrapAdministrator({
+      name: env.bootstrapAdminName,
+      email: env.bootstrapAdminEmail,
+      password: env.bootstrapAdminPassword,
+    });
+  }
+  const workspaceUseCases = new WorkspaceUseCases(
+    workspaceRepo,
+    userRepo,
+    coreRegistry,
+    cloudMqttClient
+  );
+  const wsAllowedOrigins = new Set(env.allowedOrigins);
+  try { if (env.publicBaseUrl) wsAllowedOrigins.add(new URL(env.publicBaseUrl).origin); } catch { /* invalid URL is rejected by installer origin handling */ }
+  const webSocketGateway = new WebSocketGateway(
+    httpServer,
+    authUseCases,
+    workspaceUseCases,
+    traceLogger,
+    [...wsAllowedOrigins]
+  );
+
+  // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
+  cloudMqttClient.onStatus(() => {
+    workspaceUseCases.handleCloudMqttStatus();
+  });
+  cloudMqttClient.onCoreState((coreKey, envelope) => {
+    workspaceUseCases.handleCloudCoreState(coreKey, envelope);
+  });
+  cloudMqttClient.onTelemetry((coreKey, batch) => {
+    void workspaceUseCases.handleCloudTelemetryBatch(coreKey, batch).catch(() => {
+      console.error('Cloud MQTT telemetry batch processing failed.');
+    });
+  });
+
+  // Bridge multi-Core HTTP/WS streams -> WorkspaceUseCases -> WebSocketGateway
+  coreRegistry.onStatus((coreId, status) => {
+    workspaceUseCases.handleCoreStatusUpdate(coreId, status);
+  });
+  coreRegistry.onLog((coreId, entry) => {
+    workspaceUseCases.handleCoreLog(coreId, entry);
+  });
+  coreRegistry.onSnapshot((coreId, snap) => {
+    workspaceUseCases.handleCoreSnapshot(coreId, snap);
+  });
+  coreRegistry.onMqttPacket((coreId, packet) => {
+    void workspaceUseCases.handleIncomingMqttPacket(coreId, packet).catch(() => {
+      console.error('Core MQTT packet processing failed.');
+    });
+  });
+  coreRegistry.onMqttStatus((coreId) => {
+    workspaceUseCases.handleMqttStatusUpdate(coreId);
+  });
+  coreRegistry.onTuyaLocalData((coreId, evt) => {
+    workspaceUseCases.handleTuyaLocalData(coreId, evt);
+  });
+  coreRegistry.onTuyaLocalConnection((coreId, deviceId, online) => {
+    workspaceUseCases.handleTuyaLocalConnectionChange(coreId, deviceId, online);
+  });
+  coreRegistry.onZigbeeData((coreId, evt) => {
+    workspaceUseCases.handleCoreZigbeeData(coreId, evt);
+  });
+
+  // W3C Trace Context middleware
+  app.use((req: TracedRequest, res: Response, next: NextFunction) => {
+    const incoming = req.headers.traceparent;
+    const tp = isValidTraceparent(incoming) ? incoming : createTraceparent();
+    req.traceparent = tp;
+    res.setHeader('traceparent', tp);
+    next();
+  });
+
+  // RFC 9110 Content-Type 415 enforcement for JSON API mutations
+  app.use('/api', (req: TracedRequest, res: Response, next: NextFunction) => {
+    if (!['POST', 'PUT', 'PATCH'].includes(req.method)) {
+      next();
+      return;
+    }
+    const contentLength = Number(req.headers['content-length'] || 0);
+    if (['/auth/logout', '/auth/refresh'].includes(req.path) && contentLength === 0) {
+      next();
+      return;
+    }
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      sendProblem(
+        req,
+        res,
+        415,
+        'Unsupported Media Type',
+        'Content-Type must be application/json (RFC 9110).',
+        'unsupported-media-type'
+      );
+      return;
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '512kb' }));
+
+  // Malformed JSON (RFC 8259 -> HTTP 400)
+  app.use((err: unknown, req: TracedRequest, res: Response, next: NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      sendProblem(req, res, 400, 'Bad Request', 'Malformed JSON body (RFC 8259).', 'malformed-json');
+      return;
+    }
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      sendProblem(req, res, 413, 'Payload Too Large', 'JSON request body exceeds the 512 KiB limit.', 'payload-too-large');
+      return;
+    }
+    next(err);
+  });
+
+  const openApiSpec = buildCloudOpenApiSpec();
+  const gcsPublisher = new GcsInstallerPublisher({ workspaceRoot });
+  const coreInstaller = new CoreInstallerService(workspaceRoot, {
+    publicAssetBaseUrl: gcsPublisher.getPublicBaseUrl(),
+  });
+  if (gcsPublisher.hasServiceAccount()) {
+    void gcsPublisher
+      .publishAll(coreInstaller, { cloudMqttUrl: env.cloudMqttUrl })
+      .catch(() => {});
+  }
+
+  registerAuthRoutes(app, {
+    auth: authUseCases,
+    workspace: workspaceUseCases,
+    webSocketGateway,
+    publicBaseUrl: env.publicBaseUrl,
+  });
+  registerSystemRoutes(app, openApiSpec);
+  registerInstallerRoutes(app, {
+    env,
+    coreInstaller,
+    cloudMqttBrokerUrl: () => cloudMqttClient.getStatus().brokerUrl,
+  });
+  registerCoreRoutes(app, {
+    auth: authUseCases,
+    coreRegistry,
+    traceLogger,
+  });
+
+  // Central HTTP 5xx Error Masker + W3C Trace Recorder
+  app.use((err: unknown, req: TracedRequest, res: Response, _next: NextFunction) => {
+    const tp = req.traceparent!;
+    if (err instanceof AppError && err.status < 500) {
+      sendProblem(req, res, err.status, err.title, err.detail, err.slug, err.fieldErrors);
+      return;
+    }
+    const status = err instanceof AppError && err.status >= 500 ? err.status : 500;
+    traceLogger.record({
+      status,
+      traceparent: tp,
+      source: 'http',
+      location: `${req.method} ${req.originalUrl}`,
+      error: err,
+    });
+    sendProblem(req, res, status, 'Server Error', '', 'internal-error');
+  });
+
+  // Vite dev middleware or static production build
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      root: webRoot,
+      configFile: path.resolve(webRoot, 'vite.config.ts'),
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(webRoot, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  httpServer.listen(env.port, '0.0.0.0', () => {
+    console.log(`RuangKit gateway listening on http://0.0.0.0:${env.port} (WS /ws, DB ${env.dbPath})`);
+  });
+
+  const shutdown = () => {
+    cloudMqttClient.close();
+    webSocketGateway.close();
+    coreRegistry.closeAll();
+    let finished = false;
+    let safetyTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (safetyTimer) clearTimeout(safetyTimer);
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      process.exit(0);
+    };
+    safetyTimer = setTimeout(finish, 4000);
+    safetyTimer.unref?.();
+    httpServer.close(() => {
+      finish();
+    });
+    httpServer.closeAllConnections?.();
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+
+  return {
+    app,
+    httpServer,
+    db,
+    coreRegistry,
+    cloudMqttClient,
+    webSocketGateway,
+    workspaceUseCases,
+    traceLogger,
+    shutdown,
+  };
+}
+
+if (!process.env.VITEST) {
+  void startServer();
+}

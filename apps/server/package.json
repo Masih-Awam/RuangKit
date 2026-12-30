@@ -1,0 +1,32 @@
+{
+  "name": "@ruangkit/server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx ../../scripts/dev-server.ts",
+    "build": "tsc -b tsconfig.json --pretty false",
+    "start": "tsx ../../scripts/start-server.ts",
+    "lint": "tsc -b tsconfig.json --pretty false && tsc -p tsconfig.test.json --pretty false",
+    "test": "node ../../scripts/run-tests.mjs server"
+  },
+  "dependencies": {
+    "@ruangkit/contracts": "1.0.0",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "google-auth-library": "^11.4.1",
+    "helmet": "^9.0.0",
+    "mqtt": "^5.17.0",
+    "undici": "^8.14.1",
+    "vite": "^8.3.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

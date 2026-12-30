@@ -1,0 +1,26 @@
+[package]
+name = "rk-storage"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rk_storage"
+path = "src/lib.rs"
+
+[dependencies]
+aes-gcm.workspace = true
+base64.workspace = true
+chrono.workspace = true
+rand.workspace = true
+rk-adapter-zigbee = { path = "../rk-adapter-zigbee" }
+rk-domain = { path = "../rk-domain" }
+rk-security = { path = "../rk-security" }
+rusqlite.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

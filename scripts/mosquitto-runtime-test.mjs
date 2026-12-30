@@ -2,7 +2,7 @@
 // Real end-to-end Mosquitto runtime test for RuangKit Core northbound MQTT.
 //
 // Requires either:
-//   - RUANGKIT_MOSQUITTO_IMAGE=<podman image id/ref> (starts Mosquitto in podman), or
+//   - RUANGKIT_MOSQUITTO_IMAGE=<image id/ref> with RUANGKIT_CONTAINER_RUNTIME (podman default or docker), or
 //   - host `mosquitto` + `mosquitto_passwd` binaries on PATH.
 // Also requires a built Core binary (default ruangkit-core/target/debug/ruangkit-core
 // or RUANGKIT_CORE_BIN).
@@ -21,10 +21,13 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import mqtt from 'mqtt';
+import { assertValidCoreProvenance } from './lib/core-provenance.mjs';
 
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const coreBin = process.env.RUANGKIT_CORE_BIN || path.join(repoRoot, 'ruangkit-core', 'target', 'debug', 'ruangkit-core');
 const mosquittoImage = process.env.RUANGKIT_MOSQUITTO_IMAGE;
+const containerRuntime = process.env.RUANGKIT_CONTAINER_RUNTIME || 'podman';
+const volumeSuffix = containerRuntime === 'podman' ? ':Z' : '';
 
 function randomSecret() {
   return crypto.randomBytes(18).toString('hex');
@@ -143,7 +146,7 @@ function makePasswordFileHost(dir) {
   return passwd;
 }
 
-function makePasswordFilePodman(dir) {
+function makePasswordFileContainer(dir) {
   const passwd = path.join(dir, 'passwd');
   const users = [
     ['gateway-user', brokerCredentials.gateway],
@@ -156,7 +159,7 @@ function makePasswordFilePodman(dir) {
       'run',
       '--rm',
       '-v',
-      `${dir}:/mosquitto/config:Z`,
+      `${dir}:/mosquitto/config${volumeSuffix}`,
       '--entrypoint',
       'mosquitto_passwd',
       mosquittoImage,
@@ -166,9 +169,9 @@ function makePasswordFilePodman(dir) {
       user,
       pass,
     ];
-    const result = spawnSync('podman', args, { encoding: 'utf8' });
+    const result = spawnSync(containerRuntime, args, { encoding: 'utf8' });
     if (result.status !== 0) {
-      throw new Error(`podman mosquitto_passwd failed: ${result.stderr || result.stdout}`);
+      throw new Error(`${containerRuntime} mosquitto_passwd failed: ${result.stderr || result.stdout}`);
     }
   });
   return passwd;
@@ -180,12 +183,12 @@ async function startBroker(dir) {
   let brokerProcess;
   let containerName;
   if (mosquittoImage) {
-    mode = 'podman';
-    makePasswordFilePodman(dir);
+    mode = containerRuntime;
+    makePasswordFileContainer(dir);
     makeBrokerConfig(dir, 1883, '/mosquitto/config/passwd', '/mosquitto/config/acl');
     containerName = `rk-mosq-it-${process.pid}-${Date.now()}`;
     const result = spawnSync(
-      'podman',
+      containerRuntime,
       [
         'run',
         '-d',
@@ -195,13 +198,13 @@ async function startBroker(dir) {
         '-p',
         `127.0.0.1:${port}:1883`,
         '-v',
-        `${dir}:/mosquitto/config:Z`,
+        `${dir}:/mosquitto/config${volumeSuffix}`,
         mosquittoImage,
       ],
       { encoding: 'utf8' }
     );
     if (result.status !== 0) {
-      throw new Error(`podman run mosquitto failed: ${result.stderr || result.stdout}`);
+      throw new Error(`${containerRuntime} run mosquitto failed: ${result.stderr || result.stdout}`);
     }
   } else {
     mode = 'host';
@@ -231,7 +234,7 @@ async function startBroker(dir) {
     brokerProcess,
     stop: async () => {
       if (containerName) {
-        spawnSync('podman', ['rm', '-f', containerName], { encoding: 'utf8' });
+        spawnSync(containerRuntime, ['rm', '-f', containerName], { encoding: 'utf8' });
       }
       if (brokerProcess && brokerProcess.exitCode === null) {
         brokerProcess.kill('SIGTERM');
@@ -360,6 +363,14 @@ async function stopCore(child) {
 
 async function main() {
   assert.ok(fs.existsSync(coreBin), `Core binary not found at ${coreBin}; run cargo build --bin ruangkit-core first`);
+  assertValidCoreProvenance(repoRoot, coreBin, {
+    provenancePath: process.env.RUANGKIT_CORE_PROVENANCE?.trim() || undefined,
+    expectedProfile: process.env.RUANGKIT_CORE_PROFILE?.trim() || 'debug',
+    expectedFeatures: (process.env.RUANGKIT_CORE_FEATURES?.trim() || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
+  });
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-mosquitto-it-'));
   const brokerDir = path.join(tempDir, 'broker');
   fs.mkdirSync(brokerDir, { recursive: true });

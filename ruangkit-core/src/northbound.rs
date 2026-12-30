@@ -1,47 +1,19 @@
-//! Optional northbound MQTT integration and Home Assistant discovery worker.
-//!
-//! One worker owns the outbound MQTT connection, publishes generic gateway
-//! topics under `{topic_root}/{coreId}`, optionally publishes HA discovery and
-//! translates HA commands, and subscribes to generic/HA set topics using a
-//! clean session. It is independent from the legacy RuangKit Cloud MQTT bridge
-//! and southbound Zigbee/local MQTT brokers.
+//! Compatibility facade for the northbound integration crate. Runtime state
+//! adapters are wired through the application-owned host port.
 
-use crate::domain::{Availability, CanonicalEvent, CommandRequest, DeviceStateView, DeviceView};
-use crate::home_assistant::{self, HaConfig, HaEntity};
-use crate::registry::{self, now_iso};
 use crate::AppState;
-use bytes::Bytes;
-use rumqttc::{
-    AsyncClient, Event, EventLoop, Incoming, LastWill, MqttOptions, QoS, TlsConfiguration,
-    Transport,
-};
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::Deserialize;
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+use std::sync::Arc;
 
-pub const INTEGRATION_MQTT: &str = "northbound_mqtt";
-pub const INTEGRATION_HA: &str = "home_assistant";
-pub const DEFAULT_TOPIC_ROOT: &str = "ruangkit/v1/gateways";
-pub const DEFAULT_TARGET: &str = "generic_mqtt";
-const MAX_SNAPSHOT_DEVICES: usize = 1000;
-const MAX_PAYLOAD_BYTES: usize = 128 * 1024;
+pub use rk_integration_northbound::*;
 
-mod commands;
-mod config;
-mod topics;
-mod worker;
+pub async fn start_northbound(state: &AppState) -> Result<(), String> {
+    rk_integration_northbound::start_northbound(Arc::new(state.clone())).await
+}
 
-pub use config::*;
-pub use topics::*;
-pub use worker::{restart_northbound, start_northbound, stop_northbound, NorthboundHandle};
+pub async fn stop_northbound(state: &AppState) {
+    rk_integration_northbound::stop_northbound(Arc::new(state.clone())).await;
+}
 
-#[cfg(test)]
-use commands::{ack_payload, validate_inbound_timestamp};
-
-#[cfg(test)]
-#[path = "../test/northbound.rs"]
-mod tests;
+pub async fn restart_northbound(state: &AppState) -> Result<(), String> {
+    rk_integration_northbound::restart_northbound(Arc::new(state.clone())).await
+}

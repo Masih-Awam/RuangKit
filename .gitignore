@@ -11,3 +11,5 @@ data/
 *.db*
 farismnrr-gclouds-*.json
 *-gclouds-*.json
+
+.tsbuild/

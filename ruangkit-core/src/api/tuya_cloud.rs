@@ -87,7 +87,20 @@ pub(crate) async fn tuya_cloud_sync(State(state): State<AppState>) -> Response {
     let db = state.db.lock().await;
     for device in &devices {
         let status = serde_json::to_string(&device.status).unwrap_or_else(|_| "[]".into());
-        if db.execute("INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,ip,status_json,local_key,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'',?8) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,updated_at=excluded.updated_at", rusqlite::params![device.id,device.name,device.category,device.product_name,device.online as i64,device.ip,status,now]).is_err() {
+        let encrypted_key =
+            if device.local_key().is_empty() {
+                String::new()
+            } else {
+                match state.secrets.encrypt(device.local_key()) {
+                    Ok(value) => value,
+                    Err(_) => return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"ok":false,"error":"Could not protect Tuya device local key"})),
+                    )
+                        .into_response(),
+                }
+            };
+        if db.execute("INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,ip,status_json,local_key,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,local_key=CASE WHEN excluded.local_key!='' THEN excluded.local_key ELSE tuya_cloud_devices.local_key END,updated_at=excluded.updated_at", rusqlite::params![device.id,device.name,device.category,device.product_name,device.online as i64,device.ip,status,encrypted_key,now]).is_err() {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":"Could not persist Tuya Cloud devices"}))).into_response();
         }
     }

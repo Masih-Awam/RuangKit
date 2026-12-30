@@ -1,11 +1,8 @@
 use super::*;
-use std::sync::Mutex;
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn generated_core_key_survives_restart_from_env_file() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = crate::ENV_LOCK.lock().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let old_path = std::env::var_os("RUANGKIT_ENV_PATH");
     unsafe { std::env::set_var("RUANGKIT_ENV_PATH", directory.path().join(".env")) };
