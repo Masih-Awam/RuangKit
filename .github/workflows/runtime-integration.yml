@@ -2,14 +2,6 @@ name: Runtime Integration (Mosquitto + Home Assistant)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [dev]
-    paths:
-      - 'ruangkit-core/src/**'
-      - 'ruangkit-core/Cargo.toml'
-      - 'scripts/home-assistant-runtime-test.mjs'
-      - 'scripts/lib/runtime-test-helpers.mjs'
-      - '.github/workflows/runtime-integration.yml'
 
 permissions: {}
 
