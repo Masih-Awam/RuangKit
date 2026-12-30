@@ -2491,6 +2491,107 @@ dependencies = [
 ]
 
 [[package]]
+name = "rk-adapter-tuya-cloud"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hmac",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "rk-adapter-tuya-local"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "bytes",
+ "chrono",
+ "crc32fast",
+ "futures-util",
+ "hmac",
+ "rand 0.8.8",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-util",
+ "zeroize",
+]
+
+[[package]]
+name = "rk-domain"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "utoipa",
+]
+
+[[package]]
+name = "rk-integration-ha"
+version = "0.1.0"
+dependencies = [
+ "rk-domain",
+ "serde_json",
+]
+
+[[package]]
+name = "rk-mqtt"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "futures-util",
+ "hmac",
+ "reqwest",
+ "rumqttc",
+ "secrecy",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "rk-security"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "secrecy",
+ "sha2",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "rk-storage"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "rand 0.8.8",
+ "rk-domain",
+ "rk-security",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "ruangkit-core"
 version = "1.3.0"
 dependencies = [
@@ -2515,6 +2616,13 @@ dependencies = [
  "rand 0.8.8",
  "ratatui",
  "reqwest",
+ "rk-adapter-tuya-cloud",
+ "rk-adapter-tuya-local",
+ "rk-domain",
+ "rk-integration-ha",
+ "rk-mqtt",
+ "rk-security",
+ "rk-storage",
  "rumqttc",
  "rusqlite",
  "secrecy",

@@ -1,0 +1,25 @@
+[package]
+name = "rk-adapter-tuya-local"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rk_adapter_tuya_local"
+path = "src/lib.rs"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crc32fast = "1"
+futures-util = "0.3"
+hmac = "0.12"
+rand = "0.8"
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "net", "time"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+zeroize = "1"

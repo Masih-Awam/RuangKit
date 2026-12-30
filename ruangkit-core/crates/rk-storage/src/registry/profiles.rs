@@ -284,21 +284,7 @@ pub fn validate_mapping(adapter: &str, mapping: &Value) -> Result<(), String> {
 }
 
 pub fn validate_device_topic(topic: &str) -> Result<(), String> {
-    if topic.is_empty()
-        || topic.len() > 255
-        || topic.starts_with('/')
-        || topic.ends_with('/')
-        || topic.contains(['#', '+', '\0'])
-        || topic
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-        || topic.starts_with("$SYS")
-        || topic.starts_with("ruangkit/v1/cores/")
-        || topic == "ruangkit/v1/cores"
-    {
-        return Err("Invalid or reserved MQTT topic".into());
-    }
-    Ok(())
+    crate::domain::validate_device_topic(topic)
 }
 
 /// Validate and apply a local device profile (explicit capability definitions

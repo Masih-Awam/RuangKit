@@ -104,34 +104,4 @@ pub fn cleanup_expired_commands(db: &Connection) -> Result<usize, String> {
     Ok(removed)
 }
 
-pub fn validate_command_identity(
-    request_id: &str,
-    capability: &str,
-    endpoint: &str,
-) -> Result<(), String> {
-    if !valid_request_id(request_id) {
-        return Err("requestId must be 1-128 printable, non-control characters".into());
-    }
-    if !valid_capability_id(capability) {
-        return Err("Invalid capability identifier".into());
-    }
-    if !valid_endpoint(endpoint) {
-        return Err("Invalid endpoint identifier".into());
-    }
-    Ok(())
-}
-
-pub fn parse_expiry(expires_at: &str) -> Result<Option<String>, String> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(expires_at)
-        .map_err(|_| "expiresAt must be RFC 3339 UTC".to_owned())?;
-    let now = chrono::Utc::now();
-    if parsed.with_timezone(&chrono::Utc) < now {
-        return Err("Command request is expired".into());
-    }
-    if (parsed.with_timezone(&chrono::Utc) - now).num_seconds() > 3600 {
-        return Err("expiresAt must be within one hour".into());
-    }
-    Ok(Some(
-        parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    ))
-}
+pub use crate::domain::{parse_expiry, validate_command_identity};

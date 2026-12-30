@@ -1,0 +1,25 @@
+[package]
+name = "rk-storage"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rk_storage"
+path = "src/lib.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rand = "0.8"
+rk-domain = { path = "../rk-domain" }
+rk-security = { path = "../rk-security" }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -210,6 +210,24 @@ async fn query_on_stream(
     .await?;
     let response = receive(&mut framed).await?;
     let mut frame = decode_frame(version, &response, &key, true)?;
+    // Stateless Tuya v3.3 devices (such as IR blasters, category `wnykq`)
+    // reply to DP_QUERY with retcode=1 and encrypted "json obj data unvalid"
+    // when they have no readable DPS table. Only accept this exact decrypted
+    // payload with the matching command/sequence; all other errors fail closed.
+    if frame.command == query_command
+        && frame.retcode == Some(1)
+        && (version == TuyaProtocolVersion::V35 || frame.sequence == query_sequence)
+        && !frame.payload.is_empty()
+    {
+        if let Ok(plaintext) =
+            decode_application_payload(version, frame.command, &frame.payload, &key)
+        {
+            if std::str::from_utf8(&plaintext).ok().map(str::trim) == Some("json obj data unvalid")
+            {
+                return Ok(serde_json::json!({}));
+            }
+        }
+    }
     validate_query_response(&frame, query_command, query_sequence, version)?;
     if frame.payload.is_empty() {
         let response = receive(&mut framed).await?;

@@ -1,3 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/rk-adapter-tuya-local",
+  "crates/rk-adapter-tuya-cloud",
+  "crates/rk-domain",
+  "crates/rk-security",
+  "crates/rk-storage",
+  "crates/rk-mqtt",
+  "crates/rk-integration-ha",
+]
+exclude = ["vendor/rumqttc"]
+
 [package]
 name = "ruangkit-core"
 version = "1.3.0"
@@ -53,6 +66,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4"] }
 utoipa = { version = "5", features = ["axum_extras"] }
 zeroize = { version = "1", features = ["derive"] }
+rk-adapter-tuya-local = { path = "crates/rk-adapter-tuya-local" }
+rk-adapter-tuya-cloud = { path = "crates/rk-adapter-tuya-cloud" }
+rk-domain = { path = "crates/rk-domain", features = ["schema"] }
+rk-security = { path = "crates/rk-security" }
+rk-storage = { path = "crates/rk-storage" }
+rk-mqtt = { path = "crates/rk-mqtt" }
+rk-integration-ha = { path = "crates/rk-integration-ha" }
 
 [patch.crates-io]
 rumqttc = { path = "vendor/rumqttc" }
