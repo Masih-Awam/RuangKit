@@ -283,41 +283,40 @@ same-origin web serving. No new mandatory configuration or wire version.
 
 ## 6. Verification, benchmarks and runtime integration
 
-### Remote checks (final corrective snapshot)
+### Remote checks (R2a/R2b final snapshot)
 
-Environment: remote sandbox as in section 1, fresh isolated job created by
-`scripts/sync-remote.mjs`, plain `npm ci` (272 packages, exit 0), persistent
-`CARGO_TARGET_DIR`/npm cache under `rk-issue5/caches` (preserved across syncs).
+Environment: `ssh sandbox` as in section 1, fresh isolated jobs created by
+`scripts/sync-remote.mjs`, plain `npm ci` (278 packages, exit 0, warning-free),
+persistent `CARGO_TARGET_DIR`/npm cache under `rk-issue5/caches`. Completed
+development jobs and old generated verified-artifact copies were removed with
+the explicit scoped cleanup path; persistent dependency/incremental caches were
+not pruned. Docker/runtime tests used temporary isolated
+containers/networks/volumes/credentials and the pulled pinned images/created
+Docker assets were removed afterwards.
 
 | Check | Result |
 | --- | --- |
-| `npm ci --no-audit --no-fund` in fresh job | PASS (plain documented command verified; no ignore-scripts) |
+| `npm ci --no-audit --no-fund` in fresh job | PASS (278 packages; no npm deprecation warnings; plain documented command, no ignore-scripts) |
 | `npm run lint` / `check:lines` / `check:boundaries` | PASS; 0 lines violations; boundary guard passes real repo |
-| `npm run test:scripts` | PASS, 46/46 (boundary real fixtures, affected real `--run` fixtures, provenance, sync, line, run-tests) |
-| `npm run build` / `build:web` from no outputs | PASS; lazy web chunks; contracts prebuild verified; contracts change propagated |
-| `npm test` / `npm test -- --reporter=dot` | PASS, 55 files / 144 tests; reporter forwarded; unknown args exit 2 tested (message verified remotely) |
-| `npm run test:coverage` | PASS; 95.62% stmts / 94.04% branch / 97.28% funcs / 97.02% lines (baseline 94.6 / 93.11 / 95.99 / 95.92) |
+| `npm run test:scripts` | PASS, 51/51 (boundary/affected real fixtures, shared input policy, trusted build wrapper, sync safety, line, run-tests) |
+| `npm run build` | PASS (contracts, web Vite lazy chunks, server) |
+| `npm test` | PASS, 55 files / 144 tests (including Rust Core contract with wrapper-built verified artifact; expected error-path `console.error` assertions are not warnings) |
 | `npm audit --omit=dev` | PASS, 0 vulnerabilities |
-| Rust fmt/check/clippy/test workspace all-targets | PASS; 122 tests (baseline 119: +2 Zigbee tests, +1 preserved Tuya Local regression test) |
-| `cargo build --locked --release -p ruangkit-core --bin ruangkit-core` | PASS, 103.405 s, 742,488 KB RSS (local artifact) |
-| `cargo audit` (temporary local tool copy) | PASS, 0 vulnerabilities; 2 allowed unmaintained warnings: chrono RUSTSEC-2026-0543, rustls-pemfile RUSTSEC-2025-0134 (no fixed upgrade) |
+| Rust workspace checks (from R1-R6 pass; no Rust source changed in R2a/R2b) | fmt/check/clippy/test PASS, 122 tests; release build PASS; cargo audit 0 vulnerabilities with 2 documented upstream unmaintained warnings (chrono/rustls-pemfile, no fixed upgrade) |
 | Runtime: `test:mosquitto` (Docker, pinned eclipse-mosquitto digest) | PASS: authenticated northbound/local MQTT, command -> observed state -> confirmed ack, retained replay/expiry/ACL/cross-core rejected, cleanup, SIGTERM offline |
 | Runtime: `test:homeassistant` (Docker, pinned HA + Mosquitto digests) | PASS: discovery, 80% <-> HA 204, service round trip, disable cleanup/entity removal |
-| Runtime: `test:resource-sim` (Docker Mosquitto) | PASS: 5 devices/20 state messages, 321 ms outage detection, reconnect, REST p95 5 ms, Core RSS 27.9 MB |
-| Docker: `docker build --target runtime` | PASS on pinned Rust 1.90.0 builder (1m34s build); distroless nonroot image; `/app/ruangkit-core` entrypoint |
-| Docker Compose: config/build/up/runtime smoke | PASS: temporary isolated project/volumes/credentials, `/health` 200 and `/openapi.json` valid, Core user 65532:65532, Mosquitto user 1883:1883; down/cleanup removed containers/networks/volumes |
-| Local server smoke (dev/production) and CLI | PASS: health/openapi/root assets; CLI version/help/setup(0600)/healthcheck exit codes |
-| Source bundle | PASS: includes all 10 crate manifests/sources, excludes test/cert files, extracted bundle `cargo check` succeeds (fixed `secret_store.rs` false-positive exclusion) |
+| Runtime: `test:resource-sim` (Docker Mosquitto) | PASS: 5 devices/20 state messages, outage detection, reconnect, REST p95 5 ms, Core RSS ~27 MB |
+| Exact artifact proof local -> sandbox -> local | PASS: local/remote Core source digest equal (`6807909c262a8c91353cc753052d48c73f2de72e1509170de600b9806b2d4102`, 141 files); wrapper built from Cargo JSON artifact remotely with schema-2 manifest; SCP retrieved binary+manifest to local temp; local SHA-256 matched manifest, ELF x86-64 GNU/Linux glibc dynamic; local checkout verify passed; isolated CLI version/help/setup(0600 .env + 0600 DB)/healthcheck(exit 1 without service) smoke passed |
+| Negative provenance proofs | PASS: tampered binary fails SHA; release profile/extra features/aarch64 target mismatches fail; stale temp checkout after actual Core source edit fails source digest; `core-provenance build --binary` exits 2 (no post-hoc stamping); fake-Cargo tests cover build failure, source mutation during build and artifact overwrite refusal |
+| Negative sync proofs | PASS: overlapping jobs preserved, explicit job overwrite refused, scoped cleanup only with metadata marker (preserves caches/other jobs), untracked required Core input fails unless explicitly included, denied explicit include fails, symlink rejection, local mutation during snapshot detection, post-extraction per-file digest mismatch fails closed, unsafe host/root/job/include rejected |
+| Warning cleanup | PASS: final `npm ci`/`npm test` logs contain no npm deprecation warnings or Node ExperimentalWarning (google-auth-library 9.15.1 + uuid 11 override; targeted Node 22 `--disable-warning=ExperimentalWarning` for `node:sqlite` in test/dev/start launchers; Node 26 needs no warning); server shutdown safety timer is idempotent and cleared on close |
 
 Not run: native Windows/macOS installer lifecycle, physical device/LAN E2E,
-real credentials/release signing (all deferred to #3; no hardware, release,
-tag, CI, merge or publish action). Docker/runtime tests used temporary isolated
-containers/networks/volumes/credentials; all test containers, volumes, networks,
-images and Docker cache created for this pass were removed afterwards (no
-persistent service or image remains on the sandbox). Runtime provenance was
-regenerated after the final Rust test build because the build changed the
-debug binary SHA; the stale manifest was correctly rejected fail-closed before
-regeneration.
+real credentials/release signing (deferred to #3; no hardware, release, tag,
+CI, merge or publish action). The exact final commit SHA, artifact SHA-256,
+snapshot digest and command transcript are recorded in the issue #5 report.
+Verification is integrity/freshness within the trusted sandbox, not release
+signing.
 
 ### Controlled edit benchmarks (R6)
 
