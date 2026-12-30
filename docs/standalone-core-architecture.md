@@ -29,9 +29,9 @@ local-only SQLite decision in [`local-sqlite-persistence.md`](local-sqlite-persi
 - **Errors:** existing `/api/v1/*` routes return RFC 9457 `problem+json`
   (new universal endpoints do; legacy endpoints preserve their JSON error
   envelopes for compatibility).
-- **Regression tests:** existing Node (144) and Rust (76) tests preserved; new
-  tests cover registry identity/migrations, command idempotency, scoped auth,
-  universal REST, MQTT/HA mapping, CLI and OpenAPI.
+- **Regression tests:** existing Node and Rust suites remain preserved; tests
+  cover registry identity/migrations, command idempotency, scoped auth,
+  universal REST, MQTT/HA mapping, CLI argument handling and OpenAPI.
 
 ## 2. Decisions
 
@@ -139,8 +139,8 @@ gateway `offline` retained availability and disconnects, and checkpoints WAL.
 ruangkit-core setup --env /etc/ruangkit-core.env
 RUANGKIT_ENV_PATH=/etc/ruangkit-core.env ruangkit-core serve
 # In another shell:
-CORE_LOCAL_URL=http://127.0.0.1:8080 ruangkit-core devices list
-curl -H "Authorization: Bearer $CORE_AUTH_TOKEN" http://127.0.0.1:8080/api/v1/capabilities
+ruangkit-core devices list --env /etc/ruangkit-core.env
+ruangkit-core devices capabilities --env /etc/ruangkit-core.env
 ```
 
 **(B) Core + user-selected authenticated Mosquitto + Home Assistant (no Web,
@@ -188,12 +188,14 @@ break legacy flows.
 
 - Real Mosquitto 2.0.22 and Home Assistant 2026.12.4 container runtime tests
   pass locally and in GitHub Actions (`scripts/mosquitto-runtime-test.mjs`,
-  `scripts/home-assistant-runtime-test.mjs`). Physical Tuya/Zigbee hardware,
+  `scripts/home-assistant-runtime-test.mjs`). Cold Docker Core image build and
+  persistent-volume runtime validation pass locally with podman (see
+  `docs/standalone-release-notes.md`). Physical Tuya/Zigbee hardware,
   Zigbee2MQTT live duplicate-discovery testing, native Windows/macOS service
-  installs and cold Docker Core image builds remain **Partial/Blocked** in
-  this environment. Resource simulation results are recorded in
-  `docs/standalone-release-notes.md` (WSL2 results are I/O-environment
-  specific, not a target).
+  installs, release-signature production, and end-to-end release/updater
+  validation remain **Partial/Blocked** in this environment. Resource
+  simulation results are recorded in `docs/standalone-release-notes.md` (WSL2
+  results are I/O-environment specific, not a target).
 - Zigbee2MQTT owns discovery for Zigbee devices by default; enabling Core
   export for Zigbee requires disabling/disambiguating Z2M discovery manually.
 - Tuya devices without explicit capability profiles expose metadata only

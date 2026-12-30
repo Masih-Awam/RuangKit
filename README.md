@@ -56,7 +56,9 @@ clippy, and test gates.
 
 RuangKit Core can run independently of the Web app with local SQLite, a
 generated OpenAPI/AsyncAPI contract, optional generic MQTT and optional Home
-Assistant MQTT Discovery. See
+Assistant MQTT Discovery. Agents and automation scripts should start with
+[ruangkit-core/AGENTS.md](ruangkit-core/AGENTS.md) for verified CLI, REST,
+authentication, control, and troubleshooting workflows. See
 [docs/standalone-core-architecture.md](docs/standalone-core-architecture.md),
 [docs/integrations/mqtt-contract.md](docs/integrations/mqtt-contract.md), and
 [docs/integrations/home-assistant.md](docs/integrations/home-assistant.md).

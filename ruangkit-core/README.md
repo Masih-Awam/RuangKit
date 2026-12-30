@@ -92,15 +92,24 @@ public key matches the pins in `installer/install.sh` and `installer/install.ps1
 anchor in the self-updater; without it, updates fail closed.
 
 ## CLI Subcommands
-- `ruangkit-core` / `ruangkit-core serve` — run the headless daemon
+- `ruangkit-core` / `ruangkit-core serve` — run the headless daemon (select `.env` with `RUANGKIT_ENV_PATH`)
 - `ruangkit-core tui` — open the terminal dashboard
 - `ruangkit-core setup [--env .env] [--cloud-url URL] [--cloud-mqtt MQTTS_URL] [--service] [--mosquitto] [--zigbee2mqtt]` — initialize local storage, `.env`, tokens, and optional services
 - `ruangkit-core service <install|start|stop|restart|status|uninstall>` — manage the native service (systemd user unit, launchd agent, or Windows service)
 - `ruangkit-core addon <list|install|start|stop|restart|update|uninstall> [mosquitto|zigbee2mqtt|cloudflared]` — manage preinstalled addon services on Linux/systemd (packages must be installed first)
 - `ruangkit-core update [--check] [--url URL]` — verify and apply signed self-updates from GitHub Releases
 - `ruangkit-core env <init|list|set|get|gen-token|path> [--env .env] [--reveal]` — manage `.env` atomically with secrets redacted by default
+- `ruangkit-core devices <adapters|capabilities|list|get|state|command|command-status|remove|restore|profile|register-generic> [--env .env]` — discover, inspect, control, and verify devices through the local REST API (strict flags, JSON on stdout)
+- `ruangkit-core integration <status|configure-mqtt|configure-ha> [--env .env]` — inspect and configure northbound MQTT / Home Assistant export (credentials via mode-0600 files or env, never arguments)
+- `ruangkit-core tokens <create|list|revoke> [--env .env]` — issue scoped tokens (secret written only to a new 0600 file), list metadata, or revoke
+- `ruangkit-core identity <show|regenerate --confirm> [--env .env]` — inspect or deliberately rotate the public `coreId`
 - `ruangkit-core version` — print version
 - `ruangkit-core healthcheck` — container health probe
+
+Standalone commands exit `0` on success, `1` on runtime/HTTP/file failures, and
+`2` on invalid usage. See [`AGENTS.md`](AGENTS.md) for the verified agent and
+automation guide (authentication, discovery, capabilities, control,
+verification, JSON handling, and troubleshooting).
 
 ## Local REST API
 
@@ -109,6 +118,11 @@ All `/api/v1/*` routes require `Authorization: Bearer <CORE_AUTH_TOKEN>`.
 - `GET /` — service metadata and endpoint index
 - `GET /health` — minimal health response (`status`, `timestamp`)
 - `GET /openapi.json` — OpenAPI 3.1.0 specification
+- `GET /api/v1/devices`, `GET /api/v1/devices/{id}`, `GET /api/v1/devices/{id}/state` — canonical inventory and confirmed state
+- `POST /api/v1/devices/{id}/command`, `GET /api/v1/commands/{id}` — idempotent command submission and journal status
+- `GET /api/v1/adapters`, `GET /api/v1/capabilities` — adapter health and capability catalog
+- `GET /api/v1/integrations`, `PUT /api/v1/integrations/{mqtt,home-assistant}` — redacted integration status and configuration
+- `GET/POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}` — scoped persisted token metadata and management
 - `GET /api/v1/state` — redacted state snapshot
 - `GET /api/v1/logs?module=&level=&limit=` — SQLite logs
 - `GET /api/v1/admin/db?table=&limit=` — sanitized SQLite table inspector
@@ -159,8 +173,10 @@ Documentation: [architecture ADR](../docs/standalone-core-architecture.md),
 [openHAB Thing](../docs/integrations/openhab-mqtt-thing.md), and
 [local SQLite persistence/backup](../docs/local-sqlite-persistence.md).
 
-Known validation gaps: no physical Tuya/Zigbee hardware, real Home Assistant
-instance or Docker runtime build was available in the implementation
-environment; those acceptance items remain Partial/Blocked and are backed by
-deterministic unit/contract tests plus documented real-broker verification
-steps.
+Known validation gaps: physical Tuya/Zigbee hardware, live Zigbee2MQTT
+coexistence, native Windows/macOS installer lifecycle, release-signature
+production, and end-to-end installed-updater verification remain Partial/Blocked
+in this environment and are tracked in issue #3. Deterministic unit/contract
+tests plus real Mosquitto/Home Assistant runtime tests, cold Docker
+build/runtime checks, and installer validation provide the current evidence; see
+[`../docs/standalone-release-notes.md`](../docs/standalone-release-notes.md).
