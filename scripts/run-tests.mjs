@@ -6,10 +6,10 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildCoreArtifact } from './lib/core-build.mjs';
 import {
   assertValidCoreProvenance,
   defaultProvenancePath,
-  writeCoreProvenance,
 } from './lib/core-provenance.mjs';
 
 export const VITEST_PROJECTS = ['web', 'server', 'contracts', 'integration'];
@@ -69,6 +69,15 @@ function run(command, commandArgs, options = {}) {
   return result;
 }
 
+function expectedCoreBuildConfig() {
+  const profile = process.env.RUANGKIT_CORE_PROFILE?.trim() || 'debug';
+  const features = (process.env.RUANGKIT_CORE_FEATURES?.trim() || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return { profile, features };
+}
+
 function prepareIntegrationBinary(root) {
   const supplied = process.env.RUANGKIT_CORE_BIN?.trim();
   if (supplied) {
@@ -76,26 +85,25 @@ function prepareIntegrationBinary(root) {
     const provenancePath = process.env.RUANGKIT_CORE_PROVENANCE?.trim()
       ? path.resolve(root, process.env.RUANGKIT_CORE_PROVENANCE)
       : undefined;
-    assertValidCoreProvenance(root, binary, { provenancePath });
+    const { profile, features } = expectedCoreBuildConfig();
+    assertValidCoreProvenance(root, binary, {
+      provenancePath,
+      expectedProfile: profile,
+      expectedFeatures: features,
+    });
     return {
       RUANGKIT_CORE_BIN: binary,
       RUANGKIT_CORE_PROVENANCE: provenancePath || defaultProvenancePath(binary),
+      RUANGKIT_CORE_PROFILE: profile,
+      RUANGKIT_CORE_FEATURES: features.join(','),
     };
   }
-  const cargo = process.env.CARGO || 'cargo';
-  run(
-    cargo,
-    ['build', '--locked', '--bin', 'ruangkit-core', '--manifest-path', path.join(root, 'ruangkit-core', 'Cargo.toml')],
-    { cwd: root, env: { CARGO_TERM_COLOR: 'never' } }
-  );
-  const targetDir = process.env.CARGO_TARGET_DIR
-    ? path.resolve(root, process.env.CARGO_TARGET_DIR)
-    : path.join(root, 'ruangkit-core', 'target');
-  const binary = path.join(targetDir, 'debug', `ruangkit-core${process.platform === 'win32' ? '.exe' : ''}`);
-  const { output } = writeCoreProvenance(root, binary, { profile: 'debug', features: [] });
+  const result = buildCoreArtifact(root, { profile: 'debug', features: [] });
   return {
-    RUANGKIT_CORE_BIN: binary,
-    RUANGKIT_CORE_PROVENANCE: output,
+    RUANGKIT_CORE_BIN: result.binaryPath,
+    RUANGKIT_CORE_PROVENANCE: result.provenancePath,
+    RUANGKIT_CORE_PROFILE: 'debug',
+    RUANGKIT_CORE_FEATURES: '',
   };
 }
 

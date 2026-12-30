@@ -5,10 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  buildRemoteRunCommand,
+  cleanupRemoteJob,
   collectSnapshotFiles,
   createSnapshotArchive,
   isApprovedSnapshotFile,
   parseSyncArgs,
+  syncRemote,
+  verifySnapshotUnchanged,
 } from '../sync-remote.mjs';
 
 function makeGitRepo() {
@@ -32,8 +36,11 @@ function makeGitRepo() {
     'scripts/tool.mjs': 'export const tool = 1;\n',
     'docs/modular-architecture.md': '# doc\n',
     'docs/integrations/node-red-flow.json': '[{"id":"flow"}]\n',
-    'ruangkit-core/vendor/rumqttc/tests/certs/broker.example.key': 'harmless fixture key marker\n',
+    'ruangkit-core/Cargo.toml': '[workspace]\nmembers = []\n\n[package]\nname = "ruangkit-core"\nversion = "1.3.0"\n',
+    'ruangkit-core/Cargo.lock': 'version = 4\n',
     'ruangkit-core/src/lib.rs': 'pub fn lib() {}\n',
+    'ruangkit-core/vendor/rumqttc/tests/certs/broker.example.key': 'harmless fixture key marker\n',
+    'ruangkit-core/vendor/rumqttc/tests/certs/broker.example.crt': 'harmless fixture certificate marker\n',
     'src/components/Legacy.tsx': 'export const Legacy = 1;\n',
     'server/application/Legacy.ts': 'export const legacy = 1;\n',
     'server.ts': 'export const entry = 1;\n',
@@ -44,6 +51,31 @@ function makeGitRepo() {
   assert.equal(git('add', '.').status, 0);
   assert.equal(git('commit', '-qm', 'init').status, 0);
   return { root, write, git };
+}
+
+function localSsh(home) {
+  return (host, command, options = {}) => {
+    const spawnOptions = {
+      cwd: home,
+      env: { ...process.env, HOME: home },
+      input:
+        options.input === undefined
+          ? undefined
+          : Buffer.isBuffer(options.input)
+            ? options.input
+            : Buffer.from(String(options.input), 'utf8'),
+      maxBuffer: 64 * 1024 * 1024,
+    };
+    if (options.input === undefined) spawnOptions.encoding = 'utf8';
+    const result = spawnSync('bash', ['-c', command], spawnOptions);
+    if (result.error) throw new Error(result.error.message);
+    const stdout = Buffer.isBuffer(result.stdout) ? result.stdout.toString('utf8') : result.stdout;
+    const stderr = Buffer.isBuffer(result.stderr) ? result.stderr.toString('utf8') : result.stderr;
+    if (result.status !== 0) {
+      throw new Error(`remote command failed (${result.status}): ${`${stderr || ''}\n${stdout || ''}`.trim()}`);
+    }
+    return { status: result.status, stdout, stderr };
+  };
 }
 
 test('snapshot approval deny secrets/data/generated and allows source/public contracts', () => {
@@ -71,7 +103,7 @@ test('snapshot approval deny secrets/data/generated and allows source/public con
   assert.equal(isApprovedSnapshotFile('ruangkit-core/src/secret_store.rs'), true);
 });
 
-test('snapshot collection excludes obsolete renamed/deleted paths and untracked secrets, includes approved new source', () => {
+test('snapshot collection is tracked-only by default, reports omitted untracked, and includes explicit approved new paths', () => {
   const { root, write, git } = makeGitRepo();
   try {
     assert.equal(git('mv', 'apps/web/src/rename-old.ts', 'apps/web/src/rename-new.ts').status, 0);
@@ -92,23 +124,32 @@ test('snapshot collection excludes obsolete renamed/deleted paths and untracked 
     const snapshot = collectSnapshotFiles(root);
     assert.ok(snapshot.files.includes('apps/web/src/keep.ts'));
     assert.ok(snapshot.files.includes('apps/web/src/rename-new.ts'));
-    assert.ok(snapshot.files.includes('apps/web/src/new.ts'));
-    assert.ok(snapshot.files.includes('ruangkit-core/contracts/fixtures/new-fixture.json'));
+    assert.ok(!snapshot.files.includes('apps/web/src/new.ts'));
+    assert.ok(!snapshot.files.includes('ruangkit-core/contracts/fixtures/new-fixture.json'));
     assert.ok(!snapshot.files.includes('apps/web/src/rename-old.ts'));
     assert.ok(!snapshot.files.includes('apps/web/src/delete.ts'));
+    assert.ok(snapshot.omitted.some((item) => item.path === 'apps/web/src/new.ts'));
+    assert.ok(snapshot.omitted.some((item) => item.path === 'ruangkit-core/contracts/fixtures/new-fixture.json'));
     for (const denied of [
       '.env.local', 'apps/server/credentials.json', 'apps/server/service-account.json',
       'apps/web/private.pem', 'apps/web/private.key', 'apps/server/data.db',
       'apps/server/notes.txt', 'ruangkit-core/vendor/rumqttc/tests/certs/broker.example.key',
+      'ruangkit-core/vendor/rumqttc/tests/certs/broker.example.crt',
     ]) {
       assert.ok(!snapshot.files.includes(denied), denied);
     }
-    assert.ok(snapshot.rejected.some((item) => item.path === '.env.local'));
     assert.ok(snapshot.rejected.some((item) => item.path === 'ruangkit-core/vendor/rumqttc/tests/certs/broker.example.key'));
     assert.match(snapshot.digest, /^[0-9a-f]{64}$/);
     assert.equal(snapshot.fileCount, snapshot.files.length);
 
-    const archive = createSnapshotArchive(root, snapshot.files);
+    const included = collectSnapshotFiles(root, {
+      includePaths: ['apps/web/src/new.ts', 'ruangkit-core/contracts/fixtures/new-fixture.json'],
+    });
+    assert.ok(included.files.includes('apps/web/src/new.ts'));
+    assert.ok(included.files.includes('ruangkit-core/contracts/fixtures/new-fixture.json'));
+    assert.ok(!included.omitted.some((item) => item.path === 'apps/web/src/new.ts'));
+
+    const archive = createSnapshotArchive(root, included.files);
     assert.equal(archive.buffer.subarray(0, 2).toString('hex'), '1f8b');
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-snapshot-list-'));
     try {
@@ -135,6 +176,43 @@ test('snapshot collection excludes obsolete renamed/deleted paths and untracked 
   }
 });
 
+test('untracked required Core build inputs fail closed unless explicitly included; denied explicit paths fail', () => {
+  const { root, write } = makeGitRepo();
+  try {
+    write('ruangkit-core/src/untracked.rs', 'pub fn extra() {}\n');
+    assert.throws(
+      () => collectSnapshotFiles(root),
+      /Snapshot is missing required Core build inputs .*ruangkit-core\/src\/untracked\.rs/
+    );
+    const included = collectSnapshotFiles(root, { includePaths: ['ruangkit-core/src/untracked.rs'] });
+    assert.ok(included.files.includes('ruangkit-core/src/untracked.rs'));
+    write('apps/web/src/private.key', 'harmless fixture marker\n');
+    assert.throws(
+      () => collectSnapshotFiles(root, { includePaths: ['apps/web/src/private.key'] }),
+      /Explicitly included snapshot path is denied by policy/
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('symlinks and non-regular snapshot entries are rejected rather than followed', () => {
+  const { root, git } = makeGitRepo();
+  try {
+    fs.symlinkSync('keep.ts', path.join(root, 'apps/web/src/link.ts'));
+    assert.equal(git('add', 'apps/web/src/link.ts').status, 0);
+    assert.throws(() => collectSnapshotFiles(root), /must not be a symbolic link/);
+    fs.rmSync(path.join(root, 'apps/web/src/link.ts'));
+    fs.symlinkSync('keep.ts', path.join(root, 'apps/web/src/untracked-link.ts'));
+    assert.throws(
+      () => collectSnapshotFiles(root, { includePaths: ['apps/web/src/untracked-link.ts'] }),
+      /must not be a symbolic link/
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('snapshot collection handles a repository with no HEAD history', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sync-nohead-'));
   try {
@@ -142,9 +220,26 @@ test('snapshot collection handles a repository with no HEAD history', () => {
     assert.equal(git('init', '-q').status, 0);
     fs.mkdirSync(path.join(root, 'apps/web/src'), { recursive: true });
     fs.writeFileSync(path.join(root, 'apps/web/src/new.ts'), 'export const x = 1;\n');
-    assert.equal(git('add', 'apps/web/src/new.ts').status, 0);
+    fs.mkdirSync(path.join(root, 'ruangkit-core/src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'ruangkit-core/Cargo.toml'),
+      '[workspace]\nmembers = []\n\n[package]\nname = "ruangkit-core"\nversion = "1.3.0"\n'
+    );
+    fs.writeFileSync(path.join(root, 'ruangkit-core/Cargo.lock'), 'version = 4\n');
+    fs.writeFileSync(path.join(root, 'ruangkit-core/src/lib.rs'), 'pub fn lib() {}\n');
+    assert.equal(
+      git(
+        'add',
+        'apps/web/src/new.ts',
+        'ruangkit-core/Cargo.toml',
+        'ruangkit-core/Cargo.lock',
+        'ruangkit-core/src/lib.rs'
+      ).status,
+      0
+    );
     const snapshot = collectSnapshotFiles(root);
     assert.ok(snapshot.files.includes('apps/web/src/new.ts'));
+    assert.ok(snapshot.files.includes('ruangkit-core/src/lib.rs'));
     assert.equal(snapshot.commit, null);
     assert.equal(snapshot.dirty, true);
   } finally {
@@ -152,10 +247,143 @@ test('snapshot collection handles a repository with no HEAD history', () => {
   }
 });
 
-test('sync arguments validate host/root/run options without network side effects', () => {
-  const parsed = parseSyncArgs(['--host', 'sandbox', '--remote-root', 'rk-issue5', '--run', 'echo hi']);
+test('overlapping jobs are preserved, existing jobs are not overwritten, and cleanup is explicitly scoped', () => {
+  const { root, git } = makeGitRepo();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sync-home-'));
+  try {
+    const ssh = localSsh(home);
+    const first = syncRemote({ host: 'sandbox', remoteRoot: 'rk-test', localRoot: root, job: 'job-one' }, { ssh });
+    assert.equal(first.jobId, 'job-one');
+    const jobOneDir = path.join(home, 'rk-test/jobs/job-one');
+    assert.ok(fs.existsSync(path.join(jobOneDir, '.rk-snapshot.json')));
+    const firstMetadata = fs.readFileSync(path.join(jobOneDir, '.rk-snapshot.json'), 'utf8');
+
+    syncRemote({ host: 'sandbox', remoteRoot: 'rk-test', localRoot: root, job: 'job-two' }, { ssh });
+    assert.ok(fs.existsSync(path.join(home, 'rk-test/jobs/job-two/.rk-snapshot.json')));
+    assert.ok(fs.existsSync(jobOneDir));
+    assert.equal(fs.readFileSync(path.join(jobOneDir, '.rk-snapshot.json'), 'utf8'), firstMetadata);
+
+    assert.throws(
+      () => syncRemote({ host: 'sandbox', remoteRoot: 'rk-test', localRoot: root, job: 'job-one' }, { ssh }),
+      /job already exists/
+    );
+    assert.equal(fs.readFileSync(path.join(jobOneDir, '.rk-snapshot.json'), 'utf8'), firstMetadata);
+
+    const autoA = syncRemote({ host: 'sandbox', remoteRoot: 'rk-test', localRoot: root }, { ssh });
+    const autoB = syncRemote({ host: 'sandbox', remoteRoot: 'rk-test', localRoot: root }, { ssh });
+    assert.notEqual(autoA.jobId, autoB.jobId);
+    assert.ok(fs.existsSync(path.join(home, 'rk-test/jobs', autoA.jobId)));
+    assert.ok(fs.existsSync(path.join(home, 'rk-test/jobs', autoB.jobId)));
+
+    cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: 'job-one' }, { ssh });
+    assert.equal(fs.existsSync(jobOneDir), false);
+    assert.ok(fs.existsSync(path.join(home, 'rk-test/jobs/job-two/.rk-snapshot.json')));
+    assert.ok(fs.existsSync(path.join(home, 'rk-test/jobs', autoA.jobId)));
+    assert.ok(fs.existsSync(path.join(home, 'rk-test/caches/cargo-target')));
+    assert.ok(fs.existsSync(path.join(home, 'rk-test/caches/npm')));
+    const runCommand = buildRemoteRunCommand('echo hi', {
+      rootExpr: '"$HOME"/\'rk-test\'',
+      cacheExpr: '"$HOME"/\'rk-test\'/caches',
+      jobExpr: '"$HOME"/\'rk-test\'/jobs/job-two',
+    });
+    assert.match(runCommand, /flock -x 9/);
+    assert.match(runCommand, /CARGO_TARGET_DIR=/);
+    assert.match(runCommand, /npm_config_cache=/);
+    assert.throws(
+      () => cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: 'job-one' }, { ssh }),
+      /Refusing to remove job without snapshot metadata/
+    );
+    assert.throws(
+      () => cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: '../escape' }, { ssh }),
+      /Invalid job name/
+    );
+    assert.equal(git('status', '--porcelain').status, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('local source mutation during snapshot preparation and post-extraction file mismatches fail closed', () => {
+  const { root } = makeGitRepo();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sync-home-'));
+  try {
+    const ssh = localSsh(home);
+    assert.throws(
+      () =>
+        syncRemote(
+          { host: 'sandbox', remoteRoot: 'rk-test', localRoot: root, job: 'mutated' },
+          {
+            ssh,
+            createSnapshotArchive: (sourceRoot, files) => {
+              const archive = createSnapshotArchive(sourceRoot, files);
+              fs.appendFileSync(path.join(sourceRoot, 'apps/web/src/keep.ts'), '// changed during snapshot\n');
+              return archive;
+            },
+          }
+        ),
+      /Local snapshot source changed during snapshot preparation/
+    );
+    assert.equal(fs.existsSync(path.join(home, 'rk-test/jobs/mutated')), false);
+
+    const badManifestSsh = (host, command, options = {}) => {
+      if (command.includes('.files.json') && options.input) {
+        const manifest = JSON.parse(String(options.input));
+        manifest.entries[0].sha256 = '0'.repeat(64);
+        return ssh(host, command, { ...options, input: JSON.stringify(manifest) });
+      }
+      return ssh(host, command, options);
+    };
+    assert.throws(
+      () => syncRemote({ host: 'sandbox', remoteRoot: 'rk-test', localRoot: root, job: 'bad-manifest' }, { ssh: badManifestSsh }),
+      /snapshot file digest mismatch/
+    );
+    assert.equal(fs.existsSync(path.join(home, 'rk-test/jobs/bad-manifest')), false);
+
+    const snapshot = collectSnapshotFiles(root);
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-verify-unchanged-'));
+    try {
+      const entry = snapshot.entries.find((item) => item.path === 'apps/web/src/keep.ts');
+      fs.appendFileSync(path.join(root, entry.path), '// mutated after collect\n');
+      assert.throws(() => verifySnapshotUnchanged(root, snapshot.entries), /changed during snapshot preparation/);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('sync arguments and remote paths reject unsafe host, root, job and include values', () => {
+  const parsed = parseSyncArgs([
+    '--host', 'sandbox',
+    '--remote-root', 'rk-issue5',
+    '--job', 'job-1',
+    '--include', 'apps/web/src/new.ts',
+    '--run', 'echo hi',
+  ]);
   assert.equal(parsed.host, 'sandbox');
   assert.equal(parsed.remoteRoot, 'rk-issue5');
+  assert.equal(parsed.job, 'job-1');
+  assert.deepEqual(parsed.includePaths, ['apps/web/src/new.ts']);
   assert.equal(parsed.run, 'echo hi');
   assert.throws(() => parseSyncArgs(['--unknown']), /requires a value|Unknown argument/);
+  for (const bad of [
+    ['--host', '-oProxyCommand=evil'],
+    ['--host', 'bad host'],
+    ['--remote-root', '.'],
+    ['--remote-root', '..'],
+    ['--remote-root', '/tmp/escape'],
+    ['--remote-root', 'a/../b'],
+    ['--job', '.'],
+    ['--job', '..'],
+    ['--job', 'a/b'],
+    ['--include', '../escape.ts'],
+    ['--include', '/abs/path.ts'],
+    ['--cleanup-job', '.'],
+    ['--cleanup-job', 'ok', '--run', 'echo bad'],
+  ]) {
+    assert.throws(() => parseSyncArgs(bad), undefined, bad.join(' '));
+  }
 });

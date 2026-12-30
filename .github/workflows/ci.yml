@@ -30,14 +30,16 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Build Rust Core and provenance for contract tests
+      - name: Build verified Rust Core artifact for contract tests
         run: |
-          cargo build --locked --manifest-path ruangkit-core/Cargo.toml --bin ruangkit-core
-          node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --binary "$GITHUB_WORKSPACE/ruangkit-core/target/debug/ruangkit-core" --profile debug
+          node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --profile debug --artifact-dir "$GITHUB_WORKSPACE/ruangkit-core/target/verified-core"
 
       - name: Node lint, modularity checks, and tests
         env:
-          RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/debug/ruangkit-core
+          RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core
+          RUANGKIT_CORE_PROVENANCE: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core.provenance.json
+          RUANGKIT_CORE_PROFILE: debug
+          RUANGKIT_CORE_FEATURES: ""
         run: |
           npm run lint
           npm run test:scripts
@@ -52,7 +54,10 @@ jobs:
 
       - name: Real Mosquitto runtime integration
         env:
-          RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/debug/ruangkit-core
+          RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core
+          RUANGKIT_CORE_PROVENANCE: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core.provenance.json
+          RUANGKIT_CORE_PROFILE: debug
+          RUANGKIT_CORE_FEATURES: ""
         run: npm run test:mosquitto
 
       - name: Rust format, lint, and tests

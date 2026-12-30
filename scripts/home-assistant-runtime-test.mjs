@@ -145,6 +145,11 @@ async function main() {
   assert.ok(fs.existsSync(coreBin), `Core binary not found at ${coreBin}`);
   assertValidCoreProvenance(repoRoot, coreBin, {
     provenancePath: process.env.RUANGKIT_CORE_PROVENANCE?.trim() || undefined,
+    expectedProfile: process.env.RUANGKIT_CORE_PROFILE?.trim() || 'debug',
+    expectedFeatures: (process.env.RUANGKIT_CORE_FEATURES?.trim() || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
   });
   assert.ok(brokerImage, 'RUANGKIT_MOSQUITTO_IMAGE is required (pinned Eclipse Mosquitto 2.x podman image)');
   assert.ok(homeAssistantImage, 'RUANGKIT_HOMEASSISTANT_IMAGE is required (Home Assistant podman image)');
