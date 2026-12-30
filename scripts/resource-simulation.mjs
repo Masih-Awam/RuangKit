@@ -6,6 +6,7 @@
 // Requires podman/docker with RUANGKIT_MOSQUITTO_IMAGE and a built Core binary.
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +27,15 @@ const coreBin = process.env.RUANGKIT_CORE_BIN || path.join(repoRoot, 'ruangkit-c
 const brokerImage = process.env.RUANGKIT_MOSQUITTO_IMAGE;
 const runtime = process.env.RUANGKIT_CONTAINER_RUNTIME || 'podman';
 const volumeSuffix = runtime === 'podman' ? ':Z' : '';
+
+function randomSecret() {
+  return crypto.randomBytes(18).toString('hex');
+}
+
+const brokerCredentials = {
+  gateway: randomSecret(),
+  local: randomSecret(),
+};
 
 function log(message) {
   process.stdout.write(`[resource-sim] ${message}\n`);
@@ -58,8 +68,8 @@ function setupBroker(dir) {
     ['user gateway-user', 'topic readwrite ruangkit/v1/gateways/#', '', 'user local-user', 'topic readwrite #', ''].join('\n')
   );
   [
-    ['gateway-user', 'gateway-pass'],
-    ['local-user', 'local-pass'],
+    ['gateway-user', brokerCredentials.gateway],
+    ['local-user', brokerCredentials.local],
   ].forEach(([user, pass], index) => {
     container([
       'run', '--rm',
@@ -135,13 +145,13 @@ async function main() {
       enabled: true,
       brokerUrl: `mqtt://127.0.0.1:${brokerPort}`,
       username: 'gateway-user',
-      password: 'gateway-pass',
+      password: brokerCredentials.gateway,
     });
     assert.equal(north.status, 200, JSON.stringify(north.body));
     const localConfig = await api(baseUrl, 'POST', '/api/v1/mqtt/configure', adminToken, {
       brokerUrl: `mqtt://127.0.0.1:${brokerPort}`,
       username: 'local-user',
-      password: 'local-pass',
+      password: brokerCredentials.local,
     });
     assert.equal(localConfig.status, 200, JSON.stringify(localConfig.body));
     await waitUntil('northbound connected', async () => (await api(baseUrl, 'GET', '/api/v1/integrations', adminToken)).body?.northboundMqtt?.status === 'connected', 20_000);
@@ -186,7 +196,7 @@ async function main() {
       assert.equal(response.status, 201, JSON.stringify(response.body));
       deviceIds.push(response.body.id);
     }
-    local = await connectClient(brokerPort, 'local-user', 'local-pass', 'sim-local');
+    local = await connectClient(brokerPort, 'local-user', brokerCredentials.local, 'sim-local');
     const metricsBefore = procMetrics(core.pid);
     const latencySamples = [];
     let sent = 0;
@@ -275,7 +285,7 @@ async function main() {
     } catch {
       // old broker connection was dropped by the outage
     }
-    local = await connectClient(brokerPort, 'local-user', 'local-pass', 'sim-local-reconnected');
+    local = await connectClient(brokerPort, 'local-user', brokerCredentials.local, 'sim-local-reconnected');
     let recovered = null;
     const recoveryDeadline = Date.now() + 20_000;
     while (Date.now() < recoveryDeadline) {

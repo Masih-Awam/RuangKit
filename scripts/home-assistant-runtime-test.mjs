@@ -13,6 +13,7 @@
 // and discovery disable removing the HA entity.
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,6 +35,17 @@ const brokerImage = process.env.RUANGKIT_MOSQUITTO_IMAGE;
 const homeAssistantImage = process.env.RUANGKIT_HOMEASSISTANT_IMAGE;
 const containerRuntime = process.env.RUANGKIT_CONTAINER_RUNTIME || 'podman';
 const volumeSuffix = containerRuntime === 'podman' ? ':Z' : '';
+
+function randomSecret() {
+  return crypto.randomBytes(18).toString('hex');
+}
+
+const haAdminPassword = randomSecret();
+const brokerCredentials = {
+  gateway: randomSecret(),
+  ha: randomSecret(),
+  local: randomSecret(),
+};
 
 function log(message) {
   process.stdout.write(`[ha-it] ${message}\n`);
@@ -81,9 +93,9 @@ function writeBrokerConfig(dir) {
     ].join('\n')
   );
   const users = [
-    ['gateway-user', 'gateway-pass'],
-    ['ha-user', 'ha-pass'],
-    ['local-user', 'local-pass'],
+    ['gateway-user', brokerCredentials.gateway],
+    ['ha-user', brokerCredentials.ha],
+    ['local-user', brokerCredentials.local],
   ];
   users.forEach(([user, pass], index) => {
     container([
@@ -189,13 +201,13 @@ async function main() {
       enabled: true,
       brokerUrl: `mqtt://127.0.0.1:${brokerPort}`,
       username: 'gateway-user',
-      password: 'gateway-pass',
+      password: brokerCredentials.gateway,
     });
     assert.equal(mqttConfig.status, 200, JSON.stringify(mqttConfig.body));
     const localConfig = await api(baseUrl, 'POST', '/api/v1/mqtt/configure', adminToken, {
       brokerUrl: `mqtt://127.0.0.1:${brokerPort}`,
       username: 'local-user',
-      password: 'local-pass',
+      password: brokerCredentials.local,
     });
     assert.equal(localConfig.status, 200, JSON.stringify(localConfig.body));
     await waitUntil(
@@ -255,7 +267,7 @@ async function main() {
     });
     assert.equal(register.status, 201, JSON.stringify(register.body));
     const deviceId = register.body.id;
-    const local = await connectClient(brokerPort, 'local-user', 'local-pass', 'ha-test-local');
+    const local = await connectClient(brokerPort, 'local-user', brokerCredentials.local, 'ha-test-local');
     clients.push(local.client);
     await local.subscribe(['devices/lamp/set']);
     await local.publish('devices/lamp/state', { power: true, brightness: 80 });
@@ -293,7 +305,7 @@ async function main() {
       client_id: `${haBase}/`,
       name: 'RK Admin',
       username: 'rkadmin',
-      password: 'rkadmin-password-123',
+      password: haAdminPassword,
       language: 'en',
     });
     assert.equal(onboarding.status, 200, JSON.stringify(onboarding.body));
@@ -329,7 +341,7 @@ async function main() {
         port: 1883,
         protocol: '3.1.1',
         username: 'ha-user',
-        password: 'ha-pass',
+        password: brokerCredentials.ha,
         other_settings: {
           set_client_cert: false,
           set_ca_cert: 'off',
