@@ -2,12 +2,6 @@ name: Verify Core signing key pin
 
 on:
   workflow_dispatch:
-  push:
-    branches: [dev]
-    paths:
-      - '.github/workflows/signing-key-check.yml'
-      - 'ruangkit-core/installer/install.sh'
-      - 'ruangkit-core/installer/install.ps1'
 
 permissions: {}
 
