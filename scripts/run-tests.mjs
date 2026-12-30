@@ -133,14 +133,10 @@ export function runTests(root, argv, options = {}) {
     if (parsed.coverage) vitestArgs.push('--coverage');
     vitestArgs.push(...parsed.extraVitestArgs);
     const command = options.vitestCommand || vitest;
-    const existingNodeOptions = process.env.NODE_OPTIONS?.trim() || '';
-    const nodeOptions = existingNodeOptions.includes('--disable-warning=ExperimentalWarning')
-      ? existingNodeOptions
-      : `${existingNodeOptions} --disable-warning=ExperimentalWarning`.trim();
     const result = spawnSync(command, vitestArgs, {
       cwd: root,
       stdio: 'inherit',
-      env: { ...process.env, ...env, NODE_OPTIONS: nodeOptions },
+      env: { ...process.env, ...env },
     });
     if (result.error) throw result.error;
     return result.status ?? 1;
