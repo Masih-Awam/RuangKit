@@ -228,24 +228,32 @@ unapproved/untracked) rather than syncing a different input. Snapshot
 collection uses `lstat` and rejects symlinks/non-regular entries. SSH alias,
 remote root, job names and include paths are strictly validated (relative safe
 root, no `.`/`..`/absolute/control characters). Each sync creates a fresh
-unique job directory by default (or refuses an existing explicit `--job`);
-other jobs are never deleted or overwritten. `--cleanup-job <id>` is an
-explicit scoped cleanup that only removes that validated job directory when it
-contains our `.rk-snapshot.json` metadata marker. Local files are re-hashed
-after archive creation to detect changes during snapshot preparation. The
-archive SHA-256 is checked before extraction; a transient per-file manifest is
-then verified inside the fresh job by Node, checking every extracted path,
+unique job directory by default via atomic exclusive `mkdir` (no check-then-
+create race) and refuses an existing explicit `--job`; failures after
+acquisition remove only the directory acquired by that operation, and other
+jobs are never deleted or overwritten. Each job has a synchronized lifecycle in
+`.rk-state`: extraction writes `idle` for non-run jobs or `queued` for `--run`
+jobs; the run holds a per-job `flock`, transitions to `running`, and records
+`completed` on exit (including nonzero runs). `--cleanup-job <id>` requires our
+`.rk-snapshot.json` metadata and an `idle`/`completed` state, acquires the
+per-job lock non-blocking, rechecks state, and removes only that validated job
+directory; queued/running/busy jobs are refused. Local files are re-hashed after
+archive creation to detect changes during snapshot preparation. The archive
+SHA-256 is checked before extraction; a transient per-file manifest is then
+verified inside the fresh job by Node, checking every extracted path,
 regular-file type, per-file SHA-256, unexpected/missing files, overall snapshot
-digest and file count before writing metadata and deleting the transient files.
-No secrets/keys/certs/databases/logs/generated trees are transferred. `--run`
-executes under an exclusive `flock` per remote root with persistent
-`caches/cargo-target` and `caches/npm` preserved; the Core build wrapper also
-serializes target/artifact publication, preventing overlapping jobs from racing
-shared caches or overwriting artifacts. Tests use harmless local fixtures for
-approval/policy, tracked-only default, explicit include, omitted required input,
-symlink rejection, rename/deletion/no-HEAD, overlapping jobs, overwrite refusal,
-scoped cleanup, local mutation during snapshot, post-extraction digest mismatch
-and unsafe argument rejection.
+digest and file count before writing state/metadata and deleting the transient
+files. No secrets/keys/certs/databases/logs/generated trees are transferred.
+`--run` executes under the exclusive shared cache `flock` plus the per-job lock
+with persistent `caches/cargo-target` and `caches/npm` preserved; the Core
+build wrapper also serializes target/artifact publication, preventing
+overlapping jobs from racing shared caches or overwriting artifacts. Tests use
+harmless real fixtures for approval/policy, tracked-only default, explicit
+include, omitted required input, symlink rejection, rename/deletion/no-HEAD,
+overlapping jobs, overwrite refusal, concurrent same-name reservation races,
+active-job cleanup refusal/completion cleanup, scoped cleanup, local mutation
+during snapshot, post-extraction digest mismatch and unsafe argument
+rejection.
 
 **Affected planner (R3):** `scripts/affected.mjs` combines Cargo metadata
 (normal + dev dependents), TS import graph, workspace manifests and tsconfig
@@ -286,7 +294,7 @@ same-origin web serving. No new mandatory configuration or wire version.
 ### Remote checks (R2a/R2b final snapshot)
 
 Environment: `ssh sandbox` as in section 1, fresh isolated jobs created by
-`scripts/sync-remote.mjs`, plain `npm ci` (278 packages, exit 0, warning-free),
+`scripts/sync-remote.mjs`, plain `npm ci` (272 packages, exit 0; upstream deprecation warning recorded),
 persistent `CARGO_TARGET_DIR`/npm cache under `rk-issue5/caches`. Completed
 development jobs and old generated verified-artifact copies were removed with
 the explicit scoped cleanup path; persistent dependency/incremental caches were
@@ -296,9 +304,9 @@ Docker assets were removed afterwards.
 
 | Check | Result |
 | --- | --- |
-| `npm ci --no-audit --no-fund` in fresh job | PASS (278 packages; no npm deprecation warnings; plain documented command, no ignore-scripts) |
+| `npm ci --no-audit --no-fund` in fresh job | PASS (272 packages; plain documented command, no ignore-scripts; upstream deprecation warning for transitive `node-domexception@1.0.0` recorded and accepted) |
 | `npm run lint` / `check:lines` / `check:boundaries` | PASS; 0 lines violations; boundary guard passes real repo |
-| `npm run test:scripts` | PASS, 51/51 (boundary/affected real fixtures, shared input policy, trusted build wrapper, sync safety, line, run-tests) |
+| `npm run test:scripts` | PASS, 53/53 (boundary/affected real fixtures, shared input policy, trusted build wrapper, sync safety incl. atomic reservation and active cleanup lifecycle, line, run-tests) |
 | `npm run build` | PASS (contracts, web Vite lazy chunks, server) |
 | `npm test` | PASS, 55 files / 144 tests (including Rust Core contract with wrapper-built verified artifact; expected error-path `console.error` assertions are not warnings) |
 | `npm audit --omit=dev` | PASS, 0 vulnerabilities |
@@ -309,7 +317,7 @@ Docker assets were removed afterwards.
 | Exact artifact proof local -> sandbox -> local | PASS: local/remote Core source digest equal (`6807909c262a8c91353cc753052d48c73f2de72e1509170de600b9806b2d4102`, 141 files); wrapper built from Cargo JSON artifact remotely with schema-2 manifest; SCP retrieved binary+manifest to local temp; local SHA-256 matched manifest, ELF x86-64 GNU/Linux glibc dynamic; local checkout verify passed; isolated CLI version/help/setup(0600 .env + 0600 DB)/healthcheck(exit 1 without service) smoke passed |
 | Negative provenance proofs | PASS: tampered binary fails SHA; release profile/extra features/aarch64 target mismatches fail; stale temp checkout after actual Core source edit fails source digest; `core-provenance build --binary` exits 2 (no post-hoc stamping); fake-Cargo tests cover build failure, source mutation during build and artifact overwrite refusal |
 | Negative sync proofs | PASS: overlapping jobs preserved, explicit job overwrite refused, scoped cleanup only with metadata marker (preserves caches/other jobs), untracked required Core input fails unless explicitly included, denied explicit include fails, symlink rejection, local mutation during snapshot detection, post-extraction per-file digest mismatch fails closed, unsafe host/root/job/include rejected |
-| Warning cleanup | PASS: final `npm ci`/`npm test` logs contain no npm deprecation warnings or Node ExperimentalWarning (google-auth-library 9.15.1 + uuid 11 override; targeted Node 22 `--disable-warning=ExperimentalWarning` for `node:sqlite` in test/dev/start launchers; Node 26 needs no warning); server shutdown safety timer is idempotent and cleared on close |
+| Accepted upstream warnings | Node 22 emits its expected `ExperimentalWarning` for experimental `node:sqlite`; `npm ci` emits the upstream deprecation warning for transitive `node-domexception@1.0.0` via `google-auth-library` 11.x → `gaxios`/`node-fetch` 3/`fetch-blob`. Both are recorded as accepted upstream warnings, not failures; no global warning suppression, dependency downgrade or broad override is used. The separate server shutdown safety timer fix remains covered by the full server tests. |
 
 Not run: native Windows/macOS installer lifecycle, physical device/LAN E2E,
 real credentials/release signing (deferred to #3; no hardware, release, tag,

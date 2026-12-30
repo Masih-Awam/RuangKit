@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
   buildRemoteRunCommand,
   cleanupRemoteJob,
@@ -14,6 +15,10 @@ import {
   syncRemote,
   verifySnapshotUnchanged,
 } from '../sync-remote.mjs';
+
+const syncRemoteModuleUrl = pathToFileURL(
+  path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'sync-remote.mjs')
+).href;
 
 function makeGitRepo() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sync-'));
@@ -76,6 +81,92 @@ function localSsh(home) {
     }
     return { status: result.status, stdout, stderr };
   };
+}
+function localRunCommand(home) {
+  return (host, command) =>
+    spawnSync('bash', ['-c', command], {
+      cwd: home,
+      env: { ...process.env, HOME: home },
+      stdio: 'ignore',
+    });
+}
+
+function writeSyncChildScript(dir) {
+  const scriptPath = path.join(dir, 'sync-child.mjs');
+  fs.writeFileSync(
+    scriptPath,
+    `import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { syncRemote } from ${JSON.stringify(syncRemoteModuleUrl)};
+const home = process.env.RK_TEST_HOME;
+const barrier = process.env.RK_TEST_BARRIER || '';
+const id = process.env.RK_TEST_CHILD_ID || '';
+function runLocal(command, input) {
+  const opts = {
+    cwd: home,
+    env: { ...process.env, HOME: home },
+    input: input === undefined ? undefined : (Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8')),
+    maxBuffer: 64 * 1024 * 1024,
+  };
+  if (input === undefined) opts.encoding = 'utf8';
+  const result = spawnSync('bash', ['-c', command], opts);
+  if (result.error) throw result.error;
+  const stdout = Buffer.isBuffer(result.stdout) ? result.stdout.toString('utf8') : result.stdout || '';
+  const stderr = Buffer.isBuffer(result.stderr) ? result.stderr.toString('utf8') : result.stderr || '';
+  if (result.status !== 0) throw new Error(\`remote command failed (\${result.status}): \${stderr}\n\${stdout}\`.trim());
+  return { status: result.status, stdout, stderr };
+}
+const ssh = (host, command, options = {}) => {
+  if (barrier && command.includes('sha256sum')) {
+    fs.mkdirSync(barrier, { recursive: true });
+    fs.writeFileSync(path.join(barrier, id + '.ready'), '');
+    const until = Date.now() + 8000;
+    while (Date.now() < until) {
+      if (fs.readdirSync(barrier).filter((f) => f.endsWith('.ready')).length >= 2) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  return runLocal(command, options.input);
+};
+const runCommand = (host, command) => spawnSync('bash', ['-c', command], {
+  cwd: home,
+  env: { ...process.env, HOME: home },
+  stdio: 'ignore',
+});
+const options = JSON.parse(process.env.RK_TEST_OPTIONS);
+try {
+  const result = syncRemote(
+    { ...options, host: 'sandbox', remoteRoot: 'rk-test', localRoot: process.env.RK_TEST_REPO },
+    { ssh, runCommand }
+  );
+  process.exit(result.status || 0);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
+`
+  );
+  return scriptPath;
+}
+
+function waitForChild(child) {
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += String(chunk);
+  });
+  return new Promise((resolve) => {
+    child.on('close', (code) => resolve({ code, stderr }));
+  });
+}
+
+async function waitFor(predicate, timeoutMs = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error('Timed out waiting for fixture condition');
 }
 
 test('snapshot approval deny secrets/data/generated and allows source/public contracts', () => {
@@ -256,6 +347,7 @@ test('overlapping jobs are preserved, existing jobs are not overwritten, and cle
     assert.equal(first.jobId, 'job-one');
     const jobOneDir = path.join(home, 'rk-test/jobs/job-one');
     assert.ok(fs.existsSync(path.join(jobOneDir, '.rk-snapshot.json')));
+    assert.equal(fs.readFileSync(path.join(jobOneDir, '.rk-state'), 'utf8').trim(), 'idle');
     const firstMetadata = fs.readFileSync(path.join(jobOneDir, '.rk-snapshot.json'), 'utf8');
 
     syncRemote({ host: 'sandbox', remoteRoot: 'rk-test', localRoot: root, job: 'job-two' }, { ssh });
@@ -285,10 +377,14 @@ test('overlapping jobs are preserved, existing jobs are not overwritten, and cle
       rootExpr: '"$HOME"/\'rk-test\'',
       cacheExpr: '"$HOME"/\'rk-test\'/caches',
       jobExpr: '"$HOME"/\'rk-test\'/jobs/job-two',
+      jobLockExpr: '"$HOME"/\'rk-test\'/locks/job-job-two.lock',
     });
     assert.match(runCommand, /flock -x 9/);
+    assert.match(runCommand, /flock -x 8/);
     assert.match(runCommand, /CARGO_TARGET_DIR=/);
     assert.match(runCommand, /npm_config_cache=/);
+    assert.match(runCommand, /printf 'running/);
+    assert.match(runCommand, /completed/);
     assert.throws(
       () => cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: 'job-one' }, { ssh }),
       /Refusing to remove job without snapshot metadata/
@@ -352,6 +448,95 @@ test('local source mutation during snapshot preparation and post-extraction file
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('cleanup refuses active jobs until the run completes, then removes completed and failed jobs', async () => {
+  const { root } = makeGitRepo();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sync-home-'));
+  const ssh = localSsh(home);
+  try {
+    const childScript = writeSyncChildScript(home);
+    const child = spawn(process.execPath, [childScript], {
+      env: {
+        ...process.env,
+        RK_TEST_HOME: home,
+        RK_TEST_REPO: root,
+        RK_TEST_OPTIONS: JSON.stringify({
+          job: 'active-job',
+          run: 'touch started; while [ ! -f release ]; do sleep 0.05; done',
+        }),
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    const completion = waitForChild(child);
+    const jobDir = path.join(home, 'rk-test/jobs/active-job');
+    await waitFor(
+      () =>
+        fs.existsSync(path.join(jobDir, 'started')) &&
+        fs.existsSync(path.join(jobDir, '.rk-state')) &&
+        fs.readFileSync(path.join(jobDir, '.rk-state'), 'utf8').trim() === 'running'
+    );
+    assert.throws(
+      () => cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: 'active-job' }, { ssh }),
+      /Refusing to remove active job .*state=running/
+    );
+    assert.ok(fs.existsSync(path.join(jobDir, '.rk-snapshot.json')));
+    fs.writeFileSync(path.join(jobDir, 'release'), '');
+    const finished = await completion;
+    assert.equal(finished.code, 0, finished.stderr);
+    assert.equal(fs.readFileSync(path.join(jobDir, '.rk-state'), 'utf8').trim(), 'completed');
+    cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: 'active-job' }, { ssh });
+    assert.equal(fs.existsSync(jobDir), false);
+
+    const failed = syncRemote(
+      { host: 'sandbox', remoteRoot: 'rk-test', localRoot: root, job: 'failed-job', run: 'exit 7' },
+      { ssh, runCommand: localRunCommand(home) }
+    );
+    assert.equal(failed.status, 7);
+    const failedDir = path.join(home, 'rk-test/jobs/failed-job');
+    assert.equal(fs.readFileSync(path.join(failedDir, '.rk-state'), 'utf8').trim(), 'completed');
+    cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: 'failed-job' }, { ssh });
+    assert.equal(fs.existsSync(failedDir), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('concurrent explicit same-name syncs reserve the job atomically and only one succeeds', async () => {
+  const { root } = makeGitRepo();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sync-home-'));
+  const barrier = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sync-barrier-'));
+  try {
+    const childScript = writeSyncChildScript(home);
+    const startChild = (id) =>
+      spawn(process.execPath, [childScript], {
+        env: {
+          ...process.env,
+          RK_TEST_HOME: home,
+          RK_TEST_REPO: root,
+          RK_TEST_BARRIER: barrier,
+          RK_TEST_CHILD_ID: id,
+          RK_TEST_OPTIONS: JSON.stringify({ job: 'race-job' }),
+        },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    const children = [startChild('a'), startChild('b')];
+    const results = await Promise.all(children.map(waitForChild));
+    assert.equal(results.filter((item) => item.code === 0).length, 1);
+    const losers = results.filter((item) => item.code !== 0);
+    assert.equal(losers.length, 1);
+    assert.match(losers[0].stderr, /job already exists/);
+    const jobDir = path.join(home, 'rk-test/jobs/race-job');
+    assert.ok(fs.existsSync(path.join(jobDir, '.rk-snapshot.json')));
+    assert.equal(fs.readFileSync(path.join(jobDir, '.rk-state'), 'utf8').trim(), 'idle');
+    cleanupRemoteJob({ host: 'sandbox', remoteRoot: 'rk-test', job: 'race-job' }, { ssh: localSsh(home) });
+    assert.equal(fs.existsSync(jobDir), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(barrier, { recursive: true, force: true });
   }
 });
 

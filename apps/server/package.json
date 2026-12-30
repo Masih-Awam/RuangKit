@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --disable-warning=ExperimentalWarning --import tsx ../../scripts/dev-server.ts",
+    "dev": "tsx ../../scripts/dev-server.ts",
     "build": "tsc -b tsconfig.json --pretty false",
-    "start": "node --disable-warning=ExperimentalWarning --import tsx ../../scripts/start-server.ts",
+    "start": "tsx ../../scripts/start-server.ts",
     "lint": "tsc -b tsconfig.json --pretty false && tsc -p tsconfig.test.json --pretty false",
     "test": "node ../../scripts/run-tests.mjs server"
   },
@@ -14,7 +14,7 @@
     "@ruangkit/contracts": "1.0.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
-    "google-auth-library": "^9.15.1",
+    "google-auth-library": "^11.4.1",
     "helmet": "^9.0.0",
     "mqtt": "^5.17.0",
     "undici": "^8.14.1",

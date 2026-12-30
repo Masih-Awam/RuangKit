@@ -420,7 +420,12 @@ function generateJobId(digest) {
   return validateJobName(`snapshot-${digest.slice(0, 12)}-${suffix}`);
 }
 
-export function buildRemoteRunCommand(runCommand, { rootExpr, cacheExpr, jobExpr }) {
+function jobLockExpression(rootExpr, jobId) {
+  validateJobName(jobId);
+  return `${rootExpr}/locks/job-${jobId}.lock`;
+}
+
+export function buildRemoteRunCommand(runCommand, { rootExpr, cacheExpr, jobExpr, jobLockExpr }) {
   return [
     'set -eu',
     `mkdir -p ${cacheExpr}/cargo-target ${cacheExpr}/npm ${rootExpr}/locks`,
@@ -428,6 +433,12 @@ export function buildRemoteRunCommand(runCommand, { rootExpr, cacheExpr, jobExpr
     `export npm_config_cache=${cacheExpr}/npm`,
     `exec 9>${rootExpr}/locks/run.lock`,
     'flock -x 9',
+    `exec 8>${jobLockExpr}`,
+    'flock -x 8',
+    `jobState=${jobExpr}/.rk-state`,
+    `printf 'running\\n' > "$jobState.tmp"`,
+    `mv "$jobState.tmp" "$jobState"`,
+    `trap 'rc=$?; printf "completed\\n" > "$jobState.tmp" 2>/dev/null || true; mv "$jobState.tmp" "$jobState" 2>/dev/null || true; exit "$rc"' EXIT`,
     `cd ${jobExpr}`,
     `sh -c ${shellQuote(runCommand)}`,
   ].join('; ');
@@ -438,12 +449,22 @@ export function cleanupRemoteJob(options, deps = {}) {
   const rootExpr = remoteRootExpression(options.remoteRoot);
   const jobId = validateJobName(options.job || options.cleanupJob);
   const jobExpr = `${rootExpr}/jobs/${jobId}`;
+  const jobLockExpr = jobLockExpression(rootExpr, jobId);
   const command = [
     'set -eu',
     `job=${jobExpr}`,
+    `lock=${jobLockExpr}`,
     '[ -f "$job/.rk-snapshot.json" ] || { echo "Refusing to remove job without snapshot metadata: $job" >&2; exit 1; }',
+    '[ -f "$job/.rk-state" ] || { echo "Refusing to remove job without lifecycle state: $job" >&2; exit 1; }',
+    'state="$(cat "$job/.rk-state")"',
+    'case "$state" in idle|completed) ;; *) echo "Refusing to remove active job $job (state=$state)" >&2; exit 1;; esac',
+    `mkdir -p ${rootExpr}/locks`,
+    'exec 8>"$lock"',
+    'if ! flock -n 8; then echo "Refusing to remove busy job $job (lock held)" >&2; exit 1; fi',
+    'state="$(cat "$job/.rk-state" 2>/dev/null || true)"',
+    'case "$state" in idle|completed) ;; *) echo "Refusing to remove active job $job (state=$state)" >&2; exit 1;; esac',
     'rm -rf -- "$job"',
-    `echo "Removed completed job $job"`,
+    'echo "Removed completed job $job"',
   ].join('; ');
   return executeSsh(host, command, {}, deps);
 }
@@ -525,6 +546,7 @@ export function syncRemote(options, deps = {}) {
     entries: snapshot.entries,
   };
   executeSsh(host, `set -eu; umask 077; cat > ${manifestExpr}`, { input: `${JSON.stringify(manifest)}\n` }, deps);
+  const initialState = options.run ? 'queued' : 'idle';
   const verifyAndExtract = [
     'set -eu',
     `incoming=${incomingExpr}`,
@@ -532,18 +554,19 @@ export function syncRemote(options, deps = {}) {
     `job=${jobExpr}`,
     `actual="$(sha256sum "$incoming" | awk '{print $1}')"`,
     `[ "$actual" = ${shellQuote(archive.sha256)} ] || { rm -f "$incoming" "$manifest"; echo "snapshot archive checksum mismatch: expected ${archive.sha256} got $actual" >&2; exit 1; }`,
-    `[ ! -e "$job" ] && [ ! -L "$job" ] || { rm -f "$incoming" "$manifest"; echo "job already exists: $job" >&2; exit 1; }`,
-    'mkdir -p "$job"',
+    `if ! mkdir "$job" 2>/dev/null; then rm -f "$incoming" "$manifest"; echo "job already exists: $job" >&2; exit 1; fi`,
     'if ! tar -xzf "$incoming" -C "$job"; then rm -rf -- "$job"; rm -f "$incoming" "$manifest"; exit 1; fi',
     `if ! node -e ${shellQuote(REMOTE_VERIFY_SCRIPT)} "$job" "$manifest"; then rm -rf -- "$job"; rm -f "$incoming" "$manifest"; exit 1; fi`,
     'rm -f "$incoming" "$manifest"',
+    `printf '%s\\n' ${shellQuote(initialState)} > "$job/.rk-state"`,
     `printf '%s\\n' ${shellQuote(JSON.stringify(metadata))} > "$job/.rk-snapshot.json"`,
     `echo "Synced snapshot ${snapshot.digest} (${snapshot.fileCount} files, commit ${snapshot.commit || 'none'}${snapshot.dirty ? ' dirty' : ''}) to $job"`,
   ].join('; ');
   executeSsh(host, verifyAndExtract, {}, deps);
   let runStatus = 0;
   if (options.run) {
-    const command = buildRemoteRunCommand(options.run, { rootExpr, cacheExpr, jobExpr });
+    const jobLockExpr = jobLockExpression(rootExpr, jobId);
+    const command = buildRemoteRunCommand(options.run, { rootExpr, cacheExpr, jobExpr, jobLockExpr });
     const runRemote =
       deps.runCommand ||
       ((runHost, runCommand) =>
