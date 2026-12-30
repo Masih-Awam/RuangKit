@@ -1,5 +1,6 @@
 use super::env::{default_env_path, set_env_path};
 use super::tui::tui_command;
+use super::usage;
 use ruangkit_core::config::CoreConfig;
 use std::{
     io::{self, Write},
@@ -110,6 +111,12 @@ pub(crate) fn install_command_at_inner(
     let env_path = data_dir.join(".env");
     std::fs::create_dir_all(data_dir)?;
     std::fs::create_dir_all(bin_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The data directory holds .env and the SQLite database/secret material.
+        std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     let mut selected_cloud_mqtt = cloud_mqtt.map(str::to_owned);
     if selected_cloud_mqtt.is_none() {
         if let Some(path) = seed_config {
@@ -208,7 +215,7 @@ pub(crate) fn setup_command(
             "--env" | "--cloud-url" | "--cloud-mqtt" | "--core-db-path" => {
                 let Some(value) = args.get(i + 1) else {
                     writeln!(stderr, "{} requires a value", args[i])?;
-                    return Err("invalid setup arguments".into());
+                    return usage("invalid setup arguments");
                 };
                 match args[i].as_str() {
                     "--env" => env_path = Some(PathBuf::from(value)),
@@ -232,13 +239,13 @@ pub(crate) fn setup_command(
             }
             "--config" => {
                 if args.get(i + 1).is_none() {
-                    return Err("--config requires a path".into());
+                    return usage("--config requires a path");
                 }
                 i += 2;
             }
             value => {
                 writeln!(stderr, "Unknown setup argument: {value}")?;
-                return Err("invalid setup arguments".into());
+                return usage("invalid setup arguments");
             }
         }
     }
@@ -291,3 +298,7 @@ pub(crate) fn setup_command(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../test/cli/setup.rs"]
+mod tests;

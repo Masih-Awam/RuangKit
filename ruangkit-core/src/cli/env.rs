@@ -1,3 +1,4 @@
+use super::usage;
 use ruangkit_core::security;
 use std::{
     io::Write,
@@ -6,9 +7,17 @@ use std::{
 
 const ENV_SPECS: &[(&str, bool)] = &[
     ("CORE_PORT", false),
+    ("CORE_BIND_HOST", false),
     ("CORE_NAME", false),
     ("CORE_AUTH_TOKEN", true),
+    ("CORE_READ_TOKEN", true),
+    ("CORE_CONTROL_TOKEN", true),
     ("CORE_DB_PATH", false),
+    ("CORE_TLS_CERT", false),
+    ("CORE_TLS_KEY", false),
+    ("CORE_COMMAND_TIMEOUT_SECONDS", false),
+    ("CORE_COMMAND_RETENTION_SECONDS", false),
+    ("DEVICE_STALE_AFTER_SECONDS", false),
     ("CLOUD_MQTT_URL", false),
     ("CLOUD_MQTT_USER", false),
     ("CLOUD_MQTT_PASS", true),
@@ -28,8 +37,18 @@ const ENV_SPECS: &[(&str, bool)] = &[
     ("TUYA_CLIENT_ID", false),
     ("TUYA_CLIENT_SECRET", true),
     ("TUYA_UID", false),
+    ("TUYA_LAN_SUBNET", false),
     ("NGROK_AUTHTOKEN", true),
     ("RUANGKIT_SECRET_KEY", true),
+    ("NORTHBOUND_MQTT_URL", false),
+    ("NORTHBOUND_MQTT_USERNAME", false),
+    ("NORTHBOUND_MQTT_PASSWORD", true),
+    ("NORTHBOUND_TOPIC_ROOT", false),
+    ("NORTHBOUND_MQTT_ENABLED", false),
+    ("HA_MQTT_DISCOVERY", false),
+    ("HA_DISCOVERY_PREFIX", false),
+    ("HA_STATUS_TOPIC", false),
+    ("HA_EXPORT_ZIGBEE", false),
 ];
 
 pub(crate) fn default_env_path() -> PathBuf {
@@ -76,13 +95,18 @@ pub(crate) fn env_command(
             "--env" => {
                 let Some(path) = args.get(i + 1) else {
                     writeln!(stderr, "--env requires a path")?;
-                    return Err("invalid env arguments".into());
+                    return usage("invalid env arguments: --env requires a path");
                 };
                 env_path = Some(PathBuf::from(path));
                 i += 2;
             }
             value if value.starts_with("--env=") => {
-                env_path = Some(PathBuf::from(&value[6..]));
+                let path = &value[6..];
+                if path.is_empty() {
+                    writeln!(stderr, "--env requires a path")?;
+                    return usage("invalid env arguments: --env requires a path");
+                }
+                env_path = Some(PathBuf::from(path));
                 i += 1;
             }
             value => {
@@ -99,21 +123,21 @@ pub(crate) fn env_command(
         "help" | "-h" | "--help" => writeln!(stdout, "RuangKitCore .env CLI Manager:\n  ruangkit-core env init [--env .env] [--reveal]\n  ruangkit-core env list [--env .env] [--reveal]\n  ruangkit-core env set [--env .env] KEY=VALUE [...]\n  ruangkit-core env get [--env .env] [--reveal] KEY\n  ruangkit-core env gen-token [--env .env]\n  ruangkit-core env path [--env .env]")?,
         "path" => writeln!(stdout, "{} (exists={})", default_env_path().display(), default_env_path().exists())?,
         "get" => {
-            if words.len() != 2 { writeln!(stderr, "Usage: ruangkit-core env get [--env .env] [--reveal] KEY")?; return Err("invalid env get arguments".into()); }
+            if words.len() != 2 { writeln!(stderr, "Usage: ruangkit-core env get [--env .env] [--reveal] KEY")?; return usage("invalid env get arguments"); }
             let key = words[1].trim(); let value = get(key);
             let secret = ENV_SPECS.iter().any(|(name, secret)| *name == key && *secret);
             writeln!(stdout, "{}", if secret && !reveal { mask_secret(&value) } else { value })?;
         }
         "list" | "show" => {
             writeln!(stdout, "# File: {} (exists={})", default_env_path().display(), default_env_path().exists())?;
-            for (key, secret) in ENV_SPECS { let value = get(key); writeln!(stdout, "  {key:<24} = {}", if *secret && !reveal { mask_secret(&value) } else { value })?; }
+            for (key, secret) in ENV_SPECS { let value = get(key); writeln!(stdout, "  {key:<30} = {}", if *secret && !reveal { mask_secret(&value) } else { value })?; }
         }
         "set" => {
-            if words.len() < 2 { writeln!(stderr, "Usage: ruangkit-core env set [--env .env] KEY=VALUE ...")?; return Err("invalid env set arguments".into()); }
+            if words.len() < 2 { writeln!(stderr, "Usage: ruangkit-core env set [--env .env] KEY=VALUE ...")?; return usage("invalid env set arguments"); }
             let mut updates = Vec::new();
             for pair in &words[1..] {
-                let Some((key, value)) = pair.split_once('=') else { writeln!(stderr, "Expected KEY=VALUE")?; return Err("invalid env pair".into()); };
-                if !valid_env_key(key) || value.contains(['\n', '\r', '\0']) { writeln!(stderr, "Invalid environment key or value")?; return Err("invalid env pair".into()); }
+                let Some((key, value)) = pair.split_once('=') else { writeln!(stderr, "Expected KEY=VALUE")?; return usage("invalid env pair"); };
+                if !valid_env_key(key) || value.contains(['\n', '\r', '\0']) { writeln!(stderr, "Invalid environment key or value")?; return usage("invalid env pair"); }
                 updates.push((key.to_owned(), value.to_owned()));
             }
             ruangkit_core::envfile::set_many(&updates)?;
@@ -128,7 +152,7 @@ pub(crate) fn env_command(
         }
         "gen-token" => { ruangkit_core::envfile::set_many(&[("CORE_AUTH_TOKEN".into(), generate_auth_token()?)])?; writeln!(stdout, "Updated CORE_AUTH_TOKEN in {} (value redacted)", default_env_path().display())?; }
         "generate" => writeln!(stdout, "{}", security::random_core_key()?)?,
-        _ => { writeln!(stderr, "unknown env subcommand: {action}")?; return Err("unknown env command".into()); }
+        _ => { writeln!(stderr, "unknown env subcommand: {action}")?; return usage("unknown env command"); }
     }
     Ok(())
 }
@@ -165,3 +189,7 @@ pub(crate) fn generate_auth_token() -> Result<String, std::io::Error> {
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ))
 }
+
+#[cfg(test)]
+#[path = "../../test/cli/env.rs"]
+mod tests;

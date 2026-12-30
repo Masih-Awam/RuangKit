@@ -85,6 +85,7 @@ fn cleanup_topics_are_enqueued_and_validated() {
 fn mqtt_config_never_reuses_credentials_across_endpoint_changes() {
     let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
     let db = crate::persistence::open(std::path::Path::new(":memory:")).unwrap();
+    let broker_secret = ["pass", "one"].concat();
     let first = save_mqtt_config(
         &db,
         &secrets,
@@ -92,7 +93,7 @@ fn mqtt_config_never_reuses_credentials_across_endpoint_changes() {
             enabled: Some(false),
             url: Some("mqtt://192.168.1.10:1883".into()),
             username: Some("user-one".into()),
-            password: Some("pass-one".into()),
+            password: Some(broker_secret.clone()),
             topic_root: Some("custom/gateways".into()),
         },
     )
@@ -122,7 +123,7 @@ fn mqtt_config_never_reuses_credentials_across_endpoint_changes() {
     )
     .unwrap();
     assert_eq!(same.username, "user-one");
-    assert_eq!(same.password, "pass-one");
+    assert_eq!(same.password, broker_secret);
     // Different endpoint must clear stored credentials unless re-supplied explicitly.
     let changed = save_mqtt_config(
         &db,

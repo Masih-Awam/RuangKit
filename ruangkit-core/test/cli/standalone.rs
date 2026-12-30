@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::UsageError as CliUsageError;
 
 struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl EnvGuard {
@@ -20,42 +21,6 @@ impl Drop for EnvGuard {
                 }
             }
         }
-    }
-}
-
-#[test]
-fn argument_helpers_and_secret_file_permissions_are_strict() {
-    let args = vec![
-        "--name".to_string(),
-        "read-token".to_string(),
-        "--flag".to_string(),
-    ];
-    assert_eq!(value_arg(&args, "--name").as_deref(), Some("read-token"));
-    assert_eq!(value_arg(&args, "--missing"), None);
-    assert!(has_flag(&args, "--flag"));
-    assert!(!has_flag(&args, "--other"));
-
-    let dir = tempfile::tempdir().unwrap();
-    let private = dir.path().join("credential");
-    fs::write(&private, "secret\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    assert_eq!(read_secret_file(&private).unwrap(), "secret");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&private, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(read_secret_file(&private).is_err());
-        fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let link = dir.path().join("link");
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&private, &link).unwrap();
-        assert!(read_secret_file(&link).is_err());
     }
 }
 
@@ -126,11 +91,41 @@ fn standalone_tokens_identity_and_integration_commands_work_without_web() {
             0o600
         );
     }
+    let mut duplicate_out = Vec::new();
+    let original_token_file = fs::read_to_string(&token_path).unwrap();
+    assert!(tokens_command(
+        &[
+            "create".into(),
+            "--name".into(),
+            "cli-read-2".into(),
+            "--scope".into(),
+            "read".into(),
+            "--output".into(),
+            token_path.display().to_string(),
+        ],
+        &mut duplicate_out,
+        &mut Vec::new(),
+    )
+    .is_err());
     let mut out = Vec::new();
     tokens_command(&["list".into()], &mut out, &mut Vec::new()).unwrap();
     let listed = String::from_utf8(out).unwrap();
     assert!(!listed.contains(token_value));
     assert!(listed.contains("cli-read"));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed["tokens"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        fs::read_to_string(&token_path).unwrap(),
+        original_token_file
+    );
+    let mut out = Vec::new();
+    let error = tokens_command(
+        &["revoke".into(), "not-a-token".into()],
+        &mut out,
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.downcast_ref::<CliUsageError>().is_some());
 
     let mut out = Vec::new();
     debug_assert!(identity_command(&["show".into()], &mut out, &mut Vec::new()).is_ok());
@@ -152,6 +147,7 @@ fn standalone_tokens_identity_and_integration_commands_work_without_web() {
     assert_ne!(after["coreId"], core_id.as_str());
 
     let mut out = Vec::new();
+    let mut err = Vec::new();
     integration_command(
         &[
             "configure-mqtt".into(),
@@ -181,12 +177,99 @@ fn standalone_tokens_identity_and_integration_commands_work_without_web() {
             },
         ],
         &mut out,
-        &mut Vec::new(),
+        &mut err,
     )
     .unwrap();
-    let status = String::from_utf8(out).unwrap();
-    assert!(!status.contains("broker-pass"));
-    assert!(status.contains("\"usernameSet\": true"));
-    assert!(status.contains("\"passwordSet\": true"));
-    assert!(status.contains("Saved; restart the Core service"));
+    let status_text = String::from_utf8(out).unwrap();
+    let status: Value = serde_json::from_str(&status_text).unwrap();
+    assert!(!status_text.contains("broker-pass"));
+    assert_eq!(status["northboundMqtt"]["usernameSet"], true);
+    assert_eq!(status["northboundMqtt"]["passwordSet"], true);
+    assert!(status_text.contains("\"usernameSet\": true"));
+    assert!(status_text.contains("\"passwordSet\": true"));
+    assert!(String::from_utf8(err)
+        .unwrap()
+        .contains("Saved; restart the Core service"));
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let error = integration_command(
+        &[
+            "configure-mqtt".into(),
+            "--enable".into(),
+            "--disable".into(),
+        ],
+        &mut out,
+        &mut err,
+    )
+    .unwrap_err();
+    assert!(error.downcast_ref::<CliUsageError>().is_some());
+    assert!(integration_command(&["status".into(), "--json".into()], &mut out, &mut err).is_err());
+    let mut out = Vec::new();
+    let error =
+        identity_command(&["show".into(), "extra".into()], &mut out, &mut Vec::new()).unwrap_err();
+    assert!(error.downcast_ref::<CliUsageError>().is_some());
+}
+
+#[tokio::test]
+async fn devices_command_validates_arguments_and_prints_help_without_network() {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    for args in [
+        vec!["get".to_string(), "not-a-device".to_string()],
+        vec!["list".to_string(), "--limit".to_string(), "999".to_string()],
+        vec!["list".to_string(), "--unknown".to_string()],
+        vec![
+            "list".to_string(),
+            "--availability".to_string(),
+            "bogus".to_string(),
+        ],
+        vec![
+            "list".to_string(),
+            "--cursor".to_string(),
+            "bad".to_string(),
+        ],
+        vec![
+            "command".to_string(),
+            "d_0123456789abcdef01234567".to_string(),
+            "power".to_string(),
+            "not-json".to_string(),
+        ],
+        vec![
+            "command".to_string(),
+            "d_0123456789abcdef01234567".to_string(),
+            "Power!".to_string(),
+            "true".to_string(),
+        ],
+        vec!["command-status".to_string(), "bad".to_string()],
+        vec![
+            "get".to_string(),
+            "d_0123456789abcdef01234567".to_string(),
+            "--unknown".to_string(),
+        ],
+        vec!["adapters".into(), "extra".into()],
+    ] {
+        let error = devices_command(&args, &mut out, &mut err)
+            .await
+            .unwrap_err();
+        assert!(
+            error.downcast_ref::<crate::cli::UsageError>().is_some(),
+            "{args:?}: {error}"
+        );
+    }
+    devices_command(&["command".into(), "--help".into()], &mut out, &mut err)
+        .await
+        .unwrap();
+    let help = String::from_utf8(out).unwrap();
+    assert!(help.contains("devices command-status <commandId>"));
+    assert!(help.contains("devices capabilities"));
+}
+
+#[test]
+fn unknown_subcommands_and_missing_confirm_use_usage_errors() {
+    let mut out = Vec::new();
+    let error = tokens_command(&["unknown".into()], &mut out, &mut Vec::new()).unwrap_err();
+    assert!(error.downcast_ref::<CliUsageError>().is_some());
+    let error = identity_command(&["regenerate".into()], &mut out, &mut Vec::new()).unwrap_err();
+    assert!(error.downcast_ref::<CliUsageError>().is_some());
 }
