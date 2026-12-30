@@ -1,0 +1,303 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, Download, RefreshCw, Terminal } from 'lucide-react';
+import { getSafeDownloadUrl } from '../../shared/utils/secureUrls.ts';
+
+type TargetOS = 'windows' | 'darwin' | 'linux';
+
+interface InstallerPackage {
+  id: string;
+  os: TargetOS;
+  arch: 'amd64' | 'arm64';
+  label: string;
+  format: 'exe' | 'app' | 'deb' | 'setup';
+  filename: string;
+  available: boolean;
+  primary: boolean;
+  url: string;
+  sizeBytes?: number;
+}
+
+interface CoreInstallerManifest {
+  version: string;
+  releasedAt: string;
+  cloudBaseUrl: string;
+  cloudMqttUrl: string;
+  prebuiltAvailableCount: number;
+  scripts: {
+    unix: string;
+    windows: string;
+  };
+  commands: {
+    unix: string;
+    windows: string;
+  };
+  bundleTarGzUrl: string;
+  bundleZipUrl: string;
+  packages: InstallerPackage[];
+}
+
+function detectInitialOS(): TargetOS {
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('win')) return 'windows';
+  if (ua.includes('mac')) return 'darwin';
+  return 'linux';
+}
+
+function formatSizeMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const CoreInstallerCard: React.FC = () => {
+  const [selectedOS, setSelectedOS] = useState<TargetOS>(detectInitialOS);
+  const [manifest, setManifest] = useState<CoreInstallerManifest | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const manifestControllerRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(false);
+
+  const loadManifest = async () => {
+    manifestControllerRef.current?.abort();
+    const controller = new AbortController();
+    manifestControllerRef.current = controller;
+    const { signal } = controller;
+    setLoading(true);
+    setError('');
+    try {
+      const resp = await fetch('/api/installer/core/manifest', {
+        headers: { Accept: 'application/json' },
+        signal,
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = (await resp.json()) as CoreInstallerManifest;
+      if (!signal.aborted) setManifest(data);
+    } catch {
+      if (!signal.aborted) setError('Unable to load installer right now.');
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void loadManifest();
+    return () => {
+      mountedRef.current = false;
+      manifestControllerRef.current?.abort();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const osPackages = useMemo(
+    () => (manifest?.packages || []).filter(
+      (p) => p.os === selectedOS && p.available && getSafeDownloadUrl(p.url) !== null
+    ),
+    [manifest, selectedOS]
+  );
+
+  const bundleUrl = manifest
+    ? getSafeDownloadUrl(selectedOS === 'windows' ? manifest.bundleZipUrl : manifest.bundleTarGzUrl)
+    : null;
+  const scriptUrl = manifest
+    ? getSafeDownloadUrl(
+        selectedOS === 'windows' ? manifest.scripts.windows : manifest.scripts.unix,
+        true
+      )
+    : null;
+
+  const cliCommand = useMemo(() => {
+    if (!manifest) return '';
+    return selectedOS === 'windows' ? manifest.commands.windows : manifest.commands.unix;
+  }, [manifest, selectedOS]);
+
+  const isCliBlockedByPreview = useMemo(() => {
+    if (!cliCommand) return false;
+    return cliCommand.includes('ais-dev-') || cliCommand.includes('ais-pre-');
+  }, [cliCommand]);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(cliCommand);
+      if (!mountedRef.current) return;
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
+    } catch {
+      // Clipboard blocked; ignore
+    }
+  };
+
+  return (
+    <section className="rk-card p-5 sm:p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] flex items-center justify-center shrink-0">
+            <Terminal className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+              Core Installer
+            </h2>
+            <p className="text-xs text-[#6C796F] dark:text-[#98A69B] truncate">
+              {manifest ? `v${manifest.version}` : 'v1.3.0'} · Auto-generates Auth Token · Opens TUI
+            </p>
+          </div>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Target operating system"
+          className="inline-flex items-center rounded-full bg-[#EFF4F0] dark:bg-[#1E2822] p-1 gap-0.5 max-w-full overflow-x-auto no-scrollbar"
+        >
+          {(
+            [
+              { id: 'windows', label: 'Windows' },
+              { id: 'darwin', label: 'macOS' },
+              { id: 'linux', label: 'Linux' },
+            ] as const
+          ).map((tab) => {
+            const active = selectedOS === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSelectedOS(tab.id)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${
+                  active
+                    ? 'bg-white dark:bg-[#2A362F] text-[#142217] dark:text-[#EEF4EF] shadow-xs'
+                    : 'text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {error && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#FDE8E4] dark:bg-[#3B1B16] px-3.5 py-2.5 text-xs text-[#D9482B] dark:text-[#FCA5A5]">
+          <span className="truncate">{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadManifest()}
+            className="inline-flex items-center gap-1 font-semibold whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Retry
+          </button>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {loading ? (
+          <div className="h-9 w-52 rounded-full bg-[#EFF4F0] dark:bg-[#1E2822] animate-pulse" />
+        ) : osPackages.length > 0 ? (
+          osPackages.map((pkg) => (
+            <a
+              key={pkg.id}
+              href={getSafeDownloadUrl(pkg.url) ?? undefined}
+              download={pkg.filename}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                pkg.primary
+                  ? 'bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D]'
+                  : 'bg-[#EFF4F0] dark:bg-[#1E2822] hover:bg-[#E1EAE2] dark:hover:bg-[#26322B] text-[#142217] dark:text-[#EEF4EF]'
+              }`}
+            >
+              <Download className={`w-3.5 h-3.5 ${pkg.primary ? 'text-[#14260D]' : 'text-[#556358] dark:text-[#98A69B]'}`} />
+              <span>{pkg.label}</span>
+              {pkg.sizeBytes ? (
+                <span className={pkg.primary ? 'text-[#14260D]/75' : 'text-[#6C796F] dark:text-[#98A69B]'}>
+                  {formatSizeMb(pkg.sizeBytes)}
+                </span>
+              ) : null}
+            </a>
+          ))
+        ) : manifest ? (
+          <>
+            {bundleUrl && (
+              <a
+                href={bundleUrl}
+                download={`ruangkit-core-v${manifest.version}.${selectedOS === 'windows' ? 'zip' : 'tar.gz'}`}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#14260D]" />
+                <span>Source Bundle ({selectedOS === 'windows' ? '.zip' : '.tar.gz'})</span>
+              </a>
+            )}
+            {scriptUrl && (
+              <a
+                href={scriptUrl}
+                download={selectedOS === 'windows' ? 'install-ruangkit-core.ps1' : 'install-ruangkit-core.sh'}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#EFF4F0] dark:bg-[#1E2822] hover:bg-[#E1EAE2] dark:hover:bg-[#26322B] text-[#142217] dark:text-[#EEF4EF]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#556358] dark:text-[#98A69B]" />
+                <span>{selectedOS === 'windows' ? 'install.ps1' : 'install.sh'}</span>
+              </a>
+            )}
+          </>
+        ) : null}
+      </div>
+
+      {cliCommand && !isCliBlockedByPreview ? (
+        <div className="flex items-center gap-2 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] px-3.5 py-2">
+          <span className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B] shrink-0 hidden sm:inline">
+            CLI
+          </span>
+          <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
+            <code className="block font-mono text-xs text-[#142217] dark:text-[#EEF4EF] whitespace-nowrap select-all">
+              {cliCommand}
+            </code>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#2A362F] border border-[#DCE5DD] dark:border-[#3A4A40] hover:bg-[#EFF4F0] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-[#559129] dark:text-[#8CE63C]" /> Copied
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5 text-[#556358] dark:text-[#98A69B]" /> Copy
+              </>
+            )}
+          </button>
+        </div>
+      ) : isCliBlockedByPreview ? (
+        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] px-3.5 py-2.5 space-y-1.5">
+          <p className="text-[11px] text-[#556358] dark:text-[#98A69B] leading-relaxed">
+            Download the Source Bundle above, extract it, and run:{' '}
+            <code className="font-mono text-[#142217] dark:text-[#EEF4EF] select-all">
+              {selectedOS === 'windows'
+                ? 'cargo build --release --bin ruangkit-core; .\\target\\release\\ruangkit-core.exe tui'
+                : 'cargo build --release --bin ruangkit-core; ./target/release/ruangkit-core tui'}
+            </code>
+          </p>
+        </div>
+      ) : null}
+
+      <div className="pt-3 border-t border-[#E3EAE4] dark:border-[#2A362F] grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4 text-xs">
+        <div className="min-w-0 truncate">
+          <span className="font-semibold text-[#142217] dark:text-[#EEF4EF]">Auto Token</span>
+          <span className="text-[#6C796F] dark:text-[#98A69B]"> · Random on install</span>
+        </div>
+        <div className="min-w-0 truncate">
+          <span className="font-semibold text-[#142217] dark:text-[#EEF4EF]">TUI Tab 6</span>
+          <span className="text-[#6C796F] dark:text-[#98A69B]"> · Z2M, Mosquitto, Service</span>
+        </div>
+        <div className="min-w-0 truncate">
+          <span className="font-semibold text-[#142217] dark:text-[#EEF4EF]">Reveal Token</span>
+          <span className="text-[#6C796F] dark:text-[#98A69B]"> · </span>
+          <span className="font-mono text-[#556358] dark:text-[#98A69B]">env get --reveal</span>
+        </div>
+      </div>
+    </section>
+  );
+};

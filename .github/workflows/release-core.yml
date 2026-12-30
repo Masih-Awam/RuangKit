@@ -42,14 +42,15 @@ jobs:
       - name: Node lint and tests
         run: |
           npm run lint
-          npm test -- --reporter=dot
+          npm run check:boundaries
+          npm test
 
       - name: Rust format, lint, and tests
         working-directory: ruangkit-core
         run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test --all-targets
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace --all-targets
 
       - name: Rust dependency audit
         working-directory: ruangkit-core
@@ -78,8 +79,8 @@ jobs:
         working-directory: ruangkit-core
         shell: pwsh
         run: |
-          cargo check --all-targets
-          cargo test --all-targets
+          cargo check --locked --workspace --all-targets
+          cargo test --locked --workspace --all-targets
 
   trust-anchor:
     needs: [verify, verify-windows]

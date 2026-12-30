@@ -10,8 +10,8 @@ name = "rk_security"
 path = "src/lib.rs"
 
 [dependencies]
-rand = "0.8"
-secrecy = { version = "0.10", features = ["serde"] }
-sha2 = "0.10"
+rand.workspace = true
+secrecy.workspace = true
+sha2.workspace = true
 subtle = "2"
-zeroize = "1"
+zeroize.workspace = true

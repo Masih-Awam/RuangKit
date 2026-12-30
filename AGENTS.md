@@ -18,47 +18,52 @@ These instructions apply to all first-party code and coding agents working in th
 
 Every first-party unit test must live in a dedicated **`test/` directory owned by the component it tests**. Do not place test bodies in production source files, beside production files, or in a shared repository-root test directory. Keep frontend, backend, and Rust Core suites separate.
 
-Use the actual existing component roots (do not rename production directories just to move tests):
+Use the actual workspace component roots:
 
 | Component | Production code | Test directory |
 | --- | --- | --- |
-| Node.js/TypeScript backend | `server/` (including root `server.ts` entry point) | `server/test/` |
-| React/TypeScript frontend | `src/` | `src/test/` |
-| Rust Edge Core | `ruangkit-core/src/` | `ruangkit-core/test/` |
+| Node.js/TypeScript backend | `apps/server/src/` (including `src/server.ts` entry point) | `apps/server/test/` |
+| React/TypeScript frontend | `apps/web/src/` | `apps/web/test/` |
+| Shared TS contracts | `packages/contracts/src/` | `packages/contracts/test/` |
+| Rust Edge Core root package | `ruangkit-core/src/` | `ruangkit-core/test/` |
+| Rust workspace crates | `ruangkit-core/crates/<crate>/src/` | `ruangkit-core/crates/<crate>/test/` |
 
 Mirror the production tree **one-to-one**, preserving path segments, casing and source filename stem. Strip only the component source root. Do not add redundant per-file folders. Examples:
 
 ```text
-server/application/AuthUseCases.ts
-server/test/application/AuthUseCases.test.ts
+apps/server/src/features/auth/AuthUseCases.ts
+apps/server/test/features/auth/AuthUseCases.test.ts
 
-server/infrastructure/SqliteDatabase.ts
-server/test/infrastructure/SqliteDatabase.test.ts
+apps/server/src/infrastructure/SqliteDatabase.ts
+apps/server/test/infrastructure/SqliteDatabase.test.ts
 
-server.ts
-server/test/server.test.ts
+apps/server/src/server.ts
+apps/server/test/server.test.ts
 
-src/components/settings/CoreInstallerCard.tsx
-src/test/components/settings/CoreInstallerCard.test.tsx
+apps/web/src/features/profile/CoreInstallerCard.tsx
+apps/web/test/features/profile/CoreInstallerCard.test.tsx
 
-src/store/useRuangKitStore.ts
-src/test/store/useRuangKitStore.test.ts
+apps/web/src/app/useRuangKitStore.ts
+apps/web/test/app/useRuangKitStore.test.ts
+
+packages/contracts/src/standards.ts
+packages/contracts/test/standards.test.ts
 
 ruangkit-core/src/api.rs
 ruangkit-core/test/api.rs
 
-ruangkit-core/src/adapters/zigbee/driver.rs
-ruangkit-core/test/adapters/zigbee/driver.rs
+ruangkit-core/crates/rk-domain/src/domain.rs
+ruangkit-core/crates/rk-domain/test/domain.rs
 ```
 
-- TypeScript tests use `<source-stem>.test.ts` or `<source-stem>.test.tsx` as applicable. Rust test files use mirrored `.rs` paths within `ruangkit-core/test/`.
+- TypeScript tests use `<source-stem>.test.ts` or `<source-stem>.test.tsx` as applicable. Rust test files use mirrored `.rs` paths within the owning crate's `test/` directory.
 - Rust private-unit tests may use a minimal `#[cfg(test)]` and `#[path = "..."] mod tests;` declaration in the production module to reference the external file. Resolve paths correctly for nested modules. Keep test bodies, fixtures and test-only helpers outside production files; preserve private visibility and existing test semantics. Do not turn private APIs public solely to enable tests. For public integration tests, Cargo supports explicit `[[test]]` targets or a minimal Cargo-discovered harness pointing to files in the component test directory. Do not assume Cargo automatically discovers singular `test/`.
 - Integration/contract/E2E tests are separate from unit tests, under their owning component's `test/integration/`, `test/contract/` or `test/e2e/` as applicable. Cross-component Node-to-Rust contract tests belong to the backend's suite; do not duplicate them. Keep component-specific setup, mocks, helpers and fixtures within the owning test tree (e.g. `test/fixtures/` or `test/helpers/`), never mix unrelated suites.
 - Do not restructure vendored/third-party test trees, generated sources, or dependency directories. Do not change production architecture as part of test relocation.
 - Update Vitest discovery, setup files, aliases/imports, TypeScript include/exclude rules, coverage exclusions, Cargo test wiring, CI workflows, package scripts and documentation whenever paths change. Production build, installer/source bundles and runtime images must not accidentally include first-party test files or test dependencies; test/CI builds must still discover every intended suite.
 - Existing test moves must preserve assertions, coverage, fixtures, behavior and isolation. No deletion, duplication, skipped tests, weakened assertions, widened production visibility, or reduced coverage to satisfy layout rules. Record pre/post discovered test counts by component; account for any discrepancy.
-- Maintain working root commands `npm run lint`, `npm test` and the existing Rust checks (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`). Add component-specific test commands if useful, while preserving aggregate behavior.
-- Every new/changed feature must add or update tests in the mirrored path under its own component. Review layout and test discovery as part of every change. A lightweight first-party layout check is encouraged to prevent regression; do not add unnecessary dependencies.
+- Maintain working root commands `npm run lint`, `npm test`, `npm run check:boundaries`, `npm run test:scripts`, `npm run check:lines` and the Rust checks (`cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace --all-targets`). Add component-specific test commands (`test:web`, `test:server`, `test:contracts`, `test:integration`) while preserving aggregate behavior.
+- Every new/changed feature must add or update tests in the mirrored path under its own component. Review layout and test discovery as part of every change. Run the layout and dependency checks (`npm run check:lines`, `npm run check:boundaries`, `npm run test:scripts`); see `docs/modular-architecture.md` for ownership, allowed edges and affected-task planning.
 
 ## File size and modularity — mandatory
 

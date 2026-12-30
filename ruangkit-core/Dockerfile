@@ -13,7 +13,9 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY vendor/rumqttc ./vendor/rumqttc
+COPY crates ./crates
 COPY src ./src
+COPY test/contract ./test/contract
 ARG CORE_SIGNING_PUBLIC_KEY=""
 RUN CORE_SIGNING_PUBLIC_KEY="${CORE_SIGNING_PUBLIC_KEY}" \
   cargo build --locked --release --bin ruangkit-core

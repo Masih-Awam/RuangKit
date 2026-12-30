@@ -6,6 +6,15 @@ Zigbee2MQTT integration, and a local admin REST API.
 
 ## Architecture
 
+The Cargo workspace keeps the root `ruangkit-core` package (library, binary
+`ruangkit-core`, compatibility module re-exports and runtime composition) with
+focused member crates under `crates/`: `rk-domain`, `rk-security`, `rk-storage`,
+`rk-adapter-tuya-local`, `rk-adapter-tuya-cloud`, `rk-mqtt`,
+`rk-integration-ha`, `rk-application` and `rk-integration-northbound`. Each
+crate owns its dependencies and mirrored `test/` suite; see
+[`../docs/modular-architecture.md`](../docs/modular-architecture.md) for the
+dependency policy and focused commands.
+
 - **Runtime (`ruangkit-core serve`)**: Async Rust daemon using `axum` for the
   local REST API, `rusqlite` (bundled SQLite) for persistence, `rumqttc` with
   `rustls` for MQTT, and `reqwest` with `rustls` for Tuya Cloud. Native TLS is

@@ -37,7 +37,7 @@ jobs:
 
       - name: Build Core binary
         working-directory: ruangkit-core
-        run: cargo build --bin ruangkit-core
+        run: cargo build --locked --bin ruangkit-core
 
       - name: Pull pinned integration images
         run: |
