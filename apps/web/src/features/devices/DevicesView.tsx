@@ -271,7 +271,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                         }
                         className="px-2 py-0.5 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] text-[10px] font-semibold"
                         title="Tuya Local and Tuya Cloud are independent integrations with independent IDs and credentials"
-                        aria-label={`Tuya integration source: ${device.tuyaMode === 'local' ? 'Local' : 'Cloud'}. Change explicit source`}
                       >
                         {device.tuyaMode === 'local' ? 'Local' : 'Cloud'}
                       </button>
