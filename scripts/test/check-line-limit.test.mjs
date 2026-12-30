@@ -56,6 +56,7 @@ test('exclusion policy keeps executable source/test files and excludes declarati
   assert.equal(isExcludedPath('node_modules/pkg/index.js'), true);
   assert.equal(isExcludedPath('ruangkit-core/target/debug/build.rs'), true);
   assert.equal(isExcludedPath('dist/assets/app.js'), true);
+  assert.equal(isExcludedPath('apps/server/.tsbuild/generated.d.ts'), true);
   assert.equal(isExcludedPath('test/fixtures/sample.json'), true);
   assert.equal(isExcludedPath('src/assets/logo.png'), true);
 });

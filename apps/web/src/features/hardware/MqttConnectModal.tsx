@@ -1,0 +1,249 @@
+import React, { useEffect, useState } from 'react';
+import { Cloud, Eye, EyeOff, Lock, Server, User, X } from 'lucide-react';
+import type { CloudMqttBrokerState } from '@ruangkit/contracts';
+import { validateBrokerUrl } from '../../shared/utils/secureUrls.ts';
+
+interface MqttConnectModalProps {
+  open: boolean;
+  cloudMqtt?: CloudMqttBrokerState;
+  onClose: () => void;
+  onConfigureCloud: (payload: {
+    brokerUrl: string;
+    username?: string;
+    password?: string;
+    clientGroup?: string;
+    useSharedSub?: boolean;
+  }) => void;
+  onNotifyError: (title: string, message?: string) => void;
+}
+
+export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
+  open,
+  cloudMqtt,
+  onClose,
+  onConfigureCloud,
+  onNotifyError,
+}) => {
+  const [cloudUrl, setCloudUrl] = useState('');
+  const [cloudUser, setCloudUser] = useState('');
+  const [cloudPass, setCloudPass] = useState('');
+  const [showPass, setShowPass] = useState(false);
+  const [clientGroup, setClientGroup] = useState('ruangkit-cloud');
+  const [useSharedSub, setUseSharedSub] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setCloudUrl(cloudMqtt?.brokerUrl || '');
+    setClientGroup(cloudMqtt?.clientGroup || 'ruangkit-cloud');
+    setUseSharedSub(cloudMqtt?.useSharedSub ?? true);
+    setError('');
+    setCloudPass('');
+    setShowPass(false);
+  }, [open, cloudMqtt?.brokerUrl, cloudMqtt?.clientGroup, cloudMqtt?.useSharedSub]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = cloudUrl.trim();
+    if (!clean) {
+      setError('Cloud Broker URL required.');
+      onNotifyError('Invalid Broker', 'Cloud Broker URL required.');
+      return;
+    }
+    const validation = validateBrokerUrl(clean);
+    if (!validation.valid) {
+      const msg = validation.message;
+      setError(msg);
+      onNotifyError('Invalid Broker', msg);
+      return;
+    }
+    if (!validation.secure && !window.confirm('This broker uses a cleartext connection. Your broker credentials and commands may be observed on the network. Continue?')) {
+      return;
+    }
+    setError('');
+    onConfigureCloud({
+      brokerUrl: validation.url,
+      username: cloudUser.trim() || undefined,
+      password: cloudPass || undefined,
+      clientGroup: clientGroup.trim() || 'ruangkit-cloud',
+      useSharedSub,
+    });
+    setCloudPass('');
+    onClose();
+  };
+
+  const brokerValidation = cloudUrl.trim() ? validateBrokerUrl(cloudUrl) : null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Connect Cloud MQTT Broker"
+      onClick={onClose}
+    >
+      <form
+        onSubmit={handleSubmit}
+        noValidate
+        className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-[#E3EAE4] dark:border-[#2A362F]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] flex items-center justify-center shrink-0">
+              <Cloud className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                Cloud Broker
+              </h2>
+              <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B] font-mono truncate">
+                {cloudMqtt?.status || 'unconfigured'} · RuangKit Cloud ↔ Core
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3">
+          <div>
+            <label htmlFor="mqtt-url" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+              Cloud Broker URL
+            </label>
+            <div className="relative">
+              <Server className="w-4 h-4 text-[#6C796F] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                id="mqtt-url"
+                type="text"
+                aria-invalid={Boolean(error)}
+                value={cloudUrl}
+                onChange={(e) => setCloudUrl(e.target.value)}
+                placeholder="mqtts://broker.yourdomain.com:8883"
+                className={`w-full pl-10 pr-3 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border text-xs font-mono text-[#142217] dark:text-[#EEF4EF] ${
+                  error ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                }`}
+              />
+            </div>
+            {error && (
+              <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+                {error}
+              </p>
+            )}
+            {brokerValidation?.valid && !brokerValidation.secure && (
+              <p role="note" className="mt-1 text-[11px] text-[#B45309] font-medium">
+                Cleartext MQTT/WebSocket is not encrypted. Use mqtts:// or wss:// when possible.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label htmlFor="mqtt-user" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+                Username
+              </label>
+              <div className="relative">
+                <User className="w-3.5 h-3.5 text-[#6C796F] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  id="mqtt-user"
+                  type="text"
+                  value={cloudUser}
+                  onChange={(e) => setCloudUser(e.target.value)}
+                  placeholder="username"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="mqtt-pass" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+                Password
+              </label>
+              <div className="relative">
+                <Lock className="w-3.5 h-3.5 text-[#6C796F] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  id="mqtt-pass"
+                  type={showPass ? 'text' : 'password'}
+                  value={cloudPass}
+                  onChange={(e) => setCloudPass(e.target.value)}
+                  placeholder="••••••"
+                  className="w-full pl-9 pr-9 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((prev) => !prev)}
+                  aria-label={showPass ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPass}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[#6C796F] hover:text-[#142217] dark:hover:text-white transition-colors"
+                >
+                  {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="cloud-group" className="text-[11px] font-semibold text-[#556358] dark:text-[#98A69B]">
+                $share Group
+              </label>
+              <input
+                id="cloud-group"
+                type="text"
+                value={clientGroup}
+                onChange={(e) => setClientGroup(e.target.value)}
+                className="w-full sm:w-36 px-2.5 py-1 rounded-xl bg-white dark:bg-[#161E1A] border border-[#DCE5DD] dark:border-[#2A362F] text-[11px] font-mono text-[#142217] dark:text-[#EEF4EF]"
+              />
+            </div>
+            <label className="flex items-center justify-between gap-2 text-[11px] text-[#556358] dark:text-[#98A69B] cursor-pointer">
+              <span>MQTT 5.0 Shared Subscription</span>
+              <input
+                type="checkbox"
+                checked={useSharedSub}
+                onChange={(e) => setUseSharedSub(e.target.checked)}
+                className="accent-[#559129] shrink-0"
+              />
+            </label>
+            {cloudMqtt && cloudMqtt.connectedCoreKeys.length > 0 && (
+              <div className="text-[10px] font-mono text-[#559129] dark:text-[#8CE63C]">
+                Online Cores: {cloudMqtt.connectedCoreKeys.length}
+              </div>
+            )}
+          </div>
+
+          {!error && cloudMqtt?.error && (
+            <p role="alert" className="text-xs text-[#D9482B] break-words">
+              {cloudMqtt.error}
+            </p>
+          )}
+        </div>
+
+        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A]">
+          <button
+            type="submit"
+            className="w-full py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors"
+          >
+            Save Cloud Broker
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};

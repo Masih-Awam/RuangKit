@@ -2528,6 +2528,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rk-adapter-zigbee"
+version = "0.1.0"
+dependencies = [
+ "rk-domain",
+ "serde_json",
+]
+
+[[package]]
 name = "rk-application"
 version = "0.1.0"
 dependencies = [
@@ -2620,6 +2628,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "rand 0.8.8",
+ "rk-adapter-zigbee",
  "rk-domain",
  "rk-security",
  "rusqlite",
@@ -2656,6 +2665,7 @@ dependencies = [
  "reqwest",
  "rk-adapter-tuya-cloud",
  "rk-adapter-tuya-local",
+ "rk-adapter-zigbee",
  "rk-application",
  "rk-domain",
  "rk-integration-ha",

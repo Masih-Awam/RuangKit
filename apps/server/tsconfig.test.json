@@ -1,0 +1,23 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "incremental": true,
+    "tsBuildInfoFile": ".tsbuild/test.tsbuildinfo",
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "node",
+      "vitest"
+    ],
+    "paths": {
+      "@ruangkit/contracts": [
+        "../../packages/contracts/src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "test/**/*.ts",
+    "src/**/*.ts"
+  ]
+}

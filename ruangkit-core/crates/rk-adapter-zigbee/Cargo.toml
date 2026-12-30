@@ -1,0 +1,14 @@
+[package]
+name = "rk-adapter-zigbee"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rk_adapter_zigbee"
+path = "src/lib.rs"
+
+[dependencies]
+rk-domain = { path = "../rk-domain" }
+serde_json.workspace = true

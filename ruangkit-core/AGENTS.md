@@ -284,11 +284,15 @@ npm run test:mosquitto        # real authenticated Mosquitto runtime test
 npm run test:homeassistant    # real HA + Mosquitto runtime test
 npm run test:resource-sim
 cd ruangkit-core
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
+cargo fmt --all --check
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --all-targets
 cargo audit
 ```
+
+Focused crate checks use Cargo workspace selection, e.g.:
+`cargo test --locked -p rk-adapter-tuya-local`.
 
 See `README.md`, `../docs/standalone-core-architecture.md`,
 `../docs/integrations/mqtt-contract.md`, and

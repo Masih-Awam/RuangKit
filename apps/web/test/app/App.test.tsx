@@ -1,0 +1,423 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { createMockAppState, createMockCoreNode, mockUser } from '../fixtures/mockAppState.ts';
+import type { AppState, AuthUser } from '@ruangkit/contracts';
+import type { NavTab } from '../../src/shared/navigation.ts';
+
+const mockStoreState = {
+  user: null as AuthUser | null,
+  state: null as AppState | null,
+  wsStatus: 'open' as const,
+  authLoading: false,
+  authProblem: null,
+  toasts: [] as Array<{ id: string; tone: 'info'; title: string }>,
+  dismissToast: vi.fn(),
+  notifyFormError: vi.fn(),
+  authActions: {
+    login: vi.fn(async () => true),
+    register: vi.fn(async () => true),
+    logout: vi.fn(async () => {}),
+    clearAuthError: vi.fn(),
+  },
+  actions: {
+    setActiveHome: vi.fn(),
+    selectCore: vi.fn(),
+    addCore: vi.fn(),
+    configureCore: vi.fn(),
+    removeCore: vi.fn(),
+    syncCore: vi.fn(),
+    clearCoreLogs: vi.fn(),
+    inspectCoreDb: vi.fn(async () => null),
+    runCoreConsole: vi.fn(async () => null),
+    toggleDevice: vi.fn(),
+    setDeviceLevel: vi.fn(),
+    toggleFavoriteDevice: vi.fn(),
+    deleteDevice: vi.fn(),
+    provisionDevice: vi.fn(),
+    toggleGroup: vi.fn(),
+    addDeviceGroup: vi.fn(),
+    deleteDeviceGroup: vi.fn(),
+    adjustThermostat: vi.fn(),
+    toggleThermostat: vi.fn(),
+    setSecurityMode: vi.fn(),
+    updateVirtualPin: vi.fn(),
+    publishMqtt: vi.fn(),
+    configureCloudMqtt: vi.fn(),
+    syncCloudMqtt: vi.fn(),
+    addWidget: vi.fn(),
+    removeWidget: vi.fn(),
+    runScene: vi.fn(),
+    addScene: vi.fn(),
+    deleteScene: vi.fn(),
+    toggleAutomation: vi.fn(),
+    testRunAutomation: vi.fn(),
+    addAutomation: vi.fn(),
+    deleteAutomation: vi.fn(),
+    startZigbeePermitJoin: vi.fn(),
+    switchTuyaMode: vi.fn(),
+    addRoom: vi.fn(),
+    deleteRoom: vi.fn(),
+    addMember: vi.fn(),
+    removeMember: vi.fn(),
+    updateProfile: vi.fn(),
+    markAllNotificationsRead: vi.fn(),
+    resetWorkspace: vi.fn(),
+  },
+};
+
+vi.mock('../../src/app/useRuangKitStore.ts', () => ({
+  useRuangKitStore: () => mockStoreState,
+}));
+
+vi.mock('../../src/features/auth/AuthView.tsx', () => ({
+  AuthView: ({ onLogin }: { onLogin: (e: string, p: string) => void }) => (
+    <div data-testid="auth-view">
+      <button onClick={() => onLogin('a@b.c', 'p')}>DoLogin</button>
+    </div>
+  ),
+}));
+
+vi.mock('../../src/app/TopBar.tsx', () => ({
+  TopBar: (props: {
+    onOpenAddCore: () => void;
+    onOpenProvision: () => void;
+    onOpenSearch: () => void;
+    onOpenRoomManager: () => void;
+    onOpenMqttConnect: () => void;
+    onOpenNotifications: () => void;
+    onSelectTab: (tab: NavTab) => void;
+    onSelectRoom: (roomId: string | 'all') => void;
+    onChangeTheme: (t: 'light' | 'dark') => void;
+  }) => (
+    <div data-testid="top-bar">
+      <button onClick={props.onOpenAddCore}>TopAddCore</button>
+      <button onClick={props.onOpenProvision}>TopProvision</button>
+      <button onClick={props.onOpenSearch}>TopSearch</button>
+      <button onClick={props.onOpenRoomManager}>TopRoomMgr</button>
+      <button onClick={props.onOpenMqttConnect}>TopMqtt</button>
+      <button onClick={props.onOpenNotifications}>TopNotify</button>
+      <button onClick={() => props.onSelectTab('devices')}>TabDevices</button>
+      <button onClick={() => props.onSelectTab('automations')}>TabAuto</button>
+      <button onClick={() => props.onSelectTab('hardware')}>TabHardware</button>
+      <button onClick={() => props.onSelectTab('energy')}>TabEnergy</button>
+      <button onClick={() => props.onSelectTab('activity')}>TabActivity</button>
+      <button onClick={() => props.onSelectTab('profile')}>TabProfile</button>
+      <button onClick={() => props.onSelectTab('dashboard')}>TabDash</button>
+      <button onClick={() => props.onSelectRoom('room-1')}>SelectRoomOne</button>
+      <button onClick={() => props.onChangeTheme('dark')}>ThemeDark</button>
+    </div>
+  ),
+}));
+
+vi.mock('../../src/app/SidebarRail.tsx', () => ({
+  SidebarRail: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
+    <button onClick={onOpenSettings}>RailSettings</button>
+  ),
+}));
+
+vi.mock('../../src/features/dashboard/DashboardView.tsx', () => ({
+  DashboardView: (props: {
+    customizeMode: boolean;
+    onToggleCustomize: () => void;
+    onOpenRoomManager: () => void;
+    onOpenAddWidget: () => void;
+    onAdjustThermostat: (d: number) => void;
+    onOpenMqttConnect: () => void;
+  }) => (
+    <div data-testid="dashboard-view" data-custom={String(props.customizeMode)}>
+      <button onClick={props.onToggleCustomize}>DashCustomize</button>
+      <button onClick={props.onOpenRoomManager}>DashRoomMgr</button>
+      <button onClick={props.onOpenAddWidget}>DashWidget</button>
+      <button onClick={() => props.onAdjustThermostat(1)}>DashTherm</button>
+      <button onClick={props.onOpenMqttConnect}>DashMqtt</button>
+    </div>
+  ),
+}));
+
+vi.mock('../../src/features/devices/DevicesView.tsx', () => ({
+  DevicesView: (props: { onOpenProvision: () => void; onOpenRoomManager: () => void; selectedRoomId: string }) => (
+    <div data-testid="devices-view" data-selected-room={props.selectedRoomId}>
+      <button onClick={props.onOpenProvision}>DevProv</button>
+      <button onClick={props.onOpenRoomManager}>DevRoomMgr</button>
+    </div>
+  ),
+}));
+
+vi.mock('../../src/features/automations/AutomationsView.tsx', () => ({
+  AutomationsView: () => <div data-testid="automations-view" />,
+}));
+
+vi.mock('../../src/features/hardware/HardwareHubView.tsx', () => ({
+  HardwareHubView: (props: {
+    onConfigureMqtt: () => void;
+    onConfigureCore: (cid?: string) => void;
+    onOpenProvision: () => void;
+    onOpenAddWidget: () => void;
+  }) => (
+    <div data-testid="hardware-view">
+      <button onClick={props.onConfigureMqtt}>HwMqtt</button>
+      <button onClick={() => props.onConfigureCore('missing-core')}>HwMissingCore</button>
+      <button onClick={() => props.onConfigureCore()}>HwDefaultCore</button>
+      <button onClick={props.onOpenProvision}>HwProv</button>
+      <button onClick={props.onOpenAddWidget}>HwWidget</button>
+    </div>
+  ),
+}));
+
+vi.mock('../../src/features/energy/EnergyView.tsx', () => ({
+  EnergyView: () => <div data-testid="energy-view" />,
+}));
+
+vi.mock('../../src/features/activity/ActivityView.tsx', () => ({
+  ActivityView: () => <div data-testid="activity-view" />,
+}));
+
+vi.mock('../../src/features/profile/ProfileSettingsView.tsx', () => ({
+  ProfileSettingsView: (props: {
+    onOpenMqttConnect: () => void;
+    onOpenCoreConnect: (cid?: string) => void;
+    onLogout: () => void;
+  }) => (
+    <div data-testid="profile-view">
+      <button onClick={props.onOpenMqttConnect}>ProfMqtt</button>
+      <button onClick={() => props.onOpenCoreConnect()}>ProfCore</button>
+      <button onClick={props.onLogout}>ProfLogout</button>
+    </div>
+  ),
+}));
+
+vi.mock('../../src/features/devices/ProvisionModal.tsx', () => ({
+  ProvisionModal: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? <button onClick={onClose}>CloseProvision</button> : null,
+}));
+
+vi.mock('../../src/features/presentation/WidgetBuilderModal.tsx', () => ({
+  WidgetBuilderModal: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? <button onClick={onClose}>CloseWidget</button> : null,
+}));
+
+vi.mock('../../src/features/presentation/RoomManagerModal.tsx', () => ({
+  RoomManagerModal: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? <button onClick={onClose}>CloseRoomMgr</button> : null,
+}));
+
+vi.mock('../../src/features/hardware/MqttConnectModal.tsx', () => ({
+  MqttConnectModal: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? <button onClick={onClose}>CloseMqtt</button> : null,
+}));
+
+vi.mock('../../src/features/hardware/CoreConnectModal.tsx', () => ({
+  CoreConnectModal: ({ open, mode, onClose, coreNode }: { open: boolean; mode: string; onClose: () => void; coreNode?: { id: string } }) =>
+    open ? (
+      <div data-testid="core-modal" data-mode={mode} data-core-id={coreNode?.id ?? ''}>
+        <button onClick={onClose}>CloseCoreModal</button>
+      </div>
+    ) : null,
+}));
+
+vi.mock('../../src/features/overlays/QuickOverlays.tsx', () => ({
+  NotificationsDrawer: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? <button onClick={onClose}>CloseNotify</button> : null,
+  QuickSearchModal: ({ open, onClose, onToggleDevice }: { open: boolean; onClose: () => void; onToggleDevice: (id: string) => void }) =>
+    open ? (
+      <div>
+        <button onClick={() => onToggleDevice('dev-1')}>SearchToggle</button>
+        <button onClick={onClose}>CloseSearch</button>
+      </div>
+    ) : null,
+}));
+
+import App from '../../src/app/App.tsx';
+
+describe('src/App', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('defaults to light theme when localStorage has no saved theme', async () => {
+    mockStoreState.user = null;
+    mockStoreState.state = null;
+    render(<App />);
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(await screen.findByTestId('auth-view')).toBeInTheDocument();
+  });
+
+  it('renders AuthView when signed out, loads dark theme from localStorage, and handles full navigation/modals when signed in', async () => {
+    window.localStorage.setItem('ruangkit_theme', 'dark');
+    mockStoreState.user = null;
+    mockStoreState.state = null;
+
+    const { rerender } = render(<App />);
+    expect(await screen.findByTestId('auth-view')).toBeInTheDocument();
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+    // Signed in with empty cores
+    mockStoreState.user = mockUser;
+    mockStoreState.state = createMockAppState({ cores: [], members: [] });
+    rerender(<App />);
+    expect(await screen.findByText(/No RuangKitCore added yet/i)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Core' }));
+    expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-mode', 'add');
+    fireEvent.click(await screen.findByText('CloseCoreModal'));
+
+    // Signed in with connected core & default light theme check
+    const connectedState = createMockAppState();
+    mockStoreState.state = connectedState;
+    rerender(<App />);
+    expect(screen.queryByText(/offline\. Connect Core/i)).toBeNull();
+
+    // Signed in with disconnected core
+    const disconnectedState = createMockAppState();
+    disconnectedState.cores[0].name = '';
+    disconnectedState.coreStatus.status = 'disconnected';
+    mockStoreState.state = disconnectedState;
+    rerender(<App />);
+    expect(await screen.findByText(/RuangKitCore offline/i)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Core' }));
+    expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-mode', 'edit');
+    fireEvent.click(await screen.findByText('CloseCoreModal'));
+
+    // Dashboard controls + modals + customize toggle
+    fireEvent.click(await screen.findByText('DashCustomize'));
+    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-custom', 'true');
+    fireEvent.click(await screen.findByText('DashRoomMgr'));
+    fireEvent.click(await screen.findByText('CloseRoomMgr'));
+    fireEvent.click(await screen.findByText('DashWidget'));
+    fireEvent.click(await screen.findByText('CloseWidget'));
+    fireEvent.click(await screen.findByText('DashTherm'));
+    expect(mockStoreState.actions.adjustThermostat).toHaveBeenCalledWith(1, false);
+    fireEvent.click(await screen.findByText('DashMqtt'));
+    fireEvent.click(await screen.findByText('CloseMqtt'));
+
+    // TopBar modals & localStorage setItem error resilience
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    fireEvent.click(await screen.findByText('ThemeDark'));
+    fireEvent.click(await screen.findByText('TopAddCore'));
+    fireEvent.click(await screen.findByText('CloseCoreModal'));
+    fireEvent.click(await screen.findByText('TopProvision'));
+    fireEvent.click(await screen.findByText('CloseProvision'));
+    fireEvent.click(await screen.findByText('TopSearch'));
+    fireEvent.click(await screen.findByText('SearchToggle'));
+    expect(mockStoreState.actions.toggleDevice).toHaveBeenCalledWith('dev-1', 'Search');
+    fireEvent.click(await screen.findByText('CloseSearch'));
+    fireEvent.click(await screen.findByText('TopRoomMgr'));
+    fireEvent.click(await screen.findByText('CloseRoomMgr'));
+    fireEvent.click(await screen.findByText('TopMqtt'));
+    fireEvent.click(await screen.findByText('CloseMqtt'));
+    fireEvent.click(await screen.findByText('TopNotify'));
+    fireEvent.click(await screen.findByText('CloseNotify'));
+
+    // Switch through all tabs
+    fireEvent.click(await screen.findByText('TabDevices'));
+    expect(await screen.findByTestId('devices-view')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('DevProv'));
+    fireEvent.click(await screen.findByText('CloseProvision'));
+    fireEvent.click(await screen.findByText('DevRoomMgr'));
+    fireEvent.click(await screen.findByText('CloseRoomMgr'));
+
+    fireEvent.click(await screen.findByText('TabAuto'));
+    expect(await screen.findByTestId('automations-view')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByText('TabHardware'));
+    expect(await screen.findByTestId('hardware-view')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('HwMqtt'));
+    fireEvent.click(await screen.findByText('CloseMqtt'));
+    fireEvent.click(await screen.findByText('HwMissingCore'));
+    expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-mode', 'add');
+    fireEvent.click(await screen.findByText('CloseCoreModal'));
+    fireEvent.click(await screen.findByText('HwDefaultCore'));
+    fireEvent.click(await screen.findByText('CloseCoreModal'));
+    fireEvent.click(await screen.findByText('HwProv'));
+    fireEvent.click(await screen.findByText('CloseProvision'));
+    fireEvent.click(await screen.findByText('HwWidget'));
+    fireEvent.click(await screen.findByText('CloseWidget'));
+
+    fireEvent.click(await screen.findByText('TabEnergy'));
+    expect(await screen.findByTestId('energy-view')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByText('TabActivity'));
+    expect(await screen.findByTestId('activity-view')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByText('TabDash'));
+    expect(await screen.findByTestId('dashboard-view')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByText('RailSettings'));
+    expect(await screen.findByTestId('profile-view')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('ProfMqtt'));
+    fireEvent.click(await screen.findByText('CloseMqtt'));
+    fireEvent.click(await screen.findByText('ProfCore'));
+    fireEvent.click(await screen.findByText('CloseCoreModal'));
+    fireEvent.click(await screen.findByText('ProfLogout'));
+    expect(mockStoreState.authActions.logout).toHaveBeenCalled();
+  });
+
+  it('clears open overlays on logout and falls back to All Rooms after the selected room is deleted', async () => {
+    mockStoreState.user = mockUser;
+    const state = createMockAppState();
+    mockStoreState.state = state;
+    const { rerender } = render(<App />);
+
+    fireEvent.click(await screen.findByText('TopNotify'));
+    fireEvent.click(await screen.findByText('TopSearch'));
+    fireEvent.click(await screen.findByText('TopProvision'));
+    fireEvent.click(await screen.findByText('TopRoomMgr'));
+    fireEvent.click(await screen.findByText('TopMqtt'));
+    fireEvent.click(await screen.findByText('TopAddCore'));
+    expect(await screen.findByText('CloseNotify')).toBeInTheDocument();
+    expect(await screen.findByText('CloseSearch')).toBeInTheDocument();
+    expect(await screen.findByText('CloseProvision')).toBeInTheDocument();
+    expect(await screen.findByText('CloseRoomMgr')).toBeInTheDocument();
+    expect(await screen.findByText('CloseMqtt')).toBeInTheDocument();
+    expect(await screen.findByTestId('core-modal')).toBeInTheDocument();
+
+    mockStoreState.user = null;
+    mockStoreState.state = null;
+    rerender(<App />);
+    expect(screen.queryByText('CloseNotify')).toBeNull();
+    expect(screen.queryByText('CloseSearch')).toBeNull();
+    expect(screen.queryByText('CloseProvision')).toBeNull();
+    expect(screen.queryByText('CloseRoomMgr')).toBeNull();
+    expect(screen.queryByText('CloseMqtt')).toBeNull();
+    expect(screen.queryByTestId('core-modal')).toBeNull();
+
+    mockStoreState.user = mockUser;
+    const restoredState = createMockAppState();
+    mockStoreState.state = restoredState;
+    rerender(<App />);
+    expect(screen.queryByText('CloseNotify')).toBeNull();
+    expect(screen.queryByTestId('core-modal')).toBeNull();
+
+    fireEvent.click(await screen.findByText('TabDevices'));
+    fireEvent.click(await screen.findByText('SelectRoomOne'));
+    expect(await screen.findByTestId('devices-view')).toHaveAttribute('data-selected-room', 'room-1');
+    restoredState.rooms = restoredState.rooms.filter((room) => room.id !== 'room-1');
+    rerender(<App />);
+    expect(await screen.findByTestId('devices-view')).toHaveAttribute('data-selected-room', 'all');
+  });
+
+  it('clears the edited Core selection when the Core modal closes', async () => {
+    mockStoreState.user = mockUser;
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [createMockCoreNode({ id: 'core-1' }), createMockCoreNode({ id: 'core-2', name: 'Studio Core' })],
+    });
+    mockStoreState.state = state;
+    const { rerender } = render(<App />);
+    fireEvent.click(await screen.findByText('RailSettings'));
+    fireEvent.click(await screen.findByText('ProfCore'));
+    expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-core-id', 'core-1');
+    fireEvent.click(await screen.findByText('CloseCoreModal'));
+
+    state.activeCoreId = 'core-2';
+    rerender(<App />);
+    fireEvent.click(await screen.findByText('ProfCore'));
+    expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-core-id', 'core-2');
+  });
+});

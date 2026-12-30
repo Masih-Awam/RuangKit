@@ -17,20 +17,50 @@ managed database service. See
 
 ## Development
 
+The repository is an npm workspace (`apps/web`, `apps/server`,
+`packages/contracts`) plus the Cargo workspace in `ruangkit-core/`. See
+[docs/modular-architecture.md](docs/modular-architecture.md) for ownership,
+allowed dependency edges and affected-task planning.
+
 ```bash
 npm ci
 npm run lint
 npm test
+npm run build
 ```
 
-Rust edge gateway checks:
+Focused commands (no Rust build and no unrelated component build):
+
+```bash
+npm run test:web          # Vitest web project
+npm run test:server       # Vitest backend unit project
+npm run test:contracts    # neutral @ruangkit/contracts project
+npm run test:integration  # Node ↔ Rust binary contract (builds/finds Core once)
+npm run lint:web
+npm run lint:server
+npm run build:web
+npm run build:server
+npm run check:boundaries
+npm run affected -- --local --dry-run
+```
+
+Rust Cargo workspace checks (from `ruangkit-core/`):
+
+```bash
+cargo fmt --all --check
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --all-targets
+cargo audit
+```
+
+Focused Rust feature checks, for example Tuya Local:
 
 ```bash
 cd ruangkit-core
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-cargo audit
+cargo check --locked -p rk-adapter-tuya-local
+cargo test --locked -p rk-adapter-tuya-local
+cargo clippy --locked -p rk-adapter-tuya-local --all-targets -- -D warnings
 ```
 
 ## Repository checks
