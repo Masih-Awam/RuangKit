@@ -1,6 +1,7 @@
 pub mod api;
 pub mod command;
 pub mod config;
+pub mod runtime;
 pub use rk_domain as domain;
 pub mod envfile;
 pub use rk_integration_ha as home_assistant;
@@ -108,7 +109,21 @@ pub async fn build_state(
     };
     // Optional adapter/session restoration failures are recorded as degraded
     // adapter status and must not prevent the local REST API from starting.
-    if let Err(error) = api::restore_saved_sessions(&state).await {
+    if let Err(error) =
+        runtime::sessions::restore_saved_sessions(&state, |state, body| async move {
+            let response =
+                api::cloud_configure(axum::extract::State(state), axum::Json(body)).await;
+            if response.status().is_success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "restore Cloud MQTT session failed with HTTP {}",
+                    response.status()
+                ))
+            }
+        })
+        .await
+    {
         state
             .local_status
             .lock()
@@ -267,6 +282,9 @@ fn resolve_core_key(
     }
     Ok(key)
 }
+
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 #[path = "../test/lib.rs"]

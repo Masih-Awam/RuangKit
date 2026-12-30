@@ -3,9 +3,8 @@
 
 use crate::domain::{
     generate_core_id, generate_device_id, state_key, valid_capability_id, valid_endpoint,
-    Availability, CanonicalEvent, Capability, CapabilityAccess, CapabilityKind,
-    CommandStatus, CommandView, DeviceStateView, DeviceView, PrincipalScope, ValueType,
-    CONTRACT_SCHEMA_VERSION,
+    Availability, CanonicalEvent, Capability, CapabilityAccess, CapabilityKind, CommandStatus,
+    CommandView, DeviceStateView, DeviceView, PrincipalScope, ValueType, CONTRACT_SCHEMA_VERSION,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};

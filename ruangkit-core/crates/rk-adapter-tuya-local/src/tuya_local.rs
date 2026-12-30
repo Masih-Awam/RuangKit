@@ -323,6 +323,26 @@ fn protocol_error(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Decode a Tuya local key from 16 literal ASCII bytes, 32 hex characters or
+/// standard base64 into exactly 16 bytes.
+pub fn decode_local_key(value: &str) -> Option<[u8; 16]> {
+    if value.len() == 16 && value.is_ascii() {
+        return value.as_bytes().try_into().ok();
+    }
+    let decoded = if value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        (0..16)
+            .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok())
+            .collect::<Option<Vec<_>>>()?
+    } else if let Ok(bytes) =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value)
+    {
+        bytes
+    } else {
+        value.as_bytes().to_vec()
+    };
+    decoded.try_into().ok()
+}
+
 #[cfg(test)]
 #[path = "../test/tuya_local.rs"]
 mod tests;

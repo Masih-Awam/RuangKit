@@ -2,42 +2,11 @@ use super::commands::{
     ack_payload, handle_generic_set, handle_ha_set, load_ha_entities_for_device,
 };
 use super::*;
+use crate::host::{DeviceSnapshot, NorthboundHost};
+use std::sync::Arc;
 
-struct DeviceSnapshot {
-    view: DeviceView,
-    state: DeviceStateView,
-    capabilities: Vec<(String, crate::domain::Capability)>,
-    ha_export: Option<bool>,
-}
-
-async fn load_snapshots(state: &AppState) -> Result<Vec<DeviceSnapshot>, String> {
-    let db = state.db.lock().await;
-    let mut statement = db
-        .prepare("SELECT id FROM devices WHERE removed=0 ORDER BY id LIMIT ?1")
-        .map_err(|error| error.to_string())?;
-    let ids = statement
-        .query_map([MAX_SNAPSHOT_DEVICES as i64], |row| row.get::<_, String>(0))
-        .map_err(|error| error.to_string())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| error.to_string())?;
-    let mut snapshots = Vec::new();
-    for id in ids {
-        let Some(view) = registry::device_view(&db, &state.core_id, &id)? else {
-            continue;
-        };
-        let Some(state_view) = registry::device_state_view(&db, &state.core_id, &id)? else {
-            continue;
-        };
-        let capabilities = registry::load_capabilities(&db, &id)?;
-        let ha_export = registry::ha_export_override(&db, &id)?;
-        snapshots.push(DeviceSnapshot {
-            view,
-            state: state_view,
-            capabilities,
-            ha_export,
-        });
-    }
-    Ok(snapshots)
+async fn load_snapshots(state: &Arc<dyn NorthboundHost>) -> Result<Vec<DeviceSnapshot>, String> {
+    state.load_snapshots().await
 }
 
 fn generic_availability_payload(availability: Availability) -> &'static str {
@@ -82,7 +51,7 @@ async fn publish_retained_bytes(
 }
 
 async fn publish_snapshot(
-    state: &AppState,
+    state: &Arc<dyn NorthboundHost>,
     client: &AsyncClient,
     base: &str,
     ha: &HaConfig,
@@ -94,7 +63,7 @@ async fn publish_snapshot(
     };
     for snapshot in &snapshots {
         let device_id = &snapshot.view.id;
-        let info = info_payload(&state.core_id, &snapshot.view);
+        let info = info_payload(state.core_id(), &snapshot.view);
         let _ = publish_retained_bytes(
             client,
             &format!("{base}/devices/{device_id}/info"),
@@ -154,7 +123,7 @@ async fn publish_ha_state_for_snapshot(
 /// updates the persisted manifest. When HA is disabled, all owned topics are
 /// cleared.
 async fn sync_ha_discovery(
-    state: &AppState,
+    state: &Arc<dyn NorthboundHost>,
     client: &AsyncClient,
     base: &str,
     ha: &HaConfig,
@@ -171,7 +140,7 @@ async fn sync_ha_discovery(
         for snapshot in &snapshots {
             let entities = home_assistant::build_entities_for_device(
                 base,
-                &state.core_id,
+                state.core_id(),
                 &ha.discovery_prefix,
                 &snapshot.view,
                 snapshot.ha_export,
@@ -202,35 +171,13 @@ async fn sync_ha_discovery(
             }
         }
     }
-    let manifest: Vec<(String, String, String)> = {
-        let db = state.db.lock().await;
-        let mut statement = match db
-            .prepare("SELECT topic,entity_key,device_id FROM ha_discovery_manifest ORDER BY topic")
-        {
-            Ok(statement) => statement,
-            Err(_) => return,
-        };
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        });
-        match rows {
-            Ok(rows) => rows
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .unwrap_or_default(),
-            Err(_) => return,
-        }
-    };
-    for (topic, _entity_key, _device_id) in &manifest {
+    let manifest = state.manifest_topics().await.unwrap_or_default();
+    for topic in &manifest {
         if desired.contains_key(topic) {
             continue;
         }
         if publish_retained_bytes(client, topic, Vec::new(), dropped).await {
-            let db = state.db.lock().await;
-            let _ = db.execute("DELETE FROM ha_discovery_manifest WHERE topic=?1", [topic]);
+            state.delete_manifest_topic(topic).await;
         }
     }
     for (topic, (payload, entity_key, device_id, _is_state)) in &desired {
@@ -238,18 +185,16 @@ async fn sync_ha_discovery(
             continue;
         }
         if publish_retained_bytes(client, topic, payload.clone(), dropped).await {
-            let db = state.db.lock().await;
-            let _ = db.execute(
-                "INSERT INTO ha_discovery_manifest(topic,entity_key,device_id,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(topic) DO UPDATE SET entity_key=excluded.entity_key,device_id=excluded.device_id,updated_at=excluded.updated_at",
-                params![topic, entity_key, device_id, now_iso()],
-            );
+            state
+                .upsert_manifest_topic(topic, entity_key, device_id)
+                .await;
         }
     }
     // Publish confirmed HA state for retained state topics.
     for snapshot in &snapshots {
         let entities = home_assistant::build_entities_for_device(
             base,
-            &state.core_id,
+            state.core_id(),
             &ha.discovery_prefix,
             &snapshot.view,
             snapshot.ha_export,
@@ -262,49 +207,31 @@ async fn sync_ha_discovery(
             }
             if let Some(payload) = home_assistant::state_payload(&entity, &snapshot.state.state) {
                 if publish_retained_bytes(client, &entity.state_topic, payload, dropped).await {
-                    let key = entity.entity_key();
-                    let db = state.db.lock().await;
-                    let _ = db.execute(
-                        "INSERT INTO ha_discovery_manifest(topic,entity_key,device_id,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(topic) DO UPDATE SET entity_key=excluded.entity_key,device_id=excluded.device_id,updated_at=excluded.updated_at",
-                        params![&entity.state_topic, format!("state:{key}"), snapshot.view.id, now_iso()],
-                    );
+                    let key = format!("state:{}", entity.entity_key());
+                    state
+                        .upsert_manifest_topic(&entity.state_topic, &key, &snapshot.view.id)
+                        .await;
                 }
             }
         }
     }
 }
 
-async fn flush_cleanup(state: &AppState, client: &AsyncClient) {
-    let topics: Vec<String> = {
-        let db = state.db.lock().await;
-        let mut statement = match db
-            .prepare("SELECT topic FROM mqtt_pending_cleanup ORDER BY created_at LIMIT 2000")
-        {
-            Ok(statement) => statement,
-            Err(_) => return,
-        };
-        let rows = statement.query_map([], |row| row.get::<_, String>(0));
-        match rows {
-            Ok(rows) => rows
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .unwrap_or_default(),
-            Err(_) => return,
-        }
-    };
+async fn flush_cleanup(state: &Arc<dyn NorthboundHost>, client: &AsyncClient) {
+    let topics = state.pending_cleanup_topics().await.unwrap_or_default();
     for topic in topics {
         if client
             .publish(&topic, QoS::AtLeastOnce, true, Vec::new())
             .await
             .is_ok()
         {
-            let db = state.db.lock().await;
-            let _ = db.execute("DELETE FROM mqtt_pending_cleanup WHERE topic=?1", [&topic]);
+            state.delete_cleanup_topic(&topic).await;
         }
     }
 }
 
 async fn handle_canonical_event(
-    state: &AppState,
+    state: &Arc<dyn NorthboundHost>,
     client: &AsyncClient,
     base: &str,
     ha: &HaConfig,
@@ -314,24 +241,7 @@ async fn handle_canonical_event(
     let device_id = event.device_id.clone();
     match event.event_type.as_str() {
         "state_changed" | "availability_changed" => {
-            let snapshot = {
-                let db = state.db.lock().await;
-                let view = registry::device_view(&db, &state.core_id, &device_id)
-                    .ok()
-                    .flatten();
-                let state_view = registry::device_state_view(&db, &state.core_id, &device_id)
-                    .ok()
-                    .flatten();
-                let capabilities = registry::load_capabilities(&db, &device_id).unwrap_or_default();
-                let ha_export = registry::ha_export_override(&db, &device_id).ok().flatten();
-                view.zip(state_view)
-                    .map(|(view, state_view)| DeviceSnapshot {
-                        view,
-                        state: state_view,
-                        capabilities,
-                        ha_export,
-                    })
-            };
+            let snapshot = state.load_device_snapshot(&device_id).await.ok().flatten();
             let Some(snapshot) = snapshot else {
                 return;
             };
@@ -354,14 +264,21 @@ async fn handle_canonical_event(
             )
             .await;
             if ha.enabled {
-                publish_ha_state_for_snapshot(client, base, &state.core_id, ha, &snapshot, dropped)
-                    .await;
+                publish_ha_state_for_snapshot(
+                    client,
+                    base,
+                    state.core_id(),
+                    ha,
+                    &snapshot,
+                    dropped,
+                )
+                .await;
             }
         }
         "action" => {
             let payload = json!({
                 "schemaVersion": 1,
-                "coreId": state.core_id,
+                "coreId": state.core_id(),
                 "deviceId": device_id,
                 "eventType": "action",
                 "capability": event.payload.get("capability").cloned().unwrap_or(Value::Null),
@@ -416,7 +333,7 @@ async fn handle_canonical_event(
                     format!("{base}/devices/{device_id}/removed"),
                     QoS::AtLeastOnce,
                     false,
-                    json!({"schemaVersion": 1, "coreId": state.core_id, "deviceId": device_id, "removedAt": now_iso()})
+                    json!({"schemaVersion": 1, "coreId": state.core_id(), "deviceId": device_id, "removedAt": now_iso()})
                         .to_string(),
                 )
                 .await;
@@ -425,16 +342,19 @@ async fn handle_canonical_event(
             }
         }
         "device_updated" => {
-            if let Some(view) = {
-                let db = state.db.lock().await;
-                registry::device_view(&db, &state.core_id, &device_id)
-                    .ok()
-                    .flatten()
-            } {
+            if let Some(view) = state
+                .load_device_snapshot(&device_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|snapshot| snapshot.view)
+            {
                 let _ = publish_retained_bytes(
                     client,
                     &format!("{base}/devices/{device_id}/info"),
-                    info_payload(&state.core_id, &view).to_string().into_bytes(),
+                    info_payload(state.core_id(), &view)
+                        .to_string()
+                        .into_bytes(),
                     dropped,
                 )
                 .await;
@@ -465,7 +385,7 @@ async fn handle_canonical_event(
                 let command_id = event.payload.get("id").and_then(Value::as_str);
                 let error = event.payload.get("error").and_then(Value::as_str);
                 let payload = ack_payload(
-                    &state.core_id,
+                    state.core_id(),
                     &device_id,
                     request_id,
                     command_id,
@@ -489,11 +409,6 @@ async fn handle_canonical_event(
 // ---------------------------------------------------------------------------
 // Worker lifecycle
 // ---------------------------------------------------------------------------
-
-pub struct NorthboundHandle {
-    pub stop: CancellationToken,
-    pub join: tokio::task::JoinHandle<()>,
-}
 
 enum WorkerSignal {
     Event(Event),
@@ -536,17 +451,17 @@ async fn run_pump(
 }
 
 async fn run_worker(
-    state: AppState,
+    state: Arc<dyn NorthboundHost>,
     config: NorthboundConfig,
     ha: HaConfig,
     broker: NorthboundBroker,
     stop: CancellationToken,
 ) {
-    let base = gateway_base(&config.topic_root, &state.core_id);
+    let base = gateway_base(&config.topic_root, state.core_id());
     let availability_topic = format!("{base}/availability");
     let client_id = format!(
         "rk-{}-{:08x}",
-        &state.core_id[2..14.min(state.core_id.len())],
+        &state.core_id()[2..14.min(state.core_id().len())],
         rand::random::<u32>()
     );
     let mut options = MqttOptions::new(client_id, broker.host.clone(), broker.port);
@@ -568,7 +483,7 @@ async fn run_worker(
     let (signal_tx, mut signal_rx) = mpsc::channel::<WorkerSignal>(512);
     let pump_stop = CancellationToken::new();
     let pump_handle = tokio::spawn(run_pump(event_loop, pump_stop.clone(), signal_tx));
-    let mut event_rx = state.events.subscribe();
+    let mut event_rx = state.subscribe_events();
     let mut dropped: u64 = 0;
     let mut ha_refresh_deadline: Option<tokio::time::Instant> = None;
     let mut ticker = tokio::time::interval(Duration::from_millis(250));
@@ -587,7 +502,7 @@ async fn run_worker(
             signal = signal_rx.recv() => {
                 match signal {
                     Some(WorkerSignal::Event(Event::Incoming(Incoming::ConnAck(_)))) => {
-                        state.local_status.lock().await.insert("northbound".into(), "connected".into());
+                        state.set_northbound_status("connected".into()).await;
                         let _ = client.try_subscribe(format!("{base}/devices/+/set"), QoS::AtLeastOnce);
                         if ha.enabled {
                             let _ = client.try_subscribe(format!("{base}/ha/+/+/set"), QoS::AtLeastOnce);
@@ -612,7 +527,7 @@ async fn run_worker(
                     }
                     Some(WorkerSignal::Event(_)) => {}
                     Some(WorkerSignal::Disconnected) => {
-                        state.local_status.lock().await.insert("northbound".into(), "reconnecting".into());
+                        state.set_northbound_status("reconnecting".into()).await;
                     }
                     None => {}
                 }
@@ -639,46 +554,23 @@ async fn run_worker(
     }
     if dropped > 0 {
         state
-            .local_status
-            .lock()
-            .await
-            .insert("northbound".into(), format!("degraded (dropped={dropped})"));
+            .set_northbound_status(format!("degraded (dropped={dropped})"))
+            .await;
     } else {
-        state
-            .local_status
-            .lock()
-            .await
-            .insert("northbound".into(), "disconnected".into());
+        state.set_northbound_status("disconnected".into()).await;
     }
 }
 
-pub async fn start_northbound(state: &AppState) -> Result<(), String> {
-    let (config, ha) = {
-        let db = state.db.lock().await;
-        let config = load_mqtt_config(&db, &state.secrets).map_err(|error| {
-            let _ = error;
-            "northbound configuration is invalid".to_owned()
-        });
-        let ha = load_ha_config(&db);
-        (config, ha)
-    };
-    let config = match config {
-        Ok(config) => config,
-        Err(error) => {
-            state
-                .local_status
-                .lock()
-                .await
-                .insert("northbound".into(), "error".into());
-            return Err(error);
+pub async fn start_northbound(state: Arc<dyn NorthboundHost>) -> Result<(), String> {
+    let (config, ha) = match state.load_configs().await {
+        Ok(configs) => configs,
+        Err(_) => {
+            state.set_northbound_status("error".into()).await;
+            return Err("northbound configuration is invalid".to_owned());
         }
     };
     if !config.enabled {
-        state
-            .local_status
-            .lock()
-            .await
-            .insert("northbound".into(), "disabled".into());
+        state.set_northbound_status("disabled".into()).await;
         return Ok(());
     }
     let broker = parse_northbound_broker(&config.url, &config.username)?;
@@ -689,24 +581,22 @@ pub async fn start_northbound(state: &AppState) -> Result<(), String> {
     let join = tokio::spawn(async move {
         run_worker(state_clone, config_clone, ha, broker, stop_clone).await;
     });
-    let mut handle = state.northbound.lock().await;
-    if let Some(previous) = handle.take() {
+    if let Some(previous) = state.take_handle().await {
         previous.stop.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(2), previous.join).await;
     }
-    *handle = Some(NorthboundHandle { stop, join });
+    state.store_handle(NorthboundHandle { stop, join }).await;
     Ok(())
 }
 
-pub async fn stop_northbound(state: &AppState) {
-    let handle = state.northbound.lock().await.take();
-    if let Some(handle) = handle {
+pub async fn stop_northbound(state: Arc<dyn NorthboundHost>) {
+    if let Some(handle) = state.take_handle().await {
         handle.stop.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(3), handle.join).await;
     }
 }
 
-pub async fn restart_northbound(state: &AppState) -> Result<(), String> {
-    stop_northbound(state).await;
+pub async fn restart_northbound(state: Arc<dyn NorthboundHost>) -> Result<(), String> {
+    stop_northbound(state.clone()).await;
     start_northbound(state).await
 }

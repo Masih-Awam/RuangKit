@@ -2513,6 +2513,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "crc32fast",
@@ -2524,6 +2525,20 @@ dependencies = [
  "tokio",
  "tokio-util",
  "zeroize",
+]
+
+[[package]]
+name = "rk-application"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rk-domain",
+ "rk-storage",
+ "rusqlite",
+ "secrecy",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2543,6 +2558,29 @@ version = "0.1.0"
 dependencies = [
  "rk-domain",
  "serde_json",
+]
+
+[[package]]
+name = "rk-integration-northbound"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "futures-util",
+ "rand 0.8.8",
+ "reqwest",
+ "rk-application",
+ "rk-domain",
+ "rk-integration-ha",
+ "rk-mqtt",
+ "rk-storage",
+ "rumqttc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]
@@ -2618,8 +2656,10 @@ dependencies = [
  "reqwest",
  "rk-adapter-tuya-cloud",
  "rk-adapter-tuya-local",
+ "rk-application",
  "rk-domain",
  "rk-integration-ha",
+ "rk-integration-northbound",
  "rk-mqtt",
  "rk-security",
  "rk-storage",

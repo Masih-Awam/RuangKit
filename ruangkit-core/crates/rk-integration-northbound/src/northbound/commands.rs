@@ -1,4 +1,6 @@
 use super::*;
+use crate::host::NorthboundHost;
+use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -53,7 +55,7 @@ pub fn validate_inbound_timestamp(timestamp: &str) -> Result<(), String> {
 }
 
 pub(super) async fn handle_generic_set(
-    state: &AppState,
+    state: &Arc<dyn NorthboundHost>,
     client: &AsyncClient,
     base: &str,
     packet: &rumqttc::Publish,
@@ -82,7 +84,7 @@ pub(super) async fn handle_generic_set(
         .unwrap_or_default();
     if packet.retain {
         publish_ack(ack_payload(
-            &state.core_id,
+            state.core_id(),
             &device_id,
             &request_id_best_effort,
             None,
@@ -94,7 +96,7 @@ pub(super) async fn handle_generic_set(
     }
     if packet.payload.len() > 64 * 1024 {
         publish_ack(ack_payload(
-            &state.core_id,
+            state.core_id(),
             &device_id,
             &request_id_best_effort,
             None,
@@ -109,7 +111,7 @@ pub(super) async fn handle_generic_set(
         Ok(body) => body,
         Err(_) => {
             publish_ack(ack_payload(
-                &state.core_id,
+                state.core_id(),
                 &device_id,
                 &request_id_best_effort,
                 None,
@@ -126,7 +128,7 @@ pub(super) async fn handle_generic_set(
         .is_some_and(|target| target != device_id)
     {
         publish_ack(ack_payload(
-            &state.core_id,
+            state.core_id(),
             &device_id,
             &body.request_id,
             None,
@@ -139,10 +141,10 @@ pub(super) async fn handle_generic_set(
     if body
         .core_id
         .as_deref()
-        .is_some_and(|core| core != state.core_id)
+        .is_some_and(|core| core != state.core_id())
     {
         publish_ack(ack_payload(
-            &state.core_id,
+            state.core_id(),
             &device_id,
             &body.request_id,
             None,
@@ -155,7 +157,7 @@ pub(super) async fn handle_generic_set(
     if let Some(timestamp) = &body.timestamp {
         if let Err(error) = validate_inbound_timestamp(timestamp) {
             publish_ack(ack_payload(
-                &state.core_id,
+                state.core_id(),
                 &device_id,
                 &body.request_id,
                 None,
@@ -173,11 +175,14 @@ pub(super) async fn handle_generic_set(
         endpoint: body.endpoint,
         expires_at: body.expires_at,
     };
-    match crate::command::submit_command(state, &device_id, "mqtt-gateway", request).await {
+    match state
+        .submit_command(&device_id, "mqtt-gateway", request)
+        .await
+    {
         Ok(outcome) => {
             let command = &outcome.command;
             publish_ack(ack_payload(
-                &state.core_id,
+                state.core_id(),
                 &device_id,
                 &command.request_id,
                 Some(&command.id),
@@ -189,7 +194,7 @@ pub(super) async fn handle_generic_set(
         Err(error) => {
             let message = command_error_message(&error);
             publish_ack(ack_payload(
-                &state.core_id,
+                state.core_id(),
                 &device_id,
                 &body.request_id,
                 None,
@@ -213,7 +218,7 @@ fn command_error_message(error: &crate::command::CommandError) -> String {
 }
 
 pub(super) async fn handle_ha_set(
-    state: &AppState,
+    state: &Arc<dyn NorthboundHost>,
     client: &AsyncClient,
     base: &str,
     ha: &HaConfig,
@@ -247,7 +252,9 @@ pub(super) async fn handle_ha_set(
             endpoint: (!command.endpoint.is_empty()).then_some(command.endpoint),
             expires_at: None,
         };
-        let _ = crate::command::submit_command(state, &device_id, "home-assistant", request).await;
+        let _ = state
+            .submit_command(&device_id, "home-assistant", request)
+            .await;
     }
     let _ = client;
 }
@@ -257,24 +264,21 @@ pub(super) async fn handle_ha_set(
 // ---------------------------------------------------------------------------
 
 pub(super) async fn load_ha_entities_for_device(
-    state: &AppState,
+    state: &Arc<dyn NorthboundHost>,
     base: &str,
     ha: &HaConfig,
     device_id: &str,
 ) -> Result<Vec<HaEntity>, String> {
-    let db = state.db.lock().await;
-    let Some(device) = registry::device_view(&db, &state.core_id, device_id)? else {
+    let Some(snapshot) = state.load_device_snapshot(device_id).await? else {
         return Ok(Vec::new());
     };
-    let capabilities = registry::load_capabilities(&db, device_id)?;
-    let override_flag = registry::ha_export_override(&db, device_id)?;
     Ok(home_assistant::build_entities_for_device(
         base,
-        &state.core_id,
+        state.core_id(),
         &ha.discovery_prefix,
-        &device,
-        override_flag,
+        &snapshot.view,
+        snapshot.ha_export,
         ha.export_zigbee,
-        &capabilities,
+        &snapshot.capabilities,
     ))
 }
