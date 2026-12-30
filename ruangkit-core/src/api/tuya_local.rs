@@ -210,42 +210,7 @@ async fn resolve_tuya_local_key(
     })
 }
 
-pub(crate) async fn start_tuya_session(
-    state: &AppState,
-    device_id: String,
-    ip: String,
-    local_key: [u8; 16],
-    version: crate::tuya::TuyaProtocolVersion,
-) {
-    let stop = tokio_util::sync::CancellationToken::new();
-    if let Some(previous) = state
-        .tuya_sessions
-        .lock()
-        .await
-        .insert(device_id.clone(), stop.clone())
-    {
-        previous.cancel();
-    }
-    let telemetry = state.telemetry.clone();
-    tokio::spawn(async move {
-        let mut key = local_key;
-        loop {
-            tokio::select! {
-                _ = stop.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
-                    if let Ok(dps) = crate::tuya_local::query_dps(&ip, key, version).await {
-                        if let Some(sender) = telemetry.lock().await.clone() {
-                            let packet = json!({"kind":"tuya_local","deviceId":device_id,"dps":dps,"online":true,"receivedAtIso":now_iso()});
-                            let _ = sender.try_send(format!("tuya_local:::{}:", device_id), packet);
-                        }
-                    }
-                }
-            }
-        }
-        use zeroize::Zeroize;
-        key.zeroize();
-    });
-}
+use crate::runtime::sessions::start_tuya_session;
 
 pub(crate) async fn tuya_dps(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
     let Some(device_id) = body.get("deviceId").and_then(Value::as_str) else {
@@ -422,23 +387,7 @@ fn cancel_tuya_session(
 }
 
 pub(crate) fn decode_tuya_local_key(value: &str) -> Option<[u8; 16]> {
-    // Tuya's common local key is 16 literal UTF-8 bytes. Check it before
-    // Base64, since a 16-character secret can also decode as 12 Base64 bytes.
-    if value.len() == 16 && value.is_ascii() {
-        return value.as_bytes().try_into().ok();
-    }
-    let decoded = if value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        (0..16)
-            .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok())
-            .collect::<Option<Vec<_>>>()?
-    } else if let Ok(bytes) =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, value)
-    {
-        bytes
-    } else {
-        value.as_bytes().to_vec()
-    };
-    decoded.try_into().ok()
+    crate::tuya_local::decode_local_key(value)
 }
 
 #[cfg(test)]

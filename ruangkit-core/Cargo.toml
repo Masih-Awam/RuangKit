@@ -8,6 +8,8 @@ members = [
   "crates/rk-storage",
   "crates/rk-mqtt",
   "crates/rk-integration-ha",
+  "crates/rk-application",
+  "crates/rk-integration-northbound",
 ]
 exclude = ["vendor/rumqttc"]
 
@@ -73,6 +75,8 @@ rk-security = { path = "crates/rk-security" }
 rk-storage = { path = "crates/rk-storage" }
 rk-mqtt = { path = "crates/rk-mqtt" }
 rk-integration-ha = { path = "crates/rk-integration-ha" }
+rk-application = { path = "crates/rk-application" }
+rk-integration-northbound = { path = "crates/rk-integration-northbound" }
 
 [patch.crates-io]
 rumqttc = { path = "vendor/rumqttc" }

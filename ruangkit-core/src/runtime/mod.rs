@@ -1,0 +1,7 @@
+//! Runtime services and composition helpers. API handlers and CLI commands
+//! translate inputs/outputs and delegate feature work to these services.
+
+pub mod adapters;
+pub mod command;
+pub mod northbound_host;
+pub mod sessions;
