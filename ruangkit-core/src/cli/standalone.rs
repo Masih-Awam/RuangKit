@@ -2,18 +2,22 @@
 //! device inventory/state/commands, integration configuration, scoped token
 //! management, and public Core identity controls.
 
+pub(crate) use super::args::extract_env_arg;
+use super::args::{
+    credential_from, read_json_source, validate_command_id, validate_device_id, validate_token_id,
+    wants_help, CliResult, ParsedArgs,
+};
+use super::usage;
 use ruangkit_core::config::CoreConfig;
-use ruangkit_core::domain::{PrincipalScope, CONTRACT_SCHEMA_VERSION};
+use ruangkit_core::domain::{self, PrincipalScope, CONTRACT_SCHEMA_VERSION};
 use ruangkit_core::northbound;
 use ruangkit_core::registry;
 use ruangkit_core::secret_store::SecretStore;
 use secrecy::ExposeSecret;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-
-type CliResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn config() -> CliResult<CoreConfig> {
     CoreConfig::from_env()
@@ -90,58 +94,24 @@ async fn expect_success(
     Ok(())
 }
 
-fn value_arg(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2)
-        .find(|pair| pair[0] == flag)
-        .map(|pair| pair[1].clone())
+fn print_devices_help(out: &mut dyn Write) -> CliResult<()> {
+    writeln!(out, "RuangKitCore standalone device CLI (requires a running local Core):\n  devices adapters\n  devices capabilities\n  devices list [--adapter A] [--type T] [--availability online|offline|unknown|stale] [--limit 1-200] [--cursor DEVICE_ID]\n  devices get <deviceId>\n  devices state <deviceId>\n  devices command <deviceId> <capability> <json-value> [--endpoint E] [--request-id ID]\n  devices command-status <commandId>\n  devices remove <deviceId>\n  devices restore <deviceId>\n  devices profile <deviceId> <profile.json|->\n  devices register-generic <config.json|->\nAll standalone commands accept --env PATH (or RUANGKIT_ENV_PATH); JSON output is written to stdout.")?;
+    Ok(())
 }
 
-fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|arg| arg == flag)
+fn print_integration_help(out: &mut dyn Write) -> CliResult<()> {
+    writeln!(out, "RuangKitCore standalone integration CLI:\n  integration status\n  integration configure-mqtt --url URL [--topic-root ROOT] [--username-file PATH] [--password-file PATH] [--enable|--disable]\n  integration configure-ha [--enable|--disable] [--prefix PREFIX] [--status-topic TOPIC] [--export-zigbee true|false]\nEnvironment alternatives for credentials (never pass secrets as arguments): NORTHBOUND_MQTT_USERNAME, NORTHBOUND_MQTT_PASSWORD\nAll standalone commands accept --env PATH (or RUANGKIT_ENV_PATH); JSON output is written to stdout.")?;
+    Ok(())
 }
 
-fn read_json_source(source: &str) -> CliResult<Value> {
-    let text = if source == "-" {
-        let mut buffer = String::new();
-        std::io::stdin().read_to_string(&mut buffer)?;
-        buffer
-    } else {
-        fs::read_to_string(source)?
-    };
-    Ok(serde_json::from_str(&text)?)
+fn print_tokens_help(out: &mut dyn Write) -> CliResult<()> {
+    writeln!(out, "RuangKitCore scoped local token CLI:\n  tokens create --name NAME --scope read|control|admin --output FILE\n  tokens list\n  tokens revoke <tokenId>\nThe secret value is written only to the 0600 output file, never printed.\nAll standalone commands accept --env PATH (or RUANGKIT_ENV_PATH).")?;
+    Ok(())
 }
 
-fn read_secret_file(path: &Path) -> CliResult<String> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(format!("{} must be a regular file (not a symlink)", path.display()).into());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(format!(
-                "{} must not be readable by group/others (use chmod 600)",
-                path.display()
-            )
-            .into());
-        }
-    }
-    Ok(fs::read_to_string(path)?
-        .trim_end_matches(['\r', '\n'])
-        .to_owned())
-}
-
-fn credential_from(args: &[String], file_flag: &str, env_name: &str) -> CliResult<Option<String>> {
-    if let Some(path) = value_arg(args, file_flag) {
-        return Ok(Some(read_secret_file(Path::new(&path))?));
-    }
-    if let Ok(value) = std::env::var(env_name) {
-        if !value.is_empty() {
-            return Ok(Some(value));
-        }
-    }
-    Ok(None)
+fn print_identity_help(out: &mut dyn Write) -> CliResult<()> {
+    writeln!(out, "RuangKitCore identity CLI:\n  identity show\n  identity regenerate --confirm\nCore ID is a persisted non-secret opaque identifier distinct from legacy coreKey. Restoring a backup/clone reuses the same Core ID; regenerate deliberately for a second instance and remove old broker retained topics manually.\nAll standalone commands accept --env PATH (or RUANGKIT_ENV_PATH).")?;
+    Ok(())
 }
 
 pub(crate) async fn devices_command(
@@ -150,40 +120,64 @@ pub(crate) async fn devices_command(
     stderr: &mut dyn Write,
 ) -> CliResult<()> {
     let Some(action) = args.first().map(String::as_str) else {
-        writeln!(stderr, "Usage: ruangkit-core devices <list|get|state|command|remove|restore|profile|register-generic>")?;
-        return Err("missing devices subcommand".into());
+        print_devices_help(stderr)?;
+        return usage("missing devices subcommand");
     };
+    if matches!(action, "help" | "--help" | "-h") {
+        return print_devices_help(stdout);
+    }
+    if wants_help(args) {
+        return print_devices_help(stdout);
+    }
+    let rest = &args[1..];
     match action {
-        "help" | "--help" | "-h" => {
-            writeln!(stdout, "RuangKitCore standalone device CLI (requires a running local Core):\n  devices list [--adapter A] [--type T] [--availability V] [--limit N] [--cursor C]\n  devices get <deviceId>\n  devices state <deviceId>\n  devices command <deviceId> <capability> <json-value> [--endpoint E] [--request-id ID]\n  devices remove <deviceId>\n  devices restore <deviceId>\n  devices profile <deviceId> <profile.json|->\n  devices register-generic <config.json|->")?;
-        }
         "list" => {
-            let allowed = [
-                "--adapter",
-                "--type",
-                "--availability",
-                "--limit",
-                "--cursor",
-            ];
+            let parsed = ParsedArgs::parse(
+                rest,
+                &[
+                    "--adapter",
+                    "--type",
+                    "--availability",
+                    "--limit",
+                    "--cursor",
+                ],
+                &[],
+            )?;
+            parsed.require_positionals("devices list", 0)?;
             let mut query = Vec::new();
-            let mut index = 1;
-            while index < args.len() {
-                let flag = args[index].as_str();
-                if !allowed.contains(&flag) || args.get(index + 1).is_none() {
-                    return Err(
-                        format!("unsupported or incomplete devices list flag: {flag}").into(),
-                    );
+            for flag in ["--adapter", "--type", "--availability", "--cursor"] {
+                if let Some(value) = parsed.value(flag) {
+                    match flag {
+                        "--availability" => {
+                            if !matches!(value, "online" | "offline" | "unknown" | "stale") {
+                                return usage(
+                                    "--availability must be online, offline, unknown or stale",
+                                );
+                            }
+                        }
+                        "--cursor" => validate_device_id(value)?,
+                        _ => {
+                            if value.len() > 64
+                                || !value
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                            {
+                                return usage(format!("invalid {flag} value"));
+                            }
+                        }
+                    }
+                    query.push(format!("{}={}", flag.trim_start_matches("--"), value));
                 }
-                let value = &args[index + 1];
-                if value.len() > 64
-                    || !value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-                {
-                    return Err("invalid filter value".into());
+            }
+            if let Some(limit) = parsed.value("--limit") {
+                let valid = limit
+                    .parse::<usize>()
+                    .ok()
+                    .is_some_and(|value| (1..=200).contains(&value));
+                if !valid {
+                    return usage("--limit must be an integer between 1 and 200");
                 }
-                query.push(format!("{}={}", flag.trim_start_matches("--"), value));
-                index += 2;
+                query.push(format!("limit={limit}"));
             }
             let path = if query.is_empty() {
                 "/api/v1/devices".to_owned()
@@ -192,27 +186,79 @@ pub(crate) async fn devices_command(
             };
             expect_success("GET", &path, None, stdout).await?;
         }
-        "get" => {
-            let id = args.get(1).ok_or("deviceId is required")?;
-            expect_success("GET", &format!("/api/v1/devices/{id}"), None, stdout).await?;
+        "adapters" => {
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            parsed.require_positionals("devices adapters", 0)?;
+            expect_success("GET", "/api/v1/adapters", None, stdout).await?;
         }
-        "state" => {
-            let id = args.get(1).ok_or("deviceId is required")?;
-            expect_success("GET", &format!("/api/v1/devices/{id}/state"), None, stdout).await?;
+        "capabilities" => {
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            parsed.require_positionals("devices capabilities", 0)?;
+            expect_success("GET", "/api/v1/capabilities", None, stdout).await?;
+        }
+        "get" | "state" | "remove" | "restore" => {
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            let positionals = parsed.require_positionals(&format!("devices {action}"), 1)?;
+            let id = &positionals[0];
+            validate_device_id(id)?;
+            match action {
+                "get" => {
+                    expect_success("GET", &format!("/api/v1/devices/{id}"), None, stdout).await?
+                }
+                "state" => {
+                    expect_success("GET", &format!("/api/v1/devices/{id}/state"), None, stdout)
+                        .await?
+                }
+                "remove" => {
+                    expect_success("DELETE", &format!("/api/v1/devices/{id}"), None, stdout).await?
+                }
+                _ => {
+                    expect_success(
+                        "POST",
+                        &format!("/api/v1/admin/devices/{id}/restore"),
+                        Some(json!({})),
+                        stdout,
+                    )
+                    .await?
+                }
+            }
         }
         "command" => {
-            let id = args.get(1).ok_or("deviceId is required")?;
-            let capability = args.get(2).ok_or("capability is required")?;
-            let raw = args.get(3).ok_or("JSON value is required")?;
-            let value: Value = serde_json::from_str(raw)?;
-            let request_id = value_arg(args, "--request-id")
-                .unwrap_or_else(|| format!("cli-{}", uuid::Uuid::new_v4().simple()));
-            let endpoint = value_arg(args, "--endpoint");
+            let parsed = ParsedArgs::parse(rest, &["--endpoint", "--request-id"], &[])?;
+            let positionals = parsed.require_positionals("devices command", 3)?;
+            let id = &positionals[0];
+            validate_device_id(id)?;
+            let capability = &positionals[1];
+            if !domain::valid_capability_id(capability) {
+                return usage(format!(
+                    "invalid capability '{capability}': use lowercase letters, digits and underscores"
+                ));
+            }
+            let value: Value = match serde_json::from_str(&positionals[2]) {
+                Ok(value) => value,
+                Err(error) => return usage(format!("invalid JSON value: {error}")),
+            };
+            let request_id = match parsed.value("--request-id") {
+                Some(request_id) => request_id.to_owned(),
+                None => format!("cli-{}", uuid::Uuid::new_v4().simple()),
+            };
+            if !domain::valid_request_id(&request_id) {
+                return usage(
+                    "--request-id must be 1-128 printable characters without quotes or backslashes",
+                );
+            }
+            if let Some(endpoint) = parsed.value("--endpoint") {
+                if !domain::valid_endpoint(endpoint) {
+                    return usage(
+                        "--endpoint must be up to 32 lowercase letters, digits or underscores",
+                    );
+                }
+            }
             let body = json!({
                 "requestId": request_id,
                 "capability": capability,
                 "value": value,
-                "endpoint": endpoint,
+                "endpoint": parsed.value("--endpoint"),
             });
             expect_success(
                 "POST",
@@ -222,24 +268,19 @@ pub(crate) async fn devices_command(
             )
             .await?;
         }
-        "remove" => {
-            let id = args.get(1).ok_or("deviceId is required")?;
-            expect_success("DELETE", &format!("/api/v1/devices/{id}"), None, stdout).await?;
-        }
-        "restore" => {
-            let id = args.get(1).ok_or("deviceId is required")?;
-            expect_success(
-                "POST",
-                &format!("/api/v1/admin/devices/{id}/restore"),
-                Some(json!({})),
-                stdout,
-            )
-            .await?;
+        "command-status" => {
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            let positionals = parsed.require_positionals("devices command-status", 1)?;
+            let id = &positionals[0];
+            validate_command_id(id)?;
+            expect_success("GET", &format!("/api/v1/commands/{id}"), None, stdout).await?;
         }
         "profile" => {
-            let id = args.get(1).ok_or("deviceId is required")?;
-            let source = args.get(2).ok_or("profile path or '-' is required")?;
-            let profile = read_json_source(source)?;
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            let positionals = parsed.require_positionals("devices profile", 2)?;
+            let id = &positionals[0];
+            validate_device_id(id)?;
+            let profile = read_json_source(&positionals[1])?;
             expect_success(
                 "PUT",
                 &format!("/api/v1/admin/devices/{id}/profile"),
@@ -249,8 +290,9 @@ pub(crate) async fn devices_command(
             .await?;
         }
         "register-generic" => {
-            let source = args.get(1).ok_or("config path or '-' is required")?;
-            let body = read_json_source(source)?;
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            let positionals = parsed.require_positionals("devices register-generic", 1)?;
+            let body = read_json_source(&positionals[0])?;
             expect_success(
                 "POST",
                 "/api/v1/admin/devices/generic-mqtt",
@@ -259,7 +301,7 @@ pub(crate) async fn devices_command(
             )
             .await?;
         }
-        other => return Err(format!("unknown devices subcommand: {other}").into()),
+        other => return usage(format!("unknown devices subcommand: {other}")),
     }
     Ok(())
 }
@@ -270,34 +312,58 @@ pub(crate) fn integration_command(
     stderr: &mut dyn Write,
 ) -> CliResult<()> {
     let Some(action) = args.first().map(String::as_str) else {
-        writeln!(
-            stderr,
-            "Usage: ruangkit-core integration <status|configure-mqtt|configure-ha>"
-        )?;
-        return Err("missing integration subcommand".into());
+        print_integration_help(stderr)?;
+        return usage("missing integration subcommand");
     };
+    if matches!(action, "help" | "--help" | "-h") || wants_help(args) {
+        return print_integration_help(stdout);
+    }
+    let rest = &args[1..];
     match action {
-        "help" | "--help" | "-h" => {
-            writeln!(stdout, "RuangKitCore standalone integration CLI:\n  integration status [--json]\n  integration configure-mqtt --url URL [--topic-root ROOT] [--username-file PATH] [--password-file PATH] [--enable|--disable]\n  integration configure-ha [--enable|--disable] [--prefix PREFIX] [--status-topic TOPIC] [--export-zigbee true|false]\nEnvironment alternatives for credentials (never pass secrets as arguments): NORTHBOUND_MQTT_USERNAME, NORTHBOUND_MQTT_PASSWORD")?;
-        }
         "status" => {
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            parsed.require_positionals("integration status", 0)?;
             let (_config, secrets, db, core_id) = open_local_db()?;
             let status =
                 northbound::integration_status(&db, &secrets, &core_id, &Default::default());
             writeln!(stdout, "{}", serde_json::to_string_pretty(&status)?)?;
         }
         "configure-mqtt" => {
-            let url = value_arg(args, "--url");
-            let topic_root = value_arg(args, "--topic-root");
-            let username = credential_from(args, "--username-file", "NORTHBOUND_MQTT_USERNAME")?;
-            let password = credential_from(args, "--password-file", "NORTHBOUND_MQTT_PASSWORD")?;
-            let enabled = if has_flag(args, "--enable") {
+            let parsed = ParsedArgs::parse(
+                rest,
+                &[
+                    "--url",
+                    "--topic-root",
+                    "--username-file",
+                    "--password-file",
+                ],
+                &["--enable", "--disable"],
+            )?;
+            parsed.require_positionals("integration configure-mqtt", 0)?;
+            if parsed.has("--enable") && parsed.has("--disable") {
+                return usage("--enable and --disable cannot be used together");
+            }
+            let url = parsed.value("--url").map(str::to_owned);
+            let topic_root = parsed.value("--topic-root").map(str::to_owned);
+            let username = credential_from(&parsed, "--username-file", "NORTHBOUND_MQTT_USERNAME")?;
+            let password = credential_from(&parsed, "--password-file", "NORTHBOUND_MQTT_PASSWORD")?;
+            let enabled = if parsed.has("--enable") {
                 Some(true)
-            } else if has_flag(args, "--disable") {
+            } else if parsed.has("--disable") {
                 Some(false)
             } else {
                 None
             };
+            if url.is_none()
+                && topic_root.is_none()
+                && username.is_none()
+                && password.is_none()
+                && enabled.is_none()
+            {
+                return usage(
+                    "configure-mqtt requires at least one of --url, --topic-root, --enable, --disable, credentials",
+                );
+            }
             let (_config, secrets, db, core_id) = open_local_db()?;
             let update = northbound::MqttConfigUpdate {
                 enabled,
@@ -311,53 +377,83 @@ pub(crate) fn integration_command(
                 northbound::integration_status(&db, &secrets, &core_id, &Default::default());
             writeln!(stdout, "{}", serde_json::to_string_pretty(&status)?)?;
             writeln!(
-                stdout,
+                stderr,
                 "Saved; restart the Core service if it is already running."
             )?;
         }
         "configure-ha" => {
+            let parsed = ParsedArgs::parse(
+                rest,
+                &["--prefix", "--status-topic", "--export-zigbee"],
+                &["--enable", "--disable"],
+            )?;
+            parsed.require_positionals("integration configure-ha", 0)?;
+            if parsed.has("--enable") && parsed.has("--disable") {
+                return usage("--enable and --disable cannot be used together");
+            }
             let mut update = serde_json::Map::new();
-            if has_flag(args, "--enable") {
+            if parsed.has("--enable") {
                 update.insert("enabled".into(), Value::Bool(true));
             }
-            if has_flag(args, "--disable") {
+            if parsed.has("--disable") {
                 update.insert("enabled".into(), Value::Bool(false));
             }
-            if let Some(prefix) = value_arg(args, "--prefix") {
-                update.insert("discoveryPrefix".into(), Value::String(prefix));
+            if let Some(prefix) = parsed.value("--prefix") {
+                update.insert("discoveryPrefix".into(), Value::String(prefix.to_owned()));
             }
-            if let Some(topic) = value_arg(args, "--status-topic") {
-                update.insert("statusTopic".into(), Value::String(topic));
+            if let Some(topic) = parsed.value("--status-topic") {
+                update.insert("statusTopic".into(), Value::String(topic.to_owned()));
             }
-            if let Some(value) = value_arg(args, "--export-zigbee") {
-                let parsed = match value.as_str() {
+            if let Some(value) = parsed.value("--export-zigbee") {
+                let parsed_flag = match value {
                     "true" | "1" | "yes" => true,
                     "false" | "0" | "no" => false,
-                    _ => return Err("--export-zigbee must be true or false".into()),
+                    _ => return usage("--export-zigbee must be true or false"),
                 };
-                update.insert("exportZigbee".into(), Value::Bool(parsed));
+                update.insert("exportZigbee".into(), Value::Bool(parsed_flag));
+            }
+            if update.is_empty() {
+                return usage(
+                    "configure-ha requires at least one of --enable, --disable, --prefix, --status-topic, --export-zigbee",
+                );
             }
             let (_config, secrets, db, core_id) = open_local_db()?;
-            let config = northbound::update_ha_config(&db, &Value::Object(update))
-                .map_err(std::io::Error::other)?;
-            if config.enabled {
+            if update.get("enabled") == Some(&Value::Bool(true)) {
                 let mqtt =
                     northbound::load_mqtt_config(&db, &secrets).map_err(std::io::Error::other)?;
                 if !mqtt.enabled || mqtt.url.is_empty() {
                     return Err("enable the northbound MQTT integration before enabling Home Assistant discovery export".into());
                 }
             }
+            northbound::update_ha_config(&db, &Value::Object(update))
+                .map_err(std::io::Error::other)?;
             let status =
                 northbound::integration_status(&db, &secrets, &core_id, &Default::default());
             writeln!(stdout, "{}", serde_json::to_string_pretty(&status)?)?;
             writeln!(
-                stdout,
+                stderr,
                 "Saved; restart the Core service if it is already running."
             )?;
         }
-        other => return Err(format!("unknown integration subcommand: {other}").into()),
+        other => return usage(format!("unknown integration subcommand: {other}")),
     }
     Ok(())
+}
+
+fn open_private_output(path: &Path) -> CliResult<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        Ok(options.open(path)?)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        Ok(options.open(path)?)
+    }
 }
 
 pub(crate) fn tokens_command(
@@ -366,38 +462,49 @@ pub(crate) fn tokens_command(
     stderr: &mut dyn Write,
 ) -> CliResult<()> {
     let Some(action) = args.first().map(String::as_str) else {
-        writeln!(stderr, "Usage: ruangkit-core tokens <create|list|revoke>")?;
-        return Err("missing tokens subcommand".into());
+        print_tokens_help(stderr)?;
+        return usage("missing tokens subcommand");
     };
+    if matches!(action, "help" | "--help" | "-h") || wants_help(args) {
+        return print_tokens_help(stdout);
+    }
+    let rest = &args[1..];
     match action {
-        "help" | "--help" | "-h" => {
-            writeln!(stdout, "RuangKitCore scoped local token CLI:\n  tokens create --name NAME --scope read|control|admin --output FILE\n  tokens list\n  tokens revoke <tokenId>\nThe secret value is written only to the 0600 output file, never printed.")?;
-        }
         "create" => {
-            let name = value_arg(args, "--name").ok_or("--name is required")?;
-            let scope_text = value_arg(args, "--scope").ok_or("--scope is required")?;
-            let scope = PrincipalScope::parse(&scope_text)
-                .ok_or("--scope must be read, control or admin")?;
-            let output = PathBuf::from(value_arg(args, "--output").ok_or(
-                "--output FILE is required (token values are never printed to the console)",
-            )?);
+            let parsed = ParsedArgs::parse(rest, &["--name", "--scope", "--output"], &[])?;
+            parsed.require_positionals("tokens create", 0)?;
+            let Some(name) = parsed.value("--name") else {
+                return usage("--name is required");
+            };
+            let Some(scope_text) = parsed.value("--scope") else {
+                return usage("--scope is required");
+            };
+            let Some(scope) = PrincipalScope::parse(scope_text) else {
+                return usage("--scope must be read, control or admin");
+            };
+            let Some(output_value) = parsed.value("--output") else {
+                return usage(
+                    "--output FILE is required (token values are never printed to the console)",
+                );
+            };
+            let output = PathBuf::from(output_value);
             let (_config, _secrets, db, _core_id) = open_local_db()?;
-            let issued = registry::issue_token(&db, &name, scope).map_err(std::io::Error::other)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                let mut options = fs::OpenOptions::new();
-                options.write(true).create_new(true).mode(0o600);
-                let mut file = options.open(&output)?;
-                writeln!(file, "{}", issued.token)?;
-            }
-            #[cfg(not(unix))]
-            {
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&output)?;
-                writeln!(file, "{}", issued.token)?;
+            // Create the destination before issuing a secret so an existing or
+            // unwritable path never leaves an unrecoverable token in the DB.
+            let mut file = open_private_output(&output)?;
+            let issued = match registry::issue_token(&db, name, scope) {
+                Ok(issued) => issued,
+                Err(error) => {
+                    drop(file);
+                    let _ = fs::remove_file(&output);
+                    return Err(std::io::Error::other(error).into());
+                }
+            };
+            if let Err(error) = writeln!(file, "{}", issued.token) {
+                drop(file);
+                let _ = fs::remove_file(&output);
+                let _ = registry::revoke_token(&db, &issued.id);
+                return Err(error.into());
             }
             writeln!(
                 stdout,
@@ -408,6 +515,8 @@ pub(crate) fn tokens_command(
             )?;
         }
         "list" => {
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            parsed.require_positionals("tokens list", 0)?;
             let (_config, _secrets, db, _core_id) = open_local_db()?;
             let tokens = registry::list_tokens(&db).map_err(std::io::Error::other)?;
             writeln!(
@@ -417,7 +526,10 @@ pub(crate) fn tokens_command(
             )?;
         }
         "revoke" => {
-            let id = args.get(1).ok_or("tokenId is required")?;
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            let positionals = parsed.require_positionals("tokens revoke", 1)?;
+            let id = &positionals[0];
+            validate_token_id(id)?;
             let (_config, _secrets, db, _core_id) = open_local_db()?;
             if registry::revoke_token(&db, id).map_err(std::io::Error::other)? {
                 writeln!(stdout, "Revoked token {id}")?;
@@ -425,7 +537,7 @@ pub(crate) fn tokens_command(
                 return Err(format!("token not found or already revoked: {id}").into());
             }
         }
-        other => return Err(format!("unknown tokens subcommand: {other}").into()),
+        other => return usage(format!("unknown tokens subcommand: {other}")),
     }
     Ok(())
 }
@@ -436,11 +548,14 @@ pub(crate) fn identity_command(
     _stderr: &mut dyn Write,
 ) -> CliResult<()> {
     let action = args.first().map(String::as_str).unwrap_or("show");
+    if matches!(action, "help" | "--help" | "-h") || wants_help(args) {
+        return print_identity_help(stdout);
+    }
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
     match action {
-        "help" | "--help" | "-h" => {
-            writeln!(stdout, "RuangKitCore identity CLI:\n  identity show\n  identity regenerate --confirm\nCore ID is a persisted non-secret opaque identifier distinct from legacy coreKey. Restoring a backup/clone reuses the same Core ID; regenerate deliberately for a second instance and remove old broker retained topics manually.")?;
-        }
         "show" => {
+            let parsed = ParsedArgs::parse(rest, &[], &[])?;
+            parsed.require_positionals("identity show", 0)?;
             let (_config, _secrets, _db, core_id) = open_local_db()?;
             writeln!(
                 stdout,
@@ -451,8 +566,10 @@ pub(crate) fn identity_command(
             )?;
         }
         "regenerate" => {
-            if !has_flag(args, "--confirm") {
-                return Err("identity regenerate requires --confirm".into());
+            let parsed = ParsedArgs::parse(rest, &[], &["--confirm"])?;
+            parsed.require_positionals("identity regenerate", 0)?;
+            if !parsed.has("--confirm") {
+                return usage("identity regenerate requires --confirm");
             }
             let (_config, _secrets, db, old_core_id) = open_local_db()?;
             let new_core_id = registry::regenerate_core_id(&db).map_err(std::io::Error::other)?;
@@ -462,7 +579,7 @@ pub(crate) fn identity_command(
                 old_core_id, new_core_id
             )?;
         }
-        other => return Err(format!("unknown identity subcommand: {other}").into()),
+        other => return usage(format!("unknown identity subcommand: {other}")),
     }
     Ok(())
 }

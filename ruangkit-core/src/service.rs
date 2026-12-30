@@ -55,9 +55,12 @@ pub fn service_action(
         );
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let env_path = std::env::var_os("RUANGKIT_ENV_PATH")
+    let configured_env = std::env::var_os("RUANGKIT_ENV_PATH")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(".env"));
+    let cwd = std::env::current_dir().map_err(|error| format!("resolve env path: {error}"))?;
+    let env_path = resolve_env_path(configured_env, &cwd);
     match platform {
         Platform::Linux => linux_service(action, &exe, &env_path, runner),
         Platform::MacOS => {
@@ -68,6 +71,27 @@ pub fn service_action(
         }
         Platform::Windows => windows_service(action, &exe, &env_path, runner),
     }
+}
+
+fn resolve_env_path(env_path: PathBuf, cwd: &Path) -> PathBuf {
+    if env_path.is_absolute() {
+        env_path
+    } else {
+        cwd.join(env_path)
+    }
+}
+
+fn linux_unit_body(exe: &Path, env_path: &Path) -> String {
+    let working_directory = env_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    format!(
+        "[Unit]\nDescription=RuangKit Core\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={} serve\nWorkingDirectory={}\nEnvironment=RUANGKIT_ENV_PATH={}\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=default.target\n",
+        systemd_escape(exe),
+        systemd_escape(working_directory),
+        systemd_escape(env_path)
+    )
 }
 
 pub fn run_addon_action(action: &str, name: &str) -> Result<String, String> {
@@ -242,7 +266,7 @@ fn linux_service(
     let unit_file = unit_dir.join("ruangkit-core.service");
     if action == "install" {
         fs::create_dir_all(&unit_dir).map_err(|e| format!("create systemd unit directory: {e}"))?;
-        let body = format!("[Unit]\nDescription=RuangKit Core\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart={} serve\nEnvironment=RUANGKIT_ENV_PATH={}\nRestart=on-failure\nRestartSec=3\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=default.target\n", systemd_escape(exe), systemd_escape(env_path));
+        let body = linux_unit_body(exe, env_path);
         write_atomic(&unit_file, body.as_bytes())
             .map_err(|e| format!("write service unit: {e}"))?;
         run_ok(
@@ -468,82 +492,5 @@ fn checked_output(output: Output, program: &str) -> Result<(), String> {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::{
-        os::unix::process::ExitStatusExt,
-        sync::{Arc, Mutex},
-    };
-    type Calls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
-    struct MockRunner(Calls);
-    impl CommandRunner for MockRunner {
-        fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
-            self.0
-                .lock()
-                .unwrap()
-                .push((program.to_owned(), args.to_vec()));
-            Ok(Output {
-                status: std::process::ExitStatus::from_raw(0),
-                stdout: b"active".to_vec(),
-                stderr: vec![],
-            })
-        }
-    }
-    #[test]
-    fn windows_service_commands_are_structured_and_status_is_returned() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let runner = MockRunner(calls.clone());
-        assert!(windows_service(
-            "install",
-            Path::new("C:\\Program Files\\ruangkit-core.exe"),
-            Path::new("C:\\RuangKit\\.env"),
-            &runner
-        )
-        .is_ok());
-        assert_eq!(calls.lock().unwrap().len(), 2);
-        assert_eq!(calls.lock().unwrap()[0].0, "sc.exe");
-        assert!(calls.lock().unwrap()[0]
-            .1
-            .iter()
-            .any(|arg| arg.contains("Program Files")
-                && arg.contains("service-run")
-                && arg.contains("--env")));
-        assert!(service_action(Platform::Windows, "unknown", &runner).is_err());
-        assert_eq!(systemd_escape(Path::new("/tmp/a b%")), "/tmp/a\\x20b%%");
-    }
-
-    #[test]
-    fn macos_service_writes_launchd_agent_and_uses_structured_launchctl_args() {
-        let directory = tempfile::tempdir().unwrap();
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let runner = MockRunner(calls.clone());
-        let exe =
-            Path::new("/Applications/RuangKit/Core \"Edge\".app/Contents/MacOS/ruangkit-core");
-        let env_path = directory.path().join(".env");
-        let result = macos_service("install", exe, &env_path, directory.path(), &runner).unwrap();
-        assert!(result.contains("launchd agent"));
-        let plist = directory
-            .path()
-            .join("Library/LaunchAgents/ruangkit-core.plist");
-        let body = fs::read_to_string(plist).unwrap();
-        assert!(body.contains("io.ruangkit.ruangkit-core"));
-        assert!(body.contains("Core &quot;Edge&quot;.app"));
-        assert!(body.contains("RUANGKIT_ENV_PATH"));
-        assert_eq!(calls.lock().unwrap()[0].0, "launchctl");
-        assert_eq!(calls.lock().unwrap()[0].1[0..2], ["load", "-w"]);
-        assert!(macos_service("status", exe, &env_path, directory.path(), &runner).is_ok());
-    }
-
-    #[test]
-    fn service_unit_paths_reject_controls_and_windows_restart_uses_stop_then_start() {
-        let invalid = Path::new("/tmp/ruangkit\nInjected=1");
-        assert!(validate_unit_values(&[invalid]).is_err());
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let runner = MockRunner(calls.clone());
-        windows_service("restart", Path::new("core.exe"), Path::new(".env"), &runner).unwrap();
-        let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].1, ["stop", "RuangKitCore"]);
-        assert_eq!(calls[1].1, ["start", "RuangKitCore"]);
-    }
-}
+#[path = "../test/service.rs"]
+mod tests;

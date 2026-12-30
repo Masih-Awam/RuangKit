@@ -19,13 +19,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the headless Core daemon (default when no command is given)
     Serve,
     #[command(name = "service-run", hide = true)]
     ServiceRun {
         #[arg(long)]
         env: Option<PathBuf>,
     },
+    /// Open the interactive terminal dashboard
     Tui,
+    /// Install the binary, data directory, .env and optional service
     Install {
         #[arg(long)]
         cloud_url: Option<String>,
@@ -38,6 +41,7 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Initialize local storage, .env, credentials and optional addons
     Setup {
         #[arg(long)]
         env: Option<PathBuf>,
@@ -52,17 +56,20 @@ enum Command {
         #[arg(long)]
         zigbee2mqtt: bool,
     },
+    /// Manage the native Core service (install|start|stop|restart|status|uninstall)
     Service {
         action: String,
         #[arg(long)]
         env: Option<PathBuf>,
     },
+    /// Manage optional Linux user services (list|install|start|stop|restart|update|uninstall)
     Addon {
         action: String,
         name: Option<String>,
         #[arg(long)]
         env: Option<PathBuf>,
     },
+    /// Verify and apply signed self-updates
     Update {
         #[arg(long)]
         check: bool,
@@ -80,27 +87,34 @@ enum Command {
         #[arg(long)]
         proof: String,
     },
+    /// Manage .env configuration (run `ruangkit-core env help`)
     Env {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Inspect and control devices through the local REST API (run `devices help`)
     Devices {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Configure northbound MQTT and Home Assistant export (run `integration help`)
     Integration {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Create, list and revoke scoped local API tokens (run `tokens help`)
     Tokens {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Show or regenerate the public Core ID (run `identity help`)
     Identity {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Print the Core version
     Version,
+    /// Container health probe against the local /health endpoint
     Healthcheck,
 }
 
@@ -111,13 +125,25 @@ use cli::env::set_env_path;
 use cli::maintenance::{healthcheck, update_command};
 use cli::setup::install_command;
 pub(crate) use cli::setup::setup_command;
-#[cfg(test)]
-use cli::setup::{install_command_at, InstallOptions};
-use cli::standalone::{devices_command, identity_command, integration_command, tokens_command};
+use cli::standalone::{
+    devices_command, extract_env_arg, identity_command, integration_command, tokens_command,
+};
 use cli::tui::tui_command;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("Error: {error}");
+        let exit_code = if error.downcast_ref::<cli::UsageError>().is_some() {
+            2
+        } else {
+            1
+        };
+        std::process::exit(exit_code);
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Serve) {
@@ -134,15 +160,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             return Err("service-run is available only to Windows Service Control Manager".into());
         }
         Command::Devices { args } => {
+            let (env, args) = extract_env_arg(&args)?;
+            let _guard = set_env_path(env.as_deref());
             devices_command(&args, &mut io::stdout(), &mut io::stderr()).await?;
         }
         Command::Integration { args } => {
+            let (env, args) = extract_env_arg(&args)?;
+            let _guard = set_env_path(env.as_deref());
             integration_command(&args, &mut io::stdout(), &mut io::stderr())?;
         }
         Command::Tokens { args } => {
+            let (env, args) = extract_env_arg(&args)?;
+            let _guard = set_env_path(env.as_deref());
             tokens_command(&args, &mut io::stdout(), &mut io::stderr())?;
         }
         Command::Identity { args } => {
+            let (env, args) = extract_env_arg(&args)?;
+            let _guard = set_env_path(env.as_deref());
             identity_command(&args, &mut io::stdout(), &mut io::stderr())?;
         }
         Command::Version => println!("ruangkit-core v{}", env!("CARGO_PKG_VERSION")),
