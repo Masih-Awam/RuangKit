@@ -65,6 +65,13 @@ pub struct TuyaCloudDevice {
     pub has_local_key: bool,
 }
 
+impl TuyaCloudDevice {
+    /// Returns the device local key for encrypted persistence inside Core.
+    pub fn local_key(&self) -> &str {
+        &self.local_key
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct TuyaCloudCommand {
     pub code: String,
@@ -258,28 +265,19 @@ impl TuyaCloudClient {
     ) -> Result<Vec<TuyaCloudDevice>, TuyaCloudError> {
         let rows = if let Some(uid) = uid.filter(|value| !value.trim().is_empty()) {
             let uid = encode_path_segment(uid)?;
-            let result = self
+            match self
                 .request(
                     reqwest::Method::GET,
                     &format!("/v1.0/users/{uid}/devices"),
                     None,
                 )
-                .await?;
-            parse_devices(result)?
-        } else {
-            match self.fetch_associated().await {
-                Ok(rows) => rows,
-                Err(_) => {
-                    let result = self
-                        .request(
-                            reqwest::Method::GET,
-                            "/v2.0/cloud/thing/device?page_size=20",
-                            None,
-                        )
-                        .await?;
-                    parse_devices(result)?
-                }
+                .await
+            {
+                Ok(result) => parse_devices(result)?,
+                Err(_) => self.fetch_without_uid().await?,
             }
+        } else {
+            self.fetch_without_uid().await?
         };
         let mut seen = HashSet::new();
         let mut devices = Vec::with_capacity(rows.len().min(MAX_DEVICES));
@@ -304,6 +302,22 @@ impl TuyaCloudClient {
             devices.push(device);
         }
         Ok(devices)
+    }
+
+    async fn fetch_without_uid(&self) -> Result<Vec<TuyaCloudDevice>, TuyaCloudError> {
+        match self.fetch_associated().await {
+            Ok(rows) => Ok(rows),
+            Err(_) => {
+                let result = self
+                    .request(
+                        reqwest::Method::GET,
+                        "/v2.0/cloud/thing/device?page_size=20",
+                        None,
+                    )
+                    .await?;
+                parse_devices(result)
+            }
+        }
     }
 
     async fn fetch_associated(&self) -> Result<Vec<TuyaCloudDevice>, TuyaCloudError> {

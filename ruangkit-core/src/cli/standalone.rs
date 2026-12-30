@@ -50,7 +50,11 @@ fn local_api_base(config: &CoreConfig) -> CliResult<String> {
     Ok(format!("http://{host}:{}", config.port))
 }
 
-async fn api_request(method: &str, path: &str, body: Option<Value>) -> CliResult<(u16, Value)> {
+pub(crate) async fn api_request(
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> CliResult<(u16, Value)> {
     let config = config()?;
     let base = local_api_base(&config)?;
     let client = reqwest::Client::builder()
@@ -75,7 +79,7 @@ async fn api_request(method: &str, path: &str, body: Option<Value>) -> CliResult
     Ok((status, value))
 }
 
-async fn expect_success(
+pub(crate) async fn expect_success(
     method: &str,
     path: &str,
     body: Option<Value>,

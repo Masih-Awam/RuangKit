@@ -64,9 +64,40 @@ async fn sync_fetches_token_device_status_and_caches_token() {
     assert_eq!(devices[0].id, "d1");
     assert_eq!(devices[0].product_name, "bulb");
     assert!(devices[0].has_local_key);
+    assert_eq!(devices[0].local_key(), "lk");
+    assert!(!serde_json::to_string(&devices[0]).unwrap().contains("lk"));
     assert_eq!(devices[0].status[0].code, "switch");
     let cached = client.access_token().await.unwrap();
     assert_eq!(cached.as_str(), "secret-token");
+}
+
+#[tokio::test]
+async fn sync_with_uid_falls_back_to_associated_devices_on_permission_error() {
+    let base = mock_server(vec![
+        (
+            200,
+            r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#,
+        ),
+        (
+            200,
+            r#"{"success":false,"code":1106,"msg":"permission deny"}"#,
+        ),
+        (
+            200,
+            r#"{"success":true,"result":{"devices":[{"id":"d2","name":"IR AC","category":"wnykq","local_key":"0123456789abcdef"}],"has_more":false}}"#,
+        ),
+        (200, r#"{"success":true,"result":[]}"#),
+    ])
+    .await;
+    let client = local_test(base);
+    let devices = client.sync_devices(Some("bad-uid")).await.unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id, "d2");
+    assert!(devices[0].has_local_key);
+    assert_eq!(devices[0].local_key(), "0123456789abcdef");
+    assert!(!serde_json::to_string(&devices[0])
+        .unwrap()
+        .contains("0123456789abcdef"));
 }
 
 #[tokio::test]

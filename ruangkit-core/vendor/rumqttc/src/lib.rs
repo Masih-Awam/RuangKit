@@ -364,13 +364,32 @@ pub enum TlsConfiguration {
 }
 
 #[cfg(feature = "use-rustls-no-provider")]
+pub(crate) fn client_config_builder() -> tokio_rustls::rustls::ConfigBuilder<
+    ClientConfig,
+    tokio_rustls::rustls::WantsVerifier,
+> {
+    #[cfg(feature = "use-rustls")]
+    #[allow(deprecated)]
+    let provider = tokio_rustls::rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(tokio_rustls::rustls::crypto::ring::default_provider()));
+    #[cfg(not(feature = "use-rustls"))]
+    let provider = tokio_rustls::rustls::crypto::CryptoProvider::get_default()
+        .expect("no process-level CryptoProvider available")
+        .clone();
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("default rustls protocol versions should be valid")
+}
+
+#[cfg(feature = "use-rustls-no-provider")]
 impl Default for TlsConfiguration {
     fn default() -> Self {
         let mut root_cert_store = RootCertStore::empty();
         for cert in load_native_certs().expect("could not load platform certs") {
             root_cert_store.add(cert).unwrap();
         }
-        let tls_config = ClientConfig::builder()
+        let tls_config = client_config_builder()
             .with_root_certificates(root_cert_store)
             .with_no_client_auth();
 

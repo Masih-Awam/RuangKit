@@ -31,27 +31,30 @@ pub(crate) async fn connect(State(state): State<AppState>, Json(body): Json<Valu
             "",
         );
     };
-    let Some(key_text) = body.get("localKey").and_then(Value::as_str) else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "Invalid Tuya request",
-            "Tuya local key is required",
-            "",
-        );
+    let raw_device_id = body.get("deviceId").and_then(Value::as_str);
+    let key_text = match resolve_tuya_local_key(
+        &state,
+        raw_device_id,
+        body.get("localKey").and_then(Value::as_str),
+    )
+    .await
+    {
+        Ok(key) => key,
+        Err((status, title, detail)) => return problem(status, title, detail, ""),
     };
-    let version = match crate::tuya_local::parse_version(
-        body.get("version").and_then(Value::as_str).unwrap_or(""),
-    ) {
-        Ok(version) => version,
-        Err(_) => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "Invalid Tuya request",
-                "Unsupported Tuya protocol version",
-                "",
-            )
-        }
-    };
+    let version_candidates =
+        match resolve_version_candidates(body.get("version").and_then(Value::as_str).unwrap_or(""))
+        {
+            Ok(versions) => versions,
+            Err(_) => {
+                return problem(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid Tuya request",
+                    "Unsupported Tuya protocol version",
+                    "",
+                )
+            }
+        };
     if crate::tuya_local::validate_target(ip).is_err() {
         return problem(
             StatusCode::BAD_REQUEST,
@@ -60,7 +63,7 @@ pub(crate) async fn connect(State(state): State<AppState>, Json(body): Json<Valu
             "",
         );
     }
-    let local_key = decode_tuya_local_key(key_text);
+    let local_key = decode_tuya_local_key(&key_text);
     let Some(local_key) = local_key else {
         return problem(
             StatusCode::BAD_REQUEST,
@@ -69,14 +72,17 @@ pub(crate) async fn connect(State(state): State<AppState>, Json(body): Json<Valu
             "",
         );
     };
-    match crate::tuya_local::query_dps(ip, local_key, version).await {
-        Ok(dps) => {
-            let device_id = body
-                .get("deviceId")
-                .and_then(Value::as_str)
-                .unwrap_or(ip)
-                .to_owned();
-            let encrypted_key = match state.secrets.encrypt(key_text) {
+    let mut connected = None;
+    for (version_label, version) in version_candidates {
+        if let Ok(dps) = crate::tuya_local::query_dps(ip, local_key, version).await {
+            connected = Some((version_label, version, dps));
+            break;
+        }
+    }
+    match connected {
+        Some((resolved_version, version, dps)) => {
+            let device_id = raw_device_id.unwrap_or(ip).to_owned();
+            let encrypted_key = match state.secrets.encrypt(&key_text) {
                 Ok(value) => value,
                 Err(_) => {
                     return problem(
@@ -91,7 +97,7 @@ pub(crate) async fn connect(State(state): State<AppState>, Json(body): Json<Valu
             let db = state.db.lock().await;
             if db.execute(
                 "INSERT INTO tuya_local_devices(device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9) ON CONFLICT(device_id) DO UPDATE SET local_key=excluded.local_key,ip=excluded.ip,version=excluded.version,name=excluded.name,dp_index=excluded.dp_index,dp_code=excluded.dp_code,dps_json=excluded.dps_json,online=1,updated_at=excluded.updated_at",
-                rusqlite::params![device_id, encrypted_key, ip, body.get("version").and_then(Value::as_str).unwrap_or(""), body.get("name").and_then(Value::as_str).unwrap_or(""), body.get("dpIndex").and_then(Value::as_i64).unwrap_or(1), body.get("dpCode").and_then(Value::as_str).unwrap_or(""), dps_json, now_iso()],
+                rusqlite::params![device_id, encrypted_key, ip, resolved_version, body.get("name").and_then(Value::as_str).unwrap_or(""), body.get("dpIndex").and_then(Value::as_i64).unwrap_or(1), body.get("dpCode").and_then(Value::as_str).unwrap_or(""), dps_json, now_iso()],
             ).is_err() {
                 return problem(StatusCode::INTERNAL_SERVER_ERROR, "Persistence failed", "Could not persist Tuya local session", "");
             }
@@ -104,15 +110,104 @@ pub(crate) async fn connect(State(state): State<AppState>, Json(body): Json<Valu
                     .await;
             }
             super::util::resync_registry_and_emit(&state).await;
-            (StatusCode::OK, Json(json!({"dps":dps}))).into_response()
+            (
+                StatusCode::OK,
+                Json(json!({"ok":true,"deviceId":device_id,"version":resolved_version,"dps":dps})),
+            )
+                .into_response()
         }
-        Err(_) => problem(
+        None => problem(
             StatusCode::BAD_GATEWAY,
             "Tuya device unavailable",
             "Tuya device exchange failed",
             "",
         ),
     }
+}
+
+pub(crate) fn resolve_version_candidates(
+    raw: &str,
+) -> std::io::Result<Vec<(&'static str, crate::tuya::TuyaProtocolVersion)>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(vec![
+            ("3.5", crate::tuya::TuyaProtocolVersion::V35),
+            ("3.4", crate::tuya::TuyaProtocolVersion::V34),
+            ("3.3", crate::tuya::TuyaProtocolVersion::V33),
+        ]);
+    }
+    let version = crate::tuya_local::parse_version(trimmed)?;
+    let label = match version {
+        crate::tuya::TuyaProtocolVersion::V33 => "3.3",
+        crate::tuya::TuyaProtocolVersion::V34 => "3.4",
+        crate::tuya::TuyaProtocolVersion::V35 => "3.5",
+    };
+    Ok(vec![(label, version)])
+}
+
+pub(crate) fn lookup_encrypted_tuya_key(
+    db: &rusqlite::Connection,
+    device_id: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    match db.query_row(
+        "SELECT local_key FROM tuya_cloud_devices WHERE id=?1 AND local_key!=''",
+        [device_id],
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(value) => return Ok(Some(value)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => {}
+        Err(error) => return Err(error),
+    }
+    match db.query_row(
+        "SELECT local_key FROM tuya_local_devices WHERE device_id=?1 AND local_key!=''",
+        [device_id],
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(value) => Ok(Some(value)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn resolve_tuya_local_key(
+    state: &AppState,
+    device_id: Option<&str>,
+    provided: Option<&str>,
+) -> Result<String, (StatusCode, &'static str, &'static str)> {
+    if let Some(key) = provided.filter(|value| !value.is_empty()) {
+        return Ok(key.to_owned());
+    }
+    let Some(device_id) = device_id.filter(|value| !value.is_empty()) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid Tuya request",
+            "Tuya local key is required (provide localKey or sync device from Tuya Cloud first)",
+        ));
+    };
+    let encrypted = {
+        let db = state.db.lock().await;
+        lookup_encrypted_tuya_key(&db, device_id).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Persistence failed",
+                "Could not load saved Tuya local key",
+            )
+        })?
+    };
+    let Some(encrypted) = encrypted else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid Tuya request",
+            "Tuya local key is required (provide localKey or sync device from Tuya Cloud first)",
+        ));
+    };
+    state.secrets.decrypt(&encrypted).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Persistence failed",
+            "Saved Tuya key cannot be decrypted",
+        )
+    })
 }
 
 pub(crate) async fn start_tuya_session(

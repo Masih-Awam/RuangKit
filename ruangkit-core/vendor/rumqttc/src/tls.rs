@@ -4,7 +4,7 @@ use rustls_pemfile::Item;
 use tokio_rustls::rustls::{
     self,
     pki_types::{InvalidDnsNameError, ServerName},
-    ClientConfig, RootCertStore,
+    RootCertStore,
 };
 #[cfg(feature = "use-rustls-no-provider")]
 use tokio_rustls::TlsConnector as RustlsConnector;
@@ -84,7 +84,7 @@ pub async fn rustls_connector(tls_config: &TlsConfiguration) -> Result<RustlsCon
                 return Err(Error::NoValidCertInChain);
             }
 
-            let config = ClientConfig::builder().with_root_certificates(root_cert_store);
+            let config = crate::client_config_builder().with_root_certificates(root_cert_store);
 
             // Add der encoded client cert and key
             let mut config = if let Some(client) = client_auth.as_ref() {
