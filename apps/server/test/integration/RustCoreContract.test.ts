@@ -10,66 +10,24 @@ const repoRoot = path.resolve(import.meta.dirname, '../../../..');
 const coreRoot = path.join(repoRoot, 'ruangkit-core');
 
 
-function expectedCoreVersion(): string {
-  const manifest = fs.readFileSync(path.join(coreRoot, 'Cargo.toml'), 'utf8');
-  const section = manifest.split(/^\[package\]\s*$/m)[1] ?? '';
-  const match = section.match(/^version\s*=\s*"([^"]+)"/m);
-  if (!match) throw new Error('Could not read ruangkit-core package version from Cargo.toml');
-  return match[1];
-}
-
-function resolveFreshCoreBinary(): string {
+function resolveVerifiedCoreBinary(): string {
   const supplied = process.env.RUANGKIT_CORE_BIN?.trim();
   if (!supplied) {
     throw new Error(
-      'RUANGKIT_CORE_BIN is required for the Core contract test. Run `npm test` (aggregate) or `npm run test:integration` (explicit prebuild), or pass a freshly built ruangkit-core binary.'
+      'RUANGKIT_CORE_BIN is required for the Core contract test. Run `npm test` (aggregate) or `npm run test:integration` (explicit verified prebuild), or pass a freshly built binary with its provenance manifest.'
     );
   }
   const binary = path.resolve(supplied);
-  if (!fs.existsSync(binary)) {
-    throw new Error(`RUANGKIT_CORE_BIN does not exist: ${binary}`);
-  }
-  if (!fs.statSync(binary).isFile()) {
-    throw new Error(`RUANGKIT_CORE_BIN is not a file: ${binary}`);
-  }
-  const binaryMtime = fs.statSync(binary).mtimeMs;
-  const freshnessRoots = [
-    path.join(coreRoot, 'Cargo.toml'),
-    path.join(coreRoot, 'Cargo.lock'),
-    path.join(coreRoot, 'src'),
-    path.join(coreRoot, 'crates'),
-    path.join(coreRoot, 'vendor'),
-  ];
-  let newestSource = 0;
-  let newestSourcePath = '';
-  const scan = (target: string) => {
-    if (!fs.existsSync(target)) return;
-    const stat = fs.statSync(target);
-    if (stat.isDirectory()) {
-      for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
-        if (entry.name === 'target' || entry.name === 'dist' || entry.name === 'node_modules') continue;
-        scan(path.join(target, entry.name));
-      }
-      return;
-    }
-    if (!target.endsWith('.rs') && path.basename(target) !== 'Cargo.lock') return;
-    if (stat.mtimeMs > newestSource) {
-      newestSource = stat.mtimeMs;
-      newestSourcePath = target;
-    }
-  };
-  for (const target of freshnessRoots) scan(target);
-  if (newestSource > binaryMtime) {
-    throw new Error(
-      `RUANGKIT_CORE_BIN is stale: ${binary} is older than ${path.relative(repoRoot, newestSourcePath)}. Rebuild the binary before running contract tests.`
-    );
-  }
-  const versionOutput = execFileSync(binary, ['version'], { encoding: 'utf8' }).trim();
-  const expectedVersion = expectedCoreVersion();
-  if (versionOutput !== `ruangkit-core v${expectedVersion}`) {
-    throw new Error(
-      `RUANGKIT_CORE_BIN is incompatible: expected "ruangkit-core v${expectedVersion}", got "${versionOutput}".`
-    );
+  const provenance = process.env.RUANGKIT_CORE_PROVENANCE?.trim();
+  const args = ['scripts/core-provenance.mjs', 'verify', '--root', repoRoot, '--binary', binary];
+  if (provenance) args.push('--provenance', path.resolve(provenance));
+  try {
+    execFileSync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });
+  } catch (error) {
+    const stdout = String(error && typeof error === 'object' && 'stdout' in error ? error.stdout || '' : '');
+    const stderr = String(error && typeof error === 'object' && 'stderr' in error ? error.stderr || '' : '');
+    const detail = [stderr.trim(), stdout.trim()].filter(Boolean).join(' | ') || (error instanceof Error ? error.message : String(error));
+    throw new Error(`RUANGKIT_CORE_BIN failed content-provenance verification: ${detail}`);
   }
   return binary;
 }
@@ -96,7 +54,7 @@ describe('Node RuangKitCoreClient ↔ Rust binary contract', () => {
   });
 
   it('connects using existing Bearer, state and cloud broker configuration contracts', async () => {
-    const coreBinary = resolveFreshCoreBinary();
+    const coreBinary = resolveVerifiedCoreBinary();
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruangkit-rust-contract-'));
     const port = await freePort();
     const token = 'contract-test-token-256-bit-randomness';

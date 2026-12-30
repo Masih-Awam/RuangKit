@@ -155,6 +155,9 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const overLimit = await connectWs().then(() => false, () => true);
     expect(overLimit).toBe(true);
     for (const ws of idleSockets) ws.terminate();
+    // Allow the server sockets to process the client-initiated closes before
+    // opening the remaining test connections (avoids per-IP limit races).
+    await new Promise((resolve) => setTimeout(resolve, 50));
     await waitFor(
       () => (gw as unknown as { clients: Map<string, unknown> }).clients.size === 0,
       5000

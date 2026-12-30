@@ -8,7 +8,7 @@
     "build": "tsc -b tsconfig.json --pretty false",
     "start": "tsx ../../scripts/start-server.ts",
     "lint": "tsc -b tsconfig.json --pretty false && tsc -p tsconfig.test.json --pretty false",
-    "test": "vitest run --config ../../vitest.config.ts --project server"
+    "test": "node ../../scripts/run-tests.mjs server"
   },
   "dependencies": {
     "@ruangkit/contracts": "1.0.0",

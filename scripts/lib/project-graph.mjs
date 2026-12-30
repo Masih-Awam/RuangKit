@@ -3,7 +3,8 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createScanner, LanguageVariant, SyntaxKind } from 'typescript/ast';
+import { SyntaxKind } from 'typescript/ast';
+import { API } from 'typescript/sync';
 
 export const TS_SOURCE_ROOTS = [
   'apps/web/src',
@@ -12,7 +13,12 @@ export const TS_SOURCE_ROOTS = [
   'apps/server/test',
   'packages/contracts/src',
   'packages/contracts/test',
+  'scripts',
+  'vitest.config.ts',
+  'apps/web/vite.config.ts',
 ];
+
+export const TS_CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.mjs', '.cjs', '.js', '.jsx']);
 
 export function loadCargoGraph(root) {
   const manifest = path.join(root, 'ruangkit-core', 'Cargo.toml');
@@ -33,9 +39,11 @@ export function loadCargoGraph(root) {
       .map((pkg) => [pkg.name, pkg])
   );
   const internalEdges = new Map();
+  const internalDevEdges = new Map();
   const internalEdgesWithDev = new Map();
   for (const name of workspacePackages.keys()) {
     internalEdges.set(name, new Set());
+    internalDevEdges.set(name, new Set());
     internalEdgesWithDev.set(name, new Set());
   }
   for (const [name, pkg] of workspacePackages.entries()) {
@@ -43,32 +51,53 @@ export function loadCargoGraph(root) {
       const kind = dep.kind || 'normal';
       if (!workspacePackages.has(dep.name)) continue;
       internalEdgesWithDev.get(name).add(dep.name);
-      if (kind !== 'dev') internalEdges.get(name).add(dep.name);
+      if (kind === 'dev') {
+        internalDevEdges.get(name).add(dep.name);
+      } else {
+        internalEdges.get(name).add(dep.name);
+      }
     }
   }
-  return { metadata, workspacePackages, internalEdges, internalEdgesWithDev };
+  return {
+    metadata,
+    workspacePackages,
+    internalEdges,
+    internalDevEdges,
+    internalEdgesWithDev,
+  };
 }
 
-function packageForPath(relativePath) {
+export function packageForPath(relativePath) {
   const normalized = relativePath.replace(/\\/g, '/');
   if (normalized.startsWith('apps/web/')) return '@ruangkit/web';
   if (normalized.startsWith('apps/server/')) return '@ruangkit/server';
   if (normalized.startsWith('packages/contracts/')) return '@ruangkit/contracts';
+  if (normalized.startsWith('scripts/') || normalized === 'vitest.config.ts') return 'ruangkit';
   return null;
 }
 
 function listTsFiles(root, relativeRoot) {
   const absolute = path.join(root, relativeRoot);
   if (!fs.existsSync(absolute)) return [];
+  const stat = fs.statSync(absolute);
   const results = [];
+  const include = (full) => {
+    const relative = path.relative(root, full).replace(/\\/g, '/');
+    if (relative.endsWith('.d.ts') || !TS_CODE_EXTENSIONS.has(path.extname(relative))) return;
+    results.push(relative);
+  };
+  if (stat.isFile()) {
+    include(absolute);
+    return results;
+  }
   const visit = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const full = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (['node_modules', 'dist', '.tsbuild', 'coverage'].includes(entry.name)) continue;
+        if (['node_modules', 'dist', '.tsbuild', 'coverage', '.vite', 'target'].includes(entry.name)) continue;
         visit(full);
-      } else if (/\.(ts|tsx)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
-        results.push(path.relative(root, full).replace(/\\/g, '/'));
+      } else if (entry.isFile()) {
+        include(full);
       }
     }
   };
@@ -76,70 +105,77 @@ function listTsFiles(root, relativeRoot) {
   return results;
 }
 
-export function extractModuleSpecifiers(fileName, text) {
+function literalText(node) {
+  if (!node) return null;
+  if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
+    return node.text;
+  }
+  return null;
+}
+
+function collectFromAst(node, specifiers, unresolved) {
+  const kind = node.kind;
+  if (kind === SyntaxKind.ImportDeclaration) {
+    const literal = literalText(node.moduleSpecifier);
+    if (literal !== null) specifiers.add(literal);
+    else unresolved.push({ kind: 'import-declaration', text: node.getText?.() ?? '' });
+  } else if (kind === SyntaxKind.ExportDeclaration) {
+    const literal = literalText(node.moduleSpecifier);
+    if (literal !== null) specifiers.add(literal);
+    else if (node.moduleSpecifier) unresolved.push({ kind: 'export-declaration', text: node.getText?.() ?? '' });
+  } else if (kind === SyntaxKind.ImportEqualsDeclaration) {
+    const reference = node.moduleReference;
+    if (reference?.kind === SyntaxKind.ExternalModuleReference) {
+      const literal = literalText(reference.expression);
+      if (literal !== null) specifiers.add(literal);
+      else unresolved.push({ kind: 'import-equals', text: node.getText?.() ?? '' });
+    }
+  } else if (kind === SyntaxKind.CallExpression) {
+    const expression = node.expression;
+    const isDynamicImport = expression?.kind === SyntaxKind.ImportKeyword;
+    const isRequire = expression?.kind === SyntaxKind.Identifier && expression.text === 'require';
+    if (isDynamicImport || isRequire) {
+      const argument = node.arguments?.[0];
+      const literal = literalText(argument);
+      if (literal !== null) specifiers.add(literal);
+      else {
+        unresolved.push({
+          kind: isDynamicImport ? 'dynamic-import' : 'require',
+          text: node.getText?.() ?? '',
+        });
+      }
+    }
+  }
+  if (typeof node.forEachChild === 'function') {
+    node.forEachChild((child) => {
+      collectFromAst(child, specifiers, unresolved);
+    });
+  }
+}
+
+export function analyzeModuleSpecifiers(fileName, text, api = null) {
+  const ownedApi = api || new API();
   const specifiers = new Set();
-  const scanner = createScanner(true, LanguageVariant.Standard, text);
-  const tokens = [];
-  const maxTokens = Math.max(16, text.length + 16);
-  for (let step = 0; step < maxTokens; step += 1) {
-    const kind = scanner.scan();
-    if (kind === SyntaxKind.EndOfFileToken) {
-      tokens.push({ kind, text: '' });
-      break;
-    }
-    tokens.push({ kind, text: scanner.getTokenText() });
+  const unresolved = [];
+  const retained = ownedApi.createSourceFile(path.resolve(fileName), text);
+  try {
+    collectFromAst(retained.sourceFile, specifiers, unresolved);
+  } finally {
+    retained.dispose();
+    if (!api) ownedApi.close?.();
   }
-  void fileName;
-  const isLiteral = (token) =>
-    token && (token.kind === SyntaxKind.StringLiteral || token.kind === SyntaxKind.NoSubstitutionTemplateLiteral);
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token.kind === SyntaxKind.ImportKeyword) {
-      const next = tokens[index + 1];
-      if (!next) continue;
-      if (next.kind === SyntaxKind.DotToken) continue;
-      if (next.kind === SyntaxKind.OpenParenToken) {
-        const argument = tokens[index + 2];
-        if (isLiteral(argument)) specifiers.add(argument.text.slice(1, -1));
-        continue;
-      }
-      for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
-        const current = tokens[cursor];
-        if (current.kind === SyntaxKind.SemicolonToken) break;
-        if (current.kind === SyntaxKind.FromKeyword) {
-          const literal = tokens[cursor + 1];
-          if (isLiteral(literal)) specifiers.add(literal.text.slice(1, -1));
-          break;
-        }
-        if (isLiteral(current)) {
-          specifiers.add(current.text.slice(1, -1));
-          break;
-        }
-        if (current.kind === SyntaxKind.EndOfFileToken) break;
-      }
-    } else if (token.kind === SyntaxKind.ExportKeyword) {
-      for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
-        const current = tokens[cursor];
-        if (current.kind === SyntaxKind.SemicolonToken || current.kind === SyntaxKind.EndOfFileToken) break;
-        if (current.kind === SyntaxKind.FromKeyword) {
-          const literal = tokens[cursor + 1];
-          if (isLiteral(literal)) specifiers.add(literal.text.slice(1, -1));
-          break;
-        }
-        if (current.kind === SyntaxKind.OpenBraceToken) break;
-        if (current.kind === SyntaxKind.EqualsToken) break;
-        if (current.kind === SyntaxKind.ImportKeyword || current.kind === SyntaxKind.ExportKeyword) break;
-      }
-    }
-  }
-  return [...specifiers];
+  return { specifiers: [...specifiers], unresolved };
+}
+
+export function extractModuleSpecifiers(fileName, text) {
+  return analyzeModuleSpecifiers(fileName, text).specifiers;
 }
 
 function resolveSpecifier(root, fromFile, specifier, fileSet) {
   if (specifier.startsWith('node:')) return { kind: 'node', name: specifier };
   if (specifier.startsWith('.')) {
     const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
-    for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`]) {
+    for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.mjs`, `${base}.cjs`, `${base}/index.ts`, `${base}/index.tsx`]) {
       if (fileSet.has(candidate)) return { kind: 'file', path: candidate };
     }
     if (fs.existsSync(path.join(root, base)) && fs.statSync(path.join(root, base)).isFile()) {
@@ -157,41 +193,60 @@ function resolveSpecifier(root, fromFile, specifier, fileSet) {
     }
     return { kind: 'unknown', specifier };
   }
-  if (specifier === '@ruangkit/contracts') return { kind: 'package', name: specifier };
+  if (specifier.startsWith('@ruangkit/')) {
+    const name = specifier.split('/').slice(0, 2).join('/');
+    return { kind: 'package', name, specifier };
+  }
   const packageName = specifier.startsWith('@')
     ? specifier.split('/').slice(0, 2).join('/')
     : specifier.split('/')[0];
-  if (specifier.startsWith('@ruangkit/')) return { kind: 'package', name: packageName };
   return { kind: 'external', name: packageName };
 }
 
 export function loadTsGraph(root) {
-  const files = TS_SOURCE_ROOTS.flatMap((relativeRoot) => listTsFiles(root, relativeRoot));
+  const files = [...new Set(TS_SOURCE_ROOTS.flatMap((relativeRoot) => listTsFiles(root, relativeRoot)))].sort();
   const fileSet = new Set(files);
   const importsByFile = new Map();
   const imports = [];
+  const unresolvedDynamicImports = [];
   const externalImports = new Map();
-  for (const file of files) {
-    const text = fs.readFileSync(path.join(root, file), 'utf8');
-    const specifiers = extractModuleSpecifiers(file, text);
-    const resolved = [];
-    for (const specifier of specifiers) {
-      const target = resolveSpecifier(root, file, specifier, fileSet);
-      const entry = { from: file, package: packageForPath(file), specifier, target };
-      imports.push(entry);
-      if (target.kind === 'file') resolved.push(target.path);
-      else if (target.kind === 'unknown') resolved.push(null);
-      if (target.kind === 'external' || target.kind === 'node') {
-        const pkg = packageForPath(file);
-        if (pkg) {
-          if (!externalImports.has(pkg)) externalImports.set(pkg, new Set());
-          if (target.kind === 'external') externalImports.get(pkg).add(target.name);
+  const api = new API();
+  try {
+    for (const file of files) {
+      const text = fs.readFileSync(path.join(root, file), 'utf8');
+      const analysis = analyzeModuleSpecifiers(path.join(root, file), text, api);
+      for (const unresolved of analysis.unresolved) {
+        unresolvedDynamicImports.push({ from: file, ...unresolved });
+      }
+      const resolved = [];
+      for (const specifier of analysis.specifiers) {
+        const target = resolveSpecifier(root, file, specifier, fileSet);
+        const entry = { from: file, package: packageForPath(file), specifier, target };
+        imports.push(entry);
+        if (target.kind === 'file') resolved.push(target.path);
+        else if (target.kind === 'unknown') resolved.push(null);
+        if (target.kind === 'external' || target.kind === 'node') {
+          const pkg = packageForPath(file);
+          if (pkg) {
+            if (!externalImports.has(pkg)) externalImports.set(pkg, new Set());
+            if (target.kind === 'external') externalImports.get(pkg).add(target.name);
+          }
         }
       }
+      importsByFile.set(file, resolved);
     }
-    importsByFile.set(file, resolved);
+  } finally {
+    api.close?.();
   }
-  return { files, fileSet, packageForPath, importsByFile, imports, externalImports };
+  return {
+    files,
+    fileSet,
+    packageForPath,
+    importsByFile,
+    imports,
+    unresolvedDynamicImports,
+    externalImports,
+  };
 }
 
 export function packageManifests(root) {
