@@ -276,7 +276,12 @@ export async function startServer() {
     cloudMqttClient.close();
     webSocketGateway.close();
     coreRegistry.closeAll();
+    let finished = false;
+    let safetyTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (safetyTimer) clearTimeout(safetyTimer);
       try {
         db.close();
       } catch {
@@ -284,7 +289,7 @@ export async function startServer() {
       }
       process.exit(0);
     };
-    const safetyTimer = setTimeout(finish, 4000);
+    safetyTimer = setTimeout(finish, 4000);
     safetyTimer.unref?.();
     httpServer.close(() => {
       finish();
