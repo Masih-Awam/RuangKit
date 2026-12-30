@@ -83,9 +83,11 @@ cargo build --release --bin ruangkit-core
 ```
 
 Release artifacts (Linux/macOS/Windows amd64/arm64 plus `.deb`) are produced by
-`installer/build-release.sh` or `.github/workflows/release-core.yml`, which runs
-format, clippy, tests, and `cargo audit` gates before signing checksums and
-publishing attested artifacts. The release workflow reads the base64 Ed25519
+`installer/build-release.sh` or the manually dispatched
+`.github/workflows/release-core.yml`, which runs format, clippy, tests, and
+`cargo audit` gates before signing checksums and publishing attested artifacts.
+Release and CI workflows do not run automatically on push or tags; maintainers
+trigger them explicitly. The release workflow reads the base64 Ed25519
 seed from the repository secret `CORE_SIGNING_KEY` and verifies that its derived
 public key matches the pins in `installer/install.sh` and `installer/install.ps1`.
 `CORE_SIGNING_PUBLIC_KEY` can be passed to Docker builds to embed the same trust
