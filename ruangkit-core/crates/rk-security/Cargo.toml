@@ -1,0 +1,17 @@
+[package]
+name = "rk-security"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "rk_security"
+path = "src/lib.rs"
+
+[dependencies]
+rand = "0.8"
+secrecy = { version = "0.10", features = ["serde"] }
+sha2 = "0.10"
+subtle = "2"
+zeroize = "1"

@@ -3,7 +3,7 @@
 
 use crate::domain::{
     generate_core_id, generate_device_id, state_key, valid_capability_id, valid_endpoint,
-    valid_request_id, Availability, CanonicalEvent, Capability, CapabilityAccess, CapabilityKind,
+    Availability, CanonicalEvent, Capability, CapabilityAccess, CapabilityKind,
     CommandStatus, CommandView, DeviceStateView, DeviceView, PrincipalScope, ValueType,
     CONTRACT_SCHEMA_VERSION,
 };
@@ -11,10 +11,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub const ADAPTER_TUYA_LOCAL: &str = "tuya_local";
-pub const ADAPTER_TUYA_CLOUD: &str = "tuya_cloud";
-pub const ADAPTER_ZIGBEE: &str = "zigbee";
-pub const ADAPTER_GENERIC_MQTT: &str = "generic_mqtt";
+pub use crate::domain::{
+    ADAPTER_GENERIC_MQTT, ADAPTER_TUYA_CLOUD, ADAPTER_TUYA_LOCAL, ADAPTER_ZIGBEE,
+};
 pub const PRIORITY_TUYA_LOCAL: i64 = 10;
 pub const PRIORITY_ZIGBEE: i64 = 20;
 pub const PRIORITY_GENERIC_MQTT: i64 = 30;

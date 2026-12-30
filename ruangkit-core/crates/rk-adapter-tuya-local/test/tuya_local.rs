@@ -482,3 +482,64 @@ fn query_requires_dps_and_accepts_nested_or_flat_response() {
         assert!(extract_dps(invalid).is_err());
     }
 }
+
+#[tokio::test]
+async fn mock_v33_stateless_ir_accepts_only_invalid_json_obj_payload() {
+    use tokio::{io::AsyncReadExt, net::TcpListener};
+
+    async fn run_case(reply_bytes: &'static [u8], expected_ok: bool) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let key = *b"0123456789abcdef";
+        let device = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut decoder = TuyaFrameDecoder::default();
+            let mut incoming = bytes::BytesMut::new();
+            let mut scratch = [0u8; 1024];
+            loop {
+                if let Some(raw) = decoder.decode(&mut incoming).unwrap() {
+                    let request =
+                        decode_frame(TuyaProtocolVersion::V33, &raw, &key, false).unwrap();
+                    assert_eq!(request.command, 0x0a);
+                    let payload = if reply_bytes.is_empty() {
+                        Vec::new()
+                    } else {
+                        encode_application_payload(
+                            TuyaProtocolVersion::V33,
+                            0x0a,
+                            reply_bytes,
+                            &key,
+                        )
+                        .unwrap()
+                    };
+                    let response = encode_frame(
+                        TuyaProtocolVersion::V33,
+                        request.sequence,
+                        0x0a,
+                        &payload,
+                        &key,
+                        Some(1),
+                    )
+                    .unwrap();
+                    socket.write_all(&response).await.unwrap();
+                    break;
+                }
+                let read = socket.read(&mut scratch).await.unwrap();
+                assert!(read > 0);
+                incoming.extend_from_slice(&scratch[..read]);
+            }
+        });
+        let stream = TcpStream::connect(address).await.unwrap();
+        let result = query_on_stream(stream, key, TuyaProtocolVersion::V33).await;
+        if expected_ok {
+            assert_eq!(result.unwrap(), serde_json::json!({}));
+        } else {
+            assert!(result.is_err());
+        }
+        device.await.unwrap();
+    }
+
+    run_case(b"json obj data unvalid", true).await;
+    run_case(b"unauthorized", false).await;
+    run_case(b"", false).await;
+}

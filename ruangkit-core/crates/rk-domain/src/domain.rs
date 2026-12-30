@@ -7,11 +7,15 @@
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use utoipa::ToSchema;
 
 pub const CONTRACT_SCHEMA_VERSION: u32 = 1;
+pub const ADAPTER_TUYA_LOCAL: &str = "tuya_local";
+pub const ADAPTER_TUYA_CLOUD: &str = "tuya_cloud";
+pub const ADAPTER_ZIGBEE: &str = "zigbee";
+pub const ADAPTER_GENERIC_MQTT: &str = "generic_mqtt";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Availability {
     Online,
@@ -41,7 +45,8 @@ impl Availability {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityKind {
     Property,
@@ -67,7 +72,8 @@ impl CapabilityKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityAccess {
     ReadOnly,
@@ -99,7 +105,8 @@ impl CapabilityAccess {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueType {
     Boolean,
@@ -131,7 +138,8 @@ impl ValueType {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Capability {
     pub id: String,
@@ -181,7 +189,8 @@ impl Capability {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceView {
     pub schema_version: u32,
@@ -203,7 +212,8 @@ pub struct DeviceView {
     pub observed_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceStateView {
     pub schema_version: u32,
@@ -217,7 +227,8 @@ pub struct DeviceStateView {
     pub stale: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandRequest {
     pub request_id: String,
@@ -229,7 +240,8 @@ pub struct CommandRequest {
     pub expires_at: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandStatus {
     Accepted,
@@ -270,7 +282,8 @@ impl CommandStatus {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandView {
     pub id: String,
@@ -289,7 +302,7 @@ pub struct CommandView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotent_replay: Option<bool>,
     #[serde(skip)]
-    #[schema(ignore)]
+    #[cfg_attr(feature = "schema", schema(ignore))]
     pub principal: String,
 }
 
@@ -690,6 +703,59 @@ pub fn capability_catalog() -> Vec<Value> {
             },
         )
         .collect()
+}
+
+/// Validate an MQTT topic owned by the canonical device/registry layer.
+pub fn validate_device_topic(topic: &str) -> Result<(), String> {
+    if topic.is_empty()
+        || topic.len() > 255
+        || topic.starts_with('/')
+        || topic.ends_with('/')
+        || topic.contains(['#', '+', '\0'])
+        || topic
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        || topic.starts_with("$SYS")
+        || topic.starts_with("ruangkit/v1/cores/")
+        || topic == "ruangkit/v1/cores"
+    {
+        return Err("Invalid or reserved MQTT topic".into());
+    }
+    Ok(())
+}
+
+/// Validate command request identity fields before persistence.
+pub fn validate_command_identity(
+    request_id: &str,
+    capability: &str,
+    endpoint: &str,
+) -> Result<(), String> {
+    if !valid_request_id(request_id) {
+        return Err("requestId must be 1-128 printable, non-control characters".into());
+    }
+    if !valid_capability_id(capability) {
+        return Err("Invalid capability identifier".into());
+    }
+    if !valid_endpoint(endpoint) {
+        return Err("Invalid endpoint identifier".into());
+    }
+    Ok(())
+}
+
+/// Parse an optional command expiry timestamp with bounded clock horizon.
+pub fn parse_expiry(expires_at: &str) -> Result<Option<String>, String> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(expires_at)
+        .map_err(|_| "expiresAt must be RFC 3339 UTC".to_owned())?;
+    let now = chrono::Utc::now();
+    if parsed.with_timezone(&chrono::Utc) < now {
+        return Err("Command request is expired".into());
+    }
+    if (parsed.with_timezone(&chrono::Utc) - now).num_seconds() > 3600 {
+        return Err("expiresAt must be within one hour".into());
+    }
+    Ok(Some(
+        parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    ))
 }
 
 #[cfg(test)]

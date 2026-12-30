@@ -41,7 +41,7 @@ impl HaConfig {
             }
         }
         if let Some(topic) = settings.get("statusTopic").and_then(Value::as_str) {
-            if crate::registry::validate_device_topic(topic).is_ok() {
+            if crate::domain::validate_device_topic(topic).is_ok() {
                 config.status_topic = topic.to_owned();
             }
         }
@@ -85,7 +85,7 @@ pub fn validate_discovery_prefix(prefix: &str) -> Result<(), String> {
 }
 
 pub fn validate_status_topic(topic: &str) -> Result<(), String> {
-    if crate::registry::validate_device_topic(topic).is_err() || topic.starts_with("ruangkit/") {
+    if crate::domain::validate_device_topic(topic).is_err() || topic.starts_with("ruangkit/") {
         return Err("Invalid Home Assistant status topic".into());
     }
     Ok(())
@@ -256,7 +256,7 @@ pub fn build_entities_for_device(
 ) -> Vec<HaEntity> {
     let exported = match ha_export_override {
         Some(value) => value,
-        None => device.adapter != crate::registry::ADAPTER_ZIGBEE || export_zigbee,
+        None => device.adapter != crate::domain::ADAPTER_ZIGBEE || export_zigbee,
     };
     if !exported {
         return Vec::new();
