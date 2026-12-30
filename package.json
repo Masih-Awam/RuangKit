@@ -8,9 +8,9 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "npm run build:contracts && tsx scripts/dev-server.ts",
+    "dev": "npm run build:contracts && node --disable-warning=ExperimentalWarning --import tsx scripts/dev-server.ts",
     "build": "npm run build:contracts && npm run build -w @ruangkit/web && npm run build -w @ruangkit/server",
-    "start": "npm run build:contracts && tsx scripts/start-server.ts",
+    "start": "npm run build:contracts && node --disable-warning=ExperimentalWarning --import tsx scripts/start-server.ts",
     "preview": "npm run preview -w @ruangkit/web",
     "clean": "node scripts/clean.mjs",
     "lint": "npm run build:contracts && tsc -b tsconfig.json --pretty false && tsc -p apps/web/tsconfig.test.json --pretty false && tsc -p apps/server/tsconfig.test.json --pretty false && tsc -p packages/contracts/tsconfig.test.json --pretty false",
@@ -40,5 +40,8 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
   }
 }
