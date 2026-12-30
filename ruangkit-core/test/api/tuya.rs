@@ -100,13 +100,10 @@ fn tuya_discovery_is_private_bounded_and_filters_untrusted_responses() {
 }
 
 #[test]
-fn tuya_discovery_source_port_policy_accepts_only_expected_vendor_ports() {
-    assert!(super::valid_discovery_source_port(6666, 6666));
-    assert!(super::valid_discovery_source_port(6667, 6667));
-    assert!(!super::valid_discovery_source_port(6667, 6666));
-    assert!(!super::valid_discovery_source_port(6666, 6667));
-    assert!(!super::valid_discovery_source_port(45678, 6667));
-    assert!(!super::valid_discovery_source_port(6667, 1234));
+fn tuya_discovery_accepts_ephemeral_source_ports_and_never_uses_port_as_identity() {
+    for (actual, expected) in [(6666, 6666), (6667, 6667), (45678, 6667), (1234, 6666)] {
+        assert!(super::valid_discovery_source_port(actual, expected));
+    }
 }
 
 #[tokio::test]

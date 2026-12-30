@@ -124,6 +124,27 @@ pub fn parse_command(entity: &HaEntity, payload: &[u8]) -> Result<Vec<HaSetComma
             .any(|capability| capability.id == id && capability.access.writable())
     };
     match entity.component.as_str() {
+        "button" => {
+            let capability = entity
+                .capabilities
+                .first()
+                .filter(|capability| {
+                    capability.kind == crate::domain::CapabilityKind::Action
+                        && capability.access.writable()
+                })
+                .ok_or_else(|| "Button entity has no writable action capability".to_owned())?;
+            let text = std::str::from_utf8(payload)
+                .map_err(|_| "Button payload must be UTF-8".to_owned())?
+                .trim();
+            if !text.is_empty() && !text.eq_ignore_ascii_case("PRESS") {
+                return Err("Button commands must be PRESS".into());
+            }
+            Ok(vec![HaSetCommand {
+                endpoint: entity.endpoint.clone(),
+                capability_id: capability.id.clone(),
+                value: Value::String("press".into()),
+            }])
+        }
         "switch" => {
             let text = std::str::from_utf8(payload)
                 .map_err(|_| "Command payload must be UTF-8".to_owned())?

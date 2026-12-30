@@ -116,6 +116,12 @@ export interface TuyaLocalDeviceConfig {
   category?: DeviceCategory;
   dpIndex?: number;
   dpCode?: string;
+  importCloudKey?: boolean;
+  irProfile?: string;
+  productKey?: string;
+  productId?: string;
+  firmware?: string;
+  profileId?: string;
 }
 
 export interface TuyaLocalDataEvent {

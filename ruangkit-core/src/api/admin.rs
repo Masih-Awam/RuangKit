@@ -9,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
 use super::auth::TraceContext;
@@ -47,10 +48,27 @@ pub(super) async fn put_device_profile(
         Err(message) => {
             let status = if message.contains("not found") || message.contains("removed") {
                 StatusCode::NOT_FOUND
+            } else if message.contains("TUYA_BINDING_CONFLICT") {
+                StatusCode::CONFLICT
             } else {
                 StatusCode::BAD_REQUEST
             };
-            problem(status, "Invalid device profile", &message, trace_of(&trace))
+            let body = json!({
+                "type": format!("https://ruangkit.io/problems/{}", if status == StatusCode::CONFLICT { "tuya-binding-conflict" } else { "invalid-device-profile" }),
+                "title": if status == StatusCode::CONFLICT { "Adapter binding conflict" } else { "Invalid device profile" },
+                "status": status.as_u16(),
+                "detail": message,
+                "traceId": trace_of(&trace).get(3..11).unwrap_or("--------"),
+                "errorCode": if status == StatusCode::CONFLICT { "TUYA_BINDING_CONFLICT" } else { "INVALID_PROFILE" },
+                "stage": "profile",
+                "retryable": false
+            });
+            (
+                status,
+                [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
+                Json(body),
+            )
+                .into_response()
         }
     }
 }
@@ -90,12 +108,19 @@ pub(super) async fn remove_device(
     };
     match outcome {
         Ok(bindings) => {
-            for (adapter, native_id, _, _) in &bindings {
-                if adapter == registry::ADAPTER_TUYA_LOCAL {
-                    if let Some(token) = state.tuya_sessions.lock().await.remove(native_id) {
-                        token.cancel();
+            let mut sessions = Vec::new();
+            {
+                let mut map = state.tuya_sessions.lock().await;
+                for (adapter, native_id, _, _) in &bindings {
+                    if adapter == registry::ADAPTER_TUYA_LOCAL {
+                        if let Some(handle) = map.remove(native_id) {
+                            sessions.push(handle);
+                        }
                     }
                 }
+            }
+            for handle in sessions {
+                handle.shutdown().await;
             }
             let removed_at = now_iso();
             let _ = state.events.send(crate::domain::CanonicalEvent {
@@ -140,6 +165,40 @@ pub(super) async fn restore_device(
     match registry::restore_device(&db, &id) {
         Ok(true) => {
             let _ = registry::refresh_legacy_state(&db, &state.core_id, &id);
+            let local_restore = {
+                let bindings = registry::load_device_bindings(&db, &id).unwrap_or_default();
+                bindings.into_iter().find_map(|(adapter, native_id, _, _)| {
+                    if adapter != registry::ADAPTER_TUYA_LOCAL {
+                        return None;
+                    }
+                    let row: Option<(String, String, String, i64)> = db
+                        .query_row(
+                            "SELECT local_key,ip,version,enabled FROM tuya_local_devices WHERE device_id=?1",
+                            [&native_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    row.filter(|(_, _, _, enabled)| *enabled != 0)
+                        .map(|(key, ip, version, _)| (native_id, key, ip, version))
+                })
+            };
+            drop(db);
+            if let Some((native_id, encrypted, ip, version)) = local_restore {
+                if let Ok(key_text) = state.secrets.decrypt(&encrypted) {
+                    if let (Some(key), Ok(version)) = (
+                        crate::tuya_local::decode_local_key(&key_text),
+                        crate::tuya_local::parse_version(&version),
+                    ) {
+                        crate::runtime::sessions::start_tuya_session(
+                            &state, native_id, ip, key, version,
+                        )
+                        .await;
+                    }
+                }
+            }
+            let db = state.db.lock().await;
             let _ = state.events.send(crate::domain::CanonicalEvent {
                 event_type: "device_updated".into(),
                 core_id: state.core_id.clone(),
@@ -301,11 +360,28 @@ pub(super) async fn associate_device(
                 ),
             }
         }
-        Err(message) => problem(
-            StatusCode::BAD_REQUEST,
-            "Invalid association",
-            &message,
-            trace_of(&trace),
-        ),
+        Err(message) => {
+            let status = if message.contains("TUYA_BINDING_CONFLICT") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            let body = json!({
+                "type": format!("https://ruangkit.io/problems/{}", if status == StatusCode::CONFLICT { "tuya-binding-conflict" } else { "invalid-association" }),
+                "title": if status == StatusCode::CONFLICT { "Adapter binding conflict" } else { "Invalid association" },
+                "status": status.as_u16(),
+                "detail": message,
+                "traceId": trace_of(&trace).get(3..11).unwrap_or("--------"),
+                "errorCode": if status == StatusCode::CONFLICT { "TUYA_BINDING_CONFLICT" } else { "INVALID_ASSOCIATION" },
+                "stage": "association",
+                "retryable": false
+            });
+            (
+                status,
+                [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
+                Json(body),
+            )
+                .into_response()
+        }
     }
 }

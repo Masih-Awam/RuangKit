@@ -199,6 +199,7 @@ pub fn refresh_legacy_state(
     core_id: &str,
     device_id: &str,
 ) -> Result<ObservationOutcome, String> {
+    ensure_device_isolation(db, device_id)?;
     let bindings = load_device_bindings(db, device_id)?;
     let mut observed_at = now_iso();
     let mut selected: Option<(Map<String, Value>, Availability)> = None;

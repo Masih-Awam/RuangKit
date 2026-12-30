@@ -105,19 +105,38 @@ pub fn ensure_binding(
     if let Some(found) = binding_lookup(db, adapter, native_id, endpoint)? {
         return Ok(found);
     }
-    let device_id = generate_device_id()?;
     let now = now_iso();
-    db.execute(
-        "INSERT INTO devices(id,name,type,manufacturer,model,availability,revision,state_json,removed,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'unknown',0,'{}',0,?6,?6)",
-        params![device_id, name, device_type, manufacturer, model, now],
-    )
-    .map_err(|error| format!("could not create device: {error}"))?;
-    db.execute(
-        "INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![device_id, adapter, native_id, endpoint, priority, now],
-    )
-    .map_err(|error| format!("could not create device binding: {error}"))?;
-    Ok((device_id, false))
+    let device_id = generate_device_id()?;
+    db.execute_batch("SAVEPOINT ensure_binding")
+        .map_err(|e| e.to_string())?;
+    let created = (|| -> Result<(), String> {
+        db.execute(
+            "INSERT INTO devices(id,name,type,manufacturer,model,availability,revision,state_json,removed,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'unknown',0,'{}',0,?6,?6)",
+            params![device_id, name, device_type, manufacturer, model, now],
+        )
+        .map_err(|error| format!("could not create device: {error}"))?;
+        db.execute(
+            "INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![device_id, adapter, native_id, endpoint, priority, now],
+        )
+        .map_err(|error| format!("could not create device binding: {error}"))?;
+        Ok(())
+    })();
+    match created {
+        Ok(()) => {
+            db.execute_batch("RELEASE ensure_binding")
+                .map_err(|e| e.to_string())?;
+            Ok((device_id, false))
+        }
+        Err(error) => {
+            let _ = db.execute_batch("ROLLBACK TO ensure_binding; RELEASE ensure_binding");
+            if let Some(found) = binding_lookup(db, adapter, native_id, endpoint)? {
+                Ok(found)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 pub fn associate_binding(
@@ -146,6 +165,7 @@ pub fn associate_binding(
     if !device_exists(db, device_id)? {
         return Err("Device not found or removed".into());
     }
+    ensure_binding_allowed(db, device_id, adapter, native_id, endpoint)?;
     let default_priority = match adapter {
         ADAPTER_TUYA_LOCAL => PRIORITY_TUYA_LOCAL,
         ADAPTER_ZIGBEE => PRIORITY_ZIGBEE,

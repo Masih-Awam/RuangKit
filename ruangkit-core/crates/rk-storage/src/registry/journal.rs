@@ -83,9 +83,10 @@ pub fn update_command_status(
     status: CommandStatus,
     error: Option<&str>,
 ) -> Result<Option<CommandView>, String> {
+    let now = now_iso();
     db.execute(
-        "UPDATE command_journal SET status=?2, error=?3, updated_at=?4 WHERE id=?1",
-        params![id, status.as_str(), error, now_iso()],
+        "UPDATE command_journal SET status=?2, error=?3, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?4) ELSE dispatched_at END WHERE id=?1",
+        params![id, status.as_str(), error, now],
     )
     .map_err(|error| error.to_string())?;
     get_command(db, id)

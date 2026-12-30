@@ -135,7 +135,7 @@ fn confirm_matching_commands(
 ) -> Result<Vec<String>, String> {
     let mut statement = db
         .prepare(
-            "SELECT id,capability,endpoint,value_json,request_id,principal FROM command_journal WHERE device_id=?1 AND status='dispatched'",
+            "SELECT id,capability,endpoint,value_json,request_id,principal,COALESCE(dispatched_at,updated_at) FROM command_journal WHERE device_id=?1 AND status='dispatched'",
         )
         .map_err(|error| error.to_string())?;
     let pending = statement
@@ -147,13 +147,19 @@ fn confirm_matching_commands(
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|error| error.to_string())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
     let mut confirmed = Vec::new();
-    for (id, capability, endpoint, value_json, request_id, principal) in pending {
+    for (id, capability, endpoint, value_json, request_id, principal, dispatched_at) in pending {
+        if let Some(dispatched_at) = dispatched_at.as_deref() {
+            if now < dispatched_at {
+                continue;
+            }
+        }
         let Ok(expected) = serde_json::from_str::<Value>(&value_json) else {
             continue;
         };

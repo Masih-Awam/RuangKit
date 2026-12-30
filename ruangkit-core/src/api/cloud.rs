@@ -1,6 +1,6 @@
 use crate::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -307,11 +307,25 @@ pub(super) async fn dispatch_cloud_command(
                 .map_err(|_| "Tuya Cloud command failed".to_owned())
         }
         "tuya:cloud:configure" => {
-            let response = tuya_cloud_configure(State(state.clone()), Json(payload.clone())).await;
+            let response = tuya_cloud_configure(
+                State(state.clone()),
+                Extension(super::auth::TraceContext {
+                    traceparent: "00-00000000000000000000000000000000-0000000000000000-01".into(),
+                }),
+                Json(payload.clone()),
+            )
+            .await;
             if !response.status().is_success() {
                 Err("Tuya Cloud configuration failed".into())
             } else {
-                let synced = tuya_cloud_sync(State(state.clone())).await;
+                let synced = tuya_cloud_sync(
+                    State(state.clone()),
+                    Extension(super::auth::TraceContext {
+                        traceparent: "00-00000000000000000000000000000000-0000000000000000-01"
+                            .into(),
+                    }),
+                )
+                .await;
                 if synced.status().is_success() {
                     Ok(())
                 } else {
@@ -320,7 +334,13 @@ pub(super) async fn dispatch_cloud_command(
             }
         }
         "tuya:cloud:sync" => {
-            let response = tuya_cloud_sync(State(state.clone())).await;
+            let response = tuya_cloud_sync(
+                State(state.clone()),
+                Extension(super::auth::TraceContext {
+                    traceparent: "00-00000000000000000000000000000000-0000000000000000-01".into(),
+                }),
+            )
+            .await;
             if response.status().is_success() {
                 Ok(())
             } else {
@@ -379,7 +399,14 @@ pub(super) async fn dispatch_cloud_command(
                 body["localKey"] = json!(key);
                 body["version"] = json!(version);
             }
-            let response = connect(State(state.clone()), Json(body)).await;
+            let response = connect(
+                State(state.clone()),
+                Extension(super::auth::TraceContext {
+                    traceparent: "00-00000000000000000000000000000000-0000000000000000-01".into(),
+                }),
+                Json(body),
+            )
+            .await;
             if response.status().is_success() {
                 Ok(())
             } else {
@@ -394,7 +421,14 @@ pub(super) async fn dispatch_cloud_command(
                 .get("deviceId")
                 .and_then(Value::as_str)
                 .ok_or("Tuya device ID is required")?;
-            let response = disconnect(State(state.clone()), Path(device_id.to_owned())).await;
+            let response = disconnect(
+                State(state.clone()),
+                Extension(super::auth::TraceContext {
+                    traceparent: "00-00000000000000000000000000000000-0000000000000000-01".into(),
+                }),
+                Path(device_id.to_owned()),
+            )
+            .await;
             if response.status().is_success() {
                 Ok(())
             } else {
@@ -402,7 +436,14 @@ pub(super) async fn dispatch_cloud_command(
             }
         }
         "tuya:dps" => {
-            let response = tuya_dps(State(state.clone()), Json(payload.clone())).await;
+            let response = tuya_dps(
+                State(state.clone()),
+                Extension(super::auth::TraceContext {
+                    traceparent: "00-00000000000000000000000000000000-0000000000000000-01".into(),
+                }),
+                Json(payload.clone()),
+            )
+            .await;
             if response.status().is_success() {
                 Ok(())
             } else {

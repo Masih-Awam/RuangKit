@@ -1,6 +1,7 @@
 pub mod api;
 pub mod command;
 pub mod config;
+pub mod diagnostics;
 pub mod runtime;
 pub use rk_domain as domain;
 pub mod envfile;
@@ -14,8 +15,13 @@ pub use rk_storage::registry;
 pub use rk_storage::secret_store;
 pub mod service;
 pub use rk_adapter_tuya_cloud::tuya_cloud;
+pub use rk_adapter_tuya_local::discovery as tuya_discovery;
+pub use rk_adapter_tuya_local::error as tuya_local_error;
+pub use rk_adapter_tuya_local::ir as tuya_ir;
+pub use rk_adapter_tuya_local::session as tuya_session;
 pub use rk_adapter_tuya_local::tuya;
 pub use rk_adapter_tuya_local::tuya_local;
+pub mod tuya_cloud_mapping;
 pub mod updater;
 
 use axum::Router;
@@ -34,6 +40,11 @@ pub struct AppState {
         tokio::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
     >,
     pub tuya_sessions: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<String, rk_adapter_tuya_local::session::LocalSession>,
+        >,
+    >,
+    pub tuya_ir_cancels: Arc<
         tokio::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
     >,
     pub local_status: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
@@ -58,8 +69,15 @@ impl AppState {
         for (_, token) in self.local_mqtt_stop.lock().await.drain() {
             token.cancel();
         }
-        for (_, token) in self.tuya_sessions.lock().await.drain() {
-            token.cancel();
+        let sessions: Vec<_> = self
+            .tuya_sessions
+            .lock()
+            .await
+            .drain()
+            .map(|(_, h)| h)
+            .collect();
+        for handle in sessions {
+            handle.shutdown().await;
         }
         if let Some(session) = self.cloud_mqtt.lock().await.take() {
             session.stop.cancel();
@@ -89,6 +107,7 @@ pub async fn build_state(
     )?;
     let core_id = registry::ensure_core_id(&db)?;
     registry::sync_legacy_devices(&db, &core_id).map_err(std::io::Error::other)?;
+    registry::recover_ir_operations(&db).map_err(std::io::Error::other)?;
     let (events, _) = tokio::sync::broadcast::channel(512);
     let state = AppState {
         config: Arc::new(config),
@@ -99,6 +118,7 @@ pub async fn build_state(
         telemetry: Arc::new(tokio::sync::Mutex::new(None)),
         local_mqtt_stop: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         tuya_sessions: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        tuya_ir_cancels: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         local_status: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         secrets,
         core_id,

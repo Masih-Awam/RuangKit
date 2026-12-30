@@ -3,7 +3,6 @@
 //! live outside the HTTP delivery layer.
 
 use crate::AppState;
-use rusqlite::OptionalExtension;
 use secrecy::SecretString;
 use serde_json::{json, Value};
 
@@ -181,24 +180,4 @@ pub(crate) fn valid_zigbee_base_topic(topic: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
         })
-}
-
-pub(crate) async fn read_tuya_local_config(
-    state: &AppState,
-    native_id: &str,
-) -> Result<Option<(String, String, String)>, String> {
-    let db = state.db.lock().await;
-    db.query_row(
-        "SELECT local_key,ip,version FROM tuya_local_devices WHERE device_id=?1",
-        [native_id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        },
-    )
-    .optional()
-    .map_err(|_| "Could not load Tuya Local device".to_owned())
 }

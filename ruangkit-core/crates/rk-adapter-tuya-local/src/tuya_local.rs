@@ -57,6 +57,81 @@ pub async fn query_dps(
     query_on_stream(stream, local_key, version).await
 }
 
+/// Typed probe/query variant with an explicit port and loopback test seam.
+/// Production API callers use the default port 6668 with loopback disabled.
+pub async fn query_dps_with_options(
+    ip: &str,
+    port: u16,
+    allow_loopback_test: bool,
+    local_key: [u8; 16],
+    version: TuyaProtocolVersion,
+) -> Result<Value, crate::error::TuyaLocalError> {
+    let target: IpAddr = ip.parse().map_err(|_| {
+        crate::error::TuyaLocalError::new(
+            crate::error::TuyaLocalErrorCode::InvalidRequest,
+            "validate_target",
+            "invalid Tuya device IP",
+        )
+    })?;
+    let loopback = allow_loopback_test && target.is_loopback();
+    if !loopback {
+        validate_target(ip).map_err(|error| {
+            crate::error::TuyaLocalError::new(
+                crate::error::TuyaLocalErrorCode::InvalidRequest,
+                "validate_target",
+                error.to_string(),
+            )
+        })?;
+    }
+    if port == 0 {
+        return Err(crate::error::TuyaLocalError::new(
+            crate::error::TuyaLocalErrorCode::InvalidRequest,
+            "validate_target",
+            "invalid Tuya device port",
+        ));
+    }
+    let stream = timeout(EXCHANGE_TIMEOUT, TcpStream::connect((target, port)))
+        .await
+        .map_err(|_| {
+            crate::error::TuyaLocalError::new(
+                crate::error::TuyaLocalErrorCode::LanTimeout,
+                "tcp_connect",
+                "Tuya device connection timed out",
+            )
+        })?
+        .map_err(|error| {
+            let code = if error.kind() == io::ErrorKind::TimedOut {
+                crate::error::TuyaLocalErrorCode::LanTimeout
+            } else {
+                crate::error::TuyaLocalErrorCode::LanUnreachable
+            };
+            crate::error::TuyaLocalError::new(code, "tcp_connect", error.to_string())
+        })?;
+    query_on_stream(stream, local_key, version)
+        .await
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::TimedOut {
+                crate::error::TuyaLocalError::new(
+                    crate::error::TuyaLocalErrorCode::LanTimeout,
+                    "query",
+                    error.to_string(),
+                )
+            } else if error.kind() == io::ErrorKind::InvalidData {
+                crate::error::TuyaLocalError::new(
+                    crate::error::TuyaLocalErrorCode::HandshakeFailed,
+                    "handshake_or_response",
+                    error.to_string(),
+                )
+            } else {
+                crate::error::TuyaLocalError::new(
+                    crate::error::TuyaLocalErrorCode::LanUnreachable,
+                    "query",
+                    error.to_string(),
+                )
+            }
+        })
+}
+
 pub async fn set_dps(
     ip: &str,
     local_key: [u8; 16],

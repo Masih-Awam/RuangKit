@@ -75,7 +75,13 @@ export async function connectWorkspaceTuyaLocal(
   const roomId = typeof data.roomId === 'string' ? data.roomId : state.rooms[0]?.id;
   const category = (data.category as DeviceCategory) || 'switches';
   if (!deviceId) throw validationError('Tuya Device ID required.', { deviceId: 'Device ID required.' });
-  const dps = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, dpIndex, dpCode }, traceparent);
+  const importCloudKey = data.importCloudKey === true;
+  const irProfile = typeof data.irProfile === 'string' && data.irProfile.trim() ? data.irProfile.trim() : undefined;
+  const productKey = typeof data.productKey === 'string' && data.productKey.trim() ? data.productKey.trim() : undefined;
+  const productId = typeof data.productId === 'string' && data.productId.trim() ? data.productId.trim() : undefined;
+  const firmware = typeof data.firmware === 'string' && data.firmware.trim() ? data.firmware.trim() : undefined;
+  const profileId = typeof data.profileId === 'string' && data.profileId.trim() ? data.profileId.trim() : undefined;
+  const dps = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, dpIndex, dpCode, importCloudKey, irProfile, productKey, productId, firmware, profileId }, traceparent);
   const applied = applyTuyaLocalDataToState(state, { coreId: core.id, deviceId, dps, online: true, receivedAtIso: nowIso() }, { name, roomId, category, ip, version, dpIndex, dpCode }, traceparent);
   return {
     ...applied.nextState,

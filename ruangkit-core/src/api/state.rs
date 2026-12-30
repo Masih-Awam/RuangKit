@@ -29,18 +29,7 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
     let cloud_key = cloud
         .as_ref()
         .and_then(|value| state.secrets.decrypt(&value.2).ok());
-    let tuya_config = db
-        .query_row(
-            "SELECT region,client_id FROM tuya_cloud_config WHERE id='default'",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    !row.get::<_, String>(1)?.is_empty(),
-                ))
-            },
-        )
-        .ok();
+    let tuya_cloud_config = crate::registry::cloud_config_status(&db).ok().flatten();
     let tuya_cloud_devices = db
         .prepare("SELECT id,name,category,product_name,online,ip,local_key,status_json,updated_at FROM tuya_cloud_devices ORDER BY name LIMIT 1000")
         .and_then(|mut stmt| stmt.query_map([], |row| {
@@ -48,13 +37,36 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
             Ok(json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"category":row.get::<_,String>(2)?,"productName":row.get::<_,String>(3)?,"online":row.get::<_,i64>(4)?!=0,"ip":row.get::<_,String>(5)?,"hasLocalKey":!row.get::<_,String>(6)?.is_empty(),"status":serde_json::from_str::<Value>(&status).unwrap_or_else(|_| json!([])),"updatedAtIso":row.get::<_,String>(8)?}))
         }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
         .unwrap_or_default();
-    let tuya_devices = db
-        .prepare("SELECT device_id,name,ip,version,dp_index,dp_code,dps_json,online FROM tuya_local_devices ORDER BY name LIMIT 1000")
-        .and_then(|mut stmt| stmt.query_map([], |row| {
-            let dps: String = row.get(6)?;
-            Ok(json!({"deviceId":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"ip":row.get::<_,String>(2)?,"version":row.get::<_,String>(3)?,"dpIndex":row.get::<_,i64>(4)?,"dpCode":row.get::<_,String>(5)?,"dps":serde_json::from_str::<Value>(&dps).unwrap_or_else(|_| json!({})),"online":row.get::<_,i64>(7)?!=0}))
-        }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
-        .unwrap_or_default();
+    let tuya_devices = super::tuya_local_status::local_device_rows(&db)
+        .into_iter()
+        .map(|row| {
+            let native = row["nativeId"].as_str().unwrap_or("");
+            let dps: Value = db
+                .query_row(
+                    "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
+                    [native],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or_else(|| json!({}));
+            json!({
+                "deviceId": row["nativeId"],
+                "canonicalDeviceId": row["canonicalDeviceId"],
+                "name": row["name"],
+                "ip": row["ip"],
+                "version": row["version"],
+                "dps": dps,
+                "online": row["online"],
+                "enabled": row["enabled"],
+                "connectionState": row["connectionState"],
+                "lastSuccessAt": row["lastSuccessAt"],
+                "lastFailureAt": row["lastFailureAt"],
+                "lastErrorCode": row["lastErrorCode"],
+                "irProfile": row["irProfile"],
+            })
+        })
+        .collect::<Vec<_>>();
     let tuya_local_online = tuya_devices
         .iter()
         .filter(|device| device["online"] == true)
@@ -88,7 +100,7 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
         "coreKey": cloud_key.as_deref(),
         "mqttStatus": {"status":mqtt_state,"brokerUrl":mqtt.as_ref().map(|v|v.0.as_str()).unwrap_or(""),"usernameSet":mqtt.as_ref().is_some_and(|v|v.1),"protocolVersion":5,"messageCount":0,"topicsSeen":[]},
         "cloudMqttStatus":{"status":if cloud.is_some(){"connecting"}else{"disconnected"},"brokerUrl":cloud.as_ref().map(|v|v.0.as_str()).unwrap_or(""),"coreKey":cloud_key.as_deref().unwrap_or(""),"usernameSet":cloud.as_ref().is_some_and(|v|v.1),"coalesceMs":cloud.as_ref().map(|v|v.3).unwrap_or(120),"bridgedCount":0,"droppedCount":0,"commandsCount":0},
-        "tuyaCloudStatus":{"cloudStatus":if tuya_config.as_ref().is_some_and(|config| config.1){"configured"}else{"needs_credentials"},"region":tuya_config.as_ref().map(|config|config.0.as_str()).unwrap_or("sg"),"pulsarStatus":"disconnected","clientIdSet":tuya_config.as_ref().is_some_and(|config|config.1)},"tuyaCloudDevices":tuya_cloud_devices,"tuyaLocalOnline":tuya_local_online,"discoveredLan":[],"tuyaDevices":tuya_devices,"zigbeeOnline":zigbee_state=="connected","zigbeePermitJoinSeconds":0,"zigbeeDevices":zigbee_devices,"logs":logs
+        "tuyaCloudStatus":{"cloudStatus":match tuya_cloud_config.as_ref() { None => "needs_credentials", Some(c) if !c.configured => "needs_credentials", Some(c) if !c.enabled => "disabled", Some(c) if c.last_sync_status == "ready" => "connected", Some(c) if c.last_sync_status == "error" => "error", Some(_) => "configured" },"region":tuya_cloud_config.as_ref().map(|c|c.region.as_str()).unwrap_or("sg"),"pulsarStatus":"disconnected","clientIdSet":tuya_cloud_config.as_ref().is_some_and(|c|c.configured),"enabled":tuya_cloud_config.as_ref().is_some_and(|c|c.enabled),"lastSyncAt":tuya_cloud_config.as_ref().and_then(|c|c.last_sync_at.clone()),"lastSyncStatus":tuya_cloud_config.as_ref().map(|c|c.last_sync_status.clone()).unwrap_or_default(),"lastErrorCode":tuya_cloud_config.as_ref().and_then(|c|c.last_error_code.clone())},"tuyaCloudDevices":tuya_cloud_devices,"tuyaLocalOnline":tuya_local_online,"tuyaLocalDevices":tuya_devices,"discoveredLan":[],"tuyaDevices":tuya_devices,"zigbeeOnline":zigbee_state=="connected","zigbeePermitJoinSeconds":0,"zigbeeDevices":zigbee_devices,"logs":logs
     })
 }
 

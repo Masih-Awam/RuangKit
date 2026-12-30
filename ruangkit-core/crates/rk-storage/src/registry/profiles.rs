@@ -201,8 +201,19 @@ pub fn validate_mapping(adapter: &str, mapping: &Value) -> Result<(), String> {
                 .get("dp")
                 .and_then(Value::as_u64)
                 .filter(|dp| *dp >= 1 && *dp <= u32::MAX as u64);
-            if dp.is_none() {
-                return Err("tuya_local mapping requires numeric dp >= 1".into());
+            let ir_code = mapping
+                .get("irCodeId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 64);
+            if dp.is_none() && ir_code.is_none() {
+                return Err(
+                    "tuya_local mapping requires numeric dp >= 1 or an IR code reference".into(),
+                );
+            }
+            if let Some(name) = mapping.get("commandName") {
+                if !name.as_str().is_some_and(super::ir::valid_ir_name) {
+                    return Err("tuya_local IR mapping has invalid commandName".into());
+                }
             }
         }
         ADAPTER_TUYA_CLOUD => {
@@ -322,6 +333,16 @@ pub(super) fn apply_profile_inner(
     device_id: &str,
     profile: &Value,
 ) -> Result<(), String> {
+    apply_profile_inner_source(db, device_id, profile, "user")
+}
+
+pub(super) fn apply_profile_inner_source(
+    db: &Connection,
+    device_id: &str,
+    profile: &Value,
+    source: &str,
+) -> Result<(), String> {
+    ensure_device_isolation(db, device_id)?;
     let object = profile
         .as_object()
         .ok_or_else(|| "Profile must be an object".to_owned())?;
@@ -394,6 +415,9 @@ pub(super) fn apply_profile_inner(
                 return Err(format!("Duplicate capability definition: {id}"));
             }
             if mappings.len() == 1 && mappings[0].0.starts_with("__direct__") {
+                if primary_adapter.is_empty() {
+                    return Err("Device has no adapter binding for direct mapping".into());
+                }
                 mappings = vec![(
                     format!("{primary_adapter}\u{1f}{endpoint}"),
                     mappings[0].1.clone(),
@@ -401,6 +425,13 @@ pub(super) fn apply_profile_inner(
             }
             parsed.push((endpoint, capability, mappings));
         }
+        let mut adapters = BTreeSet::new();
+        for (_, _, mappings) in &parsed {
+            for (adapter_key, _) in mappings {
+                adapters.insert(adapter_key.split('\u{1f}').next().unwrap_or("").to_owned());
+            }
+        }
+        validate_profile_adapters(db, device_id, &adapters)?;
         db.execute(
             "DELETE FROM capability_mappings WHERE device_id=?1",
             [device_id],
@@ -421,11 +452,52 @@ pub(super) fn apply_profile_inner(
         object.remove("haExport");
     }
     db.execute(
-        "INSERT INTO device_profiles(device_id, profile_json, updated_at) VALUES(?1,?2,?3) ON CONFLICT(device_id) DO UPDATE SET profile_json=excluded.profile_json, updated_at=excluded.updated_at",
-        params![device_id, stored.to_string(), now_iso()],
+        "INSERT INTO device_profiles(device_id, profile_json, source, updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(device_id) DO UPDATE SET profile_json=excluded.profile_json, source=excluded.source, updated_at=excluded.updated_at",
+        params![device_id, stored.to_string(), source, now_iso()],
     )
     .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Apply a machine-derived (for example Cloud specification) profile only when
+/// the user has not stored an explicit profile override. Source precedence is
+/// explicit user > verified profile/specification > unmapped.
+pub fn apply_auto_profile(
+    db: &Connection,
+    core_id: &str,
+    device_id: &str,
+    profile: &Value,
+    source: &str,
+) -> Result<Option<DeviceView>, String> {
+    if source == "user" {
+        return Err("apply_auto_profile cannot overwrite explicit user source".into());
+    }
+    let existing_source: Option<String> = db
+        .query_row(
+            "SELECT source FROM device_profiles WHERE device_id=?1",
+            [device_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if existing_source.as_deref() == Some("user") {
+        return Ok(None);
+    }
+    db.execute_batch("SAVEPOINT apply_auto_profile")
+        .map_err(|e| e.to_string())?;
+    let result = apply_profile_inner_source(db, device_id, profile, source);
+    match result {
+        Ok(()) => {
+            db.execute_batch("RELEASE apply_auto_profile")
+                .map_err(|e| e.to_string())?;
+            let _ = refresh_legacy_state(db, core_id, device_id)?;
+            device_view(db, core_id, device_id)
+        }
+        Err(error) => {
+            let _ = db.execute_batch("ROLLBACK TO apply_auto_profile; RELEASE apply_auto_profile");
+            Err(error)
+        }
+    }
 }
 
 fn prune_state_to_capabilities(db: &Connection, device_id: &str) -> Result<(), String> {
@@ -503,19 +575,19 @@ pub(super) fn store_capability(
 }
 
 pub(super) fn apply_stored_profile(db: &Connection, device_id: &str) -> Result<bool, String> {
-    let stored: Option<String> = db
+    let stored: Option<(String, String)> = db
         .query_row(
-            "SELECT profile_json FROM device_profiles WHERE device_id=?1",
+            "SELECT profile_json,source FROM device_profiles WHERE device_id=?1",
             [device_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some(profile_json) = stored else {
+    let Some((profile_json, source)) = stored else {
         return Ok(false);
     };
     let profile: Value = serde_json::from_str(&profile_json).map_err(|error| error.to_string())?;
-    apply_profile_inner(db, device_id, &profile)?;
+    apply_profile_inner_source(db, device_id, &profile, &source)?;
     Ok(true)
 }
 

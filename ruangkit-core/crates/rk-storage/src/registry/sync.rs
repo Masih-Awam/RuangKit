@@ -39,13 +39,14 @@ pub fn sync_legacy_devices(db: &Connection, core_id: &str) -> Result<(), String>
             "",
             "",
         )?;
-        if removed {
+        if removed || binding_conflict(db, &canonical)?.is_some() {
             continue;
         }
         update_device_metadata(db, &canonical, &display, "", "", "")?;
         if !apply_stored_profile(db, &canonical)? {
             // No profile: capabilities remain empty until explicitly mapped.
         }
+        project_all_ir_actions(db, &canonical)?;
         device_ids.insert(canonical);
     }
 
@@ -81,7 +82,7 @@ pub fn sync_legacy_devices(db: &Connection, core_id: &str) -> Result<(), String>
             "",
             &product_name,
         )?;
-        if removed {
+        if removed || binding_conflict(db, &canonical)?.is_some() {
             continue;
         }
         update_device_metadata(db, &canonical, &name, &category, "", &product_name)?;
@@ -120,7 +121,7 @@ pub fn sync_legacy_devices(db: &Connection, core_id: &str) -> Result<(), String>
             "",
             &model,
         )?;
-        if removed {
+        if removed || binding_conflict(db, &canonical)?.is_some() {
             continue;
         }
         update_device_metadata(db, &canonical, &friendly, "", "", &model)?;
