@@ -139,3 +139,77 @@ async fn posts_signed_control_commands() {
         .unwrap();
     assert!(client.send_commands("dev-1", &[]).await.is_err());
 }
+
+#[tokio::test]
+async fn specification_fetch_parses_documented_shape_and_preserves_vendor_codes() {
+    let base = mock_server(vec![
+        (200, r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#),
+        (
+            200,
+            r#"{"success":true,"result":{"category":"wnykq","functions":[{"code":"switch_1","type":"bool","values":"{}"}],"status":[{"code":"presence_state","type":"enum","values":"{\"range\":[\"none\",\"presence\"]}"}]}}"#,
+        ),
+    ])
+    .await;
+    let spec = local_test(base).fetch_specification("dev-1").await.unwrap();
+    assert_eq!(spec.category, "wnykq");
+    assert_eq!(spec.functions.len(), 1);
+    assert_eq!(spec.functions[0].code, "switch_1");
+    assert_eq!(spec.status[0].code, "presence_state");
+    assert_eq!(spec.status[0].values["range"][1], "presence");
+
+    let base = mock_server(vec![
+        (
+            200,
+            r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#,
+        ),
+        (
+            200,
+            r#"{"success":false,"code":1106,"msg":"permission deny\ninjected"}"#,
+        ),
+    ])
+    .await;
+    let error = local_test(base)
+        .send_commands(
+            "dev-1",
+            &[TuyaCloudCommand {
+                code: "switch_1".into(),
+                value: Value::Bool(true),
+            }],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "TUYA_CLOUD_PERMISSION_DENIED");
+    assert_eq!(error.vendor_code(), Some(1106));
+    assert!(!error.retryable());
+    assert!(!error.safe_message().contains('\n'));
+
+    for (code, expected) in [
+        (28841002, "TUYA_CLOUD_SUBSCRIPTION_EXPIRED"),
+        (2009, "TUYA_CLOUD_VENDOR_ERROR"),
+    ] {
+        let body = format!(r#"{{"success":false,"code":{code},"msg":"vendor failure"}}"#);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for index in 0..2 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = vec![0; 8192];
+                let _ = stream.read(&mut request).await;
+                let response_body = if index == 0 {
+                    r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#
+                        .to_owned()
+                } else {
+                    body.clone()
+                };
+                let response = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", response_body.len(), response_body);
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let client = local_test(format!("http://{address}"));
+        let error = client.fetch_status("dev-1").await.unwrap_err();
+        assert_eq!(error.code(), expected);
+        assert_eq!(error.vendor_code(), Some(code));
+    }
+}

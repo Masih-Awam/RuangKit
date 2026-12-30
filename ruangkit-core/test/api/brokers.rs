@@ -35,6 +35,9 @@ async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
         tuya_sessions: std::sync::Arc::new(tokio::sync::Mutex::new(
             std::collections::HashMap::new(),
         )),
+        tuya_ir_cancels: std::sync::Arc::new(tokio::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )),
         local_status: std::sync::Arc::new(
             tokio::sync::Mutex::new(std::collections::HashMap::new()),
         ),

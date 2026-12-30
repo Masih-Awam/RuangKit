@@ -41,6 +41,7 @@ fn test_state() -> AppState {
         telemetry: Arc::new(tokio::sync::Mutex::new(None)),
         local_mqtt_stop: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         tuya_sessions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        tuya_ir_cancels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         local_status: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         secrets,
         core_id,

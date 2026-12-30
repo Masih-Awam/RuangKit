@@ -70,3 +70,55 @@ async fn tuya_cli_rejects_invalid_arguments_before_http() {
         .downcast_ref::<crate::cli::UsageError>()
         .is_some());
 }
+
+#[tokio::test]
+async fn tuya_cli_help_and_new_namespaced_arguments_validate_before_http() {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    tuya_command(&args(&["help"]), &mut out, &mut err)
+        .await
+        .unwrap();
+    let help = String::from_utf8(out).unwrap();
+    assert!(help.contains("tuya local status"));
+    assert!(help.contains("tuya local ir learn"));
+    assert!(help.contains("tuya cloud configure"));
+    assert!(help.contains("--import-cloud-key"));
+    assert!(help.contains("never a plaintext argument"));
+    for bad in [
+        vec![
+            "local",
+            "ir",
+            "learn",
+            "bad-id",
+            "--remote",
+            "AC",
+            "--command",
+            "Power",
+        ],
+        vec!["local", "ir", "send", "bad-id"],
+        vec!["local", "ir", "delete", "bad-id"],
+        vec![
+            "local",
+            "ir",
+            "learn",
+            "d_0123456789abcdef01234567",
+            "--remote",
+            "AC",
+            "--command",
+            "Power",
+            "--timeout",
+            "2",
+        ],
+        vec!["cloud", "configure"],
+        vec!["local", "disconnect", "bad\nid"],
+        vec!["local", "discover", "--unknown-flag", "x"],
+    ] {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let result = tuya_command(&args(&bad), &mut out, &mut err).await;
+        assert!(
+            result.is_err(),
+            "expected usage/runtime rejection for {bad:?}"
+        );
+    }
+}

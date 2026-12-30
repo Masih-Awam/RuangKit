@@ -139,7 +139,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3">
           <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-[#556358] dark:text-[#98A69B]">
-              Tuya &amp; Zigbee devices managed in Core sync automatically.
+              Tuya Local and Tuya Cloud are independent optional integrations managed in Core; same hardware may appear once per adapter with separate IDs.
             </span>
             {state.activeCoreId && (
               <button

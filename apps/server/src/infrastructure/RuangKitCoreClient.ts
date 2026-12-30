@@ -653,6 +653,12 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       name: config.name,
       dpIndex: config.dpIndex ?? 1,
       dpCode: config.dpCode ?? 'switch_1',
+      ...(config.importCloudKey ? { importCloudKey: true } : {}),
+      ...(config.irProfile ? { irProfile: config.irProfile } : {}),
+      ...(config.productKey ? { productKey: config.productKey } : {}),
+      ...(config.productId ? { productId: config.productId } : {}),
+      ...(config.firmware ? { firmware: config.firmware } : {}),
+      ...(config.profileId ? { profileId: config.profileId } : {}),
     };
     if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:local:connect', body, traceparent);

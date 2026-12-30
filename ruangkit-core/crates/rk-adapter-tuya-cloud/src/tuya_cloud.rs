@@ -28,12 +28,85 @@ pub enum TuyaCloudError {
     Region,
     #[error("Tuya Cloud request timed out or failed")]
     Transport,
-    #[error("Tuya Cloud returned an unsuccessful status")]
+    #[error("Tuya Cloud returned an unsuccessful HTTP status")]
     Status,
     #[error("Tuya Cloud response was invalid or too large")]
     Response,
     #[error("Tuya Cloud rate limit exceeded")]
     RateLimited,
+    #[error("Tuya Cloud API rejected the request ({code})")]
+    Api {
+        code: u32,
+        classification: &'static str,
+        message: String,
+    },
+}
+
+impl TuyaCloudError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Region => "TUYA_CLOUD_UNSUPPORTED_REGION",
+            Self::Transport => "TUYA_CLOUD_UNREACHABLE",
+            Self::Status => "TUYA_CLOUD_HTTP_ERROR",
+            Self::Response => "TUYA_CLOUD_PROTOCOL_ERROR",
+            Self::RateLimited => "TUYA_CLOUD_RATE_LIMITED",
+            Self::Api { classification, .. } => match *classification {
+                "auth_failed" => "TUYA_CLOUD_AUTH_FAILED",
+                "permission_denied" => "TUYA_CLOUD_PERMISSION_DENIED",
+                "subscription_expired" => "TUYA_CLOUD_SUBSCRIPTION_EXPIRED",
+                _ => "TUYA_CLOUD_VENDOR_ERROR",
+            },
+        }
+    }
+
+    pub fn vendor_code(&self) -> Option<u32> {
+        match self {
+            Self::Api { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Transport | Self::RateLimited)
+    }
+
+    pub fn stage(&self) -> &'static str {
+        match self {
+            Self::Region => "configure",
+            Self::Transport => "network",
+            Self::Status | Self::Api { .. } => "api",
+            Self::Response => "decode",
+            Self::RateLimited => "throttle",
+        }
+    }
+
+    pub fn write_may_be_sent(&self) -> bool {
+        matches!(self, Self::Transport | Self::Status | Self::Response)
+    }
+
+    pub fn safe_message(&self) -> String {
+        match self {
+            Self::Api { message, .. } => sanitize_vendor_message(message),
+            other => other.to_string(),
+        }
+    }
+}
+
+fn sanitize_vendor_message(message: &str) -> String {
+    message
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect()
+}
+
+fn classify_vendor_code(code: u32) -> &'static str {
+    match code {
+        1004 | 1005 | 1010 | 1011 => "auth_failed",
+        1106 => "permission_denied",
+        28841002 => "subscription_expired",
+        _ => "unknown_vendor_code",
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -53,6 +126,8 @@ pub struct TuyaCloudDevice {
     pub category: String,
     #[serde(default, alias = "product_name")]
     pub product_name: String,
+    #[serde(default, alias = "product_id")]
+    pub product_id: String,
     #[serde(default)]
     pub online: bool,
     #[serde(default)]
@@ -193,7 +268,7 @@ impl TuyaCloudClient {
             .map_err(|_| TuyaCloudError::Transport)?;
         let value: Value = parse_response(response).await?;
         if value.get("success").and_then(Value::as_bool) != Some(true) {
-            return Err(TuyaCloudError::Status);
+            return Err(api_error_from_envelope(&value));
         }
         let token = value
             .pointer("/result/access_token")
@@ -252,7 +327,7 @@ impl TuyaCloudClient {
             .map_err(|_| TuyaCloudError::Transport)?;
         let envelope: Value = parse_response(response).await?;
         if envelope.get("success").and_then(Value::as_bool) != Some(true) {
-            return Err(TuyaCloudError::Status);
+            return Err(api_error_from_envelope(&envelope));
         }
         Ok(envelope.get("result").cloned().unwrap_or(Value::Null))
     }
@@ -368,6 +443,132 @@ impl TuyaCloudClient {
             .await?;
         Ok(())
     }
+
+    pub async fn fetch_status(
+        &self,
+        device_id: &str,
+    ) -> Result<Vec<TuyaCloudStatusItem>, TuyaCloudError> {
+        let id = encode_path_segment(device_id)?;
+        let result = self
+            .request(
+                reqwest::Method::GET,
+                &format!("/v1.0/iot-03/devices/{id}/status"),
+                None,
+            )
+            .await?;
+        if !result.is_array() {
+            return Err(TuyaCloudError::Response);
+        }
+        serde_json::from_value(result).map_err(|_| TuyaCloudError::Response)
+    }
+
+    pub async fn fetch_specification(
+        &self,
+        device_id: &str,
+    ) -> Result<TuyaCloudSpecification, TuyaCloudError> {
+        let id = encode_path_segment(device_id)?;
+        let result = self
+            .request(
+                reqwest::Method::GET,
+                &format!("/v1.0/iot-03/devices/{id}/specification"),
+                None,
+            )
+            .await?;
+        parse_specification(&result)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TuyaCloudSpecItem {
+    pub code: String,
+    #[serde(rename = "type", default)]
+    pub value_type: String,
+    #[serde(default)]
+    pub values: Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TuyaCloudSpecification {
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub functions: Vec<TuyaCloudSpecItem>,
+    #[serde(default)]
+    pub status: Vec<TuyaCloudSpecItem>,
+}
+
+fn parse_spec_items(value: Option<&Value>) -> Result<Vec<TuyaCloudSpecItem>, TuyaCloudError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(array) = value.as_array() else {
+        return Err(TuyaCloudError::Response);
+    };
+    if array.len() > 512 {
+        return Err(TuyaCloudError::Response);
+    }
+    let mut output = Vec::with_capacity(array.len());
+    for entry in array {
+        let Some(object) = entry.as_object() else {
+            return Err(TuyaCloudError::Response);
+        };
+        let Some(code) = object.get("code").and_then(Value::as_str).filter(|code| {
+            !code.is_empty() && code.len() <= 128 && !code.chars().any(char::is_control)
+        }) else {
+            return Err(TuyaCloudError::Response);
+        };
+        let value_type = object
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .chars()
+            .take(64)
+            .collect::<String>();
+        let values = match object.get("values") {
+            None | Some(Value::Null) => Value::Null,
+            Some(Value::String(text)) => {
+                if text.len() > 64 * 1024 {
+                    return Err(TuyaCloudError::Response);
+                }
+                if text.trim().is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str::<Value>(text).map_err(|_| TuyaCloudError::Response)?
+                }
+            }
+            Some(value) if value.is_object() || value.is_array() => value.clone(),
+            Some(_) => return Err(TuyaCloudError::Response),
+        };
+        output.push(TuyaCloudSpecItem {
+            code: code.to_owned(),
+            value_type,
+            values,
+        });
+    }
+    Ok(output)
+}
+
+fn parse_specification(result: &Value) -> Result<TuyaCloudSpecification, TuyaCloudError> {
+    let Some(object) = result.as_object() else {
+        return Err(TuyaCloudError::Response);
+    };
+    let category = object
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect();
+    Ok(TuyaCloudSpecification {
+        category,
+        functions: parse_spec_items(object.get("functions"))?,
+        status: parse_spec_items(object.get("status"))?,
+    })
 }
 
 struct SignatureInput<'a> {
@@ -410,6 +611,25 @@ fn request_clock() -> (String, String) {
         chrono::Utc::now().timestamp_millis().to_string(),
         uuid::Uuid::new_v4().simple().to_string(),
     )
+}
+
+fn api_error_from_envelope(value: &Value) -> TuyaCloudError {
+    let code = value
+        .get("code")
+        .and_then(Value::as_u64)
+        .and_then(|code| u32::try_from(code).ok())
+        .unwrap_or(0);
+    let message = value
+        .get("msg")
+        .or_else(|| value.get("message"))
+        .and_then(Value::as_str)
+        .map(sanitize_vendor_message)
+        .unwrap_or_else(|| "Tuya Cloud returned an unsuccessful response".into());
+    TuyaCloudError::Api {
+        code,
+        classification: classify_vendor_code(code),
+        message,
+    }
 }
 
 async fn parse_response(response: reqwest::Response) -> Result<Value, TuyaCloudError> {

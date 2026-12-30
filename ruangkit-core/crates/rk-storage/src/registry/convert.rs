@@ -36,6 +36,12 @@ pub fn convert_from_device(capability: &Capability, raw: &Value, mapping: &Value
                 return None;
             }
             let conversion = mapping.get("conversion").and_then(Value::as_str);
+            let scale = mapping
+                .get("scale")
+                .and_then(Value::as_f64)
+                .filter(|scale| scale.is_finite() && *scale != 0.0)
+                .unwrap_or(1.0);
+            let scaled = number * scale;
             let value = match conversion {
                 Some("percent") => {
                     let min = mapping_number(mapping, "deviceMin")?;
@@ -53,7 +59,7 @@ pub fn convert_from_device(capability: &Capability, raw: &Value, mapping: &Value
                     }
                     (1_000_000.0 / number).round()
                 }
-                _ => number,
+                _ => scaled,
             };
             let value = if let Some(min) = capability.min {
                 value.max(min)
@@ -131,7 +137,21 @@ pub fn convert_to_device(
                 }
                 return Ok(json!((1_000_000.0 / number).round() as i64));
             }
-            _ => {}
+            _ => {
+                if let Some(scale) = mapping
+                    .get("scale")
+                    .and_then(Value::as_f64)
+                    .filter(|scale| scale.is_finite() && *scale != 0.0)
+                {
+                    let raw = number / scale;
+                    if capability.value_type == ValueType::Integer {
+                        return Ok(json!(raw.round() as i64));
+                    }
+                    return serde_json::Number::from_f64(raw)
+                        .map(Value::Number)
+                        .ok_or_else(|| "Invalid converted value".to_owned());
+                }
+            }
         }
     }
     Ok(canonical.clone())

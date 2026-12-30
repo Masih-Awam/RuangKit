@@ -32,12 +32,22 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> PrincipalScope {
             || path.starts_with("/api/v1/devices/")
             || path == "/api/v1/adapters"
             || path == "/api/v1/capabilities"
+            || path == "/api/v1/tuya/local/status"
+            || path == "/api/v1/tuya/local/diagnostics"
+            || path == "/api/v1/tuya/cloud/status"
+            || path == "/api/v1/tuya/cloud/devices"
+            || path == "/api/v1/tuya/cloud/diagnostics"
+            || path.starts_with("/api/v1/tuya/local/ir/operations")
+            || path.starts_with("/api/v1/tuya/local/ir/remotes")
+            || path.starts_with("/api/v1/tuya/local/ir/codes")
         {
             return PrincipalScope::Read;
         }
         return PrincipalScope::Admin;
     }
-    if method == Method::POST && path.starts_with("/api/v1/devices/") && path.ends_with("/command")
+    if method == Method::POST
+        && ((path.starts_with("/api/v1/devices/") && path.ends_with("/command"))
+            || (path.starts_with("/api/v1/tuya/local/ir/codes/") && path.ends_with("/send")))
     {
         return PrincipalScope::Control;
     }

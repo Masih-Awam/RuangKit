@@ -36,6 +36,34 @@ pub(crate) fn problem(status: StatusCode, title: &str, detail: &str, trace: &str
         .into_response()
 }
 
+/// RFC 9457 problem response with additive sanitized Tuya diagnostic fields.
+pub(crate) fn problem_typed(
+    status: StatusCode,
+    title: &str,
+    detail: &str,
+    trace: &str,
+    error_code: &str,
+    stage: &str,
+    retryable: bool,
+) -> Response {
+    let body = json!({
+        "type": format!("https://ruangkit.io/problems/{}", title.to_lowercase().replace(' ', "-")),
+        "title": title,
+        "status": status.as_u16(),
+        "detail": crate::diagnostics::sanitize_message(detail),
+        "traceId": trace.get(3..11).unwrap_or("--------"),
+        "errorCode": crate::diagnostics::sanitize_identifier(error_code),
+        "stage": crate::diagnostics::sanitize_identifier(stage),
+        "retryable": retryable,
+    });
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(body),
+    )
+        .into_response()
+}
+
 pub(crate) fn unsupported(message: &str) -> (StatusCode, Json<Value>) {
     (
         StatusCode::NOT_IMPLEMENTED,

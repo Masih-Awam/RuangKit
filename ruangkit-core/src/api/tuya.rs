@@ -1,272 +1,339 @@
+//! Tuya LAN discovery API. Protocol parsing/listeners live in the Local adapter
+//! crate; this module is thin orchestration, legacy response compatibility and
+//! sanitized diagnostics.
+
+use crate::api::auth::TraceContext;
+use crate::api::util::problem_typed;
+use crate::diagnostics::{log_diagnostic, DiagnosticEvent};
+use crate::AppState;
 use axum::{
+    extract::{Extension, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::time::Duration;
 
-pub(crate) async fn discover(Json(body): Json<Value>) -> Response {
-    let subnet = body
-        .get("subnet")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .or_else(|| std::env::var("TUYA_LAN_SUBNET").ok())
-        .unwrap_or_else(|| "192.168.1.0/24".to_owned());
-    match discover_devices(&subnet).await {
-        Ok(devices) => Json(json!({"ok":true,"devices":devices})).into_response(),
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok":false,"error":error})),
-        )
-            .into_response(),
-    }
+use crate::tuya_discovery::{discover as adapter_discover, DiscoveryOptions};
+#[cfg(test)]
+pub(crate) fn discovery_ip_in_subnet(cidr: &str, raw_ip: &str) -> bool {
+    crate::tuya_discovery::discovery_ip_in_subnet(cidr, raw_ip)
 }
 
-pub(crate) async fn discover_devices(subnet: &str) -> Result<Vec<Value>, &'static str> {
-    let target = discovery_broadcast(subnet)?;
-    let mut merged = std::collections::BTreeMap::new();
-    let mut successes = 0;
-    for port in [6666, 6667] {
-        if let Ok(devices) = discover_on_udp(target, port, subnet).await {
-            successes += 1;
-            for device in devices {
-                if let (Some(id), Some(ip)) = (
-                    device.get("id").and_then(Value::as_str),
-                    device.get("ip").and_then(Value::as_str),
-                ) {
-                    if !discovery_ip_in_subnet(subnet, ip) {
-                        continue;
-                    }
-                    if merged.len() >= 256 && !merged.contains_key(id) {
-                        break;
-                    }
-                    merged.insert(id.to_owned(), device);
-                }
+pub(crate) async fn discover(
+    State(state): State<AppState>,
+    Extension(trace): Extension<TraceContext>,
+    Json(body): Json<Value>,
+) -> Response {
+    discover_inner(state, body, trace.traceparent, false).await
+}
+
+pub(crate) async fn discover_named(
+    State(state): State<AppState>,
+    Extension(trace): Extension<TraceContext>,
+    Json(body): Json<Value>,
+) -> Response {
+    discover_inner(state, body, trace.traceparent, true).await
+}
+
+async fn discover_inner(state: AppState, body: Value, trace: String, named: bool) -> Response {
+    let options = match discovery_options(&state, &body).await {
+        Ok(options) => options,
+        Err(message) => {
+            return problem_typed(
+                StatusCode::BAD_REQUEST,
+                "Invalid Tuya discovery request",
+                &message,
+                &trace,
+                "TUYA_INVALID_REQUEST",
+                "discover_options",
+                false,
+            )
+        }
+    };
+    let force_scan = options.force_scan;
+    match adapter_discover(options).await {
+        Ok(outcome) => {
+            if outcome.port_diagnostics.iter().any(|diag| !diag.bound) {
+                log_diagnostic(
+                    &state,
+                    DiagnosticEvent {
+                        level: "warn",
+                        module: "tuya_discovery",
+                        device_ref: "tuya_local",
+                        traceparent: &trace,
+                        error_code: "TUYA_DISCOVERY_PARTIAL",
+                        stage: "discover_ports",
+                        message: &outcome
+                            .port_diagnostics
+                            .iter()
+                            .filter(|diag| !diag.bound)
+                            .map(|diag| format!("port {} unavailable", diag.port))
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    },
+                )
+                .await;
+            }
+            if named {
+                let mut payload = outcome.to_json();
+                payload["ok"] = Value::Bool(true);
+                payload["forceScan"] = Value::Bool(force_scan);
+                payload["diagnostic"] = json!({"traceId": trace.get(3..11).unwrap_or("--------")});
+                return Json(payload).into_response();
+            }
+            let devices: Vec<Value> = outcome
+                .candidates
+                .iter()
+                .filter(|candidate| !candidate.id.is_empty())
+                .map(|candidate| {
+                    json!({
+                        "id": candidate.id,
+                        "ip": candidate.ip,
+                        "version": candidate.version,
+                        "productKey": candidate.product_key,
+                        "port": candidate.port,
+                        "source": candidate.source,
+                        "verified": false,
+                        "identityConfidence": candidate.identity_confidence,
+                        "conflict": candidate.conflict,
+                    })
+                })
+                .collect();
+            Json(json!({
+                "ok": true,
+                "devices": devices,
+                "candidates": outcome.to_json()["candidates"],
+                "portDiagnostics": outcome.to_json()["portDiagnostics"],
+                "partialErrors": outcome.partial_errors,
+            }))
+            .into_response()
+        }
+        Err(error) => {
+            log_diagnostic(
+                &state,
+                DiagnosticEvent {
+                    level: "warn",
+                    module: "tuya_discovery",
+                    device_ref: "tuya_local",
+                    traceparent: &trace,
+                    error_code: error.code_str(),
+                    stage: error.stage,
+                    message: &error.detail,
+                },
+            )
+            .await;
+            if named {
+                problem_typed(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Tuya LAN discovery failed",
+                    &error.detail,
+                    &trace,
+                    error.code_str(),
+                    error.stage,
+                    error.retryable,
+                )
+            } else {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "ok": false,
+                        "error": error.detail,
+                        "errorCode": error.code_str(),
+                        "stage": error.stage,
+                        "retryable": error.retryable,
+                    })),
+                )
+                    .into_response()
             }
         }
     }
-    if successes == 0 {
-        return Err("Tuya LAN discovery failed");
-    }
-    Ok(merged.into_values().collect())
 }
 
-fn discovery_ip_in_subnet(cidr: &str, raw_ip: &str) -> bool {
-    let Ok(ip) = raw_ip.parse::<std::net::Ipv4Addr>() else {
-        return false;
+async fn discovery_options(state: &AppState, body: &Value) -> Result<DiscoveryOptions, String> {
+    let object = body
+        .as_object()
+        .ok_or_else(|| "Discovery request must be a JSON object".to_owned())?;
+    let string_field = |key: &str| -> Result<Option<String>, String> {
+        match object.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value))
+                if !value.chars().any(char::is_control) && value.len() <= 128 =>
+            {
+                Ok(Some(value.clone()))
+            }
+            _ => Err(format!("{key} must be a bounded string")),
+        }
     };
-    let Some((raw_network, raw_prefix)) = cidr.split_once('/') else {
-        return false;
-    };
-    let (Ok(network), Ok(prefix)) = (
-        raw_network.parse::<std::net::Ipv4Addr>(),
-        raw_prefix.parse::<u32>(),
-    ) else {
-        return false;
-    };
-    if !network.is_private() || !ip.is_private() || !(24..=32).contains(&prefix) {
-        return false;
+    let subnet = string_field("subnet")?.or_else(|| {
+        std::env::var("TUYA_LAN_SUBNET")
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+    let interface = string_field("interface")?;
+    let fast = object.get("fast").and_then(Value::as_bool).unwrap_or(false);
+    let timeout_ms = object
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(if fast { 5000 } else { 10000 });
+    if !(100..=30_000).contains(&timeout_ms) {
+        return Err("timeoutMs must be within 100..30000".into());
     }
-    let mask = if prefix == 32 {
-        u32::MAX
-    } else {
-        u32::MAX << (32 - prefix)
-    };
-    u32::from(network) & mask == u32::from(ip) & mask
+    let force_scan = object
+        .get("forceScan")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let scan_subnet = string_field("scanSubnet")?;
+    let max_scan_hosts = object
+        .get("maxHosts")
+        .and_then(Value::as_u64)
+        .unwrap_or(64)
+        .clamp(1, 1024) as usize;
+    let scan_concurrency = object
+        .get("concurrency")
+        .and_then(Value::as_u64)
+        .unwrap_or(8)
+        .clamp(1, 64) as usize;
+    let (allow_loopback_test, _) = crate::runtime::sessions::tuya_test_seams();
+    let test_bind_ports = std::env::var("RUANGKIT_TUYA_DISCOVERY_TEST_PORTS")
+        .ok()
+        .filter(|_| allow_loopback_test)
+        .and_then(|value| {
+            let parts: Vec<u16> = value
+                .split(',')
+                .filter_map(|part| part.trim().parse::<u16>().ok())
+                .collect();
+            (parts.len() == 3).then(|| [parts[0], parts[1], parts[2]])
+        });
+    let test_target = std::env::var("RUANGKIT_TUYA_DISCOVERY_TEST_TARGET")
+        .ok()
+        .filter(|_| allow_loopback_test)
+        .and_then(|value| value.parse::<SocketAddr>().ok());
+    let skip_tcp_ips = active_session_ips(state).await;
+    Ok(DiscoveryOptions {
+        subnet,
+        interface,
+        timeout: Duration::from_millis(timeout_ms),
+        fast,
+        force_scan,
+        scan_subnet,
+        max_scan_hosts,
+        scan_concurrency,
+        allow_loopback_test,
+        skip_tcp_ips,
+        test_bind_ports,
+        test_target,
+        test_interfaces: None,
+    })
 }
 
-fn discovery_broadcast(cidr: &str) -> Result<std::net::SocketAddr, &'static str> {
-    use std::net::{Ipv4Addr, SocketAddr};
-    let (address, prefix) = cidr
-        .split_once('/')
-        .ok_or("A private IPv4 subnet (CIDR) is required")?;
-    let ip: Ipv4Addr = address.parse().map_err(|_| "Invalid IPv4 subnet")?;
-    let prefix: u32 = prefix.parse().map_err(|_| "Invalid subnet prefix")?;
-    let private = ip.is_private();
-    if !private || !(24..=32).contains(&prefix) {
-        return Err("Discovery is restricted to private IPv4 subnets of /24 or smaller");
+async fn active_session_ips(state: &AppState) -> Vec<std::net::Ipv4Addr> {
+    let native_ids: Vec<String> = state.tuya_sessions.lock().await.keys().cloned().collect();
+    if native_ids.is_empty() {
+        return Vec::new();
     }
-    let mask = if prefix == 32 {
-        u32::MAX
-    } else {
-        u32::MAX << (32 - prefix)
-    };
-    let network = u32::from(ip) & mask;
-    let broadcast = network | !mask;
-    Ok(SocketAddr::from((Ipv4Addr::from(broadcast), 6667)))
+    let db = state.db.lock().await;
+    let mut ips = Vec::new();
+    for id in native_ids {
+        if let Ok(ip) = db.query_row(
+            "SELECT ip FROM tuya_local_devices WHERE device_id=?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        ) {
+            if let Ok(parsed) = ip.parse::<std::net::Ipv4Addr>() {
+                ips.push(parsed);
+            }
+        }
+    }
+    ips
 }
 
-async fn discover_on_udp(
-    target: std::net::SocketAddr,
-    port: u16,
+/// Legacy helper retained for the isolated console/state callers; returns
+/// unverified candidate summaries and never enrolls devices.
+pub(crate) async fn discover_devices(subnet: &str) -> Result<Vec<Value>, &'static str> {
+    let outcome = adapter_discover(DiscoveryOptions {
+        subnet: Some(subnet.to_owned()),
+        ..DiscoveryOptions::default()
+    })
+    .await
+    .map_err(|error| match error.code {
+        crate::tuya_local_error::TuyaLocalErrorCode::InvalidRequest => "Invalid discovery subnet",
+        _ => "Tuya LAN discovery failed",
+    })?;
+    Ok(outcome
+        .candidates
+        .iter()
+        .filter(|candidate| !candidate.id.is_empty())
+        .map(|candidate| {
+            json!({
+                "id": candidate.id,
+                "ip": candidate.ip,
+                "version": candidate.version,
+                "verified": false,
+                "status": "candidate",
+            })
+        })
+        .collect())
+}
+
+// Compatibility helpers kept for existing API unit tests and callers.
+#[cfg(test)]
+pub(crate) fn discovery_broadcast(cidr: &str) -> Result<SocketAddr, &'static str> {
+    crate::tuya_discovery::discovery_broadcast(cidr)
+}
+
+#[cfg(test)]
+pub(crate) fn valid_discovery_source_port(_actual: u16, _expected: u16) -> bool {
+    // Discovery responses may legitimately originate from ephemeral ports;
+    // the source port is never used as identity or authentication.
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn parse_discovery_response(
+    bytes: &[u8],
+    peer: SocketAddr,
     subnet: &str,
-) -> std::io::Result<Vec<Value>> {
-    discover_on_udp_inner(target, port, port, subnet, false).await
+    allow_loopback_test: bool,
+) -> Option<(String, Value)> {
+    let subnet = crate::tuya_discovery::Ipv4Cidr::parse(subnet).or_else(|| {
+        if allow_loopback_test && subnet.starts_with("127.") {
+            let ip: std::net::Ipv4Addr = subnet.split('/').next()?.parse().ok()?;
+            Some(crate::tuya_discovery::Ipv4Cidr::from_loopback_test(ip))
+        } else {
+            None
+        }
+    })?;
+    let (id, value) =
+        crate::tuya_discovery::parse_discovery_packet(bytes, peer, &[subnet], allow_loopback_test)?;
+    Some((
+        id,
+        json!({
+            "id": value.get("id").cloned().unwrap_or(Value::Null),
+            "ip": value.get("ip").cloned().unwrap_or(Value::Null),
+            "version": value.get("version").cloned().unwrap_or(Value::Null),
+        }),
+    ))
 }
 
-async fn discover_on_udp_inner(
-    target: std::net::SocketAddr,
+#[cfg(test)]
+pub(crate) async fn discover_on_udp_inner(
+    target: SocketAddr,
     port: u16,
     source_port: u16,
     subnet: &str,
     allow_loopback_test: bool,
-) -> std::io::Result<Vec<Value>> {
-    use tokio::net::UdpSocket;
-    let socket = UdpSocket::bind(("0.0.0.0", source_port)).await?;
-    socket.set_broadcast(true)?;
-    let target = std::net::SocketAddr::new(target.ip(), port);
-    let probe = br#"{"from":"app","ip":"0.0.0.0","uuid":"ruangkit-core","mtime":0,"encrypt":false,"productKey":""}"#;
-    socket.send_to(probe, target).await?;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    let mut devices = std::collections::BTreeMap::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        let now = tokio::time::Instant::now();
-        if now >= deadline || devices.len() >= 256 {
-            break;
-        }
-        let Ok(Ok((size, peer))) =
-            tokio::time::timeout(deadline - now, socket.recv_from(&mut buffer)).await
-        else {
-            break;
-        };
-        if size == 0 || size > buffer.len() {
-            continue;
-        }
-        if !(allow_loopback_test && peer.ip().is_loopback())
-            && !valid_discovery_source_port(peer.port(), port)
-        {
-            continue;
-        }
-        if let Some((id, device)) =
-            parse_discovery_response(&buffer[..size], peer, subnet, allow_loopback_test)
-        {
-            devices.insert(id, device);
-        }
-    }
-    Ok(devices.into_values().collect())
-}
-
-fn valid_discovery_source_port(actual: u16, expected: u16) -> bool {
-    matches!(expected, 6666 | 6667) && actual == expected
-}
-
-fn parse_discovery_response(
-    bytes: &[u8],
-    peer: std::net::SocketAddr,
-    subnet: &str,
-    allow_loopback_test: bool,
-) -> Option<(String, Value)> {
-    if !(allow_loopback_test && peer.ip().is_loopback()) {
-        crate::tuya_local::validate_target(&peer.ip().to_string()).ok()?;
-        if !discovery_ip_in_subnet(subnet, &peer.ip().to_string()) {
-            return None;
-        }
-    }
-    let owned_payload: Vec<u8>;
-    let payload = if bytes.starts_with(&[0, 0, 0x55, 0xaa]) {
-        if bytes.len() < 28 {
-            return None;
-        }
-        let declared = u32::from_be_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
-        if declared < 12 || 16usize.checked_add(declared)? != bytes.len() {
-            return None;
-        }
-        let retcode = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
-        if retcode != 0 {
-            return None;
-        }
-        if bytes.get(bytes.len() - 4..)? != [0, 0, 0xaa, 0x55] {
-            return None;
-        }
-        let expected_crc = u32::from_be_bytes(
-            bytes
-                .get(bytes.len() - 8..bytes.len() - 4)?
-                .try_into()
-                .ok()?,
-        );
-        if crc32fast::hash(&bytes[..bytes.len() - 8]) != expected_crc {
-            return None;
-        }
-        &bytes[20..bytes.len() - 8]
-    } else if bytes.starts_with(&[0, 0, 0x66, 0x99]) {
-        use md5::Digest;
-        let udp_key: [u8; 16] = md5::Md5::digest(b"yGAdlopoPVldABfn").into();
-        let frame = crate::tuya::decode_frame(
-            crate::tuya::TuyaProtocolVersion::V35,
-            bytes,
-            &udp_key,
-            false,
-        )
-        .ok()?;
-        let mut plaintext = frame.payload;
-        while plaintext.last() == Some(&0) {
-            plaintext.pop();
-        }
-        let plaintext = if serde_json::from_slice::<Value>(&plaintext).is_ok() {
-            plaintext
-        } else {
-            let with_retcode = crate::tuya::decode_frame(
-                crate::tuya::TuyaProtocolVersion::V35,
-                bytes,
-                &udp_key,
-                true,
-            )
-            .ok()?;
-            if with_retcode.retcode != Some(0) {
-                return None;
-            }
-            let mut payload = with_retcode.payload;
-            while payload.last() == Some(&0) {
-                payload.pop();
-            }
-            payload
-        };
-        owned_payload = plaintext;
-        &owned_payload
-    } else {
-        bytes
-    };
-    let plaintext = if std::str::from_utf8(payload)
-        .ok()
-        .is_some_and(|text| text.trim_start().starts_with('{'))
-    {
-        payload.to_vec()
-    } else {
-        use md5::Digest;
-        let key: [u8; 16] = md5::Md5::digest(b"yGAdlopoPVldABfn").into();
-        crate::tuya::aes128_ecb_decrypt_padded(&key, payload).ok()?
-    };
-    let start = plaintext.iter().position(|byte| *byte == b'{')?;
-    let end = plaintext.iter().rposition(|byte| *byte == b'}')?;
-    if end <= start {
-        return None;
-    }
-    let value: Value = serde_json::from_slice(&plaintext[start..=end]).ok()?;
-    let id = value
-        .get("gwId")
-        .or_else(|| value.get("devId"))
-        .or_else(|| value.get("id"))
-        .and_then(Value::as_str)?;
-    if id.is_empty() || id.len() > 128 {
-        return None;
-    }
-    if !valid_tuya_device_id(id) {
-        return None;
-    }
-    let reported_ip: std::net::IpAddr = value.get("ip")?.as_str()?.parse().ok()?;
-    if reported_ip != peer.ip()
-        || (!(allow_loopback_test && reported_ip.is_loopback())
-            && (crate::tuya_local::validate_target(&reported_ip.to_string()).is_err()
-                || !discovery_ip_in_subnet(subnet, &reported_ip.to_string())))
-    {
-        return None;
-    }
-    Some((
-        id.to_owned(),
-        json!({"id":id,"ip":peer.ip().to_string(),"version":value.get("version").and_then(Value::as_str).unwrap_or("")}),
-    ))
+) -> Result<Vec<Value>, crate::tuya_local_error::TuyaLocalError> {
+    crate::tuya_discovery::discover_on_udp_inner(
+        target,
+        port,
+        source_port,
+        subnet,
+        allow_loopback_test,
+    )
+    .await
 }
 
 pub(crate) fn valid_tuya_device_id(value: &str) -> bool {

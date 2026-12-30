@@ -21,20 +21,26 @@ pub const PRIORITY_TUYA_CLOUD: i64 = 90;
 mod convert;
 mod devices;
 mod identity;
+mod ir;
+mod isolation;
 mod journal;
 mod legacy;
 mod observations;
 mod profiles;
+mod spec_store;
 mod sync;
 mod zigbee;
 
 pub use convert::*;
 pub use devices::*;
 pub use identity::*;
+pub use ir::*;
+pub use isolation::*;
 pub use journal::*;
 pub use legacy::*;
 pub use observations::*;
 pub use profiles::*;
+pub use spec_store::*;
 pub use sync::*;
 pub use zigbee::*;
 

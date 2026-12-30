@@ -70,23 +70,96 @@ pub fn open_with_secrets(
 pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute_batch(CANONICAL_SCHEMA)?;
+    let mut legacy_local_enabled_added = false;
     for (table, column, definition) in [
         ("zigbee_devices", "exposes_json", "TEXT NOT NULL DEFAULT ''"),
         ("devices", "ha_export", "INTEGER"),
+        ("command_journal", "dispatched_at", "TEXT"),
+        (
+            "tuya_local_devices",
+            "enabled",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "tuya_local_devices",
+            "connection_state",
+            "TEXT NOT NULL DEFAULT 'unknown'",
+        ),
+        ("tuya_local_devices", "last_success_at", "TEXT"),
+        ("tuya_local_devices", "last_failure_at", "TEXT"),
+        ("tuya_local_devices", "last_error_code", "TEXT"),
+        (
+            "tuya_local_devices",
+            "product_key",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "tuya_local_devices",
+            "product_id",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        ("tuya_local_devices", "firmware", "TEXT NOT NULL DEFAULT ''"),
+        (
+            "tuya_local_devices",
+            "profile_id",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "tuya_local_devices",
+            "ir_profile",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        ("tuya_cloud_config", "enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("tuya_cloud_config", "last_sync_at", "TEXT"),
+        (
+            "tuya_cloud_config",
+            "last_sync_status",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        ("tuya_cloud_config", "last_error_code", "TEXT"),
+        ("tuya_cloud_config", "last_error_message", "TEXT"),
+        (
+            "tuya_cloud_devices",
+            "product_id",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "tuya_cloud_devices",
+            "spec_version",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        ("device_profiles", "source", "TEXT NOT NULL DEFAULT 'user'"),
     ] {
         if !column_exists(&tx, table, column)? {
             tx.execute(
                 &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
                 [],
             )?;
+            if table == "tuya_local_devices" && column == "enabled" {
+                legacy_local_enabled_added = true;
+            }
         }
+    }
+    if legacy_local_enabled_added {
+        // Conservative migration: only rows that were online at the old
+        // snapshot start automatically; old online=0 could mean an explicit
+        // user disconnect or a transient outage, so it stays disabled until
+        // explicitly re-enabled. Existing IDs/keys/profile/history are kept.
+        tx.execute(
+            "UPDATE tuya_local_devices SET enabled=CASE WHEN online!=0 THEN 1 ELSE 0 END",
+            [],
+        )?;
     }
     let applied_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(2, ?1)",
-        [applied_at],
+        [&applied_at],
     )?;
-    tx.pragma_update(None, "user_version", 2)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?1)",
+        [&applied_at],
+    )?;
+    tx.pragma_update(None, "user_version", 3)?;
     tx.commit()
 }
 
@@ -130,9 +203,9 @@ fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cloud_mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',core_key TEXT NOT NULL,coalesce_ms INTEGER NOT NULL DEFAULT 120,updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tuya_cloud_config(id TEXT PRIMARY KEY,region TEXT NOT NULL,client_id TEXT NOT NULL,client_secret TEXT NOT NULL,uid TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tuya_cloud_devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',product_name TEXT NOT NULL DEFAULT '',online INTEGER NOT NULL DEFAULT 0,ip TEXT NOT NULL DEFAULT '',local_key TEXT NOT NULL DEFAULT '',status_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tuya_local_devices(device_id TEXT PRIMARY KEY,local_key TEXT NOT NULL,ip TEXT NOT NULL,version TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',dp_index INTEGER NOT NULL DEFAULT 1,dp_code TEXT NOT NULL DEFAULT '',dps_json TEXT NOT NULL DEFAULT '{}',online INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_cloud_config(id TEXT PRIMARY KEY,region TEXT NOT NULL,client_id TEXT NOT NULL,client_secret TEXT NOT NULL,uid TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,last_sync_at TEXT,last_sync_status TEXT NOT NULL DEFAULT '',last_error_code TEXT,last_error_message TEXT,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_cloud_devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',product_name TEXT NOT NULL DEFAULT '',product_id TEXT NOT NULL DEFAULT '',spec_version TEXT NOT NULL DEFAULT '',online INTEGER NOT NULL DEFAULT 0,ip TEXT NOT NULL DEFAULT '',local_key TEXT NOT NULL DEFAULT '',status_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_local_devices(device_id TEXT PRIMARY KEY,local_key TEXT NOT NULL,ip TEXT NOT NULL,version TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',dp_index INTEGER NOT NULL DEFAULT 1,dp_code TEXT NOT NULL DEFAULT '',dps_json TEXT NOT NULL DEFAULT '{}',online INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,connection_state TEXT NOT NULL DEFAULT 'unknown',last_success_at TEXT,last_failure_at TEXT,last_error_code TEXT,product_key TEXT NOT NULL DEFAULT '',product_id TEXT NOT NULL DEFAULT '',firmware TEXT NOT NULL DEFAULT '',profile_id TEXT NOT NULL DEFAULT '',ir_profile TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS zigbee_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',base_topic TEXT NOT NULL DEFAULT 'zigbee2mqtt',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS zigbee_devices(ieee_address TEXT PRIMARY KEY,friendly_name TEXT NOT NULL,online INTEGER NOT NULL DEFAULT 0,metrics_json TEXT NOT NULL DEFAULT '{}',model TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS core_logs(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,timestamp TEXT NOT NULL,level TEXT NOT NULL,module TEXT NOT NULL,device_id TEXT NOT NULL DEFAULT '',message TEXT NOT NULL,traceparent TEXT NOT NULL DEFAULT '');
@@ -204,6 +277,7 @@ CREATE TABLE IF NOT EXISTS capability_mappings(
 CREATE TABLE IF NOT EXISTS device_profiles(
   device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
   profile_json TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'user',
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS command_journal(
@@ -219,6 +293,7 @@ CREATE TABLE IF NOT EXISTS command_journal(
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
+  dispatched_at TEXT,
   UNIQUE(principal, request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_command_device ON command_journal(device_id, updated_at DESC);
@@ -247,6 +322,49 @@ CREATE TABLE IF NOT EXISTS mqtt_pending_cleanup(
   topic TEXT PRIMARY KEY,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tuya_cloud_specifications(
+  device_id TEXT PRIMARY KEY,
+  specification_json TEXT NOT NULL,
+  provenance TEXT NOT NULL DEFAULT '',
+  fetched_at TEXT NOT NULL,
+  stale INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tuya_ir_remotes(
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(device_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_tuya_ir_remotes_device ON tuya_ir_remotes(device_id);
+CREATE TABLE IF NOT EXISTS tuya_ir_codes(
+  id TEXT PRIMARY KEY,
+  remote_id TEXT NOT NULL REFERENCES tuya_ir_remotes(id) ON DELETE CASCADE,
+  command_name TEXT NOT NULL,
+  encoding_format TEXT NOT NULL,
+  raw_code TEXT NOT NULL,
+  head TEXT,
+  profile TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(remote_id, command_name)
+);
+CREATE INDEX IF NOT EXISTS idx_tuya_ir_codes_remote ON tuya_ir_codes(remote_id);
+CREATE TABLE IF NOT EXISTS tuya_ir_operations(
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE RESTRICT,
+  remote_name TEXT NOT NULL,
+  command_name TEXT,
+  state TEXT NOT NULL,
+  error_code TEXT,
+  cleanup_required INTEGER NOT NULL DEFAULT 0,
+  overwrite INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deadline_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tuya_ir_operations_device ON tuya_ir_operations(device_id, updated_at DESC);
 "#;
 
 #[cfg(test)]

@@ -316,6 +316,19 @@ impl CommandService {
             .await;
         match result {
             Ok(()) => {
+                if capability.kind == CapabilityKind::Action {
+                    // Documented contract: for stateless Actions, Confirmed
+                    // means the adapter/protocol accepted the action request;
+                    // it never claims physical appliance actuation or state.
+                    if let Ok(Some(updated)) = self
+                        .repository
+                        .update_command_status(&command_id, CommandStatus::Confirmed, None)
+                        .await
+                    {
+                        self.emit_command_event(&updated);
+                    }
+                    return;
+                }
                 if let Ok(Some(updated)) = self
                     .repository
                     .update_command_status(&command_id, CommandStatus::Dispatched, None)
