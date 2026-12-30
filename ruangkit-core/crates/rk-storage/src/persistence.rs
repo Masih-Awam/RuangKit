@@ -161,6 +161,12 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         ),
         ("tuya_cloud_config", "last_command_error_code", "TEXT"),
         ("device_capabilities", "display_name", "TEXT"),
+        (
+            "tuya_cloud_config",
+            "config_revision",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("devices", "availability_at", "TEXT"),
         ("devices", "observation_adapter", "TEXT NOT NULL DEFAULT ''"),
         ("devices", "observation_generation", "INTEGER"),
     ] {
@@ -274,6 +280,7 @@ CREATE TABLE IF NOT EXISTS devices(
   revision INTEGER NOT NULL DEFAULT 0,
   state_json TEXT NOT NULL DEFAULT '{}',
   observed_at TEXT,
+  availability_at TEXT,
   removed INTEGER NOT NULL DEFAULT 0,
   ha_export INTEGER,
   created_at TEXT NOT NULL,

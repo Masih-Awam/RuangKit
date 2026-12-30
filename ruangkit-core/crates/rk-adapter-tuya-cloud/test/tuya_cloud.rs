@@ -164,7 +164,7 @@ async fn specification_fetch_parses_documented_shape_and_preserves_vendor_codes(
         ),
         (
             200,
-            r#"{"success":false,"code":1106,"msg":"permission deny\ninjected"}"#,
+            r#"{"success":false,"code":1106,"msg":"permission deny\ninjected SENTINEL_SECRET_TOKEN"}"#,
         ),
     ])
     .await;
@@ -182,6 +182,8 @@ async fn specification_fetch_parses_documented_shape_and_preserves_vendor_codes(
     assert_eq!(error.vendor_code(), Some(1106));
     assert!(!error.retryable());
     assert!(!error.safe_message().contains('\n'));
+    assert!(!error.safe_message().contains("SENTINEL_SECRET_TOKEN"));
+    assert!(!error.safe_message().contains("permission deny"));
 
     for (code, expected) in [
         (28841002, "TUYA_CLOUD_SUBSCRIPTION_EXPIRED"),

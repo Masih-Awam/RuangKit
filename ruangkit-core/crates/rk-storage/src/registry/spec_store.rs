@@ -135,11 +135,21 @@ pub fn update_cloud_command_result(
     error_code: Option<&str>,
 ) -> Result<(), String> {
     db.execute(
-        "UPDATE tuya_cloud_config SET last_command_at=?1,last_command_status=?2,last_command_error_code=?3,updated_at=?1 WHERE id='default'",
+        "UPDATE tuya_cloud_config SET last_command_at=?1,last_command_status=?2,last_command_error_code=?3 WHERE id='default'",
         params![now_iso(), status, error_code],
     )
     .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+pub fn cloud_config_revision(db: &Connection) -> Result<Option<i64>, String> {
+    db.query_row(
+        "SELECT config_revision FROM tuya_cloud_config WHERE id='default'",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|error| error.to_string())
 }
 
 pub fn get_cloud_specification(
@@ -179,13 +189,13 @@ pub fn update_cloud_sync_result(
     let now = now_iso();
     if success {
         db.execute(
-            "UPDATE tuya_cloud_config SET last_sync_at=?1,last_sync_status='ready',last_error_code=NULL,last_error_message=NULL,updated_at=?1 WHERE id='default'",
+            "UPDATE tuya_cloud_config SET last_sync_at=?1,last_sync_status='ready',last_error_code=NULL,last_error_message=NULL WHERE id='default'",
             [&now],
         )
         .map_err(|error| error.to_string())?;
     } else {
         db.execute(
-            "UPDATE tuya_cloud_config SET last_sync_status='error',last_error_code=?1,last_error_message=?2,updated_at=?3 WHERE id='default'",
+            "UPDATE tuya_cloud_config SET last_sync_status='error',last_error_code=?1,last_error_message=?2 WHERE id='default'",
             params![error_code, error_message.map(|m| m.chars().take(256).collect::<String>()), now],
         )
         .map_err(|error| error.to_string())?;

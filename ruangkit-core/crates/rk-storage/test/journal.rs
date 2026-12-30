@@ -1,0 +1,199 @@
+use super::*;
+use crate::secret_store::SecretStore;
+use std::path::Path;
+
+fn memory_db() -> Connection {
+    let store = SecretStore::from_environment(true).unwrap();
+    crate::persistence::open_with_secrets(Path::new(":memory:"), &store).unwrap()
+}
+
+#[test]
+fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() {
+    let db = memory_db();
+    let command = insert_command(
+        &db,
+        "d_0123456789abcdef01234567",
+        "tester",
+        "req-1",
+        "power",
+        "",
+        &json!(true),
+        3600,
+    )
+    .unwrap();
+    assert_eq!(command.status, CommandStatus::Accepted);
+    let dispatched = update_command_outcome(
+        &db,
+        &command.id,
+        CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        Some(42),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(dispatched.status, CommandStatus::Dispatched);
+    let generation: Option<i64> = db
+        .query_row(
+            "SELECT dispatch_generation FROM command_journal WHERE id=?1",
+            [&command.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(generation, Some(42));
+    // Confirmation is terminal; a racing timeout update cannot overwrite it.
+    let confirmed = update_command_outcome(
+        &db,
+        &command.id,
+        CommandStatus::Confirmed,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(confirmed.status, CommandStatus::Confirmed);
+    let after_timeout = update_command_outcome(
+        &db,
+        &command.id,
+        CommandStatus::Timeout,
+        Some("late"),
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(after_timeout.status, CommandStatus::Confirmed);
+    // Rejection metadata persists for a fresh command.
+    let rejected = insert_command(
+        &db,
+        "d_0123456789abcdef01234567",
+        "tester",
+        "req-2",
+        "power",
+        "",
+        &json!(false),
+        3600,
+    )
+    .unwrap();
+    let failed = update_command_outcome(
+        &db,
+        &rejected.id,
+        CommandStatus::Failed,
+        Some("TUYA_AUTH_FAILED at validate: rejected"),
+        Some("TUYA_AUTH_FAILED"),
+        Some("validate"),
+        Some("rejected"),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(failed.error_code.as_deref(), Some("TUYA_AUTH_FAILED"));
+    assert_eq!(failed.error_stage.as_deref(), Some("validate"));
+    assert_eq!(failed.error_kind.as_deref(), Some("rejected"));
+    let persisted = get_command(&db, &rejected.id).unwrap().unwrap();
+    assert_eq!(persisted.error_code.as_deref(), Some("TUYA_AUTH_FAILED"));
+}
+
+#[test]
+fn interrupted_commands_recover_as_unknown_without_replay_and_epoch_reset_is_scoped() {
+    let db = memory_db();
+    let accepted = insert_command(
+        &db,
+        "d_0123456789abcdef01234567",
+        "tester",
+        "req-a",
+        "power",
+        "",
+        &json!(true),
+        3600,
+    )
+    .unwrap();
+    let dispatched = insert_command(
+        &db,
+        "d_0123456789abcdef01234567",
+        "tester",
+        "req-b",
+        "power",
+        "",
+        &json!(false),
+        3600,
+    )
+    .unwrap();
+    update_command_status(&db, &dispatched.id, CommandStatus::Dispatched, None).unwrap();
+    let done = insert_command(
+        &db,
+        "d_0123456789abcdef01234567",
+        "tester",
+        "req-c",
+        "power",
+        "",
+        &json!(false),
+        3600,
+    )
+    .unwrap();
+    update_command_status(&db, &done.id, CommandStatus::Confirmed, None).unwrap();
+    let recovered = recover_interrupted_commands(&db).unwrap();
+    assert_eq!(recovered, 2);
+    for id in [&accepted.id, &dispatched.id] {
+        let command = get_command(&db, id).unwrap().unwrap();
+        assert_eq!(command.status, CommandStatus::Unknown);
+        assert_eq!(command.error_kind.as_deref(), Some("unknown_outcome"));
+        assert_eq!(
+            command.error_code.as_deref(),
+            Some("TUYA_DISPATCH_INTERRUPTED")
+        );
+    }
+    assert_eq!(
+        get_command(&db, &done.id).unwrap().unwrap().status,
+        CommandStatus::Confirmed
+    );
+    // Boot-scoped Local generation reset clears only Local observation epochs.
+    db.execute(
+        "INSERT INTO devices(id,name,availability,revision,state_json,observation_adapter,observation_generation,created_at,updated_at) VALUES('d_loc','Local','unknown',0,'{}','tuya_local:native-1',9,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO devices(id,name,availability,revision,state_json,observation_adapter,observation_generation,created_at,updated_at) VALUES('d_cloud','Cloud','unknown',0,'{}','tuya_cloud:native-2',9,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    reset_local_observation_epoch(&db).unwrap();
+    let local_gen: Option<i64> = db
+        .query_row(
+            "SELECT observation_generation FROM devices WHERE id='d_loc'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let cloud_gen: Option<i64> = db
+        .query_row(
+            "SELECT observation_generation FROM devices WHERE id='d_cloud'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_gen, None);
+    assert_eq!(cloud_gen, Some(9));
+    // First post-restart Local frame at generation 1 is accepted after reset.
+    let fresh = observation_evidence_fresh(
+        &db,
+        "d_loc",
+        &now_iso(),
+        Some(&ObservationEvidence {
+            adapter: ADAPTER_TUYA_LOCAL.into(),
+            native_id: "native-1".into(),
+            generation: Some(1),
+            source: "unsolicited_status".into(),
+        }),
+    )
+    .unwrap();
+    assert!(fresh);
+}

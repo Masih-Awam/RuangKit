@@ -87,18 +87,20 @@ impl TuyaCloudError {
 
     pub fn safe_message(&self) -> String {
         match self {
-            Self::Api { message, .. } => sanitize_vendor_message(message),
+            Self::Api {
+                code,
+                classification,
+                ..
+            } => {
+                if *classification == "command_rejected" {
+                    "Tuya Cloud did not accept the command batch".to_owned()
+                } else {
+                    format!("Tuya Cloud API rejected request (vendor code {code})")
+                }
+            }
             other => other.to_string(),
         }
     }
-}
-
-fn sanitize_vendor_message(message: &str) -> String {
-    message
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(200)
-        .collect()
 }
 
 fn classify_vendor_code(code: u32) -> &'static str {
@@ -627,12 +629,9 @@ fn api_error_from_envelope(value: &Value) -> TuyaCloudError {
         .and_then(Value::as_u64)
         .and_then(|code| u32::try_from(code).ok())
         .unwrap_or(0);
-    let message = value
-        .get("msg")
-        .or_else(|| value.get("message"))
-        .and_then(Value::as_str)
-        .map(sanitize_vendor_message)
-        .unwrap_or_else(|| "Tuya Cloud returned an unsuccessful response".into());
+    // Never retain or surface untrusted vendor message text; use the numeric
+    // vendor code and fixed classification only.
+    let message = format!("Tuya Cloud API rejected request (vendor code {code})");
     TuyaCloudError::Api {
         code,
         classification: classify_vendor_code(code),

@@ -30,6 +30,46 @@ fn parse_iso(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .map(|time| time.with_timezone(&chrono::Utc))
 }
 
+/// Shared freshness predicate used before any cache mutation by adapters.
+pub fn observation_evidence_fresh(
+    db: &Connection,
+    device_id: &str,
+    observed_at: &str,
+    evidence: Option<&ObservationEvidence>,
+) -> Result<bool, String> {
+    let row = db
+        .query_row(
+            "SELECT observed_at,observation_generation FROM devices WHERE id=?1",
+            [device_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((stored_at, stored_generation)) = row else {
+        return Ok(false);
+    };
+    if let Some(evidence) = evidence {
+        if let Some(stored_at) = stored_at.as_deref().and_then(parse_iso) {
+            if let Some(incoming_at) = parse_iso(observed_at) {
+                if incoming_at < stored_at {
+                    return Ok(false);
+                }
+            }
+        }
+        if let Some(incoming_generation) = evidence.generation {
+            if stored_generation.is_some_and(|stored| (incoming_generation as i64) < stored) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub fn observe_state(
     db: &Connection,
     core_id: &str,
@@ -182,7 +222,7 @@ pub fn observe_state_with_evidence(
     let adapter_label = evidence.map(|item| format!("{}:{}", item.adapter, item.native_id));
     let generation = evidence.and_then(|item| item.generation.map(|value| value as i64));
     db.execute(
-        "UPDATE devices SET availability=?2, revision=?3, state_json=?4, observed_at=CASE WHEN ?6=1 THEN ?5 ELSE observed_at END, observation_adapter=CASE WHEN ?7 IS NOT NULL THEN ?7 ELSE observation_adapter END, observation_generation=COALESCE(?8, observation_generation), updated_at=updated_at WHERE id=?1",
+        "UPDATE devices SET availability=?2, revision=?3, state_json=?4, observed_at=CASE WHEN ?6=1 THEN ?5 ELSE observed_at END, availability_at=CASE WHEN ?9=1 THEN ?5 ELSE availability_at END, observation_adapter=CASE WHEN ?7 IS NOT NULL THEN ?7 ELSE observation_adapter END, observation_generation=COALESCE(?8, observation_generation), updated_at=updated_at WHERE id=?1",
         params![
             device_id,
             new_availability,
@@ -191,7 +231,8 @@ pub fn observe_state_with_evidence(
             observed_at,
             processed_data as i64,
             adapter_label,
-            generation
+            generation,
+            availability.is_some() as i64
         ],
     )
     .map_err(|error| error.to_string())?;
@@ -215,7 +256,7 @@ pub fn observe_state_with_evidence(
         device_id,
         &observed_values,
         observed_at,
-        evidence.and_then(|item| item.generation),
+        evidence,
         &mut events,
     )?;
     let _ = new_revision;
@@ -327,7 +368,7 @@ fn confirm_matching_commands(
     device_id: &str,
     observed_values: &Map<String, Value>,
     now: &str,
-    observation_generation: Option<u64>,
+    evidence: Option<&ObservationEvidence>,
     events: &mut Vec<CanonicalEvent>,
 ) -> Result<Vec<String>, String> {
     if observed_values.is_empty() {
@@ -375,9 +416,18 @@ fn confirm_matching_commands(
                 continue;
             }
         }
-        if let (Some(dispatch_generation), Some(observed)) =
-            (dispatch_generation, observation_generation)
-        {
+        let evidence_adapter = evidence.map(|item| item.adapter.as_str()).unwrap_or("");
+        if evidence_adapter == ADAPTER_TUYA_LOCAL {
+            let Some(observed) = evidence.and_then(|item| item.generation) else {
+                continue;
+            };
+            if dispatch_generation.map(|value| value.max(0) as u64) != Some(observed) {
+                continue;
+            }
+        } else if let (Some(dispatch_generation), Some(observed)) = (
+            dispatch_generation,
+            evidence.and_then(|item| item.generation),
+        ) {
             if dispatch_generation.max(0) as u64 != observed {
                 continue;
             }

@@ -137,6 +137,8 @@ pub async fn build_state(
     let core_id = registry::ensure_core_id(&db)?;
     registry::sync_legacy_devices(&db, &core_id).map_err(std::io::Error::other)?;
     registry::recover_ir_operations(&db).map_err(std::io::Error::other)?;
+    registry::recover_interrupted_commands(&db).map_err(std::io::Error::other)?;
+    registry::reset_local_observation_epoch(&db).map_err(std::io::Error::other)?;
     runtime::tuya_observation::sanitize_sensitive_ir_caches(&db).map_err(std::io::Error::other)?;
     let (events, _) = tokio::sync::broadcast::channel(512);
     let state = AppState {

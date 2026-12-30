@@ -263,6 +263,21 @@ async fn raw_dps_inner(
                 ),
             ));
         }
+        if let Some(canonical) = canonical_id.as_deref() {
+            if crate::registry::has_pending_ir_cleanup(&db, canonical).unwrap_or(false) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    ApiFailure::new(
+                        StatusCode::CONFLICT,
+                        "IR cleanup remediation required",
+                        "TUYA_IR_CLEANUP_REQUIRED",
+                        "validate_cleanup",
+                        "Persistent IR cleanup must be remediated before raw writes",
+                        false,
+                    ),
+                ));
+            }
+        }
     }
     match tokio::time::timeout(Duration::from_secs(5), handle.set_dp(dp_index, value)).await {
         Ok(Ok(())) => Ok(json!({

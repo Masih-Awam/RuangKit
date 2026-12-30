@@ -504,3 +504,65 @@ async fn integrations_and_scoped_token_management_redact_secrets() {
         .starts_with("application/problem+json"));
     state.shutdown_workers().await;
 }
+
+#[tokio::test]
+async fn appstate_command_repository_persists_typed_outcome_metadata() {
+    use rk_application::{CommandRepository, DispatchReceipt};
+    let state = test_state();
+    let device_id = register_generic(&state).await;
+    let command = {
+        let db = state.db.lock().await;
+        crate::registry::insert_command(
+            &db,
+            &device_id,
+            "tester",
+            "typed-outcome-req",
+            "power",
+            "",
+            &json!(true),
+            3600,
+        )
+        .unwrap()
+    };
+    let dispatched = CommandRepository::update_command_outcome(
+        &state,
+        &command.id,
+        crate::domain::CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        Some(DispatchReceipt::default().generation.unwrap_or(77)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(dispatched.status, crate::domain::CommandStatus::Dispatched);
+    let unknown = CommandRepository::update_command_outcome(
+        &state,
+        &command.id,
+        crate::domain::CommandStatus::Unknown,
+        Some("TUYA_UNKNOWN_OUTCOME at write_ack: write may have been sent"),
+        Some("TUYA_UNKNOWN_OUTCOME"),
+        Some("write_ack"),
+        Some("unknown_outcome"),
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(unknown.status, crate::domain::CommandStatus::Unknown);
+    assert_eq!(unknown.error_code.as_deref(), Some("TUYA_UNKNOWN_OUTCOME"));
+    assert_eq!(unknown.error_stage.as_deref(), Some("write_ack"));
+    assert_eq!(unknown.error_kind.as_deref(), Some("unknown_outcome"));
+    let persisted = CommandRepository::get_command(&state, &command.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        persisted.error_code.as_deref(),
+        Some("TUYA_UNKNOWN_OUTCOME")
+    );
+    assert_eq!(persisted.error_kind.as_deref(), Some("unknown_outcome"));
+    state.shutdown_workers().await;
+}

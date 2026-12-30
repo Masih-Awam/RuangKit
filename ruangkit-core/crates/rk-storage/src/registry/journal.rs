@@ -86,7 +86,7 @@ pub fn update_command_status(
     status: CommandStatus,
     error: Option<&str>,
 ) -> Result<Option<CommandView>, String> {
-    update_command_outcome(db, id, status, error, None, None, None)
+    update_command_outcome(db, id, status, error, None, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -98,14 +98,47 @@ pub fn update_command_outcome(
     error_code: Option<&str>,
     error_stage: Option<&str>,
     error_kind: Option<&str>,
+    dispatch_generation: Option<u64>,
 ) -> Result<Option<CommandView>, String> {
     let now = now_iso();
+    let next = status.as_str();
     db.execute(
-        "UPDATE command_journal SET status=?2, error=?3, error_code=?5, error_stage=?6, error_kind=?7, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?4) ELSE dispatched_at END WHERE id=?1",
-        params![id, status.as_str(), error, now, error_code, error_stage, error_kind],
+        "UPDATE command_journal SET status=?2, error=?3, error_code=?5, error_stage=?6, error_kind=?7, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?4) ELSE dispatched_at END, dispatch_generation=CASE WHEN ?2='dispatched' THEN COALESCE(?8,dispatch_generation) ELSE dispatch_generation END WHERE id=?1 AND ((status='accepted' AND ?2 IN ('dispatched','confirmed','failed','timeout','unknown')) OR (status='dispatched' AND ?2 IN ('confirmed','failed','timeout','unknown')))",
+        params![
+            id,
+            next,
+            error,
+            now,
+            error_code,
+            error_stage,
+            error_kind,
+            dispatch_generation.map(|value| value as i64)
+        ],
     )
     .map_err(|error| error.to_string())?;
     get_command(db, id)
+}
+
+/// Recover journal entries interrupted by process restart conservatively as
+/// unknown; no automatic replay is attempted.
+pub fn recover_interrupted_commands(db: &Connection) -> Result<usize, String> {
+    let now = now_iso();
+    db.execute(
+        "UPDATE command_journal SET status='unknown', error='Command interrupted by Core restart before completion', error_code='TUYA_DISPATCH_INTERRUPTED', error_stage='restart', error_kind='unknown_outcome', updated_at=?1 WHERE status IN ('accepted','dispatched')",
+        [&now],
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Observation generations are boot-scoped; clear persisted Local generation
+/// ownership so the first frame after restart is not rejected by a stale
+/// high-water mark, while old-boot commands were already recovered above.
+pub fn reset_local_observation_epoch(db: &Connection) -> Result<usize, String> {
+    db.execute(
+        "UPDATE devices SET observation_generation=NULL WHERE observation_adapter LIKE 'tuya_local:%'",
+        [],
+    )
+    .map_err(|error| error.to_string())
 }
 
 pub fn cleanup_expired_commands(db: &Connection) -> Result<usize, String> {
@@ -122,3 +155,7 @@ pub fn cleanup_expired_commands(db: &Connection) -> Result<usize, String> {
 }
 
 pub use crate::domain::{parse_expiry, validate_command_identity};
+
+#[cfg(test)]
+#[path = "../../test/journal.rs"]
+mod tests;

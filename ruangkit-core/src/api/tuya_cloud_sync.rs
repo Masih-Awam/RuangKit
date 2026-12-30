@@ -75,15 +75,23 @@ fn env_secs(name: &str, default: u64, min: u64, max: u64) -> u64 {
         .clamp(min, max)
 }
 
-async fn fail_sync(state: &AppState, trace: &str, error: TuyaCloudError, title: &str) -> Response {
+async fn fail_sync(
+    state: &AppState,
+    trace: &str,
+    error: TuyaCloudError,
+    title: &str,
+    revision: i64,
+) -> Response {
     {
         let db = state.db.lock().await;
-        let _ = crate::registry::update_cloud_sync_result(
-            &db,
-            false,
-            Some(error.code()),
-            Some(&error.safe_message()),
-        );
+        if sync_still_current(&db, revision) {
+            let _ = crate::registry::update_cloud_sync_result(
+                &db,
+                false,
+                Some(error.code()),
+                Some(&error.safe_message()),
+            );
+        }
     }
     let response = lens_cloud_failure(&error, trace, title);
     log_diagnostic(
@@ -124,24 +132,33 @@ fn lens_cloud_failure(error: &TuyaCloudError, trace: &str, title: &str) -> Respo
 
 struct SyncConfig {
     enabled: i64,
-    updated_at: String,
+    revision: i64,
 }
 
 fn read_sync_config(db: &rusqlite::Connection) -> Option<SyncConfig> {
     db.query_row(
-        "SELECT enabled,updated_at FROM tuya_cloud_config WHERE id='default'",
+        "SELECT enabled,config_revision FROM tuya_cloud_config WHERE id='default'",
         [],
         |row| {
             Ok(SyncConfig {
                 enabled: row.get(0)?,
-                updated_at: row.get(1)?,
+                revision: row.get(1)?,
             })
         },
     )
     .ok()
 }
 
+fn sync_still_current(db: &rusqlite::Connection, revision: i64) -> bool {
+    read_sync_config(db).is_some_and(|cfg| cfg.revision == revision)
+}
+
 pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Value>, Response> {
+    let _sync_guard = state
+        .command_locks
+        .lock_for("tuya-cloud-sync")
+        .lock_owned()
+        .await;
     let initial = {
         let db = state.db.lock().await;
         read_sync_config(&db)
@@ -176,12 +193,14 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
             let failure = crate::tuya_cloud::TuyaCloudError::Region;
             {
                 let db = state.db.lock().await;
-                let _ = crate::registry::update_cloud_sync_result(
-                    &db,
-                    false,
-                    Some("TUYA_CLOUD_NOT_CONFIGURED"),
-                    Some(&error),
-                );
+                if sync_still_current(&db, initial.revision) {
+                    let _ = crate::registry::update_cloud_sync_result(
+                        &db,
+                        false,
+                        Some("TUYA_CLOUD_NOT_CONFIGURED"),
+                        Some("Tuya Cloud credentials are not configured"),
+                    );
+                }
             }
             let _ = failure;
             return Err(problem_typed(
@@ -195,6 +214,7 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
             ));
         }
     };
+    let inventory_read_started = now_iso();
     let devices = match tokio::time::timeout_at(
         deadline,
         client.sync_devices(if uid.is_empty() { None } else { Some(&uid) }),
@@ -203,17 +223,26 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
     {
         Ok(Ok(devices)) => devices,
         Ok(Err(error)) => {
-            return Err(fail_sync(state, trace, error, "Tuya Cloud sync failed").await);
+            return Err(fail_sync(
+                state,
+                trace,
+                error,
+                "Tuya Cloud sync failed",
+                initial.revision,
+            )
+            .await);
         }
         Err(_) => {
             {
                 let db = state.db.lock().await;
-                let _ = crate::registry::update_cloud_sync_result(
-                    &db,
-                    false,
-                    Some("TUYA_CLOUD_TIMEOUT"),
-                    Some("Cloud inventory sync exceeded the whole-sync deadline"),
-                );
+                if sync_still_current(&db, initial.revision) {
+                    let _ = crate::registry::update_cloud_sync_result(
+                        &db,
+                        false,
+                        Some("TUYA_CLOUD_TIMEOUT"),
+                        Some("Cloud inventory sync exceeded the whole-sync deadline"),
+                    );
+                }
             }
             return Err(problem_typed(
                 StatusCode::GATEWAY_TIMEOUT,
@@ -286,17 +315,7 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
     {
         let db = state.db.lock().await;
         let current = read_sync_config(&db);
-        if current
-            .as_ref()
-            .map(|cfg| (cfg.enabled, cfg.updated_at.as_str()))
-            != Some((1, initial.updated_at.as_str()))
-        {
-            let _ = crate::registry::update_cloud_sync_result(
-                &db,
-                false,
-                Some("TUYA_CLOUD_CONFIG_CHANGED"),
-                Some("Tuya Cloud configuration changed during sync; results were discarded"),
-            );
+        if current.as_ref().map(|cfg| (cfg.enabled, cfg.revision)) != Some((1, initial.revision)) {
             return Err(problem_typed(
                 StatusCode::CONFLICT,
                 "Tuya Cloud configuration changed",
@@ -416,25 +435,33 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
                     &device.id,
                     &device.status,
                     availability,
-                    &now,
+                    &inventory_read_started,
                     "cloud_sync",
                 )
                 .map_err(|error| CommitError::storage("observe", error))?;
                 events_to_emit.extend(events);
-                if let Ok(Some((spec_value, _provenance, _stale, _fetched))) =
-                    crate::registry::get_cloud_specification(&db, &device.id)
-                {
-                    if let Ok(spec) = serde_json::from_value::<TuyaCloudSpecification>(spec_value) {
-                        let build = build_cloud_profile(&spec);
-                        if let Some(profile) = build.profile {
-                            crate::registry::apply_auto_profile(
-                                &db,
-                                &state.core_id,
-                                &canonical,
-                                &profile,
-                                "cloud_spec",
-                            )
-                            .map_err(CommitError::profile)?;
+                let fresh_spec = matches!(
+                    fetches.get(&device.id),
+                    Some(SpecFetch::Fresh(_) | SpecFetch::Cached)
+                );
+                if fresh_spec {
+                    if let Ok(Some((spec_value, _provenance, _stale, _fetched))) =
+                        crate::registry::get_cloud_specification(&db, &device.id)
+                    {
+                        if let Ok(spec) =
+                            serde_json::from_value::<TuyaCloudSpecification>(spec_value)
+                        {
+                            let build = build_cloud_profile(&spec);
+                            if let Some(profile) = build.profile {
+                                crate::registry::apply_auto_profile(
+                                    &db,
+                                    &state.core_id,
+                                    &canonical,
+                                    &profile,
+                                    "cloud_spec",
+                                )
+                                .map_err(CommitError::profile)?;
+                            }
                         }
                     }
                 }
@@ -466,12 +493,14 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
             }
             Err(error) => {
                 let _ = db.execute_batch("ROLLBACK TO cloud_sync; RELEASE cloud_sync");
-                let _ = crate::registry::update_cloud_sync_result(
-                    &db,
-                    false,
-                    Some(error.code),
-                    Some(&error.detail),
-                );
+                if sync_still_current(&db, initial.revision) {
+                    let _ = crate::registry::update_cloud_sync_result(
+                        &db,
+                        false,
+                        Some(error.code),
+                        Some(&error.detail),
+                    );
+                }
                 return Err(error.into_response(trace, "Tuya Cloud sync failed"));
             }
         }

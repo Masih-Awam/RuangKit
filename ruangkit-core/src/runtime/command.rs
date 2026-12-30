@@ -5,7 +5,7 @@ use crate::AppState;
 use futures_util::future::BoxFuture;
 use rk_application::{
     CommandDispatcher, CommandError, CommandEvents, CommandRepository, CommandService,
-    DispatchBinding, DispatchFailure, SubmitOutcome,
+    DispatchBinding, DispatchFailure, DispatchReceipt, SubmitOutcome,
 };
 use rk_domain::{
     CanonicalEvent, Capability, CommandRequest, CommandStatus, CommandView, DeviceView,
@@ -109,6 +109,31 @@ impl CommandRepository for AppState {
         Box::pin(async move {
             let db = self.db.lock().await;
             crate::registry::update_command_status(&db, command_id, status, error)
+        })
+    }
+
+    fn update_command_outcome<'a>(
+        &'a self,
+        command_id: &'a str,
+        status: CommandStatus,
+        error: Option<&'a str>,
+        error_code: Option<&'a str>,
+        error_stage: Option<&'a str>,
+        error_kind: Option<&'a str>,
+        dispatch_generation: Option<u64>,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        Box::pin(async move {
+            let db = self.db.lock().await;
+            crate::registry::update_command_outcome(
+                &db,
+                command_id,
+                status,
+                error,
+                error_code,
+                error_stage,
+                error_kind,
+                dispatch_generation,
+            )
         })
     }
 
@@ -313,7 +338,7 @@ impl CommandDispatcher for AppState {
         device_id: &'a str,
         capability: &'a Capability,
         value: &'a Value,
-    ) -> BoxFuture<'a, Result<(), DispatchFailure>> {
+    ) -> BoxFuture<'a, Result<DispatchReceipt, DispatchFailure>> {
         Box::pin(async move {
             let device_value =
                 crate::registry::convert_to_device(capability, value, &binding.mapping).map_err(
@@ -359,6 +384,13 @@ impl CommandDispatcher for AppState {
                             "TUYA_LOCAL_DEVICE_DISABLED",
                             "validate_device",
                             "Tuya Local device is disabled or no longer enrolled",
+                        ));
+                    }
+                    if crate::registry::has_pending_ir_cleanup(&db, device_id).unwrap_or(false) {
+                        return Err(DispatchFailure::not_sent(
+                            "TUYA_IR_CLEANUP_REQUIRED",
+                            "validate_cleanup",
+                            "IR cleanup remediation is pending for this device",
                         ));
                     }
                 }
@@ -430,10 +462,25 @@ impl CommandDispatcher for AppState {
                             1,
                         )
                         .map_err(local_failure)?;
-                        handle
-                            .set_dp(crate::tuya_ir::DP_IR_CONTROL, Value::String(payload))
+                        let generation = handle.status().generation;
+                        let receipt = handle
+                            .set_dp_fenced(
+                                crate::tuya_ir::DP_IR_CONTROL,
+                                Value::String(payload),
+                                crate::tuya_session::SetDpOptions {
+                                    expected_generation: Some(generation),
+                                    deadline: Some(
+                                        tokio::time::Instant::now()
+                                            + std::time::Duration::from_secs(5),
+                                    ),
+                                    cancel: None,
+                                },
+                            )
                             .await
-                            .map_err(local_failure)
+                            .map_err(local_failure)?;
+                        Ok(DispatchReceipt {
+                            generation: Some(receipt.generation),
+                        })
                     } else {
                         let dp = binding
                             .mapping
@@ -447,7 +494,25 @@ impl CommandDispatcher for AppState {
                                     "Tuya Local capability mapping has no valid dp",
                                 )
                             })? as u32;
-                        handle.set_dp(dp, device_value).await.map_err(local_failure)
+                        let generation = handle.status().generation;
+                        let receipt = handle
+                            .set_dp_fenced(
+                                dp,
+                                device_value,
+                                crate::tuya_session::SetDpOptions {
+                                    expected_generation: Some(generation),
+                                    deadline: Some(
+                                        tokio::time::Instant::now()
+                                            + std::time::Duration::from_secs(5),
+                                    ),
+                                    cancel: None,
+                                },
+                            )
+                            .await
+                            .map_err(local_failure)?;
+                        Ok(DispatchReceipt {
+                            generation: Some(receipt.generation),
+                        })
                     }
                 }
                 crate::registry::ADAPTER_TUYA_CLOUD => {
@@ -489,10 +554,31 @@ impl CommandDispatcher for AppState {
                         code: code.to_owned(),
                         value: device_value,
                     }];
-                    client
-                        .send_commands(&binding.native_id, &commands)
-                        .await
-                        .map_err(cloud_failure)
+                    let result = client.send_commands(&binding.native_id, &commands).await;
+                    {
+                        let db = self.db.lock().await;
+                        match &result {
+                            Ok(()) => {
+                                let _ = crate::registry::update_cloud_command_result(
+                                    &db, "accepted", None,
+                                );
+                            }
+                            Err(error) => {
+                                let status = if error.write_may_be_sent() {
+                                    "unknown"
+                                } else {
+                                    "rejected"
+                                };
+                                let _ = crate::registry::update_cloud_command_result(
+                                    &db,
+                                    status,
+                                    Some(error.code()),
+                                );
+                            }
+                        }
+                    }
+                    result.map_err(cloud_failure)?;
+                    Ok(DispatchReceipt { generation: None })
                 }
                 crate::registry::ADAPTER_ZIGBEE => {
                     let property = binding
@@ -542,7 +628,8 @@ impl CommandDispatcher for AppState {
                         Value::Object(payload),
                     )
                     .await
-                    .map_err(|error| publish_failure(&error))
+                    .map_err(|error| publish_failure(&error))?;
+                    Ok(DispatchReceipt { generation: None })
                 }
                 crate::registry::ADAPTER_GENERIC_MQTT => {
                     let topic = binding
@@ -581,7 +668,8 @@ impl CommandDispatcher for AppState {
                         Value::String(payload_text),
                     )
                     .await
-                    .map_err(|error| publish_failure(&error))
+                    .map_err(|error| publish_failure(&error))?;
+                    Ok(DispatchReceipt { generation: None })
                 }
                 _ => Err(DispatchFailure::not_sent(
                     "TUYA_UNSUPPORTED_ADAPTER",
@@ -594,68 +682,47 @@ impl CommandDispatcher for AppState {
 
     fn confirm<'a>(
         &'a self,
-        _device_id: &'a str,
+        device_id: &'a str,
         binding: &'a DispatchBinding,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if binding.adapter == crate::registry::ADAPTER_TUYA_LOCAL {
-                let Some(handle) = self
+                let handle = self
                     .tuya_sessions
                     .lock()
                     .await
                     .get(&binding.native_id)
-                    .cloned()
-                else {
+                    .cloned();
+                let Some(handle) = handle else {
                     return;
                 };
-                let before = handle.status();
-                if before.state != crate::tuya_session::SessionState::Ready {
+                if handle.status().state != crate::tuya_session::SessionState::Ready {
                     return;
                 }
-                let Ok(Ok(dps)) =
-                    tokio::time::timeout(std::time::Duration::from_secs(4), handle.query_dps())
-                        .await
-                else {
-                    return;
-                };
-                let after = handle.status();
-                if after.state != crate::tuya_session::SessionState::Ready
-                    || after.generation != before.generation
-                {
-                    return;
-                }
-                let observed_at = now_iso();
-                let mut events = Vec::new();
-                {
-                    let db = self.db.lock().await;
-                    if let Some(map) = dps.as_object() {
-                        if let Ok(list) = crate::runtime::tuya_observation::observe_local_dps_locked(
-                            &db,
-                            &self.core_id,
-                            &binding.native_id,
-                            map,
-                            Some(after.generation),
-                            "confirm_query",
-                            &observed_at,
-                        ) {
-                            events = list;
-                        }
-                    }
-                }
-                for event in events {
-                    let _ = self.events.send(event);
-                }
+                // Confirmation uses the actor's QueryResponse event through the
+                // single session bridge writer; do not write a second time.
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(4), handle.query_dps())
+                    .await;
+                let _ = (device_id, binding);
             } else if binding.adapter == crate::registry::ADAPTER_TUYA_CLOUD {
+                let revision_before = {
+                    let db = self.db.lock().await;
+                    crate::registry::cloud_config_revision(&db).ok().flatten()
+                };
                 let Ok((client, _, _)) = adapters::tuya_cloud_client(self).await else {
                     return;
                 };
+                let read_started = now_iso();
                 let Ok(status) = client.fetch_status(&binding.native_id).await else {
                     return;
                 };
-                let observed_at = now_iso();
                 let mut events = Vec::new();
                 {
                     let db = self.db.lock().await;
+                    if crate::registry::cloud_config_revision(&db).ok().flatten() != revision_before
+                    {
+                        return;
+                    }
                     if let Ok((_outcome, list)) =
                         crate::runtime::tuya_observation::observe_cloud_status_locked(
                             &db,
@@ -663,7 +730,7 @@ impl CommandDispatcher for AppState {
                             &binding.native_id,
                             &status,
                             None,
-                            &observed_at,
+                            &read_started,
                             "confirm_query",
                         )
                     {
