@@ -47,7 +47,9 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> PrincipalScope {
     }
     if method == Method::POST
         && ((path.starts_with("/api/v1/devices/") && path.ends_with("/command"))
-            || (path.starts_with("/api/v1/tuya/local/ir/codes/") && path.ends_with("/send")))
+            || (path.starts_with("/api/v1/tuya/local/ir/codes/") && path.ends_with("/send"))
+            || (path.starts_with("/api/v1/tuya/local/ir/operations/")
+                && path.ends_with("/remediate")))
     {
         return PrincipalScope::Control;
     }

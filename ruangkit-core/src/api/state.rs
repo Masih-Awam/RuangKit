@@ -7,7 +7,7 @@ use axum::{
     Extension, Json,
 };
 use rusqlite::OptionalExtension;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
 use super::auth::AuthContext;
@@ -34,13 +34,16 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
         .prepare("SELECT id,name,category,product_name,online,ip,local_key,status_json,updated_at FROM tuya_cloud_devices ORDER BY name LIMIT 1000")
         .and_then(|mut stmt| stmt.query_map([], |row| {
             let status: String = row.get(7)?;
-            Ok(json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"category":row.get::<_,String>(2)?,"productName":row.get::<_,String>(3)?,"online":row.get::<_,i64>(4)?!=0,"ip":row.get::<_,String>(5)?,"hasLocalKey":!row.get::<_,String>(6)?.is_empty(),"status":serde_json::from_str::<Value>(&status).unwrap_or_else(|_| json!([])),"updatedAtIso":row.get::<_,String>(8)?}))
+            let items = serde_json::from_str::<Vec<crate::tuya_cloud::TuyaCloudStatusItem>>(&status).unwrap_or_default();
+            let status_value = serde_json::to_value(crate::runtime::tuya_observation::filter_cloud_status(&items)).unwrap_or_else(|_| json!([]));
+            Ok(json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"category":row.get::<_,String>(2)?,"productName":row.get::<_,String>(3)?,"online":row.get::<_,i64>(4)?!=0,"ip":row.get::<_,String>(5)?,"hasLocalKey":!row.get::<_,String>(6)?.is_empty(),"status":status_value,"updatedAtIso":row.get::<_,String>(8)?}))
         }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
         .unwrap_or_default();
     let tuya_devices = super::tuya_local_status::local_device_rows(&db)
         .into_iter()
         .map(|row| {
             let native = row["nativeId"].as_str().unwrap_or("");
+            let profile = row["irProfile"].as_str().unwrap_or("");
             let dps: Value = db
                 .query_row(
                     "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
@@ -48,7 +51,12 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
                     |r| r.get::<_, String>(0),
                 )
                 .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok())
+                .map(|map| {
+                    Value::Object(crate::runtime::tuya_observation::filter_local_dps(
+                        profile, &map,
+                    ))
+                })
                 .unwrap_or_else(|| json!({}));
             json!({
                 "deviceId": row["nativeId"],
@@ -221,6 +229,7 @@ pub(crate) async fn admin_db(
                     };
                     item.insert(name.clone(), safe);
                 }
+                crate::runtime::tuya_observation::sanitize_admin_row(&table, &mut item);
                 rows.push(Value::Object(item));
             }
         }
@@ -408,6 +417,7 @@ async fn console_read_table(state: &AppState, table: &str, limit: usize) -> Resu
                 },
             );
         }
+        crate::runtime::tuya_observation::sanitize_admin_row(table, &mut item);
         result.push(Value::Object(item));
     }
     serde_json::to_string_pretty(&result).map_err(|_| "Could not serialize database rows".into())

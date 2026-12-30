@@ -58,7 +58,14 @@ fn ir_library_crud_is_transactional_stable_and_never_exposes_raw_in_views() {
         .unwrap();
     assert_eq!(capability.kind, CapabilityKind::Action);
     assert_eq!(capability.access, CapabilityAccess::WriteOnly);
-    assert_eq!(capability.device_class.as_deref(), Some("Power"));
+    assert_eq!(capability.display_name.as_deref(), Some("Power"));
+    assert_eq!(capability.device_class, None);
+    assert_eq!(
+        capability.enum_values,
+        Some(vec![serde_json::json!("press")])
+    );
+    assert!(crate::domain::validate_capability_value(&capability, &json!("press")).is_ok());
+    assert!(crate::domain::validate_capability_value(&capability, &json!("long_press")).is_err());
     // Duplicate command name is rejected without overwrite; overwrite preserves ID.
     assert!(upsert_ir_code(
         &db,
@@ -92,7 +99,7 @@ fn ir_library_crud_is_transactional_stable_and_never_exposes_raw_in_views() {
     let capability = capability_for(&db, &device_id, "", &ir_capability_id(&code.id))
         .unwrap()
         .unwrap();
-    assert_eq!(capability.device_class.as_deref(), Some("Main Power"));
+    assert_eq!(capability.display_name.as_deref(), Some("Main Power"));
     let record = resolve_ir_action(
         &db,
         &device_id,
@@ -176,4 +183,92 @@ fn ir_operation_lifecycle_rejects_concurrent_learn_and_recovers_on_startup() {
         recovered.error_code.as_deref(),
         Some("TUYA_IR_OPERATION_INTERRUPTED")
     );
+}
+
+#[test]
+fn ir_operation_requests_are_idempotent_terminal_guarded_and_cleanup_remediable() {
+    let db = memory_db();
+    let core_id = ensure_core_id(&db).unwrap();
+    let device_id = local_device(&db, &core_id, "native-ir-ops");
+    let first = create_ir_operation_with_request(
+        &db,
+        &device_id,
+        "AC",
+        "Power",
+        15,
+        false,
+        Some("learn-req-1"),
+    )
+    .unwrap();
+    let replay = create_ir_operation_with_request(
+        &db,
+        &device_id,
+        "AC",
+        "Power",
+        15,
+        false,
+        Some("learn-req-1"),
+    )
+    .unwrap();
+    assert_eq!(replay.id, first.id);
+    assert_eq!(replay.request_id.as_deref(), Some("learn-req-1"));
+    assert!(create_ir_operation_with_request(
+        &db,
+        &device_id,
+        "AC",
+        "Cool",
+        15,
+        false,
+        Some("learn-req-1"),
+    )
+    .unwrap_err()
+    .contains("TUYA_IR_REQUEST_CONFLICT"));
+    assert!(
+        create_ir_operation(&db, &device_id, "AC", "Other", 15, false)
+            .unwrap_err()
+            .contains("TUYA_IR_SESSION_BUSY")
+    );
+    update_ir_operation(&db, &first.id, "arming", None, None, Some(false)).unwrap();
+    let failed = update_ir_operation(
+        &db,
+        &first.id,
+        "failed",
+        None,
+        Some("TUYA_IR_LEARN_TIMEOUT"),
+        Some(true),
+    )
+    .unwrap();
+    assert!(failed.cleanup_required);
+    // Terminal operations cannot be overwritten by a late/duplicate task.
+    assert!(
+        update_ir_operation(&db, &first.id, "completed", None, None, Some(false))
+            .unwrap_err()
+            .contains("TUYA_IR_OPERATION_TERMINAL")
+    );
+    assert!(complete_ir_learn(
+        &db,
+        &first.id,
+        IR_ENCODING_WIFI_SYSTEM_BASE64,
+        "AQID",
+        None,
+        IR_PROFILE_WIFI_SYSTEM,
+        true,
+        Some("TUYA_IR_CLEANUP_FAILED"),
+    )
+    .unwrap_err()
+    .contains("TUYA_IR_OPERATION_TERMINAL"));
+    // Pending cleanup blocks a new learn until explicitly remediated.
+    assert!(
+        create_ir_operation(&db, &device_id, "AC", "Next", 15, false)
+            .unwrap_err()
+            .contains("TUYA_IR_SESSION_BUSY")
+    );
+    let remediated = mark_ir_cleanup_confirmed(&db, &first.id).unwrap();
+    assert!(!remediated.cleanup_required);
+    assert_eq!(
+        remediated.error_code.as_deref(),
+        Some("TUYA_IR_LEARN_TIMEOUT")
+    );
+    let next = create_ir_operation(&db, &device_id, "AC", "Next", 15, false).unwrap();
+    assert_ne!(next.id, first.id);
 }

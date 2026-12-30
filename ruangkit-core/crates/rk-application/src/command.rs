@@ -35,6 +35,77 @@ pub struct DispatchBinding {
     pub mapping: Value,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchFailureKind {
+    NotSent,
+    Rejected,
+    UnknownOutcome,
+}
+
+#[derive(Clone, Debug)]
+pub struct DispatchFailure {
+    pub kind: DispatchFailureKind,
+    pub code: String,
+    pub stage: String,
+    pub message: String,
+}
+
+impl DispatchFailure {
+    pub fn new(
+        kind: DispatchFailureKind,
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            code: code.into(),
+            stage: stage.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn not_sent(
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::new(DispatchFailureKind::NotSent, code, stage, message)
+    }
+
+    pub fn rejected(
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::new(DispatchFailureKind::Rejected, code, stage, message)
+    }
+
+    pub fn unknown_outcome(
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::new(DispatchFailureKind::UnknownOutcome, code, stage, message)
+    }
+
+    pub fn kind_str(&self) -> &'static str {
+        match self.kind {
+            DispatchFailureKind::NotSent => "not_sent",
+            DispatchFailureKind::Rejected => "rejected",
+            DispatchFailureKind::UnknownOutcome => "unknown_outcome",
+        }
+    }
+
+    pub fn safe_error(&self) -> String {
+        format!("{} at {}: {}", self.code, self.stage, self.message)
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(256)
+            .collect()
+    }
+}
+
 /// Application-owned repository port for command validation and journal state.
 pub trait CommandRepository: Send + Sync {
     fn cleanup_expired_commands(&self) -> BoxFuture<'_, ()>;
@@ -67,6 +138,18 @@ pub trait CommandRepository: Send + Sync {
         status: CommandStatus,
         error: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>>;
+    #[allow(clippy::too_many_arguments)]
+    fn update_command_outcome<'a>(
+        &'a self,
+        command_id: &'a str,
+        status: CommandStatus,
+        error: Option<&'a str>,
+        _error_code: Option<&'a str>,
+        _error_stage: Option<&'a str>,
+        _error_kind: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        self.update_command_status(command_id, status, error)
+    }
     fn get_command<'a>(
         &'a self,
         command_id: &'a str,
@@ -89,7 +172,7 @@ pub trait CommandDispatcher: Send + Sync {
         device_id: &'a str,
         capability: &'a Capability,
         value: &'a Value,
-    ) -> BoxFuture<'a, Result<(), String>>;
+    ) -> BoxFuture<'a, Result<(), DispatchFailure>>;
     fn confirm<'a>(&'a self, device_id: &'a str, binding: &'a DispatchBinding)
         -> BoxFuture<'a, ()>;
 }
@@ -339,9 +422,28 @@ impl CommandService {
                 self.dispatcher.confirm(&device_id, &binding).await;
                 self.spawn_timeout(command_id);
             }
-            Err(message) => {
-                let safe: String = message.chars().take(256).collect();
-                self.fail_command(&command_id, &safe).await;
+            Err(failure) => {
+                let status = match failure.kind {
+                    DispatchFailureKind::UnknownOutcome => CommandStatus::Unknown,
+                    DispatchFailureKind::NotSent | DispatchFailureKind::Rejected => {
+                        CommandStatus::Failed
+                    }
+                };
+                let safe = failure.safe_error();
+                if let Ok(Some(updated)) = self
+                    .repository
+                    .update_command_outcome(
+                        &command_id,
+                        status,
+                        Some(&safe),
+                        Some(&failure.code),
+                        Some(&failure.stage),
+                        Some(failure.kind_str()),
+                    )
+                    .await
+                {
+                    self.emit_command_event(&updated);
+                }
             }
         }
     }
@@ -350,7 +452,14 @@ impl CommandService {
         let safe: String = message.chars().take(256).collect();
         if let Ok(Some(updated)) = self
             .repository
-            .update_command_status(command_id, CommandStatus::Failed, Some(&safe))
+            .update_command_outcome(
+                command_id,
+                CommandStatus::Failed,
+                Some(&safe),
+                Some("TUYA_DISPATCH_FAILED"),
+                Some("select_binding"),
+                Some("not_sent"),
+            )
             .await
         {
             self.emit_command_event(&updated);

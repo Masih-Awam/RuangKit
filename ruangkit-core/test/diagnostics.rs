@@ -18,3 +18,13 @@ fn diagnostics_strip_control_characters_bound_length_and_mask_trace_ids() {
     assert_eq!(payload["traceId"], "4bf92f3577b34da6");
     assert_eq!(sanitize_identifier("abc\n\0def"), "abcdef");
 }
+
+#[test]
+fn diagnostic_rate_limit_bounds_repeated_events_per_key() {
+    let key = "rate-limit-test-module:device:TUYA_LAN_TIMEOUT";
+    let allowed = (0..80).filter(|_| diagnostic_allowed(key)).count();
+    assert_eq!(allowed, DIAGNOSTIC_LIMIT_PER_WINDOW as usize);
+    assert!(diagnostic_allowed(
+        "rate-limit-test-module:other-device:CODE"
+    ));
+}

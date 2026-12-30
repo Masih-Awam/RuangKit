@@ -7,7 +7,7 @@ use crate::api::auth::{AuthContext, TraceContext};
 use crate::api::util::{now_iso, problem_typed};
 use crate::domain::{CommandRequest, CommandStatus};
 use crate::registry::{self, ir_capability_id, IrCodeView, IrOperationView, IrRemoteView};
-use crate::runtime::ir::{cancel_operation, start_learn};
+use crate::runtime::ir::{cancel_operation, remediate_operation, start_learn};
 use crate::tuya_ir::{
     parse_learned_report, IR_ENCODING_WIFI_SYSTEM_BASE64, IR_PROFILE_WIFI_SYSTEM,
 };
@@ -63,10 +63,27 @@ pub(crate) async fn learn(
         .get("overwrite")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let request_id = match body.get("requestId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 128 => {
+            Some(value.as_str())
+        }
+        Some(_) => {
+            return bad_request(
+                "requestId must be a non-empty string of at most 128 characters",
+                &traceparent,
+                "TUYA_INVALID_REQUEST",
+            )
+        }
+    };
     if let Err(response) = ensure_local_ir_capable(&state, device_id, &traceparent).await {
         return response;
     }
-    match start_learn(state, device_id, remote, command, timeout, overwrite).await {
+    match start_learn(
+        state, device_id, remote, command, timeout, overwrite, request_id,
+    )
+    .await
+    {
         Ok(operation) => (StatusCode::ACCEPTED, Json(operation)).into_response(),
         Err(error) => runtime_failure(error, &traceparent),
     }
@@ -139,6 +156,18 @@ pub(crate) async fn cancel(
     Path(id): Path<String>,
 ) -> Response {
     match cancel_operation(&state, &id).await {
+        Ok(operation) => Json(operation).into_response(),
+        Err(error) => runtime_failure(error, &trace.traceparent),
+    }
+}
+
+pub(crate) async fn remediate_operation_handler(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<AuthContext>,
+    Extension(trace): Extension<TraceContext>,
+    Path(id): Path<String>,
+) -> Response {
+    match remediate_operation(&state, &id).await {
         Ok(operation) => Json(operation).into_response(),
         Err(error) => runtime_failure(error, &trace.traceparent),
     }
@@ -614,11 +643,11 @@ pub(crate) async fn send_code(
         .get("value")
         .cloned()
         .unwrap_or_else(|| Value::String("press".into()));
-    if !value.is_string() {
+    if value.as_str() != Some("press") {
         return bad_request(
-            "IR action value must be the string \"press\"",
+            "IR action value must be exactly the string \"press\"",
             &traceparent,
-            "TUYA_INVALID_REQUEST",
+            "TUYA_IR_UNSUPPORTED_ACTION",
         );
     }
     let request = CommandRequest {

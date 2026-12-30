@@ -22,6 +22,7 @@ mod openapi;
 mod state;
 mod tuya;
 mod tuya_cloud;
+mod tuya_cloud_sync;
 mod tuya_ir;
 mod tuya_ir_helpers;
 mod tuya_local;
@@ -45,8 +46,8 @@ use tuya_ir::{
     delete_code as ir_delete_code, delete_remote as ir_delete_remote,
     get_operation as ir_get_operation, get_remote as ir_get_remote, learn as ir_learn,
     list_codes as ir_list_codes, list_operations as ir_list_operations,
-    list_remotes as ir_list_remotes, rename_code as ir_rename_code,
-    rename_remote as ir_rename_remote, send_code as ir_send_code,
+    list_remotes as ir_list_remotes, remediate_operation_handler as ir_remediate,
+    rename_code as ir_rename_code, rename_remote as ir_rename_remote, send_code as ir_send_code,
 };
 use tuya_local::{connect, disconnect, tuya_dps};
 use tuya_local_status::{local_diagnostics, local_status};
@@ -93,6 +94,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/tuya/local/ir/operations/:id",
             get(ir_get_operation).delete(ir_cancel),
+        )
+        .route(
+            "/api/v1/tuya/local/ir/operations/:id/remediate",
+            post(ir_remediate),
         )
         .route(
             "/api/v1/tuya/local/ir/remotes",

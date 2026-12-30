@@ -129,6 +129,40 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             "TEXT NOT NULL DEFAULT ''",
         ),
         ("device_profiles", "source", "TEXT NOT NULL DEFAULT 'user'"),
+        ("command_journal", "error_code", "TEXT"),
+        ("command_journal", "error_stage", "TEXT"),
+        ("command_journal", "error_kind", "TEXT"),
+        ("command_journal", "dispatch_generation", "INTEGER"),
+        (
+            "tuya_ir_operations",
+            "request_id",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "tuya_ir_operations",
+            "timeout_seconds",
+            "INTEGER NOT NULL DEFAULT 30",
+        ),
+        (
+            "tuya_cloud_specifications",
+            "category",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "tuya_cloud_specifications",
+            "product_id",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        ("tuya_cloud_config", "last_command_at", "TEXT"),
+        (
+            "tuya_cloud_config",
+            "last_command_status",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        ("tuya_cloud_config", "last_command_error_code", "TEXT"),
+        ("device_capabilities", "display_name", "TEXT"),
+        ("devices", "observation_adapter", "TEXT NOT NULL DEFAULT ''"),
+        ("devices", "observation_generation", "INTEGER"),
     ] {
         if !column_exists(&tx, table, column)? {
             tx.execute(
@@ -140,6 +174,7 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             }
         }
     }
+    tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_tuya_ir_operations_request ON tuya_ir_operations(request_id) WHERE request_id!=''")?;
     if legacy_local_enabled_added {
         // Conservative migration: only rows that were online at the old
         // snapshot start automatically; old online=0 could mean an explicit
@@ -159,7 +194,11 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?1)",
         [&applied_at],
     )?;
-    tx.pragma_update(None, "user_version", 3)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(4, ?1)",
+        [&applied_at],
+    )?;
+    tx.pragma_update(None, "user_version", 4)?;
     tx.commit()
 }
 
@@ -203,7 +242,7 @@ fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cloud_mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',core_key TEXT NOT NULL,coalesce_ms INTEGER NOT NULL DEFAULT 120,updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tuya_cloud_config(id TEXT PRIMARY KEY,region TEXT NOT NULL,client_id TEXT NOT NULL,client_secret TEXT NOT NULL,uid TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,last_sync_at TEXT,last_sync_status TEXT NOT NULL DEFAULT '',last_error_code TEXT,last_error_message TEXT,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_cloud_config(id TEXT PRIMARY KEY,region TEXT NOT NULL,client_id TEXT NOT NULL,client_secret TEXT NOT NULL,uid TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,last_sync_at TEXT,last_sync_status TEXT NOT NULL DEFAULT '',last_error_code TEXT,last_error_message TEXT,last_command_at TEXT,last_command_status TEXT NOT NULL DEFAULT '',last_command_error_code TEXT,updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tuya_cloud_devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',product_name TEXT NOT NULL DEFAULT '',product_id TEXT NOT NULL DEFAULT '',spec_version TEXT NOT NULL DEFAULT '',online INTEGER NOT NULL DEFAULT 0,ip TEXT NOT NULL DEFAULT '',local_key TEXT NOT NULL DEFAULT '',status_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tuya_local_devices(device_id TEXT PRIMARY KEY,local_key TEXT NOT NULL,ip TEXT NOT NULL,version TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',dp_index INTEGER NOT NULL DEFAULT 1,dp_code TEXT NOT NULL DEFAULT '',dps_json TEXT NOT NULL DEFAULT '{}',online INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,connection_state TEXT NOT NULL DEFAULT 'unknown',last_success_at TEXT,last_failure_at TEXT,last_error_code TEXT,product_key TEXT NOT NULL DEFAULT '',product_id TEXT NOT NULL DEFAULT '',firmware TEXT NOT NULL DEFAULT '',profile_id TEXT NOT NULL DEFAULT '',ir_profile TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS zigbee_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',base_topic TEXT NOT NULL DEFAULT 'zigbee2mqtt',updated_at TEXT NOT NULL);
@@ -263,6 +302,7 @@ CREATE TABLE IF NOT EXISTS device_capabilities(
   step REAL,
   enum_json TEXT,
   device_class TEXT,
+  display_name TEXT,
   fields_json TEXT,
   PRIMARY KEY(device_id, endpoint, capability_id)
 );
@@ -294,6 +334,10 @@ CREATE TABLE IF NOT EXISTS command_journal(
   updated_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
   dispatched_at TEXT,
+  error_code TEXT,
+  error_stage TEXT,
+  error_kind TEXT,
+  dispatch_generation INTEGER,
   UNIQUE(principal, request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_command_device ON command_journal(device_id, updated_at DESC);
@@ -326,6 +370,8 @@ CREATE TABLE IF NOT EXISTS tuya_cloud_specifications(
   device_id TEXT PRIMARY KEY,
   specification_json TEXT NOT NULL,
   provenance TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  product_id TEXT NOT NULL DEFAULT '',
   fetched_at TEXT NOT NULL,
   stale INTEGER NOT NULL DEFAULT 0
 );
@@ -360,6 +406,8 @@ CREATE TABLE IF NOT EXISTS tuya_ir_operations(
   error_code TEXT,
   cleanup_required INTEGER NOT NULL DEFAULT 0,
   overwrite INTEGER NOT NULL DEFAULT 0,
+  request_id TEXT NOT NULL DEFAULT '',
+  timeout_seconds INTEGER NOT NULL DEFAULT 30,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   deadline_at TEXT NOT NULL

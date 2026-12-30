@@ -5,4 +5,7 @@ pub mod adapters;
 pub mod command;
 pub mod ir;
 pub mod northbound_host;
+pub mod operations;
 pub mod sessions;
+pub mod tuya_observation;
+pub mod tuya_profile;

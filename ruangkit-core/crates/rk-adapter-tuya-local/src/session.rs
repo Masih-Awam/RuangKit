@@ -7,24 +7,21 @@
 //! handshakes for every reconnect.
 
 use crate::error::{TuyaLocalError, TuyaLocalErrorCode};
-use crate::session_transport::{
-    connect_and_handshake, control_command, extract_dps_from_frame, query_command, read_raw_frame,
-    send_raw, Connected, Disconnect,
-};
-use crate::tuya::{
-    decode_frame, encode_application_payload, encode_frame, TuyaFrameDecoder, TuyaProtocolVersion,
-};
+use crate::session_transport::connect_and_handshake;
+use crate::tuya::TuyaProtocolVersion;
 use crate::tuya_local::validate_target;
-use bytes::BytesMut;
 use rand::{rngs::OsRng, RngCore};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant as StdInstant};
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep_until, Instant};
+use tokio::time::Instant;
+
+#[path = "session_actor.rs"]
+mod session_actor;
 use zeroize::Zeroize;
 
 const CMD_STATUS: u32 = 0x08;
@@ -65,6 +62,7 @@ pub struct SessionStatus {
     pub generation: u64,
     pub reconnect_attempt: u32,
     pub last_error_code: Option<String>,
+    pub last_inbound_at: Option<String>,
     pub updated_at: String,
 }
 
@@ -75,6 +73,7 @@ impl SessionStatus {
             generation: 0,
             reconnect_attempt: 0,
             last_error_code: None,
+            last_inbound_at: None,
             updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         }
     }
@@ -86,9 +85,24 @@ pub enum SessionEventKind {
     State(SessionStatus),
 }
 
+/// Where a session event originated. Only `UnsolicitedStatus` frames are
+/// device-initiated state changes; query responses and status transitions are
+/// never treated as unsolicited study results or fresh acceptance evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEventSource {
+    Session,
+    UnsolicitedStatus,
+    QueryResponse,
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionEvent {
     pub generation: u64,
+    /// Monotonic per-session event ordinal used as a causal boundary by
+    /// callers (for example IR study starts) without relying on wall clocks.
+    pub sequence: u64,
+    pub timestamp: String,
+    pub source: SessionEventSource,
     pub kind: SessionEventKind,
 }
 
@@ -148,6 +162,7 @@ enum SessionRequest {
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
 pub struct LocalSession {
@@ -158,6 +173,8 @@ pub struct LocalSession {
     shutdown: tokio_util::sync::CancellationToken,
     join: Arc<Mutex<Option<JoinHandle<()>>>>,
     request_timeout: Duration,
+    event_seq: Arc<AtomicU64>,
+    ir_active: Arc<AtomicBool>,
 }
 
 impl LocalSession {
@@ -200,12 +217,17 @@ impl LocalSession {
         let (status_tx, status_rx) = watch::channel(SessionStatus::initial());
         let (events_tx, _) = broadcast::channel(128);
         let shutdown = tokio_util::sync::CancellationToken::new();
+        let event_seq = Arc::new(AtomicU64::new(0));
+        let ir_active = Arc::new(AtomicBool::new(false));
         let task = SessionTask {
             config,
             rx,
             status_tx,
             events: events_tx.clone(),
             shutdown: shutdown.clone(),
+            event_seq: Arc::clone(&event_seq),
+            ir_active: Arc::clone(&ir_active),
+            last_inbound: Arc::new(std::sync::Mutex::new(None)),
         };
         let handle = tokio::spawn(task.run());
         Ok(Self {
@@ -216,6 +238,8 @@ impl LocalSession {
             shutdown,
             join: Arc::new(Mutex::new(Some(handle))),
             request_timeout,
+            event_seq,
+            ir_active,
         })
     }
 
@@ -229,6 +253,22 @@ impl LocalSession {
 
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
         self.events.subscribe()
+    }
+
+    /// Current monotonic event cursor. Events with `sequence > cursor` were
+    /// produced after the boundary was taken.
+    pub fn event_cursor(&self) -> u64 {
+        self.event_seq.load(Ordering::Acquire)
+    }
+
+    /// Suppress periodic reconcile queries while an IR study session owns the
+    /// link; heartbeats and user requests remain active.
+    pub fn set_ir_active(&self, active: bool) {
+        self.ir_active.store(active, Ordering::Release);
+    }
+
+    pub fn is_ir_active(&self) -> bool {
+        self.ir_active.load(Ordering::Acquire)
     }
 
     pub async fn query_dps(&self) -> Result<Value, TuyaLocalError> {
@@ -328,8 +368,13 @@ impl SessionConfig {
 }
 
 enum PendingKind {
-    Query { expected_command: u32 },
-    SetDp { expected_command: u32 },
+    Query {
+        expected_command: u32,
+        readiness: bool,
+    },
+    SetDp {
+        expected_command: u32,
+    },
 }
 
 struct Pending {
@@ -358,6 +403,49 @@ struct SessionTask {
     status_tx: watch::Sender<SessionStatus>,
     events: broadcast::Sender<SessionEvent>,
     shutdown: tokio_util::sync::CancellationToken,
+    event_seq: Arc<AtomicU64>,
+    ir_active: Arc<AtomicBool>,
+    last_inbound: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn allocate_event_sequence(counter: &AtomicU64) -> u64 {
+    counter
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+        .max(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_status(
+    status_tx: &watch::Sender<SessionStatus>,
+    events: &broadcast::Sender<SessionEvent>,
+    event_seq: &AtomicU64,
+    last_inbound: &std::sync::Mutex<Option<String>>,
+    state: SessionState,
+    generation: u64,
+    attempt: u32,
+    error_code: Option<&str>,
+) {
+    let status = SessionStatus {
+        state,
+        generation,
+        reconnect_attempt: attempt,
+        last_error_code: error_code.map(str::to_owned),
+        last_inbound_at: last_inbound.lock().ok().and_then(|value| value.clone()),
+        updated_at: now_iso(),
+    };
+    let _ = status_tx.send(status.clone());
+    let _ = events.send(SessionEvent {
+        generation,
+        sequence: allocate_event_sequence(event_seq),
+        timestamp: now_iso(),
+        source: SessionEventSource::Session,
+        kind: SessionEventKind::State(status),
+    });
 }
 
 impl SessionTask {
@@ -368,18 +456,16 @@ impl SessionTask {
         attempt: u32,
         error_code: Option<&str>,
     ) {
-        let status = SessionStatus {
+        publish_status(
+            &self.status_tx,
+            &self.events,
+            &self.event_seq,
+            &self.last_inbound,
             state,
             generation,
-            reconnect_attempt: attempt,
-            last_error_code: error_code.map(str::to_owned),
-            updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        };
-        let _ = self.status_tx.send(status.clone());
-        let _ = self.events.send(SessionEvent {
-            generation,
-            kind: SessionEventKind::State(status),
-        });
+            attempt,
+            error_code,
+        );
     }
 
     async fn run(mut self) {
@@ -390,7 +476,10 @@ impl SessionTask {
             if self.shutdown.is_cancelled() {
                 break;
             }
-            generation = generation.wrapping_add(1).max(1);
+            generation = NEXT_SESSION_GENERATION
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1)
+                .max(1);
             self.publish_status(SessionState::Connecting, generation, attempt, None);
             let connected = match connect_and_handshake(&self.config).await {
                 Ok(connected) => connected,
@@ -423,21 +512,26 @@ impl SessionTask {
                     continue;
                 }
             };
-            self.publish_status(SessionState::Ready, generation, 0, None);
             let ready_at = StdInstant::now();
-            let stable = run_connected(
+            let mut ready_published = false;
+            let stable = session_actor::run_connected(
                 &self.config,
                 &mut self.rx,
                 &self.events,
+                &self.status_tx,
+                &self.event_seq,
+                &self.last_inbound,
+                &self.ir_active,
                 &self.shutdown,
                 generation,
                 connected,
+                &mut ready_published,
             )
             .await;
             if self.shutdown.is_cancelled() {
                 break;
             }
-            let was_stable = ready_at.elapsed() >= self.config.stable_after;
+            let was_stable = ready_published && ready_at.elapsed() >= self.config.stable_after;
             if was_stable {
                 attempt = 1;
             } else {
@@ -480,306 +574,6 @@ async fn wait_backoff(
     tokio::select! {
         _ = shutdown.cancelled() => false,
         _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => true,
-    }
-}
-
-async fn run_connected(
-    config: &SessionConfig,
-    rx: &mut mpsc::Receiver<SessionRequest>,
-    events: &broadcast::Sender<SessionEvent>,
-    shutdown: &tokio_util::sync::CancellationToken,
-    generation: u64,
-    connected: Connected,
-) -> Disconnect {
-    let Connected {
-        mut reader,
-        mut writer,
-        mut session_key,
-        mut sequence,
-    } = connected;
-    let mut decoder = TuyaFrameDecoder::default();
-    let mut read_buffer = BytesMut::new();
-    let mut pending: Option<Pending> = None;
-    let mut heartbeat = tokio::time::interval_at(
-        Instant::now() + config.heartbeat_interval,
-        config.heartbeat_interval,
-    );
-    let mut reconcile = tokio::time::interval_at(
-        Instant::now() + config.reconcile_interval,
-        config.reconcile_interval,
-    );
-    let disconnect = loop {
-        let deadline = pending
-            .as_ref()
-            .map(|item| item.deadline)
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
-        tokio::select! {
-            _ = shutdown.cancelled() => {
-                if let Some(item) = pending.take() {
-                    item.fail(TuyaLocalError::new(TuyaLocalErrorCode::Cancelled, "session", "session shutdown"));
-                }
-                break Disconnect { last_error_code: Some("TUYA_CANCELLED".into()) };
-            }
-            request = rx.recv(), if pending.is_none() => {
-                let Some(request) = request else {
-                    break Disconnect { last_error_code: Some("TUYA_DISCONNECTED".into()) };
-                };
-                match request {
-                    SessionRequest::Query { reply } => {
-                        if reply.is_closed() {
-                            continue;
-                        }
-                        let command = query_command(config.version);
-                        let payload = match encode_application_payload(config.version, command, b"{}", &session_key) {
-                            Ok(payload) => payload,
-                            Err(error) => {
-                                let _ = reply.send(Err(TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "encode_query", error.to_string())));
-                                continue;
-                            }
-                        };
-                        let packet = match encode_frame(config.version, sequence, command, &payload, &session_key, None) {
-                            Ok(packet) => packet,
-                            Err(error) => {
-                                let _ = reply.send(Err(TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "encode_query", error.to_string())));
-                                continue;
-                            }
-                        };
-                        let request_sequence = sequence;
-                        sequence = sequence.wrapping_add(1);
-                        let write_result = send_raw(&mut writer, config, packet).await;
-                        if let Err(error) = write_result {
-                            let _ = reply.send(Err(error));
-                            break Disconnect { last_error_code: Some("TUYA_LAN_UNREACHABLE".into()) };
-                        }
-                        pending = Some(Pending {
-                            kind: PendingKind::Query { expected_command: command },
-                            sequence: request_sequence,
-                            deadline: Instant::now() + config.request_timeout,
-                            write_sent: true,
-                            reply: Some(reply),
-                            set_reply: None,
-                        });
-                    }
-                    SessionRequest::SetDp { dp, value, reply } => {
-                        if reply.is_closed() {
-                            continue;
-                        }
-                        let command = control_command(config.version);
-                        let dps = json!({dp.to_string(): value});
-                        let body = if config.version == TuyaProtocolVersion::V33 {
-                            json!({"gwId":config.device_id,"devId":config.device_id,"uid":config.device_id,"t":chrono::Utc::now().timestamp().to_string(),"dps":dps})
-                        } else {
-                            json!({"protocol":5,"t":chrono::Utc::now().timestamp(),"data":{"dps":dps}})
-                        };
-                        let plaintext = match serde_json::to_vec(&body) {
-                            Ok(text) => text,
-                            Err(error) => {
-                                let _ = reply.send(Err(TuyaLocalError::new(TuyaLocalErrorCode::InvalidRequest, "encode_set", error.to_string())));
-                                continue;
-                            }
-                        };
-                        let payload = match encode_application_payload(config.version, command, &plaintext, &session_key) {
-                            Ok(payload) => payload,
-                            Err(error) => {
-                                let _ = reply.send(Err(TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "encode_set", error.to_string())));
-                                continue;
-                            }
-                        };
-                        let packet = match encode_frame(config.version, sequence, command, &payload, &session_key, None) {
-                            Ok(packet) => packet,
-                            Err(error) => {
-                                let _ = reply.send(Err(TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "encode_set", error.to_string())));
-                                continue;
-                            }
-                        };
-                        let request_sequence = sequence;
-                        sequence = sequence.wrapping_add(1);
-                        let write_result = send_raw(&mut writer, config, packet).await;
-                        if let Err(error) = write_result {
-                            let _ = reply.send(Err(error.with_write_uncertain()));
-                            break Disconnect { last_error_code: Some("TUYA_UNKNOWN_OUTCOME".into()) };
-                        }
-                        pending = Some(Pending {
-                            kind: PendingKind::SetDp { expected_command: command },
-                            sequence: request_sequence,
-                            deadline: Instant::now() + config.request_timeout,
-                            write_sent: true,
-                            reply: None,
-                            set_reply: Some(reply),
-                        });
-                    }
-                }
-            }
-            raw = read_raw_frame(&mut reader, &mut decoder, &mut read_buffer) => {
-                let raw = match raw {
-                    Ok(raw) => raw,
-                    Err(error) => {
-                        let code = if error.kind() == std::io::ErrorKind::InvalidData {
-                            TuyaLocalErrorCode::ProtocolError
-                        } else {
-                            TuyaLocalErrorCode::LanUnreachable
-                        };
-                        if let Some(item) = pending.take() {
-                            let mut failure = TuyaLocalError::new(code, "read", error.to_string());
-                            if item.write_sent {
-                                failure = failure.with_write_uncertain();
-                            }
-                            item.fail(failure);
-                        }
-                        break Disconnect { last_error_code: Some(code.as_str().into()) };
-                    }
-                };
-                let frame = match decode_frame(config.version, &raw, &session_key, true) {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        if let Some(item) = pending.take() {
-                            item.fail(TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "decode_frame", error.to_string()));
-                        }
-                        break Disconnect { last_error_code: Some("TUYA_PROTOCOL_ERROR".into()) };
-                    }
-                };
-                let sequence_matches = config.version == TuyaProtocolVersion::V35
-                    || pending.as_ref().is_none_or(|item| item.sequence == frame.sequence);
-                if frame.command == CMD_HEARTBEAT {
-                    continue;
-                }
-                if frame.command == CMD_STATUS || frame.command == 0x12 {
-                    if let Ok(Some(dps)) = extract_dps_from_frame(config.version, &frame, &session_key) {
-                        let _ = events.send(SessionEvent { generation, kind: SessionEventKind::Dps(dps.clone()) });
-                        let is_query = pending.as_ref().is_some_and(|item| matches!(item.kind, PendingKind::Query { .. }));
-                        if is_query && sequence_matches {
-                            if let Some(item) = pending.take() {
-                                resolve_pending_query(item, dps);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                let Some(current) = pending.as_ref() else {
-                    continue;
-                };
-                let expected = match current.kind {
-                    PendingKind::Query { expected_command, .. } | PendingKind::SetDp { expected_command } => expected_command,
-                };
-                if frame.command != expected || !sequence_matches {
-                    continue;
-                }
-                let is_query = matches!(current.kind, PendingKind::Query { .. });
-                if is_query && frame.retcode == Some(1) {
-                    if let Ok(Some(dps)) = extract_dps_from_frame(config.version, &frame, &session_key) {
-                        if let Some(item) = pending.take() {
-                            let _ = events.send(SessionEvent { generation, kind: SessionEventKind::Dps(dps.clone()) });
-                            if let Some(reply) = item.reply {
-                                let _ = reply.send(Ok(dps));
-                            }
-                        }
-                        continue;
-                    }
-                }
-                if frame.retcode != Some(0) {
-                    let code = frame.retcode.unwrap_or(0);
-                    if let Some(item) = pending.take() {
-                        let error = TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "device_retcode", format!("Tuya device returned retcode {code}")).with_vendor_code(code);
-                        item.fail(error);
-                        if is_query {
-                            continue;
-                        }
-                        break Disconnect { last_error_code: Some("TUYA_PROTOCOL_ERROR".into()) };
-                    }
-                    continue;
-                }
-                if is_query {
-                    match extract_dps_from_frame(config.version, &frame, &session_key) {
-                        Ok(Some(dps)) => {
-                            let _ = events.send(SessionEvent { generation, kind: SessionEventKind::Dps(dps.clone()) });
-                            if let Some(item) = pending.take() {
-                                if let Some(reply) = item.reply {
-                                    let _ = reply.send(Ok(dps));
-                                }
-                            }
-                        }
-                        Ok(None) => {
-                            // Empty acknowledgement; wait for the accompanying data frame.
-                        }
-                        Err(error) => {
-                            if let Some(item) = pending.take() {
-                                item.fail(error);
-                            }
-                            break Disconnect { last_error_code: Some("TUYA_PROTOCOL_ERROR".into()) };
-                        }
-                    }
-                } else {
-                    if !frame.payload.is_empty() {
-                        if let Some(item) = pending.take() {
-                            item.fail(TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "control_ack", "Tuya control acknowledgement contained unexpected payload"));
-                            break Disconnect { last_error_code: Some("TUYA_PROTOCOL_ERROR".into()) };
-                        }
-                    }
-                    if let Some(item) = pending.take() {
-                        if let Some(reply) = item.set_reply {
-                            let _ = reply.send(Ok(()));
-                        }
-                    }
-                }
-            }
-            _ = heartbeat.tick(), if pending.is_none() => {
-                let payload = encode_application_payload(config.version, CMD_HEARTBEAT, b"{}", &session_key).unwrap_or_default();
-                if let Ok(packet) = encode_frame(config.version, sequence, CMD_HEARTBEAT, &payload, &session_key, None) {
-                    sequence = sequence.wrapping_add(1);
-                    if let Err(error) = send_raw(&mut writer, config, packet).await {
-                        break Disconnect { last_error_code: Some(error.code.as_str().into()) };
-                    }
-                }
-            }
-            _ = reconcile.tick(), if pending.is_none() => {
-                let command = query_command(config.version);
-                if let Ok(payload) = encode_application_payload(config.version, command, b"{}", &session_key) {
-                    if let Ok(packet) = encode_frame(config.version, sequence, command, &payload, &session_key, None) {
-                        let request_sequence = sequence;
-                        sequence = sequence.wrapping_add(1);
-                        if let Err(error) = send_raw(&mut writer, config, packet).await {
-                            break Disconnect { last_error_code: Some(error.code.as_str().into()) };
-                        }
-                        pending = Some(Pending {
-                            kind: PendingKind::Query { expected_command: command },
-                            sequence: request_sequence,
-                            deadline: Instant::now() + config.request_timeout,
-                            write_sent: true,
-                            reply: None,
-                            set_reply: None,
-                        });
-                    }
-                }
-            }
-            _ = sleep_until(deadline), if pending.is_some() => {
-                if let Some(item) = pending.take() {
-                    let error = TuyaLocalError::new(
-                        TuyaLocalErrorCode::LanTimeout,
-                        "response_timeout",
-                        "Tuya device response timed out",
-                    )
-                    .with_write_uncertain();
-                    item.fail(error);
-                    break Disconnect { last_error_code: Some("TUYA_LAN_TIMEOUT".into()) };
-                }
-            }
-        }
-    };
-    session_key.zeroize();
-    disconnect
-}
-
-fn resolve_pending_query(item: Pending, dps: Value) {
-    if let Some(reply) = item.reply {
-        let _ = reply.send(Ok(dps));
-    }
-    // SetDp requests are never resolved by status frames.
-    if let Some(set_reply) = item.set_reply {
-        let _ = set_reply.send(Err(TuyaLocalError::new(
-            TuyaLocalErrorCode::ProtocolError,
-            "status",
-            "unexpected set request state",
-        )));
     }
 }
 

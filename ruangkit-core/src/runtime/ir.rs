@@ -11,7 +11,7 @@ use crate::tuya_ir::{
     parse_learned_report, playback_payload, study_exit_payload, study_start_payload, DP_IR_CONTROL,
     DP_IR_LEARNED_REPORT,
 };
-use crate::tuya_session::{LocalSession, SessionEventKind, SessionState};
+use crate::tuya_session::{LocalSession, SessionEventKind, SessionEventSource, SessionState};
 use crate::AppState;
 use serde_json::Value;
 use std::time::Duration;
@@ -124,6 +124,7 @@ pub async fn start_learn(
     command_name: &str,
     timeout_secs: Option<u64>,
     overwrite: bool,
+    request_id: Option<&str>,
 ) -> Result<IrOperationView, IrRuntimeError> {
     if !registry::valid_ir_name(remote_name) || !registry::valid_ir_name(command_name) {
         return Err(IrRuntimeError::Unprocessable(
@@ -133,29 +134,65 @@ pub async fn start_learn(
     let timeout = timeout_secs
         .unwrap_or_else(default_learn_timeout_secs)
         .clamp(5, 120);
+    let request_id = request_id.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(request_id) = request_id {
+        let existing = {
+            let db = state.db.lock().await;
+            registry::get_ir_operation_by_request_id(&db, request_id)
+                .map_err(IrRuntimeError::Unprocessable)?
+        };
+        if let Some(existing) = existing {
+            if existing.device_id == device_id
+                && existing.remote_name == remote_name
+                && existing.command_name.as_deref() == Some(command_name)
+                && existing.timeout_seconds == timeout
+            {
+                return Ok(existing);
+            }
+            return Err(IrRuntimeError::Conflict(
+                "TUYA_IR_REQUEST_CONFLICT: requestId was already used with a different learn request"
+                    .into(),
+            ));
+        }
+    }
     let (native_id, handle, _profile) = local_session_for_canonical(&state, device_id).await?;
     let status = handle.status();
-    if !matches!(
-        status.state,
-        SessionState::Ready | SessionState::Connecting | SessionState::Negotiating
-    ) {
+    if status.state != SessionState::Ready || status.last_inbound_at.is_none() {
         return Err(IrRuntimeError::Unavailable(format!(
             "Tuya Local session is not ready ({})",
             status.state.as_str()
         )));
     }
+    let cancel = CancellationToken::new();
+    let lease = state
+        .device_arbiter
+        .try_acquire(
+            device_id,
+            crate::runtime::operations::OperationKind::IrLearn,
+            Some(cancel.clone()),
+        )
+        .map_err(|busy| {
+            IrRuntimeError::Conflict(format!(
+                "{}: another IR learn or device operation is active",
+                busy.code()
+            ))
+        })?;
     let operation = {
         let db = state.db.lock().await;
-        registry::create_ir_operation(
+        registry::create_ir_operation_with_request(
             &db,
             device_id,
             remote_name,
             command_name,
             timeout,
             overwrite,
+            request_id,
         )
         .map_err(|error| {
-            if error.contains("TUYA_IR_SESSION_BUSY") || error.contains("already active") {
+            if error.contains("TUYA_IR_REQUEST_CONFLICT")
+                || error.contains("TUYA_IR_SESSION_BUSY")
+                || error.contains("already active")
+            {
                 IrRuntimeError::Conflict(error)
             } else if error.contains("not found") || error.contains("removed") {
                 IrRuntimeError::NotFound(error)
@@ -164,7 +201,9 @@ pub async fn start_learn(
             }
         })?
     };
-    let cancel = CancellationToken::new();
+    if operation.state != "queued" {
+        return Ok(operation);
+    }
     state
         .tuya_ir_cancels
         .lock()
@@ -188,10 +227,19 @@ pub async fn start_learn(
             timeout,
             cancel,
             shutdown,
+            lease,
         )
         .await;
     });
     Ok(operation)
+}
+
+struct IrActiveGuard(LocalSession);
+
+impl Drop for IrActiveGuard {
+    fn drop(&mut self) {
+        self.0.set_ir_active(false);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -206,72 +254,116 @@ async fn run_learn(
     timeout_secs: u64,
     cancel: CancellationToken,
     shutdown: CancellationToken,
+    _lease: crate::runtime::operations::OperationLease,
 ) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
-    let generation = handle.status().generation;
+    let status = handle.status();
+    if status.state != SessionState::Ready || status.last_inbound_at.is_none() {
+        update_op(
+            &state,
+            &operation_id,
+            "failed",
+            Some("TUYA_LAN_UNREACHABLE"),
+            Some(false),
+        )
+        .await;
+        finish_cancel(&state, &operation_id).await;
+        return;
+    }
+    let generation = status.generation;
     let mut events = handle.subscribe();
-    update_op(&state, &operation_id, "arming", None, None).await;
-    let study_start_result = tokio::time::timeout_at(
-        deadline,
-        handle.set_dp(DP_IR_CONTROL, Value::String(study_start_payload())),
-    )
-    .await;
-    let study_sent = match &study_start_result {
-        Ok(Ok(())) => true,
-        Ok(Err(error)) => error.write_may_be_sent,
-        Err(_) => false,
-    };
-    match study_start_result {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            let cleanup_ok = if study_sent {
-                cleanup_study(&handle).await
-            } else {
-                true
-            };
-            update_op(
-                &state,
-                &operation_id,
-                "failed",
-                Some(error.code_str()),
-                Some(!cleanup_ok),
-            )
-            .await;
-            log_diagnostic(
-                &state,
-                DiagnosticEvent {
-                    level: "warn",
-                    module: "tuya_ir",
-                    device_ref: &device_id,
-                    traceparent: "",
-                    error_code: error.code_str(),
-                    stage: error.stage,
-                    message: "IR learn could not arm study mode",
-                },
-            )
-            .await;
-            finish_cancel(&state, &operation_id).await;
-            return;
-        }
-        Err(_) => {
-            let cleanup_ok = if study_sent {
-                cleanup_study(&handle).await
-            } else {
-                true
-            };
-            update_op(
-                &state,
-                &operation_id,
-                "timed_out",
-                Some("TUYA_IR_LEARN_TIMEOUT"),
-                Some(!cleanup_ok),
-            )
-            .await;
-            finish_cancel(&state, &operation_id).await;
-            return;
+    let boundary = handle.event_cursor();
+    handle.set_ir_active(true);
+    let _active = IrActiveGuard(handle.clone());
+    update_op(&state, &operation_id, "arming", None, Some(false)).await;
+    let mut possibly_sent = false;
+    let mut arm_failure: Option<(&'static str, &'static str)> = None;
+    if cancel.is_cancelled() || shutdown.is_cancelled() {
+        arm_failure = Some(("cancelled", "TUYA_CANCELLED"));
+    } else if tokio::time::Instant::now() >= deadline {
+        arm_failure = Some(("timed_out", "TUYA_IR_LEARN_TIMEOUT"));
+    } else {
+        let send_result = tokio::select! {
+            _ = cancel.cancelled() => Err(("cancelled", "TUYA_CANCELLED")),
+            _ = shutdown.cancelled() => Err(("cancelled", "TUYA_CANCELLED")),
+            _ = tokio::time::sleep_until(deadline) => Err(("timed_out", "TUYA_IR_LEARN_TIMEOUT")),
+            result = handle.set_dp(DP_IR_CONTROL, Value::String(study_start_payload())) => Ok(result),
+        };
+        match send_result {
+            Ok(Ok(())) => {
+                possibly_sent = true;
+            }
+            Ok(Err(error)) => {
+                // Typed before-send vs possibly-sent evidence from the actor.
+                possibly_sent = error.write_may_be_sent;
+                let _ = error.stage;
+                arm_failure = Some(("failed", error.code_str()));
+                log_diagnostic(
+                    &state,
+                    DiagnosticEvent {
+                        level: "warn",
+                        module: "tuya_ir",
+                        device_ref: &device_id,
+                        traceparent: "",
+                        error_code: error.code_str(),
+                        stage: error.stage,
+                        message: if possibly_sent {
+                            "IR learn arming failed after possible transmission"
+                        } else {
+                            "IR learn could not arm study mode before transmission"
+                        },
+                    },
+                )
+                .await;
+            }
+            Err((op_state, code)) => {
+                // Cancellation/timeout while the arm request is in flight is
+                // conservatively possibly sent and requires cleanup evidence.
+                possibly_sent = true;
+                arm_failure = Some((op_state, code));
+            }
         }
     }
-    update_op(&state, &operation_id, "waiting", None, None).await;
+    if let Some((op_state, error_code)) = arm_failure {
+        // Uncertain outcomes are never reported as confirmed cleanup.
+        let cleanup_ok = if possibly_sent {
+            cleanup_study(&handle).await
+        } else {
+            true
+        };
+        let cleanup_pending = possibly_sent && !cleanup_ok;
+        update_op(
+            &state,
+            &operation_id,
+            op_state,
+            Some(error_code),
+            Some(cleanup_pending),
+        )
+        .await;
+        log_diagnostic(
+            &state,
+            DiagnosticEvent {
+                level: "warn",
+                module: "tuya_ir",
+                device_ref: &device_id,
+                traceparent: "",
+                error_code,
+                stage: "learn_arm",
+                message: &format!(
+                    "IR learn ended in state {op_state}; cleanup {}",
+                    if cleanup_pending {
+                        "pending"
+                    } else {
+                        "confirmed or unnecessary"
+                    }
+                ),
+            },
+        )
+        .await;
+        finish_cancel(&state, &operation_id).await;
+        return;
+    }
+    update_op(&state, &operation_id, "waiting", None, Some(false)).await;
     let mut captured = None;
     let mut terminal: Option<(&'static str, &'static str)> = None;
     loop {
@@ -290,9 +382,22 @@ async fn run_learn(
             }
             event = events.recv() => {
                 match event {
-                    Ok(event) if event.generation == generation => {
+                    Ok(event) => {
+                        if event.generation != generation {
+                            terminal = Some(("failed", "TUYA_UNKNOWN_OUTCOME"));
+                            break;
+                        }
                         match event.kind {
                             SessionEventKind::Dps(dps) => {
+                                // Accept only fresh, unsolicited, post-boundary
+                                // reports from the armed generation. Query
+                                // snapshots and pre-arm/duplicate pushes never
+                                // complete a study.
+                                if event.sequence <= boundary
+                                    || event.source != SessionEventSource::UnsolicitedStatus
+                                {
+                                    continue;
+                                }
                                 if let Some(report_value) = dps.get(DP_IR_LEARNED_REPORT.to_string().as_str()) {
                                     match parse_learned_report(report_value) {
                                         Ok(report) => {
@@ -306,15 +411,19 @@ async fn run_learn(
                                 }
                             }
                             SessionEventKind::State(status) => {
-                                if matches!(status.state, SessionState::Reconnecting | SessionState::AuthError | SessionState::ConfigError | SessionState::Stopped | SessionState::Disconnected) && status.generation == generation {
+                                if !matches!(status.state, SessionState::Ready)
+                                    && status.generation == generation
+                                {
                                     terminal = Some(("failed", "TUYA_UNKNOWN_OUTCOME"));
                                     break;
                                 }
                             }
                         }
                     }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        terminal = Some(("failed", "TUYA_UNKNOWN_OUTCOME"));
+                        break;
+                    }
                     Err(broadcast::error::RecvError::Closed) => {
                         terminal = Some(("failed", "TUYA_UNKNOWN_OUTCOME"));
                         break;
@@ -323,12 +432,13 @@ async fn run_learn(
             }
         }
     }
-    update_op(&state, &operation_id, "cleaning", None, None).await;
-    let cleanup_ok = if captured.is_some() || study_sent {
+    update_op(&state, &operation_id, "cleaning", None, Some(true)).await;
+    let cleanup_ok = if captured.is_some() || possibly_sent {
         cleanup_study(&handle).await
     } else {
         true
     };
+    drop(_active);
     if let Some(report) = captured {
         let cleanup_error = if cleanup_ok {
             None
@@ -372,6 +482,8 @@ async fn run_learn(
             Err(error) => {
                 let code = if error.contains("TUYA_IR_COMMAND_EXISTS") {
                     "TUYA_IR_COMMAND_EXISTS"
+                } else if error.contains("TUYA_IR_OPERATION_TERMINAL") {
+                    "TUYA_IR_OPERATION_TERMINAL"
                 } else {
                     "TUYA_IR_PERSIST_FAILED"
                 };
@@ -399,12 +511,13 @@ async fn run_learn(
             }
         }
     } else if let Some((op_state, error_code)) = terminal {
+        let cleanup_pending = !cleanup_ok;
         update_op(
             &state,
             &operation_id,
             op_state,
             Some(error_code),
-            Some(!cleanup_ok),
+            Some(cleanup_pending),
         )
         .await;
         log_diagnostic(
@@ -418,7 +531,11 @@ async fn run_learn(
                 stage: "learn",
                 message: &format!(
                     "IR learn ended in state {op_state}; cleanup {}",
-                    if cleanup_ok { "confirmed" } else { "pending" }
+                    if cleanup_pending {
+                        "pending"
+                    } else {
+                        "confirmed"
+                    }
                 ),
             },
         )
@@ -511,6 +628,60 @@ pub async fn cancel_operation(
         return Ok(updated);
     }
     Ok(operation)
+}
+
+/// Confirm a pending IR cleanup by re-sending the study-exit command through
+/// the same ready session. Only an acknowledged protocol acceptance clears
+/// `cleanup_required`; failures leave the operation pending for retry.
+pub async fn remediate_operation(
+    state: &AppState,
+    operation_id: &str,
+) -> Result<IrOperationView, IrRuntimeError> {
+    let operation = {
+        let db = state.db.lock().await;
+        registry::get_ir_operation(&db, operation_id)
+            .map_err(IrRuntimeError::Unprocessable)?
+            .ok_or_else(|| IrRuntimeError::NotFound("IR operation not found".into()))?
+    };
+    if !operation.cleanup_required {
+        return Ok(operation);
+    }
+    if !matches!(
+        operation.state.as_str(),
+        "completed" | "failed" | "timed_out" | "cancelled" | "unknown"
+    ) {
+        return Err(IrRuntimeError::Conflict(
+            "IR operation is still active".into(),
+        ));
+    }
+    let (_native_id, handle, _profile) =
+        local_session_for_canonical(state, &operation.device_id).await?;
+    if handle.status().state != SessionState::Ready {
+        return Err(IrRuntimeError::Unavailable(
+            "Tuya Local session is not ready for cleanup remediation".into(),
+        ));
+    }
+    let lease = state
+        .device_arbiter
+        .try_acquire(
+            &operation.device_id,
+            crate::runtime::operations::OperationKind::IrLearn,
+            None,
+        )
+        .map_err(|busy| IrRuntimeError::Conflict(format!("{}: device busy", busy.code())))?;
+    let _ = &lease;
+    if !cleanup_study(&handle).await {
+        return Err(IrRuntimeError::Unavailable(
+            "TUYA_IR_CLEANUP_FAILED: study-exit command was not acknowledged".into(),
+        ));
+    }
+    let updated = {
+        let db = state.db.lock().await;
+        registry::mark_ir_cleanup_confirmed(&db, operation_id)
+            .map_err(IrRuntimeError::Unprocessable)?
+    };
+    let _ = emit_ir_updated(state, &updated.device_id).await;
+    Ok(updated)
 }
 
 pub async fn learn_timeout_default() -> u64 {

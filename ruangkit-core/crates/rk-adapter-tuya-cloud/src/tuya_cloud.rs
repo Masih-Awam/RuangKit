@@ -54,6 +54,7 @@ impl TuyaCloudError {
                 "auth_failed" => "TUYA_CLOUD_AUTH_FAILED",
                 "permission_denied" => "TUYA_CLOUD_PERMISSION_DENIED",
                 "subscription_expired" => "TUYA_CLOUD_SUBSCRIPTION_EXPIRED",
+                "command_rejected" => "TUYA_CLOUD_COMMAND_REJECTED",
                 _ => "TUYA_CLOUD_VENDOR_ERROR",
             },
         }
@@ -434,13 +435,20 @@ impl TuyaCloudClient {
         let id = encode_path_segment(device_id)?;
         let body = serde_json::to_vec(&serde_json::json!({"commands":commands}))
             .map_err(|_| TuyaCloudError::Response)?;
-        let _ = self
+        let result = self
             .request(
                 reqwest::Method::POST,
                 &format!("/v1.0/iot-03/devices/{id}/commands"),
                 Some(body),
             )
             .await?;
+        if result.as_bool() != Some(true) {
+            return Err(TuyaCloudError::Api {
+                code: 0,
+                classification: "command_rejected",
+                message: "Tuya Cloud did not accept the command batch".into(),
+            });
+        }
         Ok(())
     }
 

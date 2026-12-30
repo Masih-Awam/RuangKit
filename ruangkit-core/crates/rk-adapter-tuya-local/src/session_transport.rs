@@ -8,7 +8,7 @@ use crate::tuya::{
 };
 use bytes::BytesMut;
 use rand::{rngs::OsRng, RngCore};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::net::IpAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
@@ -229,6 +229,7 @@ pub(crate) async fn send_raw(
                 "write",
                 "Tuya write timed out",
             )
+            .with_write_uncertain()
         })?
         .map_err(|error| {
             TuyaLocalError::new(
@@ -256,6 +257,40 @@ pub(crate) fn control_command(version: TuyaProtocolVersion) -> u32 {
     }
 }
 
+/// Narrow protocol exception: some devices answer a rejected DP_QUERY with
+/// retcode=1 and the exact plaintext `json obj data unvalid`. Only this exact
+/// payload on a correlated query response is accepted as an empty result; any
+/// other retcode=1 body remains a protocol error.
+pub(crate) fn decode_query_stateless_exception(
+    version: TuyaProtocolVersion,
+    frame: &crate::tuya::TuyaFrame,
+    key: &[u8; 16],
+) -> Result<(), TuyaLocalError> {
+    if frame.retcode != Some(1) {
+        return Err(TuyaLocalError::new(
+            TuyaLocalErrorCode::ProtocolError,
+            "stateless_query",
+            "Tuya query exception requires retcode 1",
+        ));
+    }
+    let plaintext = decode_application_payload(version, frame.command, &frame.payload, key)
+        .map_err(|error| {
+            TuyaLocalError::new(
+                TuyaLocalErrorCode::ProtocolError,
+                "stateless_query",
+                error.to_string(),
+            )
+        })?;
+    if plaintext.as_slice() != b"json obj data unvalid" {
+        return Err(TuyaLocalError::new(
+            TuyaLocalErrorCode::ProtocolError,
+            "stateless_query",
+            "Tuya retcode 1 payload is not the exact stateless query response",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn extract_dps_from_frame(
     version: TuyaProtocolVersion,
     frame: &crate::tuya::TuyaFrame,
@@ -278,9 +313,6 @@ pub(crate) fn extract_dps_from_frame(
             "decode_payload",
             "Tuya payload exceeds bounds",
         ));
-    }
-    if std::str::from_utf8(&plaintext).ok().map(str::trim) == Some("json obj data unvalid") {
-        return Ok(Some(json!({})));
     }
     let value: Value = serde_json::from_slice(&plaintext).map_err(|_| {
         TuyaLocalError::new(

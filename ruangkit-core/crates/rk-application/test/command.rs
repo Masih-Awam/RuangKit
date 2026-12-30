@@ -200,7 +200,7 @@ impl CommandDispatcher for TestDispatcher {
         _device_id: &'a str,
         _capability: &'a Capability,
         _value: &'a Value,
-    ) -> BoxFuture<'a, Result<(), String>> {
+    ) -> BoxFuture<'a, Result<(), DispatchFailure>> {
         Box::pin(async { Ok(()) })
     }
 

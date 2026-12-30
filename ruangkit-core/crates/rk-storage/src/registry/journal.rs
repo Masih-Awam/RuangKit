@@ -12,6 +12,9 @@ fn command_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CommandView> {
         endpoint: (!endpoint.is_empty()).then_some(endpoint),
         status: CommandStatus::parse(&status_text).unwrap_or(CommandStatus::Unknown),
         error: row.get(7)?,
+        error_code: row.get(12)?,
+        error_stage: row.get(13)?,
+        error_kind: row.get(14)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         expires_at: row.get(10)?,
@@ -21,7 +24,7 @@ fn command_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CommandView> {
 }
 
 const COMMAND_COLUMNS: &str =
-    "id,device_id,request_id,capability,value_json,endpoint,status,error,created_at,updated_at,expires_at,principal";
+    "id,device_id,request_id,capability,value_json,endpoint,status,error,created_at,updated_at,expires_at,principal,error_code,error_stage,error_kind";
 
 pub fn find_command_by_request(
     db: &Connection,
@@ -83,10 +86,23 @@ pub fn update_command_status(
     status: CommandStatus,
     error: Option<&str>,
 ) -> Result<Option<CommandView>, String> {
+    update_command_outcome(db, id, status, error, None, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_command_outcome(
+    db: &Connection,
+    id: &str,
+    status: CommandStatus,
+    error: Option<&str>,
+    error_code: Option<&str>,
+    error_stage: Option<&str>,
+    error_kind: Option<&str>,
+) -> Result<Option<CommandView>, String> {
     let now = now_iso();
     db.execute(
-        "UPDATE command_journal SET status=?2, error=?3, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?4) ELSE dispatched_at END WHERE id=?1",
-        params![id, status.as_str(), error, now],
+        "UPDATE command_journal SET status=?2, error=?3, error_code=?5, error_stage=?6, error_kind=?7, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?4) ELSE dispatched_at END WHERE id=?1",
+        params![id, status.as_str(), error, now, error_code, error_stage, error_kind],
     )
     .map_err(|error| error.to_string())?;
     get_command(db, id)

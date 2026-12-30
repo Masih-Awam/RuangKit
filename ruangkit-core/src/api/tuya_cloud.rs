@@ -19,23 +19,6 @@ use secrecy::SecretString;
 use serde_json::{json, Value};
 
 use super::cloud::{parse_tuya_commands, tuya_cloud_client};
-use super::util::resync_registry_and_emit;
-
-fn cloud_failure(status: StatusCode, title: &str, error: &TuyaCloudError, trace: &str) -> Response {
-    let response = problem_typed(
-        status,
-        title,
-        &error.safe_message(),
-        trace,
-        error.code(),
-        error.stage(),
-        error.retryable(),
-    );
-    if let Some(code) = error.vendor_code() {
-        let _ = code;
-    }
-    response
-}
 
 pub(crate) async fn tuya_cloud_configure(
     State(state): State<AppState>,
@@ -198,13 +181,20 @@ fn query_cloud_devices(db: &rusqlite::Connection) -> Result<Vec<Value>, Response
     let rows = statement
         .query_map([], |row| {
             let status: String = row.get(5)?;
+            let items =
+                serde_json::from_str::<Vec<crate::tuya_cloud::TuyaCloudStatusItem>>(&status)
+                    .unwrap_or_default();
+            let status_value = serde_json::to_value(
+                crate::runtime::tuya_observation::filter_cloud_status(&items),
+            )
+            .unwrap_or_else(|_| json!([]));
             Ok(json!({
                 "id": row.get::<_, String>(0)?,
                 "name": row.get::<_, String>(1)?,
                 "category": row.get::<_, String>(2)?,
                 "productName": row.get::<_, String>(3)?,
                 "online": row.get::<_, i64>(4)? != 0,
-                "status": serde_json::from_str::<Value>(&status).unwrap_or_else(|_| json!([])),
+                "status": status_value,
                 "updatedAtIso": row.get::<_, String>(6)?,
                 "hasLocalKey": !row.get::<_, String>(7)?.is_empty(),
             }))
@@ -233,284 +223,7 @@ fn query_cloud_devices(db: &rusqlite::Connection) -> Result<Vec<Value>, Response
     })
 }
 
-async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Value>, Response> {
-    let enabled: Option<i64> = {
-        let db = state.db.lock().await;
-        db.query_row(
-            "SELECT enabled FROM tuya_cloud_config WHERE id='default'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten()
-    };
-    if enabled == Some(0) {
-        return Err(problem_typed(
-            StatusCode::CONFLICT,
-            "Tuya Cloud disabled",
-            "Tuya Cloud is explicitly disabled; enable it before syncing",
-            trace,
-            "TUYA_CLOUD_DISABLED",
-            "sync",
-            false,
-        ));
-    }
-    let (client, uid, _region) = match tuya_cloud_client(state).await {
-        Ok(value) => value,
-        Err(error) => {
-            {
-                let db = state.db.lock().await;
-                let _ = crate::registry::update_cloud_sync_result(
-                    &db,
-                    false,
-                    Some("TUYA_CLOUD_NOT_CONFIGURED"),
-                    Some(&error),
-                );
-            }
-            return Err(problem_typed(
-                StatusCode::BAD_REQUEST,
-                "Tuya Cloud not configured",
-                &error,
-                trace,
-                "TUYA_CLOUD_NOT_CONFIGURED",
-                "sync",
-                false,
-            ));
-        }
-    };
-    let devices = match client
-        .sync_devices(if uid.is_empty() { None } else { Some(&uid) })
-        .await
-    {
-        Ok(devices) => devices,
-        Err(error) => {
-            {
-                let db = state.db.lock().await;
-                let _ = crate::registry::update_cloud_sync_result(
-                    &db,
-                    false,
-                    Some(error.code()),
-                    Some(&error.safe_message()),
-                );
-            }
-            log_diagnostic(
-                state,
-                DiagnosticEvent {
-                    level: "warn",
-                    module: "tuya_cloud",
-                    device_ref: "tuya_cloud",
-                    traceparent: trace,
-                    error_code: error.code(),
-                    stage: error.stage(),
-                    message: &error.safe_message(),
-                },
-            )
-            .await;
-            let status = match error {
-                TuyaCloudError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-                TuyaCloudError::Transport | TuyaCloudError::Status | TuyaCloudError::Response => {
-                    StatusCode::BAD_GATEWAY
-                }
-                TuyaCloudError::Api { .. } => StatusCode::BAD_GATEWAY,
-                _ => StatusCode::BAD_REQUEST,
-            };
-            return Err(cloud_failure(
-                status,
-                "Tuya Cloud sync failed",
-                &error,
-                trace,
-            ));
-        }
-    };
-    let mut previous_specs = std::collections::BTreeMap::new();
-    {
-        let db = state.db.lock().await;
-        for device in &devices {
-            if let Ok(Some(spec)) = crate::registry::get_cloud_specification(&db, &device.id) {
-                previous_specs.insert(device.id.clone(), spec);
-            }
-        }
-    }
-    let mut spec_results: Vec<(String, Result<TuyaCloudSpecification, TuyaCloudError>)> =
-        Vec::new();
-    for device in &devices {
-        let result = client.fetch_specification(&device.id).await;
-        spec_results.push((device.id.clone(), result));
-    }
-    let mut diagnostics = Vec::new();
-    let now = now_iso();
-    let db = state.db.lock().await;
-    for device in &devices {
-        let status = serde_json::to_string(&device.status).unwrap_or_else(|_| "[]".into());
-        let encrypted_key = if device.local_key().is_empty() {
-            String::new()
-        } else {
-            match state.secrets.encrypt(device.local_key()) {
-                Ok(value) => value,
-                Err(_) => {
-                    return Err(problem_typed(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Persistence failed",
-                        "Could not protect Tuya device local key",
-                        trace,
-                        "TUYA_STORAGE_ERROR",
-                        "sync",
-                        false,
-                    ))
-                }
-            }
-        };
-        let spec_version = spec_results
-            .iter()
-            .find(|(id, _)| id == &device.id)
-            .and_then(|(_, result)| result.as_ref().ok())
-            .map(|spec| {
-                format!(
-                    "{}:{}",
-                    spec.category,
-                    spec.functions.len() + spec.status.len()
-                )
-            })
-            .unwrap_or_default();
-        if db
-            .execute(
-                "INSERT INTO tuya_cloud_devices(id,name,category,product_name,product_id,spec_version,online,ip,status_json,local_key,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,product_id=CASE WHEN excluded.product_id!='' THEN excluded.product_id ELSE tuya_cloud_devices.product_id END,spec_version=CASE WHEN excluded.spec_version!='' THEN excluded.spec_version ELSE tuya_cloud_devices.spec_version END,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,local_key=CASE WHEN excluded.local_key!='' THEN excluded.local_key ELSE tuya_cloud_devices.local_key END,updated_at=excluded.updated_at",
-                rusqlite::params![
-                    device.id,
-                    device.name,
-                    device.category,
-                    device.product_name,
-                    device.product_id,
-                    spec_version,
-                    device.online as i64,
-                    device.ip,
-                    status,
-                    encrypted_key,
-                    now
-                ],
-            )
-            .is_err()
-        {
-            return Err(problem_typed(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Persistence failed",
-                "Could not persist Tuya Cloud devices",
-                trace,
-                "TUYA_STORAGE_ERROR",
-                "sync",
-                true,
-            ));
-        }
-    }
-    // Specification cache: status-only entries remain free of credential data.
-    for (device_id, result) in &spec_results {
-        match result {
-            Ok(spec) => {
-                let value = serde_json::to_value(spec).unwrap_or(Value::Null);
-                let _ = crate::registry::save_cloud_specification(
-                    &db,
-                    device_id,
-                    &value,
-                    "tuya_cloud_openapi_specification",
-                );
-            }
-            Err(error) => {
-                if previous_specs.contains_key(device_id) {
-                    let _ = crate::registry::mark_cloud_specification_stale(&db, device_id);
-                }
-                diagnostics.push(json!({
-                    "deviceId": device_id,
-                    "errorCode": error.code(),
-                    "stage": error.stage(),
-                    "retryable": error.retryable(),
-                    "detail": error.safe_message(),
-                }));
-            }
-        }
-    }
-    crate::registry::sync_legacy_devices(&db, &state.core_id).map_err(|error| {
-        problem_typed(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Registry sync failed",
-            &error,
-            trace,
-            "TUYA_STORAGE_ERROR",
-            "sync_registry",
-            true,
-        )
-    })?;
-    for device in &devices {
-        let Some(canonical) = crate::registry::device_id_for_binding(
-            &db,
-            crate::registry::ADAPTER_TUYA_CLOUD,
-            &device.id,
-            "",
-        )
-        .ok()
-        .flatten() else {
-            continue;
-        };
-        if let Ok(Some((spec_value, _provenance, _stale, _fetched))) =
-            crate::registry::get_cloud_specification(&db, &device.id)
-        {
-            if let Ok(spec) = serde_json::from_value::<TuyaCloudSpecification>(spec_value) {
-                let build = build_cloud_profile(&spec);
-                if let Some(profile) = build.profile {
-                    let _ = crate::registry::apply_auto_profile(
-                        &db,
-                        &state.core_id,
-                        &canonical,
-                        &profile,
-                        "cloud_spec",
-                    );
-                }
-            }
-        }
-    }
-    let _ = crate::registry::update_cloud_sync_result(&db, true, None, None);
-    drop(db);
-    // A successful Cloud sync never touches Local rows; however Cloud response
-    // objects intentionally omit local_key (skip_serializing in the adapter).
-    if let Some(sender) = state.telemetry.lock().await.clone() {
-        for device in &devices {
-            let metrics: serde_json::Map<String, Value> = device
-                .status
-                .iter()
-                .map(|status| (status.code.clone(), status.value.clone()))
-                .collect();
-            let packet = json!({"kind":"tuya_conn","deviceId":device.id,"metrics":metrics,"online":device.online,"receivedAtIso":now});
-            let _ = sender.try_send(format!("tuya_conn::{}:", device.id), packet);
-        }
-    }
-    resync_registry_and_emit(state).await;
-    log_diagnostic(
-        state,
-        DiagnosticEvent {
-            level: if diagnostics.is_empty() {
-                "info"
-            } else {
-                "warn"
-            },
-            module: "tuya_cloud",
-            device_ref: "tuya_cloud",
-            traceparent: trace,
-            error_code: if diagnostics.is_empty() {
-                "TUYA_CLOUD_SYNC_READY"
-            } else {
-                "TUYA_CLOUD_SPEC_PARTIAL"
-            },
-            stage: "sync",
-            message: &format!(
-                "synced {} Cloud devices; specification diagnostics {}",
-                devices.len(),
-                diagnostics.len()
-            ),
-        },
-    )
-    .await;
-    Ok(diagnostics)
-}
+use super::tuya_cloud_sync::sync_inner;
 
 pub(crate) async fn tuya_cloud_command(
     State(state): State<AppState>,
@@ -560,9 +273,58 @@ pub(crate) async fn tuya_cloud_command(
                 .into_response()
         }
     };
+    {
+        let db = state.db.lock().await;
+        let enabled: i64 = db
+            .query_row(
+                "SELECT enabled FROM tuya_cloud_config WHERE id='default'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        if enabled == 0 {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Tuya Cloud disabled",
+                "Tuya Cloud is explicitly disabled; no command was transmitted",
+                &traceparent,
+                "TUYA_CLOUD_DISABLED",
+                "validate",
+                false,
+            );
+        }
+    }
     match client.send_commands(device_id, &commands).await {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Ok(()) => {
+            {
+                let db = state.db.lock().await;
+                let _ = crate::registry::update_cloud_command_result(&db, "accepted", None);
+            }
+            Json(json!({"ok": true, "outcome": "accepted"})).into_response()
+        }
         Err(error) => {
+            let error_kind = if error.write_may_be_sent() {
+                "unknown_outcome"
+            } else if error.retryable() || matches!(error, TuyaCloudError::Region) {
+                "not_sent"
+            } else {
+                "rejected"
+            };
+            {
+                let db = state.db.lock().await;
+                let _ = crate::registry::update_cloud_command_result(
+                    &db,
+                    if error_kind == "unknown_outcome" {
+                        "unknown"
+                    } else {
+                        "rejected"
+                    },
+                    Some(error.code()),
+                );
+            }
             log_diagnostic(
                 &state,
                 DiagnosticEvent {
@@ -576,16 +338,27 @@ pub(crate) async fn tuya_cloud_command(
                 },
             )
             .await;
-            cloud_failure(
-                if matches!(&error, TuyaCloudError::RateLimited) {
-                    StatusCode::TOO_MANY_REQUESTS
-                } else {
-                    StatusCode::BAD_GATEWAY
-                },
-                "Tuya Cloud command failed",
-                &error,
-                &traceparent,
+            let status = if matches!(&error, TuyaCloudError::RateLimited) {
+                StatusCode::TOO_MANY_REQUESTS
+            } else if matches!(&error, TuyaCloudError::Region) {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (
+                status,
+                Json(json!({
+                    "ok": false,
+                    "error": error.safe_message(),
+                    "errorCode": error.code(),
+                    "errorKind": error_kind,
+                    "outcome": if error_kind == "unknown_outcome" { "unknown" } else { "not_applied" },
+                    "stage": error.stage(),
+                    "retryable": error.retryable(),
+                    "traceId": traceparent.get(3..11).unwrap_or("--------"),
+                })),
             )
+                .into_response()
         }
     }
 }
@@ -632,6 +405,9 @@ pub(crate) async fn cloud_status(
         None => ("unavailable", "not_configured"),
         Some(status) if !status.configured => ("unavailable", "needs_credentials"),
         Some(status) if !status.enabled => ("disabled", "disabled"),
+        Some(status) if status.last_sync_status == "ready" && spec_stale > 0 => {
+            ("degraded", "connected")
+        }
         Some(status) if status.last_sync_status == "ready" => ("ready", "connected"),
         Some(status) if status.last_sync_status == "error" => ("degraded", "error"),
         Some(_) => ("degraded", "configured"),
@@ -650,6 +426,11 @@ pub(crate) async fn cloud_status(
         "lastErrorMessage": status.as_ref().and_then(|value| value.last_error_message.clone()),
         "deviceCount": device_count,
         "specificationCache": {"cached": spec_cached, "stale": spec_stale},
+        "command": {
+            "lastCommandAt": status.as_ref().and_then(|value| value.last_command_at.clone()),
+            "lastCommandStatus": status.as_ref().map(|value| value.last_command_status.clone()).unwrap_or_default(),
+            "lastCommandErrorCode": status.as_ref().and_then(|value| value.last_command_error_code.clone()),
+        },
         "pulsarStatus": "disconnected",
     }))
     .into_response()

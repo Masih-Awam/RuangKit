@@ -4,6 +4,33 @@
 
 use crate::AppState;
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(60);
+const DIAGNOSTIC_LIMIT_PER_WINDOW: u32 = 60;
+
+fn diagnostic_allowed(key: &str) -> bool {
+    static WINDOWS: OnceLock<Mutex<HashMap<String, (Instant, u32)>>> = OnceLock::new();
+    let windows = WINDOWS.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = windows.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    if guard.len() > 2048 {
+        guard.retain(|_, (started, _)| now.duration_since(*started) < DIAGNOSTIC_WINDOW);
+    }
+    let entry = guard.entry(key.to_owned()).or_insert((now, 0));
+    if now.duration_since(entry.0) >= DIAGNOSTIC_WINDOW {
+        *entry = (now, 0);
+    }
+    if entry.1 >= DIAGNOSTIC_LIMIT_PER_WINDOW {
+        return false;
+    }
+    entry.1 = entry.1.saturating_add(1);
+    true
+}
 
 pub fn sanitize_message(input: &str) -> String {
     input
@@ -53,6 +80,15 @@ pub async fn log_diagnostic(state: &AppState, event: DiagnosticEvent<'_>) {
     ));
     let trace = sanitize_identifier(traceparent);
     let device = sanitize_identifier(device_ref);
+    let rate_key = format!(
+        "{}:{}:{}",
+        sanitize_identifier(module),
+        device,
+        sanitize_identifier(error_code)
+    );
+    if !diagnostic_allowed(&rate_key) {
+        return;
+    }
     let db = state.db.lock().await;
     let _ = db.execute(
         "INSERT INTO core_logs(id,timestamp,level,module,device_id,message,traceparent) VALUES(?1,?2,?3,?4,?5,?6,?7)",

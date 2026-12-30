@@ -11,6 +11,9 @@ type CloudConfigRow = (
     String,
     Option<String>,
     Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
 );
 
 #[derive(Clone, Debug)]
@@ -22,6 +25,9 @@ pub struct CloudConfigStatus {
     pub last_sync_status: String,
     pub last_error_code: Option<String>,
     pub last_error_message: Option<String>,
+    pub last_command_at: Option<String>,
+    pub last_command_status: String,
+    pub last_command_error_code: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -64,14 +70,75 @@ pub fn save_cloud_specification(
     specification: &Value,
     provenance: &str,
 ) -> Result<(), String> {
+    save_cloud_specification_versioned(db, device_id, specification, provenance, "", "")
+}
+
+pub fn save_cloud_specification_versioned(
+    db: &Connection,
+    device_id: &str,
+    specification: &Value,
+    provenance: &str,
+    category: &str,
+    product_id: &str,
+) -> Result<(), String> {
     if !specification.is_object() {
         return Err("Specification must be a JSON object".into());
     }
     db.execute(
-        "INSERT INTO tuya_cloud_specifications(device_id,specification_json,provenance,fetched_at,stale) VALUES(?1,?2,?3,?4,0) ON CONFLICT(device_id) DO UPDATE SET specification_json=excluded.specification_json,provenance=excluded.provenance,fetched_at=excluded.fetched_at,stale=0",
-        params![device_id, specification.to_string(), provenance, now_iso()],
+        "INSERT INTO tuya_cloud_specifications(device_id,specification_json,provenance,fetched_at,stale,category,product_id) VALUES(?1,?2,?3,?4,0,?5,?6) ON CONFLICT(device_id) DO UPDATE SET specification_json=excluded.specification_json,provenance=excluded.provenance,fetched_at=excluded.fetched_at,stale=0,category=excluded.category,product_id=excluded.product_id",
+        params![
+            device_id,
+            specification.to_string(),
+            provenance,
+            now_iso(),
+            category,
+            product_id
+        ],
     )
     .map_err(|error| format!("Could not persist Cloud specification: {error}"))?;
+    Ok(())
+}
+
+pub fn cloud_specification_fresh(
+    db: &Connection,
+    device_id: &str,
+    product_id: &str,
+    ttl_seconds: i64,
+) -> Result<bool, String> {
+    let row: Option<(String, i64, String)> = db
+        .query_row(
+            "SELECT fetched_at,stale,product_id FROM tuya_cloud_specifications WHERE device_id=?1",
+            [device_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((fetched_at, stale, stored_product)) = row else {
+        return Ok(false);
+    };
+    if stale != 0 {
+        return Ok(false);
+    }
+    if !product_id.is_empty() && !stored_product.is_empty() && stored_product != product_id {
+        return Ok(false);
+    }
+    let Ok(fetched) = chrono::DateTime::parse_from_rfc3339(&fetched_at) else {
+        return Ok(false);
+    };
+    let age = chrono::Utc::now().signed_duration_since(fetched.with_timezone(&chrono::Utc));
+    Ok(age.num_seconds() >= 0 && age.num_seconds() <= ttl_seconds.max(0))
+}
+
+pub fn update_cloud_command_result(
+    db: &Connection,
+    status: &str,
+    error_code: Option<&str>,
+) -> Result<(), String> {
+    db.execute(
+        "UPDATE tuya_cloud_config SET last_command_at=?1,last_command_status=?2,last_command_error_code=?3,updated_at=?1 WHERE id='default'",
+        params![now_iso(), status, error_code],
+    )
+    .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -129,7 +196,7 @@ pub fn update_cloud_sync_result(
 pub fn cloud_config_status(db: &Connection) -> Result<Option<CloudConfigStatus>, String> {
     let row: Option<CloudConfigRow> = db
         .query_row(
-            "SELECT region,client_id,enabled,last_sync_at,last_sync_status,last_error_code,last_error_message FROM tuya_cloud_config WHERE id='default'",
+            "SELECT region,client_id,enabled,last_sync_at,last_sync_status,last_error_code,last_error_message,last_command_at,last_command_status,last_command_error_code FROM tuya_cloud_config WHERE id='default'",
             [],
             |row| {
                 Ok((
@@ -140,6 +207,9 @@ pub fn cloud_config_status(db: &Connection) -> Result<Option<CloudConfigStatus>,
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
                 ))
             },
         )
@@ -154,6 +224,9 @@ pub fn cloud_config_status(db: &Connection) -> Result<Option<CloudConfigStatus>,
             last_sync_status,
             last_error_code,
             last_error_message,
+            last_command_at,
+            last_command_status,
+            last_command_error_code,
         )| CloudConfigStatus {
             region,
             configured: !client_id.is_empty(),
@@ -162,6 +235,9 @@ pub fn cloud_config_status(db: &Connection) -> Result<Option<CloudConfigStatus>,
             last_sync_status,
             last_error_code,
             last_error_message,
+            last_command_at,
+            last_command_status,
+            last_command_error_code,
         },
     ))
 }

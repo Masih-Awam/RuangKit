@@ -279,3 +279,117 @@ pub(crate) async fn resolve_local_key(
     }
     Ok(plaintext)
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreviousLocal {
+    pub(crate) device_id: String,
+    pub(crate) local_key: String,
+    pub(crate) ip: String,
+    pub(crate) version: String,
+    pub(crate) name: String,
+    pub(crate) dp_index: i64,
+    pub(crate) dp_code: String,
+    pub(crate) dps_json: String,
+    pub(crate) online: i64,
+    pub(crate) enabled: i64,
+    pub(crate) connection_state: String,
+    pub(crate) last_success_at: Option<String>,
+    pub(crate) last_failure_at: Option<String>,
+    pub(crate) last_error_code: Option<String>,
+    pub(crate) product_key: String,
+    pub(crate) product_id: String,
+    pub(crate) firmware: String,
+    pub(crate) profile_id: String,
+    pub(crate) ir_profile: String,
+    pub(crate) updated_at: String,
+}
+
+pub(crate) fn load_previous_local(
+    db: &rusqlite::Connection,
+    device_id: &str,
+) -> Result<Option<PreviousLocal>, String> {
+    db.query_row(
+        "SELECT device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,enabled,connection_state,last_success_at,last_failure_at,last_error_code,product_key,product_id,firmware,profile_id,ir_profile,updated_at FROM tuya_local_devices WHERE device_id=?1",
+        [device_id],
+        |row| {
+            Ok(PreviousLocal {
+                device_id: row.get(0)?,
+                local_key: row.get(1)?,
+                ip: row.get(2)?,
+                version: row.get(3)?,
+                name: row.get(4)?,
+                dp_index: row.get(5)?,
+                dp_code: row.get(6)?,
+                dps_json: row.get(7)?,
+                online: row.get(8)?,
+                enabled: row.get(9)?,
+                connection_state: row.get(10)?,
+                last_success_at: row.get(11)?,
+                last_failure_at: row.get(12)?,
+                last_error_code: row.get(13)?,
+                product_key: row.get(14)?,
+                product_id: row.get(15)?,
+                firmware: row.get(16)?,
+                profile_id: row.get(17)?,
+                ir_profile: row.get(18)?,
+                updated_at: row.get(19)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|error| error.to_string())
+}
+
+pub(crate) fn restore_previous_local(
+    db: &rusqlite::Connection,
+    previous: Option<&PreviousLocal>,
+    device_id: &str,
+) -> Result<(), String> {
+    match previous {
+        Some(prev) => {
+            db.execute(
+                "INSERT OR REPLACE INTO tuya_local_devices(device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,enabled,connection_state,last_success_at,last_failure_at,last_error_code,product_key,product_id,firmware,profile_id,ir_profile,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                rusqlite::params![
+                    prev.device_id,
+                    prev.local_key,
+                    prev.ip,
+                    prev.version,
+                    prev.name,
+                    prev.dp_index,
+                    prev.dp_code,
+                    prev.dps_json,
+                    prev.online,
+                    prev.enabled,
+                    prev.connection_state,
+                    prev.last_success_at,
+                    prev.last_failure_at,
+                    prev.last_error_code,
+                    prev.product_key,
+                    prev.product_id,
+                    prev.firmware,
+                    prev.profile_id,
+                    prev.ir_profile,
+                    prev.updated_at,
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        None => {
+            db.execute(
+                "DELETE FROM tuya_local_devices WHERE device_id=?1",
+                [device_id],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn filter_visible_dps(profile: &str, dps: &Value) -> Value {
+    let Some(map) = dps.as_object() else {
+        return Value::Object(Default::default());
+    };
+    Value::Object(crate::runtime::tuya_observation::filter_local_dps(
+        profile, map,
+    ))
+}

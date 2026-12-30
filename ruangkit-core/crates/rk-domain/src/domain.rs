@@ -159,6 +159,8 @@ pub struct Capability {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_class: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<String>>,
 }
 
@@ -180,6 +182,7 @@ impl Capability {
             step: None,
             enum_values: None,
             device_class: None,
+            display_name: None,
             fields: None,
         }
     }
@@ -296,6 +299,12 @@ pub struct CommandView {
     pub status: CommandStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub expires_at: String,
