@@ -117,14 +117,18 @@ and exit codes `0`/`1`/`2`.
   install/status/restart/stop/start/uninstall` succeeded, ran as uid 1000, kept
   the same `coreId` across restarts, answered `/health`, and removed the unit on
   uninstall.
-- The repository secret `CORE_SIGNING_KEY` itself is still unreadable from
-  tooling. Added `.github/workflows/signing-key-check.yml`, a non-publishing
-  check that derives only the public key from the secret and compares it to the
-  pinned `install.sh`/`install.ps1` values without printing either key.
+- The repository secret `CORE_SIGNING_KEY` is write-only from tooling. Added
+  `.github/workflows/signing-key-check.yml`, a non-publishing check that derives
+  only the public key from the secret and compares it to the pinned
+  `install.sh`/`install.ps1` values without printing either key. GitHub Actions
+  run `52724789610` (`verify-pinned-signing-key`) **passed** on `dev` HEAD
+  `6277afd`, confirming the repository secret matches both pinned installer
+  public keys.
 - Not yet validated: a real release tag / publishing workflow run, production
   signed artifacts, installed-binary updater upgrade/rejection, and native
-  Windows/macOS installer lifecycle. These require maintainer approval to
-  publish/tag and platforms unavailable in the local environment.
+  Windows/macOS installer lifecycle (including `install.ps1`). These require
+  maintainer approval to publish/tag and platforms unavailable in the local
+  environment.
 
 ### Docker and Compose
 
@@ -169,12 +173,31 @@ and exit codes `0`/`1`/`2`.
   RUSTSEC-2026-0543, `rustls-pemfile` RUSTSEC-2025-0134; no fixed upgrades).
 - `npm audit --omit=dev`: 0 vulnerabilities.
 
+### GitHub Actions / PR checks (HEAD `6277afd`)
+
+- CI run `52724798548` (`verify`, push `dev`): **SUCCESS** — `npm ci`, lint,
+  line check (0 violations), 5/5 script tests, 55 files / 144 tests, real
+  Mosquitto runtime integration, Rust fmt/clippy, 101 library + 11 binary + 2
+  contract tests.
+- Runtime Integration run `52724789450` (`home-assistant`): **SUCCESS** — real
+  Home Assistant 2026.12.4 + Mosquitto 2.0.22 with the updated randomized
+  credential scripts.
+- Verify Core signing key pin run `52724789610`: **SUCCESS**.
+- Pull request #4 `verify` check run `52724789436`: **PASS**.
+- GitGuardian external PR check remains **FAIL** because it scans all 75 PR
+  commits and the earlier commits `a9dcb48`/`a030ee0` contained test-only
+  fixture passwords (`pass-one` in a Rust test and `ha-pass` in a runtime test
+  script). Current HEAD no longer contains these literals and runtime scripts
+  generate random credentials; no real credential was exposed. Rewriting
+  history/force-pushing is disallowed by repository policy, so maintainer
+  dismissal/resolution of the test-fixture findings is required.
+
 ### Remaining beta limitations / open issue #3 items
 
 - Release signing production workflow/tag, published signed artifacts, and
-  real-installed updater upgrade/rejection verification (require maintainer
-  approval to publish a release and confirmation of the secret pin via the new
-  workflow).
+  real-installed updater upgrade/rejection verification (the secret pin match
+  is now confirmed by run `52724789610`; producing/publishing signed artifacts
+  requires maintainer approval to tag/release).
 - Native Windows and macOS installer lifecycle/upgrade/uninstall validation.
 - Physical Tuya and Zigbee/Zigbee2MQTT device matrix and live duplicate
   discovery coexistence (only basic physical IR functionality is maintainer
