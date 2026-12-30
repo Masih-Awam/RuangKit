@@ -42,11 +42,13 @@ fn test_state() -> AppState {
         local_mqtt_stop: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         tuya_sessions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         tuya_ir_cancels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        tuya_bridges: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         local_status: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         secrets,
         core_id,
         events,
         command_locks: Arc::new(crate::command::CommandLocks::default()),
+        device_arbiter: Arc::new(crate::runtime::operations::DeviceArbiter::default()),
         northbound: Arc::new(tokio::sync::Mutex::new(None)),
         shutdown: tokio_util::sync::CancellationToken::new(),
     }

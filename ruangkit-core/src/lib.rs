@@ -1,3 +1,5 @@
+#![recursion_limit = "512"]
+
 pub mod api;
 pub mod command;
 pub mod config;
@@ -47,11 +49,14 @@ pub struct AppState {
     pub tuya_ir_cancels: Arc<
         tokio::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
     >,
+    pub tuya_bridges:
+        Arc<tokio::sync::Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>>,
     pub local_status: Arc<tokio::sync::Mutex<std::collections::HashMap<String, String>>>,
     pub secrets: Arc<secret_store::SecretStore>,
     pub core_id: String,
     pub events: tokio::sync::broadcast::Sender<domain::CanonicalEvent>,
     pub command_locks: Arc<command::CommandLocks>,
+    pub device_arbiter: Arc<runtime::operations::DeviceArbiter>,
     pub northbound: Arc<tokio::sync::Mutex<Option<northbound::NorthboundHandle>>>,
     pub shutdown: tokio_util::sync::CancellationToken,
 }
@@ -69,6 +74,20 @@ impl AppState {
         for (_, token) in self.local_mqtt_stop.lock().await.drain() {
             token.cancel();
         }
+        let ir_tokens: Vec<_> = self
+            .tuya_ir_cancels
+            .lock()
+            .await
+            .drain()
+            .map(|(_, t)| t)
+            .collect();
+        for token in ir_tokens {
+            token.cancel();
+        }
+        let wait_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(7);
+        while self.device_arbiter.has_ir_leases() && tokio::time::Instant::now() < wait_deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
         let sessions: Vec<_> = self
             .tuya_sessions
             .lock()
@@ -78,6 +97,16 @@ impl AppState {
             .collect();
         for handle in sessions {
             handle.shutdown().await;
+        }
+        let bridges: Vec<_> = self
+            .tuya_bridges
+            .lock()
+            .await
+            .drain()
+            .map(|(_, handle)| handle)
+            .collect();
+        for bridge in bridges {
+            let _ = bridge.await;
         }
         if let Some(session) = self.cloud_mqtt.lock().await.take() {
             session.stop.cancel();
@@ -108,6 +137,7 @@ pub async fn build_state(
     let core_id = registry::ensure_core_id(&db)?;
     registry::sync_legacy_devices(&db, &core_id).map_err(std::io::Error::other)?;
     registry::recover_ir_operations(&db).map_err(std::io::Error::other)?;
+    runtime::tuya_observation::sanitize_sensitive_ir_caches(&db).map_err(std::io::Error::other)?;
     let (events, _) = tokio::sync::broadcast::channel(512);
     let state = AppState {
         config: Arc::new(config),
@@ -119,11 +149,13 @@ pub async fn build_state(
         local_mqtt_stop: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         tuya_sessions: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         tuya_ir_cancels: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        tuya_bridges: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         local_status: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         secrets,
         core_id,
         events,
         command_locks: Arc::new(command::CommandLocks::default()),
+        device_arbiter: Arc::new(runtime::operations::DeviceArbiter::default()),
         northbound: Arc::new(tokio::sync::Mutex::new(None)),
         shutdown: tokio_util::sync::CancellationToken::new(),
     };

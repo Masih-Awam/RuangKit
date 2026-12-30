@@ -5,6 +5,7 @@ use crate::runtime::adapters::local_mqtt_client;
 use crate::AppState;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -316,7 +317,11 @@ where
             Ok(key) => {
                 let version = crate::tuya_local::parse_version(&record.version)
                     .expect("saved Tuya version was validated");
-                start_tuya_session(state, record.device_id, record.ip, key, version).await;
+                if let Err(error) =
+                    start_tuya_session(state, record.device_id, record.ip, key, version).await
+                {
+                    errors.push(error);
+                }
             }
             Err(error) => {
                 if let Ok(db) = state.db.try_lock() {
@@ -358,23 +363,67 @@ pub(crate) fn tuya_test_seams() -> (bool, u16) {
     (allow_loopback, port)
 }
 
-/// Replace the single owner for an enrolled Local device. The previous task is
-/// cancelled and joined before the new connection starts so no competing
-/// socket can exist for the same device.
+/// Serialized lifecycle guard for one Local device. Holding this guard prevents
+/// a competing connect/rotate/disconnect/remove/shutdown and cancels/waits for
+/// an active IR study session before any lifecycle mutation starts.
+pub(crate) struct TuyaLifecycleGuard {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    _lease: crate::runtime::operations::OperationLease,
+}
+
+pub(crate) async fn acquire_tuya_lifecycle(
+    state: &AppState,
+    native_id: &str,
+) -> Result<TuyaLifecycleGuard, String> {
+    let lock = state
+        .command_locks
+        .lock_for(&format!("tuya-lifecycle:{native_id}"))
+        .lock_owned()
+        .await;
+    let arbiter_key = {
+        let db = state.db.lock().await;
+        crate::runtime::tuya_observation::canonical_for_native(
+            &db,
+            crate::registry::ADAPTER_TUYA_LOCAL,
+            native_id,
+        )?
+        .unwrap_or_else(|| format!("tuya-local:{native_id}"))
+    };
+    let lease = crate::runtime::operations::acquire_lifecycle(
+        &state.device_arbiter,
+        &arbiter_key,
+        Duration::from_secs(12),
+    )
+    .await
+    .map_err(|busy| busy.code().to_owned())?;
+    Ok(TuyaLifecycleGuard {
+        _lock: lock,
+        _lease: lease,
+    })
+}
+
+/// Replace the single owner for an enrolled Local device. Callers already
+/// holding a lifecycle guard for the same native id use the `_locked` variant.
 pub(crate) async fn start_tuya_session(
     state: &AppState,
     device_id: String,
     ip: String,
     local_key: [u8; 16],
     version: crate::tuya::TuyaProtocolVersion,
-) {
-    let lock = state
-        .command_locks
-        .lock_for(&format!("tuya-session:{device_id}"));
-    let _guard = lock.lock().await;
-    if let Some(old) = state.tuya_sessions.lock().await.remove(&device_id) {
-        old.shutdown().await;
-    }
+) -> Result<(), String> {
+    let _guard = acquire_tuya_lifecycle(state, &device_id).await?;
+    start_tuya_session_locked(state, device_id, ip, local_key, version).await
+}
+
+/// Start/replace the session while the caller owns `acquire_tuya_lifecycle`.
+pub(crate) async fn start_tuya_session_locked(
+    state: &AppState,
+    device_id: String,
+    ip: String,
+    local_key: [u8; 16],
+    version: crate::tuya::TuyaProtocolVersion,
+) -> Result<(), String> {
+    stop_tuya_session_locked(state, &device_id).await;
     let (allow_loopback_test, port) = tuya_test_seams();
     let mut config =
         crate::tuya_session::SessionConfig::new(device_id.clone(), ip, local_key, version);
@@ -390,9 +439,12 @@ pub(crate) async fn start_tuya_session(
                 .await
                 .insert(device_id.clone(), handle);
             let state_clone = state.clone();
-            tokio::spawn(async move {
-                bridge_tuya_session(state_clone, device_id, instance_id, events).await;
+            let bridge_id = device_id.clone();
+            let bridge = tokio::spawn(async move {
+                bridge_tuya_session(state_clone, bridge_id, instance_id, events).await;
             });
+            state.tuya_bridges.lock().await.insert(device_id, bridge);
+            Ok(())
         }
         Err(error) => {
             let db = state.db.lock().await;
@@ -404,16 +456,24 @@ pub(crate) async fn start_tuya_session(
                 false,
                 Some(error.code_str()),
             );
+            Err(error.code_str().to_owned())
         }
     }
 }
 
-pub(crate) async fn stop_tuya_session(state: &AppState, device_id: &str) -> bool {
+pub(crate) async fn stop_tuya_session_locked(state: &AppState, device_id: &str) -> bool {
     let handle = state.tuya_sessions.lock().await.remove(device_id);
+    let bridge = state.tuya_bridges.lock().await.remove(device_id);
     if let Some(handle) = handle {
         handle.shutdown().await;
+        if let Some(bridge) = bridge {
+            let _ = bridge.await;
+        }
         true
     } else {
+        if let Some(bridge) = bridge {
+            bridge.abort();
+        }
         false
     }
 }
@@ -424,25 +484,33 @@ async fn bridge_tuya_session(
     instance_id: u64,
     mut events: tokio::sync::broadcast::Receiver<crate::tuya_session::SessionEvent>,
 ) {
-    use crate::tuya_session::{SessionEventKind, SessionState};
+    use crate::runtime::tuya_observation::{
+        filter_local_dps, local_ir_profile_locked, observe_local_availability_locked,
+        observe_local_dps_locked,
+    };
+    use crate::tuya_session::{SessionEventKind, SessionEventSource, SessionState};
     loop {
         let event = match events.recv().await {
             Ok(event) => event,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                let db = state.db.lock().await;
+                let _ = insert_core_log(
+                    &db,
+                    "tuya_local",
+                    &native_id,
+                    &format!("session event stream lagged; skipped {skipped} updates"),
+                );
+                continue;
+            }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         };
         // Ignore any event from a session generation that has already been
         // replaced or removed. This prevents an old task from updating state
         // for a newer session owner.
-        let active_id = state
-            .tuya_sessions
-            .lock()
-            .await
-            .get(&native_id)
-            .map(crate::tuya_session::LocalSession::instance_id);
-        if active_id != Some(instance_id) {
+        let active = state.tuya_sessions.lock().await.get(&native_id).cloned();
+        let Some(active) = active.filter(|item| item.instance_id() == instance_id) else {
             break;
-        }
+        };
         match event.kind {
             SessionEventKind::State(status) => {
                 let online = match status.state {
@@ -468,20 +536,19 @@ async fn bridge_tuya_session(
                         success,
                         error_code.as_deref(),
                     );
-                    if online.is_some() {
-                        if let Ok(Some(canonical_id)) = crate::registry::device_id_for_binding(
+                    if let Some(is_online) = online {
+                        let availability = if is_online {
+                            crate::domain::Availability::Online
+                        } else {
+                            crate::domain::Availability::Offline
+                        };
+                        if let Ok(list) = observe_local_availability_locked(
                             &db,
-                            crate::registry::ADAPTER_TUYA_LOCAL,
+                            &state.core_id,
                             &native_id,
-                            "",
+                            availability,
                         ) {
-                            if let Ok(outcome) = crate::registry::refresh_legacy_state(
-                                &db,
-                                &state.core_id,
-                                &canonical_id,
-                            ) {
-                                canonical.extend(outcome.events);
-                            }
+                            canonical.extend(list);
                         }
                     }
                 }
@@ -498,60 +565,50 @@ async fn bridge_tuya_session(
                 }
             }
             SessionEventKind::Dps(dps) => {
-                let Some(dps) = dps.as_object() else { continue };
-                let filtered: serde_json::Map<String, Value> = dps
-                    .iter()
-                    .filter(|(key, _)| key.as_str() != "201" && key.as_str() != "202")
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                if filtered.is_empty() {
+                let Some(dps) = dps.as_object().cloned() else {
+                    continue;
+                };
+                // Only the active generation's actual protocol frames can
+                // contribute evidence; old-generation events are discarded.
+                if active.status().generation != event.generation {
                     continue;
                 }
-                let received_at = now_iso();
+                let source = match event.source {
+                    SessionEventSource::UnsolicitedStatus => "unsolicited_status",
+                    SessionEventSource::QueryResponse => "query_response",
+                    SessionEventSource::Session => "session",
+                };
                 let mut canonical = Vec::new();
-                let merged: Value;
+                let filtered;
                 {
                     let db = state.db.lock().await;
-                    let existing: Option<String> = db
-                        .query_row(
-                            "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
-                            [&native_id],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .ok()
-                        .flatten();
-                    let mut map = existing
-                        .as_deref()
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                        .and_then(|value| value.as_object().cloned())
-                        .unwrap_or_default();
-                    for (key, value) in &filtered {
-                        map.insert(key.clone(), value.clone());
-                    }
-                    merged = Value::Object(map.clone());
-                    let _ = db.execute(
-                        "UPDATE tuya_local_devices SET dps_json=?2,online=1,connection_state='ready',last_success_at=?3,last_error_code=NULL,updated_at=?3 WHERE device_id=?1",
-                        rusqlite::params![native_id, merged.to_string(), received_at],
-                    );
-                    if let Ok(Some(canonical_id)) = crate::registry::device_id_for_binding(
+                    let ir_profile = local_ir_profile_locked(&db, &native_id);
+                    filtered = filter_local_dps(&ir_profile, &dps);
+                    if let Ok(list) = observe_local_dps_locked(
                         &db,
-                        crate::registry::ADAPTER_TUYA_LOCAL,
+                        &state.core_id,
                         &native_id,
-                        "",
+                        &dps,
+                        Some(event.generation),
+                        source,
+                        &event.timestamp,
                     ) {
-                        if let Ok(outcome) = crate::registry::refresh_legacy_state(
-                            &db,
-                            &state.core_id,
-                            &canonical_id,
-                        ) {
-                            canonical.extend(outcome.events);
-                        }
+                        canonical.extend(list);
                     }
                 }
-                if let Some(sender) = state.telemetry.lock().await.clone() {
-                    let packet = json!({"kind":"tuya_local","deviceId":native_id,"dps":merged,"online":true,"receivedAtIso":received_at});
-                    let _ = sender.try_send(format!("tuya_local:::{}:", native_id), packet);
+                if !filtered.is_empty() {
+                    if let Some(sender) = state.telemetry.lock().await.clone() {
+                        let packet = json!({
+                            "kind":"tuya_local",
+                            "deviceId":native_id,
+                            "dps":Value::Object(filtered),
+                            "online":true,
+                            "generation":event.generation,
+                            "source":source,
+                            "receivedAtIso":event.timestamp,
+                        });
+                        let _ = sender.try_send(format!("tuya_local:::{}:", native_id), packet);
+                    }
                 }
                 for event in canonical {
                     let _ = state.events.send(event);

@@ -18,6 +18,7 @@ fn capability(
         step: None,
         enum_values: None,
         device_class: None,
+        display_name: None,
         fields: None,
     }
 }
@@ -362,6 +363,7 @@ fn stateless_action_capabilities_publish_button_and_parse_press_only() {
         step: None,
         enum_values: None,
         device_class: Some("Power".into()),
+        display_name: None,
         fields: None,
     });
     let capabilities: Vec<(String, Capability)> = device

@@ -123,7 +123,7 @@ async fn posts_signed_control_commands() {
             200,
             r#"{"success":true,"result":{"access_token":"t","expire_time":3600}}"#,
         ),
-        (200, r#"{"success":true,"result":{}}"#),
+        (200, r#"{"success":true,"result":true}"#),
     ])
     .await;
     let client = local_test(base);
@@ -211,5 +211,40 @@ async fn specification_fetch_parses_documented_shape_and_preserves_vendor_codes(
         let error = client.fetch_status("dev-1").await.unwrap_err();
         assert_eq!(error.code(), expected);
         assert_eq!(error.vendor_code(), Some(code));
+    }
+}
+
+#[tokio::test]
+async fn command_false_or_invalid_result_is_rejected_without_uncertainty() {
+    for result in ["false", "{}", "null", "\"ok\""] {
+        let body = format!(r#"{{"success":true,"result":{result}}}"#);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for response_body in [
+                r#"{"success":true,"result":{"access_token":"t","expire_time":3600}}"#.to_owned(),
+                body,
+            ] {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = vec![0; 8192];
+                let _ = stream.read(&mut request).await;
+                let response = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response_body}", response_body.len());
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let error = local_test(format!("http://{address}"))
+            .send_commands(
+                "dev-1",
+                &[TuyaCloudCommand {
+                    code: "switch_1".into(),
+                    value: Value::Bool(true),
+                }],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "TUYA_CLOUD_COMMAND_REJECTED");
+        assert!(!error.write_may_be_sent());
     }
 }

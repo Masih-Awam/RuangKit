@@ -86,6 +86,29 @@ pub(super) async fn remove_device(
             trace_of(&trace),
         );
     }
+    let local_bindings: Vec<String> = {
+        let db = state.db.lock().await;
+        registry::load_device_bindings(&db, &id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(adapter, _, _, _)| adapter == registry::ADAPTER_TUYA_LOCAL)
+            .map(|(_, native_id, _, _)| native_id)
+            .collect()
+    };
+    let mut guards = Vec::new();
+    for native_id in &local_bindings {
+        match crate::runtime::sessions::acquire_tuya_lifecycle(&state, native_id).await {
+            Ok(guard) => guards.push(guard),
+            Err(message) => {
+                return problem(
+                    StatusCode::CONFLICT,
+                    "Tuya device busy",
+                    &format!("Could not remove device while operation is active: {message}"),
+                    trace_of(&trace),
+                );
+            }
+        }
+    }
     let outcome = {
         let db = state.db.lock().await;
         let bindings = registry::load_device_bindings(&db, &id).unwrap_or_default();
@@ -108,20 +131,12 @@ pub(super) async fn remove_device(
     };
     match outcome {
         Ok(bindings) => {
-            let mut sessions = Vec::new();
-            {
-                let mut map = state.tuya_sessions.lock().await;
-                for (adapter, native_id, _, _) in &bindings {
-                    if adapter == registry::ADAPTER_TUYA_LOCAL {
-                        if let Some(handle) = map.remove(native_id) {
-                            sessions.push(handle);
-                        }
-                    }
+            for (adapter, native_id, _, _) in &bindings {
+                if adapter == registry::ADAPTER_TUYA_LOCAL {
+                    crate::runtime::sessions::stop_tuya_session_locked(&state, native_id).await;
                 }
             }
-            for handle in sessions {
-                handle.shutdown().await;
-            }
+            drop(guards);
             let removed_at = now_iso();
             let _ = state.events.send(crate::domain::CanonicalEvent {
                 event_type: "device_removed".into(),
@@ -191,7 +206,7 @@ pub(super) async fn restore_device(
                         crate::tuya_local::decode_local_key(&key_text),
                         crate::tuya_local::parse_version(&version),
                     ) {
-                        crate::runtime::sessions::start_tuya_session(
+                        let _ = crate::runtime::sessions::start_tuya_session(
                             &state, native_id, ip, key, version,
                         )
                         .await;

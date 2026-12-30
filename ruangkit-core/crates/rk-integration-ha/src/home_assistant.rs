@@ -437,8 +437,9 @@ pub fn build_entities_for_device(
                 let state_topic = ha_state_topic(gateway_base, &device.id, &entity_id);
                 let command_topic = ha_command_topic(gateway_base, &device.id, &entity_id);
                 let label = capability
-                    .device_class
+                    .display_name
                     .clone()
+                    .or_else(|| capability.device_class.clone())
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| capability_label(&capability.id).to_owned());
                 let unique_id = format!(

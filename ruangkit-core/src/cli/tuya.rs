@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::time::Duration;
 
+#[path = "tuya_ir_ops.rs"]
+mod ir_ops;
+
 fn print_tuya_help(out: &mut dyn Write) -> CliResult<()> {
     writeln!(
         out,
@@ -80,7 +83,7 @@ fn validate_ir_command_id(id: &str) -> CliResult<()> {
     }
 }
 
-fn validate_ir_op_id(id: &str) -> CliResult<()> {
+pub(super) fn validate_ir_op_id(id: &str) -> CliResult<()> {
     if id.starts_with("iro_") && id.len() == 36 && id[4..].bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(())
     } else {
@@ -104,7 +107,7 @@ fn valid_command_id(id: &str) -> bool {
     id.len() == 36 && id.starts_with("cmd_") && id[4..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-async fn get_json(path: &str, out: &mut dyn Write) -> CliResult<()> {
+pub(super) async fn get_json(path: &str, out: &mut dyn Write) -> CliResult<()> {
     let (status, value) = api_request("GET", path, None).await?;
     if !(200..300).contains(&status) {
         return Err(format!("HTTP {status}: {}", error_summary(&value)).into());
@@ -113,7 +116,7 @@ async fn get_json(path: &str, out: &mut dyn Write) -> CliResult<()> {
     Ok(())
 }
 
-fn error_summary(value: &Value) -> String {
+pub(super) fn error_summary(value: &Value) -> String {
     let detail = value
         .get("detail")
         .and_then(Value::as_str)
@@ -290,7 +293,7 @@ async fn local_ir_command(rest: &[String], stdout: &mut dyn Write) -> CliResult<
         "learn" => {
             let parsed = ParsedArgs::parse(
                 args,
-                &["--remote", "--command", "--timeout"],
+                &["--remote", "--command", "--timeout", "--request-id"],
                 &["--overwrite"],
             )?;
             let positionals = parsed.require_positionals("tuya local ir learn", 1)?;
@@ -321,6 +324,12 @@ async fn local_ir_command(rest: &[String], stdout: &mut dyn Write) -> CliResult<
             }
             if parsed.has("--overwrite") {
                 body["overwrite"] = json!(true);
+            }
+            if let Some(request_id) = parsed.value("--request-id") {
+                if request_id.is_empty() || request_id.len() > 128 {
+                    return usage("--request-id must be 1..128 characters");
+                }
+                body["requestId"] = json!(request_id);
             }
             let (status, value) =
                 api_request("POST", "/api/v1/tuya/local/ir/learn", Some(body)).await?;
@@ -458,31 +467,8 @@ async fn local_ir_command(rest: &[String], stdout: &mut dyn Write) -> CliResult<
             )
             .await
         }
-        "operation" => {
-            let parsed = ParsedArgs::parse(args, &[], &[])?;
-            let positionals = parsed.require_positionals("tuya local ir operation", 1)?;
-            validate_ir_op_id(&positionals[0])?;
-            get_json(
-                &format!("/api/v1/tuya/local/ir/operations/{}", positionals[0]),
-                stdout,
-            )
-            .await
-        }
-        "cancel" => {
-            let parsed = ParsedArgs::parse(args, &[], &[])?;
-            let positionals = parsed.require_positionals("tuya local ir cancel", 1)?;
-            validate_ir_op_id(&positionals[0])?;
-            let (status, value) = api_request(
-                "DELETE",
-                &format!("/api/v1/tuya/local/ir/operations/{}", positionals[0]),
-                None,
-            )
-            .await?;
-            if !(200..300).contains(&status) {
-                return Err(format!("HTTP {status}: {}", error_summary(&value)).into());
-            }
-            writeln!(stdout, "{}", serde_json::to_string_pretty(&value)?)?;
-            Ok(())
+        "operation" | "cancel" | "remediate" => {
+            ir_ops::handle_ir_operation_action(action, args, stdout).await
         }
         "remotes" | "codes" => {
             if action == "remotes" {

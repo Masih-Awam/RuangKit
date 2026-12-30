@@ -201,7 +201,6 @@ pub fn refresh_legacy_state(
 ) -> Result<ObservationOutcome, String> {
     ensure_device_isolation(db, device_id)?;
     let bindings = load_device_bindings(db, device_id)?;
-    let mut observed_at = now_iso();
     let mut selected: Option<(Map<String, Value>, Availability)> = None;
     for binding in &bindings {
         let values = raw_values_for_binding(db, device_id, binding)?;
@@ -219,56 +218,13 @@ pub fn refresh_legacy_state(
             Some((_, existing_availability))
                 if *existing_availability != Availability::Online && online =>
             {
-                selected = Some((values, availability))
+                selected = Some((values, availability));
             }
             _ => {}
         }
     }
-    if bindings.iter().any(|binding| {
-        matches!(
-            binding.0.as_str(),
-            ADAPTER_TUYA_LOCAL | ADAPTER_TUYA_CLOUD | ADAPTER_ZIGBEE
-        )
-    }) {
-        let timestamps: Vec<String> = bindings
-            .iter()
-            .filter_map(|binding| {
-                let (table, column) = match binding.0.as_str() {
-                    ADAPTER_TUYA_LOCAL => ("tuya_local_devices", "device_id"),
-                    ADAPTER_TUYA_CLOUD => ("tuya_cloud_devices", "id"),
-                    ADAPTER_ZIGBEE => ("zigbee_devices", "ieee_address"),
-                    _ => return None,
-                };
-                let sql = match table {
-                    "tuya_local_devices" => {
-                        "SELECT updated_at FROM tuya_local_devices WHERE device_id=?1"
-                    }
-                    "tuya_cloud_devices" => "SELECT updated_at FROM tuya_cloud_devices WHERE id=?1",
-                    _ => "SELECT updated_at FROM zigbee_devices WHERE ieee_address=?1",
-                };
-                let _ = column;
-                db.query_row(sql, [&binding.1], |row| row.get::<_, String>(0))
-                    .optional()
-                    .ok()
-                    .flatten()
-                    .filter(|value| !value.is_empty())
-            })
-            .collect();
-        if let Some(latest) = timestamps.into_iter().max() {
-            observed_at = latest;
-        }
-    }
-    let Some((values, availability)) = selected else {
-        return observe_state(db, core_id, device_id, &Map::new(), None, &observed_at);
-    };
-    observe_state(
-        db,
-        core_id,
-        device_id,
-        &values,
-        Some(availability),
-        &observed_at,
-    )
+    let (values, availability) = selected.unwrap_or((Map::new(), Availability::Unknown));
+    apply_cached_state(db, core_id, device_id, &values, Some(availability))
 }
 
 // ---------------------------------------------------------------------------

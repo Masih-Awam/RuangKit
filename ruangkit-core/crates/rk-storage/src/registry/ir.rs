@@ -43,24 +43,7 @@ pub struct IrCodeRecord {
     pub raw_code: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IrOperationView {
-    pub id: String,
-    pub device_id: String,
-    pub remote_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command_name: Option<String>,
-    pub state: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_code: Option<String>,
-    pub cleanup_required: bool,
-    pub created_at: String,
-    pub updated_at: String,
-    pub deadline_at: String,
-}
-
-fn opaque_id(prefix: &str) -> String {
+pub(super) fn opaque_id(prefix: &str) -> String {
     format!("{prefix}{}", uuid::Uuid::new_v4().simple())
 }
 
@@ -82,7 +65,7 @@ pub fn ir_capability_id(code_id: &str) -> String {
     value
 }
 
-fn ensure_active_device(db: &Connection, device_id: &str) -> Result<(), String> {
+pub(super) fn ensure_active_device(db: &Connection, device_id: &str) -> Result<(), String> {
     if !valid_device_id(device_id) {
         return Err("Invalid device ID".into());
     }
@@ -115,27 +98,9 @@ fn code_view_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrCodeView> {
     })
 }
 
-fn operation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrOperationView> {
-    Ok(IrOperationView {
-        id: row.get(0)?,
-        device_id: row.get(1)?,
-        remote_name: row.get(2)?,
-        command_name: row.get(3)?,
-        state: row.get(4)?,
-        error_code: row.get(5)?,
-        cleanup_required: row.get::<_, i64>(6)? != 0,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
-        deadline_at: row.get(9)?,
-    })
-}
-
 const REMOTE_COLUMNS: &str = "id,device_id,name,created_at,updated_at";
 const CODE_COLUMNS: &str =
     "id,remote_id,command_name,encoding_format,profile,head,created_at,updated_at";
-const OPERATION_COLUMNS: &str =
-    "id,device_id,remote_name,command_name,state,error_code,cleanup_required,created_at,updated_at,deadline_at";
-
 pub fn create_ir_remote(
     db: &Connection,
     device_id: &str,
@@ -447,7 +412,8 @@ pub fn project_ir_code_action(
         CapabilityAccess::WriteOnly,
         ValueType::String,
     );
-    capability.device_class = Some(command_name.chars().take(64).collect());
+    capability.display_name = Some(command_name.chars().take(64).collect());
+    capability.enum_values = Some(vec![json!("press")]);
     store_capability(
         db,
         device_id,
@@ -474,224 +440,6 @@ pub fn project_all_ir_actions(db: &Connection, device_id: &str) -> Result<usize,
         project_ir_code_action(db, device_id, code_id, name)?;
     }
     Ok(rows.len())
-}
-
-pub fn create_ir_operation(
-    db: &Connection,
-    device_id: &str,
-    remote_name: &str,
-    command_name: &str,
-    timeout_secs: u64,
-    overwrite: bool,
-) -> Result<IrOperationView, String> {
-    ensure_active_device(db, device_id)?;
-    if !valid_ir_name(remote_name) || !valid_ir_name(command_name) {
-        return Err("Invalid IR remote or command name".into());
-    }
-    let timeout_secs = timeout_secs.clamp(5, 120);
-    let active: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM tuya_ir_operations WHERE device_id=?1 AND state IN ('queued','arming','waiting','captured','cleaning')",
-            [device_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if active > 0 {
-        return Err(
-            "TUYA_IR_SESSION_BUSY: another IR learn operation is active for this device".into(),
-        );
-    }
-    let id = opaque_id("iro_");
-    let created = chrono::Utc::now();
-    let deadline = created + chrono::Duration::seconds(timeout_secs as i64);
-    let now = created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let deadline_at = deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    db.execute(
-        "INSERT INTO tuya_ir_operations(id,device_id,remote_name,command_name,state,error_code,cleanup_required,overwrite,created_at,updated_at,deadline_at) VALUES(?1,?2,?3,?4,'queued',NULL,0,?5,?6,?6,?7)",
-        params![id, device_id, remote_name, command_name, overwrite as i64, now, deadline_at],
-    )
-    .map_err(|error| format!("Could not create IR operation: {error}"))?;
-    get_ir_operation(db, &id)?.ok_or_else(|| "IR operation write failed".into())
-}
-
-pub fn get_ir_operation(db: &Connection, id: &str) -> Result<Option<IrOperationView>, String> {
-    let sql = format!("SELECT {OPERATION_COLUMNS} FROM tuya_ir_operations WHERE id=?1");
-    db.query_row(&sql, [id], operation_from_row)
-        .optional()
-        .map_err(|error| error.to_string())
-}
-
-pub fn list_ir_operations(
-    db: &Connection,
-    device_id: Option<&str>,
-    limit: usize,
-) -> Result<Vec<IrOperationView>, String> {
-    let limit = limit.clamp(1, 100);
-    let mut output = Vec::new();
-    if let Some(device_id) = device_id {
-        let sql = format!(
-            "SELECT {OPERATION_COLUMNS} FROM tuya_ir_operations WHERE device_id=?1 ORDER BY created_at DESC,id DESC LIMIT ?2"
-        );
-        let mut statement = db.prepare(&sql).map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map(params![device_id, limit as i64], operation_from_row)
-            .map_err(|error| error.to_string())?;
-        for row in rows {
-            output.push(row.map_err(|error| error.to_string())?);
-        }
-    } else {
-        let sql = format!(
-            "SELECT {OPERATION_COLUMNS} FROM tuya_ir_operations ORDER BY created_at DESC,id DESC LIMIT ?1"
-        );
-        let mut statement = db.prepare(&sql).map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map([limit as i64], operation_from_row)
-            .map_err(|error| error.to_string())?;
-        for row in rows {
-            output.push(row.map_err(|error| error.to_string())?);
-        }
-    }
-    Ok(output)
-}
-
-pub fn update_ir_operation(
-    db: &Connection,
-    id: &str,
-    state: &str,
-    command_name: Option<&str>,
-    error_code: Option<&str>,
-    cleanup_required: Option<bool>,
-) -> Result<IrOperationView, String> {
-    let allowed = [
-        "queued",
-        "arming",
-        "waiting",
-        "captured",
-        "cleaning",
-        "completed",
-        "failed",
-        "timed_out",
-        "cancelled",
-        "unknown",
-    ];
-    if !allowed.contains(&state) {
-        return Err("Invalid IR operation state".into());
-    }
-    let changed = db
-        .execute(
-            "UPDATE tuya_ir_operations SET state=?2,command_name=COALESCE(?3,command_name),error_code=?4,cleanup_required=COALESCE(?5,cleanup_required),updated_at=?6 WHERE id=?1",
-            params![
-                id,
-                state,
-                command_name,
-                error_code,
-                cleanup_required.map(|value| value as i64),
-                now_iso()
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-    if changed == 0 {
-        return Err("IR operation not found".into());
-    }
-    get_ir_operation(db, id)?.ok_or_else(|| "IR operation not found".into())
-}
-
-pub fn recover_ir_operations(db: &Connection) -> Result<usize, String> {
-    let now = now_iso();
-    let changed = db
-        .execute(
-            "UPDATE tuya_ir_operations SET state='failed', error_code='TUYA_IR_OPERATION_INTERRUPTED', cleanup_required=1, updated_at=?1 WHERE state IN ('queued','arming','waiting','captured','cleaning')",
-            [&now],
-        )
-        .map_err(|error| error.to_string())?;
-    Ok(changed)
-}
-
-/// Persist a validated learned code and operation completion atomically.
-#[allow(clippy::too_many_arguments)]
-pub fn complete_ir_learn(
-    db: &Connection,
-    operation_id: &str,
-    encoding_format: &str,
-    raw_code: &str,
-    head: Option<&str>,
-    profile: &str,
-    cleanup_required: bool,
-    error_code: Option<&str>,
-) -> Result<(IrOperationView, IrCodeView), String> {
-    let operation =
-        get_ir_operation(db, operation_id)?.ok_or_else(|| "IR operation not found".to_owned())?;
-    let command_name = operation
-        .command_name
-        .clone()
-        .ok_or_else(|| "IR operation has no command name".to_owned())?;
-    let overwrite: i64 = db
-        .query_row(
-            "SELECT overwrite FROM tuya_ir_operations WHERE id=?1",
-            [operation_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    db.execute_batch("SAVEPOINT complete_ir_learn")
-        .map_err(|e| e.to_string())?;
-    let result = (|| -> Result<IrCodeView, String> {
-        let remote = match db
-            .query_row(
-                "SELECT id FROM tuya_ir_remotes WHERE device_id=?1 AND name=?2",
-                params![operation.device_id, operation.remote_name],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?
-        {
-            Some(id) => get_ir_remote(db, &id)?.ok_or_else(|| "IR remote not found".to_owned())?,
-            None => create_ir_remote(db, &operation.device_id, &operation.remote_name)?,
-        };
-        upsert_ir_code(
-            db,
-            &remote.id,
-            &command_name,
-            encoding_format,
-            raw_code,
-            head,
-            profile,
-            overwrite != 0,
-        )
-    })();
-    match result {
-        Ok(code) => {
-            db.execute_batch("RELEASE complete_ir_learn")
-                .map_err(|e| e.to_string())?;
-            update_ir_operation(
-                db,
-                operation_id,
-                "completed",
-                Some(&command_name),
-                error_code,
-                Some(cleanup_required),
-            )?;
-            let updated = get_ir_operation(db, operation_id)?
-                .ok_or_else(|| "IR operation not found".to_owned())?;
-            Ok((updated, code))
-        }
-        Err(error) => {
-            let _ = db.execute_batch("ROLLBACK TO complete_ir_learn; RELEASE complete_ir_learn");
-            let code = if error.contains("TUYA_IR_COMMAND_EXISTS") {
-                "TUYA_IR_COMMAND_EXISTS"
-            } else {
-                "TUYA_IR_PERSIST_FAILED"
-            };
-            let _ = update_ir_operation(
-                db,
-                operation_id,
-                "failed",
-                Some(&command_name),
-                Some(code),
-                Some(cleanup_required),
-            );
-            Err(error)
-        }
-    }
 }
 
 /// Resolve the IR code referenced by a canonical action mapping.

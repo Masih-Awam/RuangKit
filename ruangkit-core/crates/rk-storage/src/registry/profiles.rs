@@ -116,6 +116,18 @@ fn parse_capability_definition(value: &Value) -> Result<ParsedCapability, String
         Some(Value::String(value)) if value.len() <= 64 => Some(value.clone()),
         _ => return Err("Invalid capability deviceClass".into()),
     };
+    let display_name = match object
+        .get("displayName")
+        .or_else(|| object.get("display_name"))
+    {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value))
+            if !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control) =>
+        {
+            Some(value.clone())
+        }
+        _ => return Err("Invalid capability displayName".into()),
+    };
     let fields = match object.get("fields") {
         None | Some(Value::Null) => None,
         Some(Value::Array(fields))
@@ -179,6 +191,7 @@ fn parse_capability_definition(value: &Value) -> Result<ParsedCapability, String
         step,
         enum_values,
         device_class,
+        display_name,
         fields,
     };
     Ok((
@@ -544,7 +557,7 @@ pub(super) fn store_capability(
     mappings: &[(String, Value)],
 ) -> Result<(), String> {
     db.execute(
-        "INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type,unit,min,max,step,enum_json,device_class,fields_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(device_id,endpoint,capability_id) DO UPDATE SET kind=excluded.kind,access=excluded.access,value_type=excluded.value_type,unit=excluded.unit,min=excluded.min,max=excluded.max,step=excluded.step,enum_json=excluded.enum_json,device_class=excluded.device_class,fields_json=excluded.fields_json",
+        "INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type,unit,min,max,step,enum_json,device_class,display_name,fields_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(device_id,endpoint,capability_id) DO UPDATE SET kind=excluded.kind,access=excluded.access,value_type=excluded.value_type,unit=excluded.unit,min=excluded.min,max=excluded.max,step=excluded.step,enum_json=excluded.enum_json,device_class=excluded.device_class,display_name=excluded.display_name,fields_json=excluded.fields_json",
         params![
             device_id,
             endpoint,
@@ -558,6 +571,7 @@ pub(super) fn store_capability(
             capability.step,
             capability.enum_values.as_ref().map(|values| Value::Array(values.clone()).to_string()),
             capability.device_class,
+            capability.display_name,
             capability.fields.as_ref().map(|fields| json!(fields).to_string()),
         ],
     )

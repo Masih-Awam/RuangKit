@@ -11,7 +11,8 @@ fn parse_capability_row(
         CapabilityAccess::parse(&row.get::<_, String>(2)?).unwrap_or(CapabilityAccess::ReadOnly);
     let value_type = ValueType::parse(&row.get::<_, String>(3)?).unwrap_or(ValueType::String);
     let enum_json: Option<String> = row.get(8)?;
-    let fields_json: Option<String> = row.get(10)?;
+    let display_name: Option<String> = row.get(10)?;
+    let fields_json: Option<String> = row.get(11)?;
     Ok((
         endpoint,
         Capability {
@@ -25,6 +26,7 @@ fn parse_capability_row(
             step: row.get(7)?,
             enum_values: enum_json.and_then(|text| serde_json::from_str(&text).ok()),
             device_class: row.get(9)?,
+            display_name,
             fields: fields_json.and_then(|text| serde_json::from_str(&text).ok()),
         },
     ))
@@ -36,11 +38,11 @@ pub fn load_capabilities(
 ) -> Result<Vec<(String, Capability)>, String> {
     let mut statement = db
         .prepare(
-            "SELECT capability_id,kind,access,value_type,unit,min,max,step,enum_json,device_class,fields_json,endpoint FROM device_capabilities WHERE device_id=?1 ORDER BY endpoint, capability_id",
+            "SELECT capability_id,kind,access,value_type,unit,min,max,step,enum_json,device_class,display_name,fields_json,endpoint FROM device_capabilities WHERE device_id=?1 ORDER BY endpoint, capability_id",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
-        .query_map([device_id], |row| parse_capability_row(row.get(11)?, row))
+        .query_map([device_id], |row| parse_capability_row(row.get(12)?, row))
         .map_err(|error| error.to_string())?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|error| error.to_string())
@@ -278,7 +280,10 @@ fn effective_availability(
     let Some(observed) =
         observed_at.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
     else {
-        return (Availability::Stale, true);
+        // Availability evidence without property observations may be Online
+        // (for example an explicitly configured adapter), but it has no data
+        // timestamp to age out; data freshness is tracked by observed_at.
+        return (Availability::Online, false);
     };
     let age = (now - observed.with_timezone(&chrono::Utc)).num_seconds();
     if age > stale_after_seconds() {

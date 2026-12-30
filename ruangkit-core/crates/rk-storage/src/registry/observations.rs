@@ -1,3 +1,11 @@
+//! Canonical observation and cached-state writers.
+//!
+//! Actionable device evidence flows through `observe_state_with_evidence`,
+//! which merges only observed property keys, refuses stale generations/times,
+//! and confirms pending commands only from a specific fresh observed value.
+//! Cache refreshes and profile reapplication use `apply_cached_state`, which
+//! never confirms commands and never rewrites observation timestamps.
+
 use super::*;
 use crate::domain::values_equal;
 
@@ -8,6 +16,20 @@ pub struct ObservationOutcome {
     pub confirmed_commands: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct ObservationEvidence {
+    pub adapter: String,
+    pub native_id: String,
+    pub generation: Option<u64>,
+    pub source: String,
+}
+
+fn parse_iso(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
+}
+
 pub fn observe_state(
     db: &Connection,
     core_id: &str,
@@ -15,6 +37,205 @@ pub fn observe_state(
     values: &Map<String, Value>,
     availability: Option<Availability>,
     observed_at: &str,
+) -> Result<ObservationOutcome, String> {
+    observe_state_with_evidence(
+        db,
+        core_id,
+        device_id,
+        values,
+        availability,
+        observed_at,
+        None,
+    )
+}
+
+pub fn observe_state_with_evidence(
+    db: &Connection,
+    core_id: &str,
+    device_id: &str,
+    values: &Map<String, Value>,
+    availability: Option<Availability>,
+    observed_at: &str,
+    evidence: Option<&ObservationEvidence>,
+) -> Result<ObservationOutcome, String> {
+    let row = db
+        .query_row(
+            "SELECT availability,revision,state_json,observed_at,removed,observation_adapter,observation_generation FROM devices WHERE id=?1",
+            [device_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((
+        stored_availability,
+        revision,
+        state_json,
+        stored_observed_at,
+        removed,
+        _stored_adapter,
+        stored_generation,
+    )) = row
+    else {
+        return Err("Unknown device".into());
+    };
+    if removed != 0 {
+        return Ok(ObservationOutcome {
+            changed: false,
+            revision: revision.max(0) as u64,
+            events: Vec::new(),
+            confirmed_commands: Vec::new(),
+        });
+    }
+
+    if let Some(evidence) = evidence {
+        if let Some(stored_at) = stored_observed_at.as_deref().and_then(parse_iso) {
+            if let Some(incoming_at) = parse_iso(observed_at) {
+                if incoming_at < stored_at {
+                    return Ok(ObservationOutcome {
+                        changed: false,
+                        revision: revision.max(0) as u64,
+                        events: Vec::new(),
+                        confirmed_commands: Vec::new(),
+                    });
+                }
+            }
+        }
+        if let Some(incoming_generation) = evidence.generation {
+            if stored_generation.is_some_and(|stored| (incoming_generation as i64) < stored) {
+                return Ok(ObservationOutcome {
+                    changed: false,
+                    revision: revision.max(0) as u64,
+                    events: Vec::new(),
+                    confirmed_commands: Vec::new(),
+                });
+            }
+        }
+    }
+
+    let capabilities = load_capabilities(db, device_id)?;
+    let mut by_key: HashMap<String, Capability> = HashMap::new();
+    for (endpoint, capability) in &capabilities {
+        by_key.insert(state_key(endpoint, &capability.id), capability.clone());
+    }
+    let mut state = serde_json::from_str::<Map<String, Value>>(&state_json).unwrap_or_default();
+    let mut changed = false;
+    let mut events = Vec::new();
+    let mut observed_values = Map::new();
+    let mut processed_data = false;
+    for (raw_key, value) in values {
+        let Some(capability) = by_key.get(raw_key) else {
+            continue;
+        };
+        if capability.kind == CapabilityKind::Event {
+            events.push(CanonicalEvent {
+                event_type: "action".into(),
+                core_id: core_id.to_owned(),
+                device_id: device_id.to_owned(),
+                payload: json!({"capability": capability.id, "value": value}),
+                timestamp: observed_at.to_owned(),
+            });
+            processed_data = true;
+            continue;
+        }
+        if !capability.access.readable() {
+            continue;
+        }
+        processed_data = true;
+        observed_values.insert(raw_key.clone(), value.clone());
+        let unchanged = state
+            .get(raw_key)
+            .is_some_and(|existing| values_equal(existing, value));
+        if !unchanged {
+            state.insert(raw_key.clone(), value.clone());
+            changed = true;
+        }
+    }
+    let mut new_availability = stored_availability.clone();
+    let mut availability_changed = false;
+    if let Some(av) = availability {
+        if Availability::parse(&stored_availability) != Some(av) {
+            new_availability = av.as_str().to_owned();
+            availability_changed = true;
+            changed = true;
+        }
+    }
+    if !processed_data && !availability_changed {
+        return Ok(ObservationOutcome {
+            changed: false,
+            revision: revision.max(0) as u64,
+            events,
+            confirmed_commands: Vec::new(),
+        });
+    }
+    let new_revision = if changed { revision + 1 } else { revision };
+    let state_text = Value::Object(state.clone()).to_string();
+    let adapter_label = evidence.map(|item| format!("{}:{}", item.adapter, item.native_id));
+    let generation = evidence.and_then(|item| item.generation.map(|value| value as i64));
+    db.execute(
+        "UPDATE devices SET availability=?2, revision=?3, state_json=?4, observed_at=CASE WHEN ?6=1 THEN ?5 ELSE observed_at END, observation_adapter=CASE WHEN ?7 IS NOT NULL THEN ?7 ELSE observation_adapter END, observation_generation=COALESCE(?8, observation_generation), updated_at=updated_at WHERE id=?1",
+        params![
+            device_id,
+            new_availability,
+            new_revision,
+            state_text,
+            observed_at,
+            processed_data as i64,
+            adapter_label,
+            generation
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    if changed {
+        events.push(CanonicalEvent {
+            event_type: "state_changed".into(),
+            core_id: core_id.to_owned(),
+            device_id: device_id.to_owned(),
+            payload: json!({
+                "state": state,
+                "revision": new_revision,
+                "availability": new_availability,
+                "observedAt": if processed_data { observed_at } else { stored_observed_at.as_deref().unwrap_or(observed_at) },
+            }),
+            timestamp: observed_at.to_owned(),
+        });
+    }
+    let confirmed_commands = confirm_matching_commands(
+        db,
+        core_id,
+        device_id,
+        &observed_values,
+        observed_at,
+        evidence.and_then(|item| item.generation),
+        &mut events,
+    )?;
+    let _ = new_revision;
+    Ok(ObservationOutcome {
+        changed,
+        revision: new_revision.max(0) as u64,
+        events,
+        confirmed_commands,
+    })
+}
+
+/// Refresh cached state/availability from persisted legacy tables or profile
+/// changes without manufacturing fresh observation evidence or confirming
+/// pending commands.
+pub fn apply_cached_state(
+    db: &Connection,
+    core_id: &str,
+    device_id: &str,
+    values: &Map<String, Value>,
+    availability: Option<Availability>,
 ) -> Result<ObservationOutcome, String> {
     let row = db
         .query_row(
@@ -49,93 +270,72 @@ pub fn observe_state(
     }
     let mut state = serde_json::from_str::<Map<String, Value>>(&state_json).unwrap_or_default();
     let mut changed = false;
-    let mut events = Vec::new();
-    let mut processed = false;
     for (raw_key, value) in values {
         let Some(capability) = by_key.get(raw_key) else {
             continue;
         };
-        if capability.kind == CapabilityKind::Event {
-            events.push(CanonicalEvent {
-                event_type: "action".into(),
-                core_id: core_id.to_owned(),
-                device_id: device_id.to_owned(),
-                payload: json!({"capability": capability.id, "value": value}),
-                timestamp: observed_at.to_owned(),
-            });
-            processed = true;
+        if capability.kind != CapabilityKind::Property || !capability.access.readable() {
             continue;
         }
-        if !capability.access.readable() {
-            continue;
-        }
-        processed = true;
-        let unchanged = state
+        if !state
             .get(raw_key)
-            .is_some_and(|existing| values_equal(existing, value));
-        if !unchanged {
+            .is_some_and(|existing| values_equal(existing, value))
+        {
             state.insert(raw_key.clone(), value.clone());
             changed = true;
         }
     }
     let mut new_availability = stored_availability.clone();
     if let Some(av) = availability {
-        processed = true;
         if Availability::parse(&stored_availability) != Some(av) {
             new_availability = av.as_str().to_owned();
             changed = true;
         }
     }
-    if !processed {
+    if !changed {
         return Ok(ObservationOutcome {
             changed: false,
             revision: revision.max(0) as u64,
-            events,
+            events: Vec::new(),
             confirmed_commands: Vec::new(),
         });
     }
-    let new_revision = if changed { revision + 1 } else { revision };
-    let state_text = Value::Object(state.clone()).to_string();
+    let new_revision = revision.saturating_add(1);
     db.execute(
-        "UPDATE devices SET availability=?2, revision=?3, state_json=?4, observed_at=?5, updated_at=?5 WHERE id=?1",
-        params![device_id, new_availability, new_revision, state_text, observed_at],
+        "UPDATE devices SET availability=?2, revision=?3, state_json=?4 WHERE id=?1",
+        params![
+            device_id,
+            new_availability,
+            new_revision,
+            Value::Object(state).to_string()
+        ],
     )
     .map_err(|error| error.to_string())?;
-    if changed {
-        events.push(CanonicalEvent {
-            event_type: "state_changed".into(),
-            core_id: core_id.to_owned(),
-            device_id: device_id.to_owned(),
-            payload: json!({
-                "state": state,
-                "revision": new_revision,
-                "availability": new_availability,
-                "observedAt": observed_at,
-            }),
-            timestamp: observed_at.to_owned(),
-        });
-    }
-    let confirmed_commands =
-        confirm_matching_commands(db, core_id, device_id, &state, observed_at, &mut events)?;
+    let _ = core_id;
     Ok(ObservationOutcome {
-        changed,
+        changed: true,
         revision: new_revision.max(0) as u64,
-        events,
-        confirmed_commands,
+        events: Vec::new(),
+        confirmed_commands: Vec::new(),
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn confirm_matching_commands(
     db: &Connection,
     core_id: &str,
     device_id: &str,
-    state: &Map<String, Value>,
+    observed_values: &Map<String, Value>,
     now: &str,
+    observation_generation: Option<u64>,
     events: &mut Vec<CanonicalEvent>,
 ) -> Result<Vec<String>, String> {
+    if observed_values.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut statement = db
         .prepare(
-            "SELECT id,capability,endpoint,value_json,request_id,principal,COALESCE(dispatched_at,updated_at) FROM command_journal WHERE device_id=?1 AND status='dispatched'",
+            "SELECT id,capability,endpoint,value_json,request_id,principal,COALESCE(dispatched_at,updated_at),dispatch_generation,created_at FROM command_journal WHERE device_id=?1 AND status='dispatched' ORDER BY created_at ASC,id ASC",
         )
         .map_err(|error| error.to_string())?;
     let pending = statement
@@ -148,15 +348,37 @@ fn confirm_matching_commands(
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, String>(8)?,
             ))
         })
         .map_err(|error| error.to_string())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
     let mut confirmed = Vec::new();
-    for (id, capability, endpoint, value_json, request_id, principal, dispatched_at) in pending {
+    let mut confirmed_keys: HashMap<String, String> = HashMap::new();
+    let mut claimed_keys: BTreeSet<String> = BTreeSet::new();
+    for (
+        id,
+        capability,
+        endpoint,
+        value_json,
+        request_id,
+        principal,
+        dispatched_at,
+        dispatch_generation,
+        created_at,
+    ) in pending
+    {
         if let Some(dispatched_at) = dispatched_at.as_deref() {
             if now < dispatched_at {
+                continue;
+            }
+        }
+        if let (Some(dispatch_generation), Some(observed)) =
+            (dispatch_generation, observation_generation)
+        {
+            if dispatch_generation.max(0) as u64 != observed {
                 continue;
             }
         }
@@ -164,34 +386,45 @@ fn confirm_matching_commands(
             continue;
         };
         let key = state_key(&endpoint, &capability);
-        if state
-            .get(&key)
-            .is_some_and(|observed| values_equal(observed, &expected))
-        {
-            db.execute(
+        let Some(observed) = observed_values.get(&key) else {
+            continue;
+        };
+        if !values_equal(observed, &expected) {
+            continue;
+        }
+        // Per observation, confirm at most one pending command per capability
+        // (oldest first) to avoid confirming a conflicting later command from
+        // ambiguous evidence.
+        if claimed_keys.contains(&key) {
+            continue;
+        }
+        claimed_keys.insert(key.clone());
+        confirmed_keys.insert(key, id.clone());
+        let changed = db
+            .execute(
                 "UPDATE command_journal SET status='confirmed', updated_at=?2 WHERE id=?1 AND status='dispatched'",
                 params![id, now],
             )
             .map_err(|error| error.to_string())?;
-            confirmed.push(id.clone());
-            events.push(CanonicalEvent {
-                event_type: "command_updated".into(),
-                core_id: core_id.to_owned(),
-                device_id: device_id.to_owned(),
-                payload: json!({
-                    "id": id,
-                    "requestId": request_id,
-                    "principal": principal,
-                    "status": "confirmed",
-                    "error": null,
-                }),
-                timestamp: now.to_owned(),
-            });
+        if changed == 0 {
+            continue;
         }
+        confirmed.push(id.clone());
+        let _ = created_at;
+        events.push(CanonicalEvent {
+            event_type: "command_updated".into(),
+            core_id: core_id.to_owned(),
+            device_id: device_id.to_owned(),
+            payload: json!({
+                "id": id,
+                "requestId": request_id,
+                "principal": principal,
+                "status": "confirmed",
+                "error": null,
+            }),
+            timestamp: now.to_owned(),
+        });
     }
+    let _ = confirmed_keys;
     Ok(confirmed)
 }
-
-// ---------------------------------------------------------------------------
-// Command journal
-// ---------------------------------------------------------------------------
