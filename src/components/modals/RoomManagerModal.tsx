@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Layers, Plus, Trash2, X } from 'lucide-react';
 import { AppState, DeviceGroup, Room } from '../../types/iot';
 
@@ -31,9 +31,23 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
   const [groupName, setGroupName] = useState('');
   const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([]);
   const [groupError, setGroupError] = useState('');
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setTab('rooms');
+      setRoomName('');
+      setRoomFloor('1st Floor');
+      setRoomError('');
+      setGroupName('');
+      setSelectedDeviceIds([]);
+      setGroupError('');
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -200,7 +214,11 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => onDeleteRoom(room.id)}
+                          onClick={() => {
+                            if (window.confirm(`Delete room ${room.name}? Devices in this room may be moved to the default room.`)) {
+                              onDeleteRoom(room.id);
+                            }
+                          }}
                           aria-label={`Delete room ${room.name}`}
                           className="w-8 h-8 rounded-full text-[#9AA79D] hover:text-[#D9482B] hover:bg-[#FDE8E4] dark:hover:bg-[#3B1B16] flex items-center justify-center shrink-0"
                         >
@@ -282,7 +300,9 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => onDeleteGroup(grp.id)}
+                        onClick={() => {
+                          if (window.confirm(`Delete device group ${grp.name}?`)) onDeleteGroup(grp.id);
+                        }}
                         aria-label={`Delete group ${grp.name}`}
                         className="w-8 h-8 rounded-full text-[#9AA79D] hover:text-[#D9482B] hover:bg-[#FDE8E4] dark:hover:bg-[#3B1B16] flex items-center justify-center shrink-0"
                       >

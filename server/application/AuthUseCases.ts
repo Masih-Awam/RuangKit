@@ -3,8 +3,12 @@ import type { AuthUser } from '../../src/types/iot.ts';
 import type { ISessionRepository, IUserRepository, StoredUserRecord } from '../domain/ports.ts';
 import { JwksService, type JwksDocument } from '../infrastructure/JwksService.ts';
 
-const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_TTL_SECONDS = 15 * 60;
 const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
+const REFRESH_TTL_MS = REFRESH_TTL_SECONDS * 1000;
+const DUMMY_PASSWORD_SALT = 'ruangkit-auth-dummy-salt-v1';
+const DUMMY_PASSWORD_HASH = `${DUMMY_PASSWORD_SALT}:${'00'.repeat(64)}`;
 
 export type AuthOutcome =
   | {
@@ -14,6 +18,7 @@ export type AuthOutcome =
       expiresIn: number;
       jwksUri: string;
       user: AuthUser;
+      refreshToken: string;
     }
   | {
       ok: false;
@@ -43,7 +48,28 @@ export class AuthUseCases {
     return this.jwks.getJwks();
   }
 
-  register(input: { name: string; email: string; password: string }): AuthOutcome {
+  async bootstrapAdministrator(input: { name: string; email: string; password: string }): Promise<boolean> {
+    const cleanName = input.name.trim();
+    const cleanEmail = input.email.trim().toLowerCase();
+    const password = input.password;
+    if (
+      !cleanName || cleanName.length < 2 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ||
+      password.length < 12 || password.length > 128 ||
+      this.userRepo.hasAdministrator() || this.userRepo.findByEmail(cleanEmail)
+    ) {
+      return false;
+    }
+    return this.userRepo.createAdministratorIfNone({
+      id: `usr-${crypto.randomBytes(6).toString('hex')}`,
+      name: cleanName,
+      email: cleanEmail,
+      passwordHash: await this.hashPassword(password),
+      role: 'Administrator',
+    });
+  }
+
+  async register(input: { name: string; email: string; password: string }): Promise<AuthOutcome> {
     const cleanName = input.name.trim();
     const cleanEmail = input.email.trim().toLowerCase();
     const password = input.password;
@@ -55,8 +81,8 @@ export class AuthUseCases {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       fieldErrors.email = 'Valid email required.';
     }
-    if (!password || password.length < 6) {
-      fieldErrors.password = 'Password min 6 characters.';
+    if (!password || password.length < 12 || password.length > 128) {
+      fieldErrors.password = 'Password must be 12-128 characters.';
     }
     if (Object.keys(fieldErrors).length > 0) {
       return {
@@ -84,24 +110,25 @@ export class AuthUseCases {
       id: `usr-${crypto.randomBytes(6).toString('hex')}`,
       name: cleanName,
       email: cleanEmail,
-      passwordHash: this.hashPassword(password),
-      role: 'Administrator',
+      passwordHash: await this.hashPassword(password),
+      role: 'Member',
     };
 
     this.userRepo.save(record);
     const user = this.toPublicUser(record);
-    const token = this.issueSessionJwt(user);
+    const issued = this.issueSession(user);
     return {
       ok: true,
-      token,
+      token: issued.token,
       tokenType: 'Bearer',
       expiresIn: SESSION_TTL_SECONDS,
       jwksUri: '/.well-known/jwks.json',
       user,
+      refreshToken: issued.refreshToken,
     };
   }
 
-  login(input: { email: string; password: string }): AuthOutcome {
+  async login(input: { email: string; password: string }): Promise<AuthOutcome> {
     const cleanEmail = input.email.trim().toLowerCase();
     const password = input.password;
 
@@ -109,8 +136,8 @@ export class AuthUseCases {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       fieldErrors.email = 'Valid email required.';
     }
-    if (!password) {
-      fieldErrors.password = 'Password required.';
+    if (!password || password.length > 128) {
+      fieldErrors.password = 'Password must be 1-128 characters.';
     }
     if (Object.keys(fieldErrors).length > 0) {
       return {
@@ -124,7 +151,10 @@ export class AuthUseCases {
     }
 
     const stored = this.userRepo.findByEmail(cleanEmail);
-    if (!stored || !this.verifyPassword(password, stored.passwordHash)) {
+    const passwordMatches = stored
+      ? await this.verifyPassword(password, stored.passwordHash)
+      : await this.verifyPassword(password, DUMMY_PASSWORD_HASH);
+    if (!stored || !passwordMatches) {
       return {
         ok: false,
         status: 401,
@@ -136,15 +166,41 @@ export class AuthUseCases {
     }
 
     const user = this.toPublicUser(stored);
-    const token = this.issueSessionJwt(user);
+    const issued = this.issueSession(user);
     return {
       ok: true,
-      token,
+      token: issued.token,
       tokenType: 'Bearer',
       expiresIn: SESSION_TTL_SECONDS,
       jwksUri: '/.well-known/jwks.json',
       user,
+      refreshToken: issued.refreshToken,
     };
+  }
+
+  refresh(refreshToken: string | undefined): AuthOutcome {
+    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken) || !this.sessionRepo.rotateRefreshToken) {
+      return this.invalidRefresh();
+    }
+    const now = Date.now();
+    const replacement = crypto.randomBytes(48).toString('base64url');
+    const rotated = this.sessionRepo.rotateRefreshToken(
+      this.hashToken(refreshToken), this.hashToken(replacement), now, now + REFRESH_TTL_MS
+    );
+    if (!rotated) return this.invalidRefresh();
+    const stored = this.userRepo.findById(rotated.userId);
+    if (!stored) {
+      this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
+      return this.invalidRefresh();
+    }
+    const user = this.toPublicUser(stored);
+    return { ok: true, token: this.issueAccessJwt(user), tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
+      jwksUri: '/.well-known/jwks.json', user, refreshToken: replacement };
+  }
+
+  logoutRefresh(refreshToken: string | undefined): void {
+    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken)) return;
+    this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken));
   }
 
   authenticateBearer(token: string | undefined): AuthUser | null {
@@ -171,7 +227,18 @@ export class AuthUseCases {
     this.sessionRepo.deleteByTokenHash(this.hashToken(claims.jti));
   }
 
-  private issueSessionJwt(user: AuthUser): string {
+  private issueSession(user: AuthUser): { token: string; refreshToken: string } {
+    const now = Date.now();
+    this.sessionRepo.deleteExpired(now);
+    const familyId = crypto.randomBytes(16).toString('hex');
+    const refreshToken = crypto.randomBytes(48).toString('base64url');
+    if (this.sessionRepo.saveRefreshToken) {
+      this.sessionRepo.saveRefreshToken(this.hashToken(refreshToken), user.id, familyId, now, now + REFRESH_TTL_MS);
+    }
+    return { token: this.issueAccessJwt(user), refreshToken };
+  }
+
+  private issueAccessJwt(user: AuthUser): string {
     const now = Date.now();
     this.sessionRepo.deleteExpired(now);
     const jti = crypto.randomBytes(16).toString('hex');
@@ -191,20 +258,33 @@ export class AuthUseCases {
     });
   }
 
+  private invalidRefresh(): AuthOutcome {
+    return { ok: false, status: 401, title: 'Unauthorized', error: 'Valid refresh session required.', slug: 'unauthorized' };
+  }
+
   private hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
   }
 
-  private hashPassword(password: string): string {
+  private async derivePassword(password: string, salt: string): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      crypto.scrypt(password, salt, 64, { N: 1 << 17, maxmem: 256 * 1024 * 1024 }, (error, key) => {
+        if (error) reject(error);
+        else resolve(key);
+      });
+    });
+  }
+
+  private async hashPassword(password: string): Promise<string> {
     const salt = crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+    const derived = (await this.derivePassword(password, salt)).toString('hex');
     return `${salt}:${derived}`;
   }
 
-  private verifyPassword(password: string, storedHash: string): boolean {
+  private async verifyPassword(password: string, storedHash: string): Promise<boolean> {
     const [salt, expectedHex] = storedHash.split(':');
     if (!salt || !expectedHex) return false;
-    const candidate = crypto.scryptSync(password, salt, 64);
+    const candidate = await this.derivePassword(password, salt);
     const expected = Buffer.from(expectedHex, 'hex');
     if (candidate.length !== expected.length) return false;
     return crypto.timingSafeEqual(candidate, expected);

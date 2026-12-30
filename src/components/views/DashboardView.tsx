@@ -8,89 +8,29 @@ import {
   LayoutGrid,
   Lightbulb,
   Minus,
-  Moon,
   Plus,
   Power,
   SlidersHorizontal,
   Sparkles,
-  Sun,
   Thermometer,
   Trash2,
   TrendingUp,
   Wind,
   Zap,
 } from 'lucide-react';
-import { AppState, DashboardWidget, Device, NavTab } from '../../types/iot';
+import { AppState, DashboardWidget, Device, NavTab, Scene, VirtualPin } from '../../types/iot';
 import { calculateActiveWatts, calculateEnergySummary } from '../../utils/iotHelpers';
 import { ToggleSwitch } from '../ui/Primitives';
+import {
+  getAccentStyle,
+  getButtonPinValue,
+  getDeviceIcon,
+  getDeviceSummary,
+  getSceneIcon,
+} from './dashboard/helpers';
+import { buildDashboardModel } from './dashboard/model';
+import type { DashboardViewProps } from './dashboard/types';
 
-interface DashboardViewProps {
-  state: AppState;
-  selectedRoomId: string | 'all';
-  onSelectRoom: (roomId: string | 'all') => void;
-  onOpenRoomManager: () => void;
-  customizeMode: boolean;
-  onToggleCustomize: () => void;
-  onOpenAddWidget: () => void;
-  onRemoveWidget: (widgetId: string) => void;
-  onToggleDevice: (deviceId: string, source?: string) => void;
-  onAdjustThermostat: (delta: number) => void;
-  onToggleThermostat: () => void;
-  onUpdateVirtualPin: (mcuId: string, pin: string, value: number | boolean | string) => void;
-  onRunScene: (sceneId: string) => void;
-  onOpenMqttConnect: () => void;
-  onSyncCore: (coreId?: string) => void;
-  onNavigate: (tab: NavTab) => void;
-}
-
-function getDeviceIcon(device: Device) {
-  switch (device.category) {
-    case 'meters':
-      return Gauge;
-    case 'sensors':
-      return Wind;
-    case 'lighting':
-      return Lightbulb;
-    case 'climate':
-      return Thermometer;
-    default:
-      return Power;
-  }
-}
-
-function getDeviceSummary(device: Device): string {
-  const m = device.metrics ?? {};
-  if (device.category === 'meters') {
-    const v = m.volt !== undefined ? `${m.volt}V` : '';
-    const w = m.watt !== undefined ? `${m.watt}W` : '';
-    const k = m.kwh !== undefined ? `${m.kwh}kWh` : '';
-    return [v, w, k].filter(Boolean).join(' · ') || 'Live';
-  }
-  if (device.category === 'sensors') {
-    const t = m.temperature !== undefined ? `${m.temperature}°C` : '';
-    const c = m.co2 !== undefined ? `${m.co2}ppm` : '';
-    return [t, c].filter(Boolean).join(' · ') || 'Live';
-  }
-  if (device.commandKey) {
-    return device.isOn ? 'ON' : 'OFF';
-  }
-  return device.isOn ? 'On' : 'Off';
-}
-
-function getAccentStyle(accent: DashboardWidget['accent']) {
-  switch (accent) {
-    case 'amber':
-      return 'bg-[#FEF3C7] text-[#B45309] dark:bg-[#3A2D12] dark:text-[#FCD34D]';
-    case 'emerald':
-      return 'bg-[#E5F4DE] text-[#457A20] dark:bg-[#1E3317] dark:text-[#A3E635]';
-    case 'coral':
-      return 'bg-[#FDE8E4] text-[#C94127] dark:bg-[#3B1B16] dark:text-[#FCA5A5]';
-    case 'purple':
-      return 'bg-[#EFEAFC] text-[#6D47D9] dark:bg-[#2A2042] dark:text-[#C4B5FD]';
-    default:
-      return 'bg-[#E8F2EA] text-[#3E764D] dark:bg-[#1A2E21] dark:text-[#86EFAC]';
-  }
-}
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   state,
@@ -110,122 +50,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSyncCore,
   onNavigate,
 }) => {
-  const visibleDevices =
-    selectedRoomId === 'all'
-      ? state.devices
-      : state.devices.filter((d) => d.roomId === selectedRoomId);
-
-  const featuredDevices = visibleDevices.slice(0, 4);
-  const visibleWidgets =
-    selectedRoomId === 'all'
-      ? state.widgets
-      : state.widgets.filter((w) => w.roomId === 'all' || w.roomId === selectedRoomId);
-
-  const activeWatts = calculateActiveWatts(visibleDevices);
-  const energySummary = calculateEnergySummary(state.energySeries);
-  const activeDevicesCount = visibleDevices.filter((d) => d.isOn).length;
-
-  const meterDevice =
-    state.devices.find((d) => d.category === 'meters' && Number(d.metrics?.volt) > 0) ??
-    state.devices.find((d) => Number(d.metrics?.volt) > 0);
-  const zigbeeAir = state.devices.find((d) => d.category === 'sensors');
-
-  const liveVolt = meterDevice?.metrics?.volt ?? '--';
-  const liveTemp = zigbeeAir?.metrics?.temperature ?? state.thermostat.currentTemp;
-  const liveCo2Num = Number(zigbeeAir?.metrics?.co2);
-  const liveCo2 = Number.isFinite(liveCo2Num) && liveCo2Num > 0 ? liveCo2Num : '--';
-  const liveHumidity = zigbeeAir?.metrics?.humidity ?? '--';
-
-  // Radial Climate Arc Geometry
-  const clampedTarget = Math.min(30, Math.max(16, state.thermostat.targetTemp));
-  const tempRatio = (clampedTarget - 16) / (30 - 16);
-  const radius = 58;
-  const circumference = 2 * Math.PI * radius;
-  const arcLength = circumference * 0.72;
-  const dashOffset = arcLength * (1 - tempRatio);
-
-  // Segmented Power Flow bars (13 vertical pills)
-  const powerScaleMax = Math.max(1200, activeWatts);
-  const filledPowerSegments =
-    activeWatts > 0 ? Math.max(2, Math.min(13, Math.round((activeWatts / powerScaleMax) * 13))) : 0;
-
-  // Energy Breakdown 7-column multi-bar data from real energySeries
-  const recentSeries = state.energySeries.slice(-7);
-  const maxSeriesWatt = Math.max(1, ...recentSeries.map((s) => s.watt || 0));
-  const energyBuckets = Array.from({ length: 7 }, (_, i) => {
-    const pt = recentSeries[i];
-    if (!pt) {
-      return {
-        label: '--:--',
-        heights: [32, 46, 26],
-        tone: 'muted' as const,
-      };
-    }
-    const baseRatio = Math.max(24, Math.min(100, Math.round((pt.watt / maxSeriesWatt) * 100)));
-    const h1 = Math.max(22, Math.round(baseRatio * 0.78));
-    const h2 = baseRatio;
-    const h3 = Math.max(22, Math.round(baseRatio * 0.88));
-    const tone =
-      baseRatio >= 78 ? ('peak' as const) : baseRatio >= 45 ? ('active' as const) : ('muted' as const);
-    return {
-      label: pt.label.slice(0, 5) || '--:--',
-      heights: [h1, h2, h3],
-      tone,
-    };
-  });
-
-  // 7-day / sample grouped trend bars
-  const maxTrendKwh = Math.max(1, ...recentSeries.map((s) => s.kwh || 0));
-  const trendGroups = Array.from({ length: 7 }, (_, i) => {
-    const pt = recentSeries[i];
-    if (!pt) {
-      return {
-        label: `S${i + 1}`,
-        bars: [36, 48, 42, 34],
-        highlight: false,
-      };
-    }
-    const ratio = Math.max(26, Math.min(100, Math.round((pt.kwh / maxTrendKwh) * 100)));
-    return {
-      label: pt.label.slice(0, 5) || `S${i + 1}`,
-      bars: [
-        Math.max(24, Math.round(ratio * 0.76)),
-        Math.max(28, Math.round(ratio * 0.92)),
-        ratio,
-        Math.max(24, Math.round(ratio * 0.82)),
-      ],
-      highlight: i >= recentSeries.length - 2 && pt.kwh > 0,
-    };
-  });
-
-  // Air CO2 SVG area curve derived from liveCo2 + recent packets
-  const co2Base = Number.isFinite(liveCo2Num) && liveCo2Num > 0 ? liveCo2Num : 420;
-  const co2Points = [
-    Math.max(380, co2Base - 35),
-    Math.max(380, co2Base - 22),
-    Math.max(380, co2Base - 14),
-    Math.max(380, co2Base + 10),
-    Math.max(380, co2Base - 6),
-    Math.max(380, co2Base + 8),
-    co2Base,
-  ];
-  const latestSampleLabel =
-    recentSeries[recentSeries.length - 1]?.label.slice(0, 5) ||
-    new Date().toTimeString().slice(0, 5);
-
-  const co2Min = 350;
-  const co2Max = Math.max(950, co2Base + 80);
-  const svgW = 240;
-  const svgH = 110;
-  const coords = co2Points.map((val, idx) => {
-    const x = (idx / (co2Points.length - 1)) * svgW;
-    const norm = Math.max(0, Math.min(1, (val - co2Min) / (co2Max - co2Min)));
-    const y = svgH - norm * (svgH - 22) - 10;
-    return { x, y };
-  });
-  const linePath = coords.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
-  const areaPath = `${linePath} L ${svgW} ${svgH} L 0 ${svgH} Z`;
-  const lastCoord = coords[coords.length - 1];
+  const m = buildDashboardModel(state, selectedRoomId);
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-24 md:pb-6 rk-animate-in">
@@ -273,24 +98,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <circle
                   cx="80"
                   cy="80"
-                  r={radius}
+                  r={m.radius}
                   fill="none"
                   stroke="currentColor"
                   className="text-[#DDE3DE] dark:text-[#2C3831]"
                   strokeWidth="11"
                   strokeLinecap="round"
-                  strokeDasharray={`${arcLength} ${circumference}`}
+                  strokeDasharray={`${m.arcLength} ${m.circumference}`}
                 />
                 <circle
                   cx="80"
                   cy="80"
-                  r={radius}
+                  r={m.radius}
                   fill="none"
                   stroke={state.thermostat.isOn ? '#559129' : '#9AA79D'}
                   strokeWidth="11"
                   strokeLinecap="round"
-                  strokeDasharray={`${arcLength} ${circumference}`}
-                  strokeDashoffset={dashOffset}
+                  strokeDasharray={`${m.arcLength} ${m.circumference}`}
+                  strokeDashoffset={m.dashOffset}
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center pt-2">
@@ -298,7 +123,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {state.thermostat.targetTemp}°C
                 </span>
                 <span className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B] mt-1 tabular-nums">
-                  {state.thermostat.isOn ? `Optimal · Now ${liveTemp}°C` : 'Climate Paused'}
+                  {state.thermostat.isOn ? `Optimal · Now ${m.liveTemp}°C` : 'Climate Paused'}
                 </span>
               </div>
             </div>
@@ -361,17 +186,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             <div className="mt-2 flex items-baseline justify-between gap-2">
               <div className="text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-                {activeWatts}{' '}
+                {m.activeWatts}{' '}
                 <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">W</span>
               </div>
               <span className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B] tabular-nums">
-                Grid {liveVolt} V
+                Grid {m.liveVolt} V
               </span>
             </div>
 
             <div className="mt-3 grid grid-cols-13 gap-1.5 items-end h-14 pt-1" aria-hidden="true">
               {Array.from({ length: 13 }, (_, idx) => {
-                const isActive = idx >= 13 - filledPowerSegments;
+                const isActive = idx >= 13 - m.filledPowerSegments;
                 return (
                   <div
                     key={idx}
@@ -409,7 +234,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             <div className="mt-2 flex items-baseline justify-between gap-2 flex-wrap">
               <div className="text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-                {energySummary.latestKwh}{' '}
+                {m.energySummary.latestKwh}{' '}
                 <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">kWh</span>
               </div>
               <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B] tabular-nums">
@@ -419,13 +244,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </strong>{' '}
                 · Active:{' '}
                 <strong className="font-semibold text-[#142217] dark:text-[#EEF4EF]">
-                  {activeDevicesCount}
+                  {m.activeDevicesCount}
                 </strong>
               </div>
             </div>
 
             <div className="mt-3 grid grid-cols-7 gap-2 items-end">
-              {energyBuckets.map((bucket, idx) => (
+              {m.energyBuckets.map((bucket, idx) => (
                 <div key={`${bucket.label}-${idx}`} className="flex flex-col items-center gap-1.5">
                   <div className="h-11 flex items-end gap-[2px]">
                     {bucket.heights.map((h, bIdx) => (
@@ -459,28 +284,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {[
             {
               title: 'Indoor Climate',
-              value: `${liveTemp}`,
+              value: `${m.liveTemp}`,
               unit: '°C',
               icon: Thermometer,
               onOpen: () => onNavigate('hardware'),
             },
             {
               title: 'Air Moisture',
-              value: `${liveHumidity}`,
+              value: `${m.liveHumidity}`,
               unit: '%',
               icon: Droplets,
               onOpen: () => onNavigate('hardware'),
             },
             {
               title: 'Active Nodes',
-              value: `${activeDevicesCount}`,
-              unit: `/${visibleDevices.length}`,
+              value: `${m.activeDevicesCount}`,
+              unit: `/${m.visibleDevices.length}`,
               icon: Lightbulb,
               onOpen: () => onNavigate('devices'),
             },
             {
               title: 'Grid Voltage',
-              value: `${liveVolt}`,
+              value: `${m.liveVolt}`,
               unit: 'V',
               icon: Activity,
               onOpen: () => onNavigate('energy'),
@@ -550,7 +375,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-                {energySummary.latestWatt}
+                {m.energySummary.latestWatt}
               </span>
               <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">
                 W latest · {state.mqttEvents.length} packets
@@ -559,7 +384,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="mt-4 grid grid-cols-7 gap-2.5 items-end pt-2">
-            {trendGroups.map((grp, idx) => (
+            {m.trendGroups.map((grp, idx) => (
               <div key={`${grp.label}-${idx}`} className="flex flex-col items-center gap-2">
                 <div className="h-32 flex items-end gap-[3px]">
                   {grp.bars.map((val, bIdx) => (
@@ -590,9 +415,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0">
                   <Wind className="w-4 h-4" />
                 </span>
-                <span className="text-sm font-medium text-[#142217] dark:text-[#EEF4EF] truncate">
-                  Air CO₂
-                </span>
+                <span className="text-sm font-medium text-[#142217] dark:text-[#EEF4EF] truncate">Air CO₂</span>
               </div>
               <button
                 type="button"
@@ -604,36 +427,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
 
-            <div className="mt-2 text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-              {liveCo2}{' '}
-              <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">ppm</span>
-            </div>
+            {m.hasLiveCo2 ? (
+              <div className="mt-2 text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+                {m.liveCo2Num}{' '}
+                <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">ppm</span>
+              </div>
+            ) : (
+              <p role="status" className="mt-4 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-4 text-xs text-[#6C796F] dark:text-[#98A69B]">
+                No CO₂ sensor data available.
+              </p>
+            )}
           </div>
-
-          <div className="mt-3 relative flex items-end gap-2">
-            <div className="flex flex-col justify-between h-[116px] text-[10px] font-medium text-[#8B988E] dark:text-[#66756A] tabular-nums py-1 shrink-0">
-              <span>{Math.round(co2Max)}</span>
-              <span>{Math.round((co2Max + co2Min) * 0.56)}</span>
-              <span>{Math.round((co2Max + co2Min) * 0.42)}</span>
-              <span>{co2Min}</span>
+          {m.hasLiveCo2 && (
+            <div className="mt-5 space-y-2">
+              <div
+                role="meter"
+                aria-label="Current CO₂ level"
+                aria-valuemin={m.co2Min}
+                aria-valuemax={m.co2Max}
+                aria-valuenow={m.liveCo2Num}
+                className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
+              >
+                <div
+                  className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C] transition-[width]"
+                  style={{ width: `${m.co2Percent}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[10px] font-medium text-[#8B988E] dark:text-[#66756A] tabular-nums">
+                <span>{m.co2Min} ppm</span>
+                <span>{Math.round(m.co2Max)} ppm</span>
+              </div>
             </div>
-            <div className="relative flex-1 min-w-0">
-              <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[116px] overflow-visible" aria-hidden="true">
-                <defs>
-                  <linearGradient id="co2AreaGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#559129" stopOpacity="0.34" />
-                    <stop offset="100%" stopColor="#559129" stopOpacity="0.04" />
-                  </linearGradient>
-                </defs>
-                <path d={areaPath} fill="url(#co2AreaGrad)" />
-                <path d={linePath} fill="none" stroke="#559129" strokeWidth="2.5" strokeLinecap="round" />
-                <circle cx={lastCoord.x} cy={lastCoord.y} r="4" fill="#559129" />
-              </svg>
-              <span className="absolute right-0 bottom-3 px-2 py-0.5 rounded-md bg-[#A3E635] text-[#14260D] text-[10px] font-bold tabular-nums shadow-xs">
-                {latestSampleLabel}
-              </span>
-            </div>
-          </div>
+          )}
         </section>
       </div>
 
@@ -702,7 +527,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Live Devices Strip */}
-        {featuredDevices.length === 0 ? (
+        {m.featuredDevices.length === 0 ? (
           <div className="rk-card p-5 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-[#6C796F] dark:text-[#98A69B]">
               {state.cloudMqtt?.status === 'connected' || state.coreStatus.status === 'connected'
@@ -731,7 +556,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {featuredDevices.map((device) => {
+            {m.featuredDevices.map((device) => {
               const Icon = getDeviceIcon(device);
               const isControllable =
                 device.category === 'switches' ||
@@ -779,7 +604,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </section>
 
       {/* Bottom Strip: Quick Scenes + Pinned Controls */}
-      {(state.scenes.length > 0 || visibleWidgets.length > 0 || customizeMode) && (
+      {(state.scenes.length > 0 || m.visibleWidgets.length > 0 || customizeMode) && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Quick Scenes */}
           <section className="lg:col-span-4 rk-card p-5 space-y-3">
@@ -812,7 +637,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           scene.accent
                         )}`}
                       >
-                        {scene.icon === 'moon' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                        <span data-scene-icon={scene.icon}>
+                          {React.createElement(getSceneIcon(scene.icon), { className: 'w-4 h-4' })}
+                        </span>
                       </span>
                       <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
                         {scene.name}
@@ -841,68 +668,111 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Plus className="w-3.5 h-3.5" /> Pin Control
               </button>
             </div>
-            {visibleWidgets.length === 0 ? (
+            {m.visibleWidgets.length === 0 ? (
               <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-6 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
                 No pinned telemetry widgets yet.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {visibleWidgets.map((widget) => {
+                {m.visibleWidgets.map((widget) => {
                   const mcu = state.microcontrollers.find((m) => m.id === widget.mcuId);
                   const pin = mcu?.pins.find((p) => p.pin === widget.virtualPin);
                   const val = pin?.value;
+                  const numericMin = widget.min ?? pin?.min ?? 0;
+                  const numericMaxCandidate = widget.max ?? pin?.max ?? 100;
+                  const numericMax = numericMaxCandidate > numericMin ? numericMaxCandidate : numericMin + 1;
+                  const parsedValue = typeof val === 'number'
+                    ? val
+                    : typeof val === 'string' && val.trim() !== ''
+                      ? Number(val)
+                      : Number.NaN;
+                  const numericValue = Number.isFinite(parsedValue)
+                    ? Math.max(numericMin, Math.min(numericMax, parsedValue))
+                    : numericMin;
+                  const widgetIcon = widget.type === 'toggle'
+                    ? Cpu
+                    : widget.type === 'slider'
+                      ? SlidersHorizontal
+                      : widget.type === 'gauge'
+                        ? Gauge
+                        : widget.type === 'button'
+                          ? Power
+                          : Sparkles;
+                  const WidgetIcon = widgetIcon;
                   return (
-                    <div
-                      key={widget.id}
-                      className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${getAccentStyle(
-                            widget.accent
-                          )}`}
-                        >
-                          {widget.type === 'toggle' ? (
-                            <Cpu className="w-4 h-4" />
-                          ) : (
-                            <Sparkles className="w-4 h-4" />
+                    <div key={widget.id} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${getAccentStyle(widget.accent)}`}>
+                            <WidgetIcon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{widget.title}</div>
+                            <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
+                              {typeof val === 'boolean'
+                                ? val ? 'ON' : 'OFF'
+                                : val !== undefined ? `${val} ${widget.unit ?? pin?.unit ?? ''}`.trim() : '--'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {widget.type === 'toggle' && mcu && pin && (
+                            <ToggleSwitch checked={Boolean(val)} onChange={() => onUpdateVirtualPin(mcu.id, pin.pin, !val)} ariaLabel={widget.title} size="sm" />
+                          )}
+                          {widget.type === 'button' && mcu && pin && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateVirtualPin(mcu.id, pin.pin, getButtonPinValue(widget, pin))}
+                              aria-label={`Activate ${widget.title}`}
+                              className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold"
+                            >
+                              Activate
+                            </button>
+                          )}
+                          {customizeMode && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Remove widget ${widget.title}? This action cannot be undone.`)) {
+                                  onRemoveWidget(widget.id);
+                                }
+                              }}
+                              aria-label={`Remove ${widget.title}`}
+                              className="w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           )}
                         </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
-                            {widget.title}
-                          </div>
-                          <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
-                            {typeof val === 'boolean'
-                              ? val
-                                ? 'ON'
-                                : 'OFF'
-                              : val !== undefined
-                              ? `${val} ${widget.unit ?? pin?.unit ?? ''}`.trim()
-                              : '--'}
-                          </div>
-                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {widget.type === 'toggle' && mcu && pin && (
-                          <ToggleSwitch
-                            checked={Boolean(val)}
-                            onChange={() => onUpdateVirtualPin(mcu.id, pin.pin, !val)}
-                            ariaLabel={widget.title}
-                            size="sm"
+                      {widget.type === 'slider' && mcu && pin && (
+                        <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                          <span className="tabular-nums">{numericMin}</span>
+                          <input
+                            type="range"
+                            min={numericMin}
+                            max={numericMax}
+                            step={pin.dataType === 'integer' ? 1 : 'any'}
+                            value={numericValue}
+                            aria-label={`${widget.title} level`}
+                            onChange={(event) => onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value))}
+                            className="min-w-0 flex-1 accent-[#559129]"
                           />
-                        )}
-                        {customizeMode && (
-                          <button
-                            type="button"
-                            onClick={() => onRemoveWidget(widget.id)}
-                            aria-label={`Remove ${widget.title}`}
-                            className="w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                          <span className="tabular-nums">{numericMax} {widget.unit ?? pin.unit ?? ''}</span>
+                        </label>
+                      )}
+                      {widget.type === 'gauge' && pin && (
+                        <div
+                          role="meter"
+                          aria-label={widget.title}
+                          aria-valuemin={numericMin}
+                          aria-valuemax={numericMax}
+                          aria-valuenow={numericValue}
+                          className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
+                        >
+                          <div className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C]" style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }} />
+                        </div>
+                      )}
                     </div>
                   );
                 })}

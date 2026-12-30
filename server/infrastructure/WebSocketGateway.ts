@@ -21,7 +21,10 @@ interface ClientSession {
   id: string;
   socket: WebSocket;
   userId: string | null;
+  token: string | null;
   alive: boolean;
+  ip: string;
+  messageTimes: number[];
 }
 
 export class WebSocketGateway implements IRealtimeHub {
@@ -31,29 +34,46 @@ export class WebSocketGateway implements IRealtimeHub {
   private readonly authUseCases: AuthUseCases;
   private readonly workspaceUseCases: WorkspaceUseCases;
   private readonly traceLogger: TraceErrorLogger;
+  private closed = false;
 
   constructor(
     httpServer: HttpServer,
     authUseCases: AuthUseCases,
     workspaceUseCases: WorkspaceUseCases,
-    traceLogger: TraceErrorLogger = new TraceErrorLogger()
+    traceLogger: TraceErrorLogger = new TraceErrorLogger(),
+    private readonly allowedOrigins: string[] = []
   ) {
     this.authUseCases = authUseCases;
     this.workspaceUseCases = workspaceUseCases;
     this.traceLogger = traceLogger;
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+    this.wss.on('error', () => {});
     this.workspaceUseCases.attachRealtimeHub(this);
 
     httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
-      const url = new URL(req.url || '/', 'http://localhost');
-      if (url.pathname !== '/ws') return;
+      let url: URL;
+      try { url = new URL(req.url || '/', 'http://localhost'); } catch { socket.destroy(); return; }
+      if (url.pathname !== '/ws') { socket.destroy?.(); return; }
+      const origin = req.headers.origin;
+      if (origin && !this.allowedOrigins.includes(origin)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const ip = req.socket.remoteAddress || 'unknown';
+      const sameIp = [...this.clients.values()].filter((client) => client.ip === ip).length;
+      if (this.clients.size >= 200 || sameIp >= 10) {
+        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
 
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.wss.emit('connection', ws, req);
       });
     });
 
-    this.wss.on('connection', (ws) => this.handleConnection(ws));
+    this.wss.on('connection', (ws, req) => this.handleConnection(ws, req.socket.remoteAddress || 'unknown'));
 
     // RFC 6455 Ping/Pong keepalive every 25s
     this.heartbeatTimer = setInterval(() => {
@@ -69,15 +89,19 @@ export class WebSocketGateway implements IRealtimeHub {
         }
       }
     }, 25000);
+    this.heartbeatTimer.unref?.();
   }
 
-  private handleConnection(ws: WebSocket): void {
+  private handleConnection(ws: WebSocket, ip: string): void {
     const clientId = crypto.randomBytes(6).toString('hex');
     const session: ClientSession = {
       id: clientId,
       socket: ws,
       userId: null,
+      token: null,
       alive: true,
+      ip,
+      messageTimes: [],
     };
     this.clients.set(clientId, session);
 
@@ -96,11 +120,18 @@ export class WebSocketGateway implements IRealtimeHub {
     ws.on('pong', () => {
       session.alive = true;
     });
+    ws.on('error', () => {});
 
     ws.on('message', async (raw) => {
-      let frame: WsClientFrame;
       try {
-        frame = JSON.parse(raw.toString('utf8')) as WsClientFrame;
+      const now = Date.now();
+      session.messageTimes = session.messageTimes.filter((time) => now - time < 10_000);
+      session.messageTimes.push(now);
+      if (session.messageTimes.length > 60) { ws.close(1008, 'Message rate exceeded'); return; }
+      let frame: WsClientFrame;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw.toString('utf8'));
       } catch {
         this.sendProblem(
           clientId,
@@ -108,6 +139,14 @@ export class WebSocketGateway implements IRealtimeHub {
         );
         return;
       }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { type?: unknown }).type !== 'string') {
+        this.sendProblem(
+          clientId,
+          createProblem(400, 'Invalid Frame', 'WebSocket payload must be an object with a string type.', 'invalid-frame')
+        );
+        return;
+      }
+      frame = parsed as WsClientFrame;
 
       const traceparent = isValidTraceparent(frame.traceparent)
         ? frame.traceparent
@@ -125,7 +164,10 @@ export class WebSocketGateway implements IRealtimeHub {
       }
 
       if (frame.type === 'auth') {
-        const user = this.authUseCases.authenticateBearer(frame.payload?.token);
+        const token = frame.payload && typeof frame.payload === 'object'
+          ? (frame.payload as { token?: unknown }).token
+          : undefined;
+        const user = typeof token === 'string' ? this.authUseCases.authenticateBearer(token) : null;
         if (!user) {
           this.sendProblem(
             clientId,
@@ -137,6 +179,7 @@ export class WebSocketGateway implements IRealtimeHub {
         }
         clearTimeout(authTimeout);
         session.userId = user.id;
+        session.token = token as string;
         const state = this.workspaceUseCases.getOrCreateWorkspace(user.id);
         this.sendFrame(ws, {
           type: 'auth:ok',
@@ -154,6 +197,14 @@ export class WebSocketGateway implements IRealtimeHub {
           createProblem(401, 'Unauthorized', 'Authenticate before sending commands.', 'unauthorized', '/ws', traceparent),
           traceparent
         );
+        return;
+      }
+
+      if (!session.token || !this.authUseCases.authenticateBearer(session.token)) {
+        session.userId = null;
+        session.token = null;
+        this.sendProblem(clientId, createProblem(401, 'Unauthorized', 'Session expired or revoked.', 'unauthorized', '/ws', traceparent), traceparent);
+        ws.close(1008, 'Session expired');
         return;
       }
 
@@ -221,6 +272,12 @@ export class WebSocketGateway implements IRealtimeHub {
             traceparent
           );
         }
+      }
+      } catch {
+        this.sendProblem(
+          clientId,
+          createProblem(400, 'Invalid Frame', 'WebSocket frame could not be processed.', 'invalid-frame')
+        );
       }
     });
 
@@ -291,14 +348,43 @@ export class WebSocketGateway implements IRealtimeHub {
   }
 
   close(): void {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.closed) return;
+    this.closed = true;
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    for (const session of this.clients.values()) {
+      try {
+        session.socket.close(1001, 'Server shutting down');
+        session.socket.terminate();
+      } catch {
+        // A socket may already be closed while shutdown is in progress.
+      }
+    }
+    this.clients.clear();
     this.wss.close();
+  }
+
+  revokeToken(token: string): void {
+    for (const [id, session] of this.clients) {
+      if (session.token !== token) continue;
+      session.token = null;
+      session.userId = null;
+      session.socket.close(1008, 'Session revoked');
+      this.clients.delete(id);
+    }
   }
 
   private sendToUser(userId: string, frame: WsServerFrame): void {
     const serialized = JSON.stringify(frame);
     for (const client of this.clients.values()) {
       if (client.userId === userId && client.socket.readyState === WebSocket.OPEN) {
+        if (client.socket.bufferedAmount > 1_048_576) {
+          client.socket.close(1013, 'Client is too slow');
+          this.clients.delete(client.id);
+          continue;
+        }
         client.socket.send(serialized);
       }
     }

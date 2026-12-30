@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Filter, Search } from 'lucide-react';
 import { extractTraceId, formatIsoDate, formatIsoTime } from '../../domain/standards';
 import { ActivityBadgeTone, AppState } from '../../types/iot';
@@ -17,6 +17,7 @@ const BADGE_CLASSES: Record<ActivityBadgeTone, string> = {
 };
 
 export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
+  const revokeTimersRef = useRef(new Map<number, string>());
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [pageSize, setPageSize] = useState(8);
@@ -31,6 +32,14 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
   const safePage = Math.min(page, totalPages);
   const pageLogs = filteredLogs.slice((safePage - 1) * pageSize, safePage * pageSize);
 
+  useEffect(() => () => {
+    revokeTimersRef.current.forEach((url, timer) => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+    });
+    revokeTimersRef.current.clear();
+  }, []);
+
   const handleDownloadCsv = () => {
     const csv = formatCsvLogs(filteredLogs);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -39,7 +48,11 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
     a.href = url;
     a.download = 'ruangkit-activity.csv';
     a.click();
-    URL.revokeObjectURL(url);
+    const timer = window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+      revokeTimersRef.current.delete(timer);
+    }, 1000);
+    revokeTimersRef.current.set(timer, url);
   };
 
   return (

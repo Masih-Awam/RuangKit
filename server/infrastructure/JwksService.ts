@@ -1,5 +1,6 @@
 import crypto, { type KeyObject } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { SecretStore } from './SecretStore.ts';
 import type { AuthUser } from '../../src/types/iot.ts';
 
 export interface PublicJwk {
@@ -24,12 +25,15 @@ export interface VerifiedJwtClaims {
   iss: string;
   aud: string;
   iat: number;
+  nbf?: number;
   exp: number;
   jti: string;
 }
 
 const JWT_ISSUER = 'ruangkit-cloud';
 const JWT_AUDIENCE = 'ruangkit-api';
+const JWT_CLOCK_SKEW_SECONDS = 60;
+const MAX_VERIFY_KEYS = 8;
 
 function computeEcThumbprintKid(jwk: { kty: string; crv: string; x: string; y: string }): string {
   const canonical = JSON.stringify({
@@ -115,32 +119,53 @@ export class JwksService {
   private readonly publicKeysByKid = new Map<string, KeyObject>();
 
   constructor(privateJwkJson = process.env.AUTH_JWKS_PRIVATE_JWK, db?: DatabaseSync) {
+    const secrets = new SecretStore();
+    if (db) secrets.migrateColumn(db, 'jwks_keys', 'private_jwk_json');
     let loadedPrivate: KeyObject | null = null;
     let loadedPublicJwk: PublicJwk | null = null;
+    const persistedKeys: Array<{ privateKey: KeyObject; publicJwk: PublicJwk }> = [];
 
-    if (privateJwkJson && privateJwkJson.trim()) {
-      const parsed = parsePrivateEcJwk(privateJwkJson);
-      if (parsed) {
-        loadedPrivate = parsed.privateKey;
-        loadedPublicJwk = parsed.publicJwk;
+    const envJwkPresent = Boolean(privateJwkJson?.trim());
+    if (envJwkPresent) {
+      const parsed = parsePrivateEcJwk(privateJwkJson!);
+      if (!parsed) {
+        throw new Error('AUTH_JWKS_PRIVATE_JWK is set but is not a valid ES256 P-256 private JWK.');
+      }
+      loadedPrivate = parsed.privateKey;
+      loadedPublicJwk = parsed.publicJwk;
+    }
+
+    // Persist configured environment keys too, so a later rotation can keep the
+    // previous signing key in the grace verification set across restarts.
+    if (db && envJwkPresent && loadedPublicJwk) {
+      db.prepare(
+        'INSERT OR IGNORE INTO jwks_keys (kid, private_jwk_json, created_at) VALUES (?, ?, ?)'
+      ).run(loadedPublicJwk.kid, secrets.encrypt(privateJwkJson!), new Date().toISOString());
+    }
+
+    if (db) {
+      const rows = db
+        .prepare('SELECT private_jwk_json FROM jwks_keys ORDER BY created_at DESC LIMIT ?')
+        .all(MAX_VERIFY_KEYS) as Array<{ private_jwk_json?: string }>;
+      for (const row of rows) {
+        if (!row.private_jwk_json) continue;
+        try {
+          const parsed = parsePrivateEcJwk(secrets.decrypt(row.private_jwk_json));
+          if (parsed && !persistedKeys.some((entry) => entry.publicJwk.kid === parsed.publicJwk.kid)) {
+            persistedKeys.push(parsed);
+          }
+        } catch {
+          // A corrupt grace key must not displace other valid keys.
+        }
       }
     }
 
-    // Load previously persisted ES256 keypair from SQLite so kid & sessions survive server restarts
-    if ((!loadedPrivate || !loadedPublicJwk) && db) {
-      try {
-        const row = db
-          .prepare('SELECT private_jwk_json FROM jwks_keys ORDER BY created_at DESC LIMIT 1')
-          .get() as { private_jwk_json?: string } | undefined;
-        if (row?.private_jwk_json) {
-          const parsed = parsePrivateEcJwk(row.private_jwk_json);
-          if (parsed) {
-            loadedPrivate = parsed.privateKey;
-            loadedPublicJwk = parsed.publicJwk;
-          }
-        }
-      } catch {
-        // Fallback to generating a fresh keypair below
+    // Without an env override, the newest persisted key is the active signer.
+    if (!loadedPrivate || !loadedPublicJwk) {
+      const active = persistedKeys[0];
+      if (active) {
+        loadedPrivate = active.privateKey;
+        loadedPublicJwk = active.publicJwk;
       }
     }
 
@@ -185,20 +210,33 @@ export class JwksService {
           });
           db.prepare(
             'INSERT OR REPLACE INTO jwks_keys (kid, private_jwk_json, created_at) VALUES (?, ?, ?)'
-          ).run(kid, persistedPayload, new Date().toISOString());
+          ).run(kid, secrets.encrypt(persistedPayload), new Date().toISOString());
         } catch {
           // Non-fatal: continue with in-memory keypair
         }
       }
     }
 
+    for (const persisted of persistedKeys) {
+      if (
+        persisted.publicJwk.kid === loadedPublicJwk.kid &&
+        (persisted.publicJwk.x !== loadedPublicJwk.x || persisted.publicJwk.y !== loadedPublicJwk.y)
+      ) {
+        throw new Error('AUTH_JWKS_PRIVATE_JWK kid collides with a different persisted signing key.');
+      }
+    }
+
     this.activeKid = loadedPublicJwk.kid;
     this.privateKey = loadedPrivate;
-    this.publicJwks.push(loadedPublicJwk);
-    this.publicKeysByKid.set(
-      loadedPublicJwk.kid,
-      crypto.createPublicKey({ key: { ...loadedPublicJwk } as crypto.JsonWebKey, format: 'jwk' })
-    );
+    const verificationKeys = [loadedPublicJwk, ...persistedKeys.map((entry) => entry.publicJwk)];
+    for (const publicJwk of verificationKeys) {
+      if (this.publicKeysByKid.has(publicJwk.kid)) continue;
+      this.publicJwks.push(publicJwk);
+      this.publicKeysByKid.set(
+        publicJwk.kid,
+        crypto.createPublicKey({ key: { ...publicJwk } as crypto.JsonWebKey, format: 'jwk' })
+      );
+    }
   }
 
   getJwks(): JwksDocument {
@@ -280,13 +318,20 @@ export class JwksService {
       typeof claims.jti !== 'string' ||
       !claims.jti ||
       typeof claims.exp !== 'number' ||
-      typeof claims.iat !== 'number'
+      typeof claims.iat !== 'number' ||
+      (claims.nbf !== undefined && typeof claims.nbf !== 'number')
     ) {
       return null;
     }
 
     const nowSec = Math.floor(Date.now() / 1000);
-    if (claims.exp <= nowSec) return null;
+    if (
+      claims.exp <= nowSec ||
+      claims.iat > nowSec + JWT_CLOCK_SKEW_SECONDS ||
+      (typeof claims.nbf === 'number' && claims.nbf > nowSec + JWT_CLOCK_SKEW_SECONDS)
+    ) {
+      return null;
+    }
 
     return claims as VerifiedJwtClaims;
   }

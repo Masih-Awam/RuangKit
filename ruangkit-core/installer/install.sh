@@ -8,29 +8,43 @@ set -eu
 
 DEFAULT_CLOUD_URL="__RUANGKIT_CLOUD_URL__"
 DEFAULT_CLOUD_MQTT_URL="__RUANGKIT_CLOUD_MQTT_URL__"
-DEFAULT_ASSET_BASE_URL="__RUANGKIT_ASSET_BASE_URL__"
+# This raw 32-byte Ed25519 public key is pinned by a trusted source change.
+# It is intentionally never fetched from the release being verified.
+CORE_SIGNING_PUBLIC_KEY_B64="PJ1EilHdo7NQsCjAYbk72h/JhonKLWDEY6GJAD8z/i0="
 
 RUANGKIT_CLOUD_URL="${RUANGKIT_CLOUD_URL:-$DEFAULT_CLOUD_URL}"
 RUANGKIT_CLOUD_MQTT_URL="${RUANGKIT_CLOUD_MQTT_URL:-$DEFAULT_CLOUD_MQTT_URL}"
-RUANGKIT_ASSET_BASE_URL="${RUANGKIT_ASSET_BASE_URL:-$DEFAULT_ASSET_BASE_URL}"
+RUANGKIT_CORE_VERSION="${RUANGKIT_CORE_VERSION:-}"
 RUANGKIT_NO_TUI="${RUANGKIT_NO_TUI:-0}"
 WITH_SERVICE=0
 WITH_MOSQUITTO=0
 WITH_Z2M=0
+BUILD_FROM_SOURCE=0
+
+log()  { printf "\033[1;34m[RuangKitCore]\033[0m %s\n" "$1"; }
+ok()   { printf "\033[1;32m[OK]\033[0m %s\n" "$1"; }
+warn() { printf "\033[1;33m[WARN]\033[0m %s\n" "$1"; }
+fail() { printf "\033[1;31m[ERROR]\033[0m %s\n" "$1" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --cloud-url)
+      [ "$#" -ge 2 ] || fail "--cloud-url requires a value."
       RUANGKIT_CLOUD_URL="$2"
       shift 2
       ;;
     --cloud-mqtt)
+      [ "$#" -ge 2 ] || fail "--cloud-mqtt requires a value."
       RUANGKIT_CLOUD_MQTT_URL="$2"
       shift 2
       ;;
     --asset-url)
-      RUANGKIT_ASSET_BASE_URL="$2"
-      shift 2
+      [ "$#" -ge 2 ] || fail "--asset-url requires a value."
+      fail "Custom asset URLs are no longer supported; releases use versioned GitHub Releases assets."
+      ;;
+    --build-from-source)
+      BUILD_FROM_SOURCE=1
+      shift
       ;;
     --no-tui)
       RUANGKIT_NO_TUI=1
@@ -53,20 +67,27 @@ while [ $# -gt 0 ]; do
 RuangKitCore Native Installer (Linux & macOS, Zero Docker)
 
 Usage:
-  sh install.sh [--cloud-url URL] [--cloud-mqtt MQTTS_URL] [--service] [--mosquitto] [--zigbee2mqtt] [--no-tui]
+  sh install.sh [--cloud-url URL] [--cloud-mqtt MQTTS_URL]
+                [--version vX.Y.Z]
+                [--service] [--mosquitto] [--zigbee2mqtt] [--no-tui]
+                [--build-from-source]
+
+Remote installs require HTTPS, a valid Ed25519-signed SHA256SUMS file, and a matching binary checksum.
+When --version is omitted, python3 is required to parse the GitHub Releases API response.
+--build-from-source is an explicit developer-only local Cargo build and does not bypass remote verification.
 EOF
       exit 0
       ;;
+    --version)
+      [ "$#" -ge 2 ] || fail "--version requires a value."
+      RUANGKIT_CORE_VERSION="$2"
+      shift 2
+      ;;
     *)
-      shift
+      fail "Unknown installer argument: $1"
       ;;
   esac
 done
-
-log()  { printf "\033[1;34m[RuangKitCore]\033[0m %s\n" "$1"; }
-ok()   { printf "\033[1;32m[OK]\033[0m %s\n" "$1"; }
-warn() { printf "\033[1;33m[WARN]\033[0m %s\n" "$1"; }
-fail() { printf "\033[1;31m[ERROR]\033[0m %s\n" "$1" >&2; exit 1; }
 
 case "$RUANGKIT_CLOUD_URL" in
   __RUANGKIT_*) RUANGKIT_CLOUD_URL="" ;;
@@ -74,22 +95,17 @@ esac
 case "$RUANGKIT_CLOUD_MQTT_URL" in
   __RUANGKIT_*) RUANGKIT_CLOUD_MQTT_URL="" ;;
 esac
-case "$RUANGKIT_ASSET_BASE_URL" in
-  __RUANGKIT_*) RUANGKIT_ASSET_BASE_URL="" ;;
-esac
 RUANGKIT_CLOUD_URL="${RUANGKIT_CLOUD_URL%/}"
-RUANGKIT_ASSET_BASE_URL="${RUANGKIT_ASSET_BASE_URL%/}"
 
 LOCAL_BUILD_DIR=""
-for CANDIDATE in "$(pwd)" "$(pwd)/ruangkit-core"; do
-  if [ -f "${CANDIDATE}/go.mod" ]; then
-    LOCAL_BUILD_DIR="$CANDIDATE"
-    break
-  fi
-done
-
-if [ -z "$RUANGKIT_ASSET_BASE_URL" ] && [ -z "$RUANGKIT_CLOUD_URL" ] && [ -z "$LOCAL_BUILD_DIR" ]; then
-  fail "RUANGKIT_ASSET_BASE_URL or RUANGKIT_CLOUD_URL is not set."
+if [ "$BUILD_FROM_SOURCE" -eq 1 ]; then
+  for CANDIDATE in "$(pwd)" "$(pwd)/ruangkit-core"; do
+    if [ -f "${CANDIDATE}/Cargo.toml" ]; then
+      LOCAL_BUILD_DIR="$CANDIDATE"
+      break
+    fi
+  done
+  [ -n "$LOCAL_BUILD_DIR" ] || fail "--build-from-source requires a local ruangkit-core/Cargo.toml."
 fi
 
 RAW_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -106,22 +122,39 @@ case "$RAW_ARCH" in
   *)              fail "Unsupported CPU architecture: $RAW_ARCH" ;;
 esac
 
-if command -v curl >/dev/null 2>&1; then
-  DOWNLOADER="curl"
-elif command -v wget >/dev/null 2>&1; then
-  DOWNLOADER="wget"
-else
-  fail "Neither curl nor wget is installed. Please install curl first."
-fi
+command -v curl >/dev/null 2>&1 || fail "curl is required for HTTPS-only downloads with a GitHub host allowlist."
+
+assert_release_host() {
+  case "$1" in https://*) ;; *) fail "Refusing non-HTTPS download URL." ;; esac
+  HOST="${1#https://}"
+  HOST="${HOST%%/*}"
+  case "$HOST" in
+    github.com|api.github.com|release-assets.githubusercontent.com|objects.githubusercontent.com) ;;
+    *) fail "Refusing release download from untrusted HTTPS host: ${HOST}" ;;
+  esac
+}
 
 fetch_to() {
   URL="$1"
   DEST="$2"
-  if [ "$DOWNLOADER" = "curl" ]; then
-    curl -fsSL "$URL" -o "$DEST"
-  else
-    wget -qO "$DEST" "$URL"
-  fi
+  HEADERS="${TMP_DIR}/download-headers"
+  REDIRECT_COUNT=0
+  while [ "$REDIRECT_COUNT" -le 5 ]; do
+    assert_release_host "$URL"
+    STATUS="$(curl --proto '=https' --tlsv1.2 --max-time 60 --max-redirs 0 -sS -D "$HEADERS" -o "$DEST" -w '%{http_code}' "$URL")" \
+      || fail "HTTPS release download failed."
+    case "$STATUS" in
+      2??) return 0 ;;
+      3??)
+        [ "$REDIRECT_COUNT" -lt 5 ] || fail "Release download exceeded the HTTPS redirect limit."
+        URL="$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); location=$2 } END { print location }' "$HEADERS")"
+        [ -n "$URL" ] || fail "Release redirect did not include a Location header."
+        REDIRECT_COUNT=$((REDIRECT_COUNT + 1))
+        ;;
+      *) fail "Release download returned HTTP ${STATUS}." ;;
+    esac
+  done
+  fail "Release download exceeded the HTTPS redirect limit."
 }
 
 sha256_file() {
@@ -134,126 +167,128 @@ sha256_file() {
   fi
 }
 
+b64_decode_to_file() {
+  INPUT="$1"
+  OUTPUT="$2"
+  if printf '%s' "$INPUT" | base64 --decode > "$OUTPUT" 2>/dev/null; then
+    return 0
+  fi
+  if printf '%s' "$INPUT" | base64 -D > "$OUTPUT" 2>/dev/null; then
+    return 0
+  fi
+  fail "Could not decode base64 Ed25519 verification material."
+}
+
+verify_signed_checksums() {
+  SUMS_FILE="$1"
+  SIG_B64_FILE="$2"
+  case "$CORE_SIGNING_PUBLIC_KEY_B64" in
+    ""|__RUANGKIT_*)
+      fail "Installer signing key is not configured. Maintainers must pin CORE_SIGNING_PUBLIC_KEY_B64 in this script."
+      ;;
+  esac
+  command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 or newer is required to verify the signed release checksums."
+  OPENSSL_VERSION="$(openssl version 2>/dev/null || true)"
+  printf '%s\n' "$OPENSSL_VERSION" | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9]+)\.' \
+    || fail "OpenSSL 3 or newer is required to verify the signed release checksums."
+  PUB_RAW="${TMP_DIR}/signing-public.raw"
+  PUB_DER="${TMP_DIR}/signing-public.der"
+  PUB_PEM="${TMP_DIR}/signing-public.pem"
+  SIG_RAW="${TMP_DIR}/SHA256SUMS.sig.raw"
+  b64_decode_to_file "$CORE_SIGNING_PUBLIC_KEY_B64" "$PUB_RAW"
+  [ "$(wc -c < "$PUB_RAW" | tr -d ' ')" = "32" ] || fail "Pinned Ed25519 public key must be exactly 32 bytes."
+  b64_decode_to_file "$(tr -d '\r\n' < "$SIG_B64_FILE")" "$SIG_RAW"
+  [ "$(wc -c < "$SIG_RAW" | tr -d ' ')" = "64" ] || fail "SHA256SUMS signature must be exactly 64 bytes."
+  {
+    printf '\060\052\060\005\006\003\053\145\160\003\041\000'
+    cat "$PUB_RAW"
+  } > "$PUB_DER"
+  openssl pkey -pubin -inform DER -in "$PUB_DER" -out "$PUB_PEM" >/dev/null 2>&1 \
+    || fail "Pinned Ed25519 public key is not valid."
+  openssl pkeyutl -verify -pubin -inkey "$PUB_PEM" -rawin -sigfile "$SIG_RAW" -in "$SUMS_FILE" >/dev/null 2>&1 \
+    || fail "Release SHA256SUMS Ed25519 signature is invalid."
+}
+
+get_expected_sha() {
+  SUMS_FILE="$1"
+  NAME="$2"
+  awk -v name="$NAME" '
+    $2 == name && length($1) == 64 && $1 !~ /[^0-9a-fA-F]/ { print tolower($1); count++ }
+    END { if (count != 1) exit 2 }
+  ' "$SUMS_FILE"
+}
+
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t ruangkit-core)"
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT INT TERM
 
-log "Installing RuangKitCore native (${OS}/${ARCH}, zero Docker) from ${RUANGKIT_ASSET_BASE_URL:-${RUANGKIT_CLOUD_URL:-$LOCAL_BUILD_DIR}}"
+log "Installing RuangKitCore native (${OS}/${ARCH}, zero Docker) from versioned GitHub Releases assets"
 
 ASSET_NAME="ruangkit-core-${OS}-${ARCH}"
-MANIFEST_FILE="${TMP_DIR}/manifest.json"
 STAGED_BIN="${TMP_DIR}/ruangkit-core"
-EXPECTED_SHA=""
-MANIFEST_VERSION="1.3.0"
-MANIFEST_TGZ_URL=""
-MANIFEST_BIN_URL=""
-
-MANIFEST_URL=""
-if [ -n "$RUANGKIT_ASSET_BASE_URL" ]; then
-  MANIFEST_URL="${RUANGKIT_ASSET_BASE_URL}/manifest.json"
-elif [ -n "$RUANGKIT_CLOUD_URL" ]; then
-  MANIFEST_URL="${RUANGKIT_CLOUD_URL}/api/installer/core/manifest"
-fi
-
-if [ -n "$MANIFEST_URL" ] && fetch_to "$MANIFEST_URL" "$MANIFEST_FILE" 2>/dev/null; then
-  MANIFEST_FLAT="$(tr '\n' ' ' < "$MANIFEST_FILE")"
-  EXPECTED_SHA="$(printf '%s' "$MANIFEST_FLAT" | sed -n "s/.*\"filename\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"sha256\"[[:space:]]*:[[:space:]]*\"\([a-fA-F0-9]*\)\".*/\1/p")"
-  MANIFEST_BIN_AVAIL="$(printf '%s' "$MANIFEST_FLAT" | sed -n "s/.*\"filename\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"available\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p")"
-  if [ "$MANIFEST_BIN_AVAIL" = "true" ]; then
-    MANIFEST_BIN_URL="$(printf '%s' "$MANIFEST_FLAT" | sed -n "s/.*\"filename\"[[:space:]]*:[[:space:]]*\"${ASSET_NAME}\"[^}]*\"url\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p")"
-  fi
-  MANIFEST_VER_PARSED="$(printf '%s' "$MANIFEST_FLAT" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  if [ -n "$MANIFEST_VER_PARSED" ]; then
-    MANIFEST_VERSION="$MANIFEST_VER_PARSED"
-  fi
-  MANIFEST_TGZ_URL="$(printf '%s' "$MANIFEST_FLAT" | sed -n 's/.*"bundleTarGzUrl"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-fi
-
 BINARY_OK=0
-BIN_URL=""
-if [ -n "$MANIFEST_BIN_URL" ]; then
-  case "$MANIFEST_BIN_URL" in
-    http://*|https://*) BIN_URL="$MANIFEST_BIN_URL" ;;
-    *)
-      if [ -n "$RUANGKIT_ASSET_BASE_URL" ]; then
-        BIN_URL="${RUANGKIT_ASSET_BASE_URL}${MANIFEST_BIN_URL}"
-      elif [ -n "$RUANGKIT_CLOUD_URL" ]; then
-        BIN_URL="${RUANGKIT_CLOUD_URL}${MANIFEST_BIN_URL}"
-      fi
-      ;;
-  esac
-elif [ -n "$RUANGKIT_CLOUD_URL" ] && [ -z "$RUANGKIT_ASSET_BASE_URL" ]; then
-  BIN_URL="${RUANGKIT_CLOUD_URL}/api/installer/core/binary/${ASSET_NAME}"
-fi
-
-if [ -n "$BIN_URL" ]; then
-  log "Checking for prebuilt binary (${ASSET_NAME})..."
-  if fetch_to "$BIN_URL" "$STAGED_BIN" 2>/dev/null; then
-    if [ -s "$STAGED_BIN" ]; then
-      if [ -n "$EXPECTED_SHA" ]; then
-        GOT_SHA="$(sha256_file "$STAGED_BIN")"
-        if [ -n "$GOT_SHA" ] && [ "$GOT_SHA" != "$EXPECTED_SHA" ]; then
-          fail "SHA-256 mismatch for ${ASSET_NAME} (got ${GOT_SHA}, want ${EXPECTED_SHA})"
-        fi
-        ok "Verified SHA-256 checksum for ${ASSET_NAME}"
-      fi
-      chmod 0755 "$STAGED_BIN"
-      BINARY_OK=1
-    fi
-  fi
-fi
-
-if [ "$BINARY_OK" -eq 0 ]; then
-  if ! command -v go >/dev/null 2>&1; then
-    printf "\n"
-    fail "Go 1.22+ is required when no prebuilt binary is hosted. Install Go:\n  macOS:  brew install go\n  Linux:  sudo apt-get install -y golang-go   (or https://go.dev/dl/)\nThen re-run this installer."
-  fi
-
-  BUILD_DIR="$LOCAL_BUILD_DIR"
-  if [ -n "$BUILD_DIR" ]; then
-    log "Building from local source directory (${BUILD_DIR})..."
-  else
-    warn "Prebuilt binary not hosted yet — downloading source bundle and compiling locally (CGO_ENABLED=0)..."
-    BUNDLE_FILE="${TMP_DIR}/ruangkit-core.tar.gz"
-    BUNDLE_URL=""
-    if [ -n "$MANIFEST_TGZ_URL" ]; then
-      case "$MANIFEST_TGZ_URL" in
-        http://*|https://*) BUNDLE_URL="$MANIFEST_TGZ_URL" ;;
-        *)
-          if [ -n "$RUANGKIT_CLOUD_URL" ]; then
-            BUNDLE_URL="${RUANGKIT_CLOUD_URL}${MANIFEST_TGZ_URL}"
-          fi
-          ;;
-      esac
-    fi
-    if [ -z "$BUNDLE_URL" ]; then
-      if [ -n "$RUANGKIT_ASSET_BASE_URL" ]; then
-        BUNDLE_URL="${RUANGKIT_ASSET_BASE_URL}/ruangkit-core-v${MANIFEST_VERSION}.tar.gz"
-      else
-        BUNDLE_URL="${RUANGKIT_CLOUD_URL}/api/installer/core/bundle?format=tar.gz"
-      fi
-    fi
-    fetch_to "$BUNDLE_URL" "$BUNDLE_FILE" \
-      || fail "Failed to download RuangKitCore bundle from ${BUNDLE_URL}"
-    if ! head -c 2 "$BUNDLE_FILE" | od -An -tx1 | grep -q "1f.*8b"; then
-      fail "Download from ${BUNDLE_URL} did not return a valid tar.gz archive."
-    fi
-    mkdir -p "${TMP_DIR}/src"
-    tar -xzf "$BUNDLE_FILE" -C "${TMP_DIR}/src"
-    BUILD_DIR="${TMP_DIR}/src"
-    if [ -f "${TMP_DIR}/src/ruangkit-core/go.mod" ]; then
-      BUILD_DIR="${TMP_DIR}/src/ruangkit-core"
-    fi
-  fi
-
-  log "Compiling native single binary with Go (CGO_ENABLED=0)..."
+if [ "$BUILD_FROM_SOURCE" -eq 1 ]; then
+  command -v cargo >/dev/null 2>&1 || fail "Cargo is required for --build-from-source."
+  log "Building from explicit local developer source (${LOCAL_BUILD_DIR})..."
   (
-    cd "$BUILD_DIR"
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$STAGED_BIN" ./cmd/ruangkit-core
+    cd "$LOCAL_BUILD_DIR"
+    cargo build --locked --release --bin ruangkit-core
+    cp target/release/ruangkit-core "$STAGED_BIN"
   )
   chmod 0755 "$STAGED_BIN"
-  ok "Compiled native binary successfully"
+  BINARY_OK=1
+else
+  command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 or newer is required to verify signed release checksums."
+  RELEASE_TAG="$RUANGKIT_CORE_VERSION"
+  if [ -z "$RELEASE_TAG" ]; then
+    RELEASE_INFO="${TMP_DIR}/latest-release.json"
+    fetch_to "https://api.github.com/repos/farismnrr/RuangKit/releases/latest" "$RELEASE_INFO" \
+      || fail "Could not resolve the latest GitHub Release over HTTPS."
+    command -v python3 >/dev/null 2>&1 || fail "python3 is required to parse the latest GitHub Release response; pass --version vX.Y.Z to skip release discovery."
+    RELEASE_TAG="$(python3 - "$RELEASE_INFO" <<'PY'
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as response:
+        payload = json.load(response)
+except (OSError, UnicodeError, json.JSONDecodeError):
+    raise SystemExit("invalid GitHub Releases JSON")
+
+tag = payload.get("tag_name") if isinstance(payload, dict) else None
+if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[+-][0-9A-Za-z.-]+)?", tag):
+    raise SystemExit("missing or invalid v-prefixed tag_name")
+print(tag)
+PY
+    )" || fail "GitHub Releases response has a missing or invalid v-prefixed tag_name."
+  fi
+  case "$RELEASE_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) fail "Release version must be a v-prefixed SemVer tag (vX.Y.Z)." ;; esac
+  printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' \
+    || fail "Release version must be a v-prefixed SemVer tag (vX.Y.Z)."
+  RELEASE_BASE="https://github.com/farismnrr/RuangKit/releases/download/${RELEASE_TAG}"
+  SUMS_URL="${RELEASE_BASE}/SHA256SUMS"
+  SIGNATURE_URL="${RELEASE_BASE}/SHA256SUMS.sig"
+  BINARY_URL="${RELEASE_BASE}/${ASSET_NAME}"
+  SUMS_FILE="${TMP_DIR}/SHA256SUMS"
+  SIG_FILE="${TMP_DIR}/SHA256SUMS.sig"
+  log "Downloading signed release checksums for ${ASSET_NAME}..."
+  fetch_to "$SUMS_URL" "$SUMS_FILE" || fail "Could not download SHA256SUMS over HTTPS."
+  fetch_to "$SIGNATURE_URL" "$SIG_FILE" || fail "Could not download SHA256SUMS.sig over HTTPS."
+  verify_signed_checksums "$SUMS_FILE" "$SIG_FILE"
+  EXPECTED_SHA="$(get_expected_sha "$SUMS_FILE" "$ASSET_NAME")" \
+    || fail "Signed SHA256SUMS does not contain exactly one valid entry for ${ASSET_NAME}."
+  log "Downloading verified release binary ${ASSET_NAME}..."
+  fetch_to "$BINARY_URL" "$STAGED_BIN" || fail "Could not download signed release binary over HTTPS."
+  GOT_SHA="$(sha256_file "$STAGED_BIN")"
+  [ -n "$GOT_SHA" ] || fail "No SHA-256 implementation is available."
+  [ "$GOT_SHA" = "$EXPECTED_SHA" ] || fail "SHA-256 mismatch for ${ASSET_NAME}."
+  chmod 0755 "$STAGED_BIN"
+  BINARY_OK=1
+  ok "Verified Ed25519 signature and SHA-256 for ${ASSET_NAME}"
 fi
+
+[ "$BINARY_OK" -eq 1 ] || fail "No verified RuangKitCore binary is available."
 
 if [ "$(id -u)" -eq 0 ]; then
   BIN_DIR="/usr/local/bin"
@@ -265,10 +300,20 @@ TARGET_BIN="${BIN_DIR}/ruangkit-core"
 
 WAS_RUNNING=0
 if [ -x "$TARGET_BIN" ]; then
-  if "$TARGET_BIN" service status 2>/dev/null | grep -q "Running:[[:space:]]*true"; then
+  SERVICE_STATUS="$("$TARGET_BIN" service status 2>/dev/null || true)"
+  STATUS_RUNNING=0
+  case "$OS" in
+    linux)
+      if printf '%s\n' "$SERVICE_STATUS" | grep -Eq 'Active:[[:space:]]*active \(running\)'; then STATUS_RUNNING=1; fi
+      ;;
+    darwin)
+      if printf '%s\n' "$SERVICE_STATUS" | grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+-?[0-9]+[[:space:]]+io\.ruangkit\.ruangkit-core$'; then STATUS_RUNNING=1; fi
+      ;;
+  esac
+  if [ "$STATUS_RUNNING" -eq 1 ]; then
     WAS_RUNNING=1
     log "Stopping active RuangKitCore service before binary update (preserving existing SQLite & .env)..."
-    "$TARGET_BIN" service stop >/dev/null 2>&1 || true
+    "$TARGET_BIN" service stop >/dev/null
   fi
 fi
 
@@ -281,7 +326,19 @@ case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *)
     export PATH="${BIN_DIR}:${PATH}"
-    EXPORT_LINE="export PATH=\"${BIN_DIR}:\$PATH\""
+    case "$BIN_DIR" in
+      "${HOME}/.local/bin")
+        EXPORT_LINE='export PATH="$HOME/.local/bin:$PATH"'
+        FISH_LINE='fish_add_path "$HOME/.local/bin"'
+        ;;
+      /usr/local/bin)
+        EXPORT_LINE='export PATH="/usr/local/bin:$PATH"'
+        FISH_LINE='fish_add_path /usr/local/bin'
+        ;;
+      *)
+        fail "Refusing to write an unrecognized binary directory to shell startup files."
+        ;;
+    esac
     for PROFILE in "${HOME}/.zshrc" "${HOME}/.bashrc" "${HOME}/.profile"; do
       if [ -f "$PROFILE" ] && ! grep -Fq "$BIN_DIR" "$PROFILE" 2>/dev/null; then
         printf "\n# Added by RuangKitCore installer\n%s\n" "$EXPORT_LINE" >> "$PROFILE"
@@ -289,13 +346,29 @@ case ":${PATH}:" in
     done
     FISH_CFG="${HOME}/.config/fish/config.fish"
     if [ -f "$FISH_CFG" ] && ! grep -Fq "$BIN_DIR" "$FISH_CFG" 2>/dev/null; then
-      printf "\n# Added by RuangKitCore installer\nfish_add_path %s\n" "$BIN_DIR" >> "$FISH_CFG"
+      printf "\n# Added by RuangKitCore installer\n%s\n" "$FISH_LINE" >> "$FISH_CFG"
     fi
     ;;
 esac
 
-# Run native setup to initialize ~/.local/share/ruangkit-core (or ~/Library/Application Support/RuangKitCore) + .env
+# Match the Rust CLI native data directory and always pass its absolute .env path.
+if [ "$OS" = "darwin" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    DATA_DIR="/Library/Application Support/RuangKitCore"
+  else
+    DATA_DIR="${HOME}/Library/Application Support/RuangKitCore"
+  fi
+elif [ "$(id -u)" -eq 0 ]; then
+  DATA_DIR="/var/lib/ruangkit-core"
+else
+  DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/ruangkit-core"
+fi
+mkdir -p "$DATA_DIR"
+chmod 0700 "$DATA_DIR" || fail "Could not secure ${DATA_DIR} with mode 0700."
+
+# Setup initializes the absolute data directory, .env, database, and secrets.
 set -- setup
+set -- "$@" --env "${DATA_DIR}/.env"
 if [ -n "$RUANGKIT_CLOUD_URL" ]; then
   set -- "$@" --cloud-url "$RUANGKIT_CLOUD_URL"
 fi
@@ -314,7 +387,7 @@ fi
 
 "$TARGET_BIN" "$@"
 if [ "$WAS_RUNNING" -eq 1 ] && [ "$WITH_SERVICE" -eq 0 ]; then
-  "$TARGET_BIN" service start >/dev/null 2>&1 || true
+  "$TARGET_BIN" service start >/dev/null
   ok "Restarted existing RuangKitCore background service"
 fi
 ok "Random CORE_AUTH_TOKEN auto-generated. View anytime via: ruangkit-core env get --reveal CORE_AUTH_TOKEN"

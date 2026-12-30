@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import net from 'node:net';
 import path from 'node:path';
+import { lookup } from 'node:dns/promises';
+import { Agent } from 'undici';
 
 export interface ServerEnvConfig {
   port: number;
@@ -8,6 +10,11 @@ export interface ServerEnvConfig {
   cloudMqttUrl: string;
   cloudMqttUsername: string;
   cloudMqttPassword: string;
+  bootstrapAdminName: string;
+  bootstrapAdminEmail: string;
+  bootstrapAdminPassword: string;
+  publicBaseUrl: string;
+  allowedOrigins: string[];
 }
 
 export function resolveSafeDbPath(rawPath?: string): string {
@@ -15,7 +22,15 @@ export function resolveSafeDbPath(rawPath?: string): string {
   const candidate = rawPath?.trim() || path.join('data', 'ruangkit.db');
   if (candidate === ':memory:') return ':memory:';
   const resolved = path.resolve(cwd, candidate);
-  if (!resolved.startsWith(cwd + path.sep)) {
+  const dataRoot = path.resolve(cwd, 'data');
+  const relative = path.relative(dataRoot, resolved);
+  if (
+    !resolved.startsWith(dataRoot + path.sep) ||
+    relative.startsWith('..') ||
+    path.isAbsolute(relative) ||
+    relative.includes(path.sep) ||
+    path.extname(resolved).toLowerCase() !== '.db'
+  ) {
     return path.resolve(cwd, 'data', 'ruangkit.db');
   }
   return resolved;
@@ -28,6 +43,11 @@ export function loadServerEnv(): ServerEnvConfig {
     cloudMqttUrl: process.env.CLOUD_MQTT_URL?.trim() || '',
     cloudMqttUsername: process.env.CLOUD_MQTT_USER?.trim() || '',
     cloudMqttPassword: process.env.CLOUD_MQTT_PASS || '',
+    bootstrapAdminName: process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'RuangKit Administrator',
+    bootstrapAdminEmail: process.env.BOOTSTRAP_ADMIN_EMAIL?.trim() || '',
+    bootstrapAdminPassword: process.env.BOOTSTRAP_ADMIN_PASSWORD || '',
+    publicBaseUrl: process.env.PUBLIC_BASE_URL?.trim() || '',
+    allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((value) => value.trim()).filter(Boolean),
   };
 }
 
@@ -35,22 +55,84 @@ export function isValidCoreKey(raw: string): boolean {
   return /^[a-zA-Z0-9_-]{3,48}$/.test(raw.trim());
 }
 
-function isPrivateOrLoopbackIp(host: string): boolean {
+export function isPrivateOrLoopbackIp(host: string): boolean {
   const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
   if (clean === 'localhost' || clean.endsWith('.local')) return true;
   if (net.isIPv4(clean)) {
     const parts = clean.split('.').map(Number);
-    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
+    const [a, b] = parts;
+    if (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 192 && b === 0 && parts[2] === 0) ||
+      (a === 192 && b === 0 && parts[2] === 2) ||
+      (a === 192 && b === 88 && parts[2] === 99) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && parts[2] === 100) ||
+      (a === 203 && b === 0 && parts[2] === 113)
+    ) return true;
   }
   if (net.isIPv6(clean)) {
-    if (clean === '::1' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80')) {
+    if (clean.startsWith('::ffff:')) {
+      const mapped = clean.slice('::ffff:'.length);
+      if (net.isIPv4(mapped)) return isPrivateOrLoopbackIp(mapped);
+      const hex = mapped.split(':').filter(Boolean);
+      if (hex.length === 1 && /^[0-9a-f]{1,8}$/.test(hex[0])) {
+        const value = Number.parseInt(hex[0], 16) >>> 0;
+        return isPrivateOrLoopbackIp(`${value >>> 24}.${(value >>> 16) & 255}.${(value >>> 8) & 255}.${value & 255}`);
+      }
+      if (hex.length === 2 && hex.every((part) => /^[0-9a-f]{1,4}$/.test(part))) {
+        const high = Number.parseInt(hex[0], 16);
+        const low = Number.parseInt(hex[1], 16);
+        return isPrivateOrLoopbackIp(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`);
+      }
+      return true;
+    }
+    if (
+      clean === '::' || clean === '::1' || clean === '0:0:0:0:0:0:0:0' || clean === '0:0:0:0:0:0:0:1' || clean.startsWith('fc') || clean.startsWith('fd') ||
+      /^fe[89ab][0-9a-f]:/.test(clean) || clean.startsWith('ff')
+    ) {
       return true;
     }
   }
   return false;
+}
+
+export async function validateResolvedPublicHost(
+  host: string,
+  resolve: (hostname: string) => Promise<Array<{ address: string }>> = async (hostname) => lookup(hostname, { all: true, verbatim: true })
+): Promise<void> {
+  await resolvePublicAddresses(host, resolve);
+}
+
+export async function resolvePublicAddresses(
+  host: string,
+  resolve: (hostname: string) => Promise<Array<{ address: string; family?: number }>> = async (hostname) => lookup(hostname, { all: true, verbatim: true })
+): Promise<Array<{ address: string; family: number }>> {
+  const normalized = host.replace(/^\[|\]$/g, '');
+  if (isPrivateOrLoopbackIp(normalized)) throw new Error('Private or loopback hosts are blocked.');
+  const literalFamily = net.isIP(normalized);
+  const addresses = literalFamily ? [{ address: normalized, family: literalFamily }] : await resolve(normalized);
+  if (addresses.length === 0 || addresses.some((address) => isPrivateOrLoopbackIp(address.address))) {
+    throw new Error('Host resolves to a private, reserved, or loopback address.');
+  }
+  return addresses.map((address) => ({ address: address.address, family: address.family || net.isIP(address.address) }));
+}
+
+export async function createPinnedPublicDispatcher(
+  host: string,
+  resolve: (hostname: string) => Promise<Array<{ address: string; family: number }>> = async (hostname) => lookup(hostname, { all: true, verbatim: true })
+): Promise<Agent> {
+  const addresses = await resolvePublicAddresses(host, resolve);
+  const pinned = addresses[0];
+  return new Agent({
+    connect: {
+      lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
+    },
+  });
 }
 
 export function validateBrokerUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; reason: string } {
@@ -61,8 +143,8 @@ export function validateBrokerUrl(rawUrl: string): { ok: true; url: URL } | { ok
     return { ok: false, reason: 'Invalid MQTT broker URL syntax.' };
   }
 
-  if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(parsed.protocol)) {
-    return { ok: false, reason: 'Protocol must be mqtts:, mqtt:, wss:, or ws:.' };
+  if (!['mqtts:', 'wss:'].includes(parsed.protocol)) {
+    return { ok: false, reason: 'Cloud MQTT requires TLS via mqtts: or wss:.' };
   }
 
   if (!parsed.hostname || isPrivateOrLoopbackIp(parsed.hostname)) {

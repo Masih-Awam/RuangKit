@@ -4,6 +4,7 @@ import type {
   CloudMqttBrokerState,
   CoreCloudMqttStatus,
   CoreConnectionState,
+  CoreTransportMode,
   CoreLogEntry,
   CoreNode,
   DeviceCategory,
@@ -18,14 +19,17 @@ import type { ProblemDetail } from '../../src/domain/standards.ts';
 
 export interface CloudMqttConnectConfig {
   brokerUrl: string;
+  ownerId?: string;
   username?: string;
   password?: string;
   clientGroup?: string;
   useSharedSub?: boolean;
 }
 
+export const CLOUD_TELEMETRY_KINDS = ['mqtt', 'zigbee', 'tuya_local', 'tuya_conn', 'tuya_local_discovery', 'log'] as const;
+
 export interface CloudTelemetryBatchItem {
-  kind: 'mqtt' | 'zigbee' | 'tuya_local' | 'tuya_conn' | 'log';
+  kind: (typeof CLOUD_TELEMETRY_KINDS)[number];
   topic?: string;
   payloadText?: string;
   deviceId?: string;
@@ -35,6 +39,7 @@ export interface CloudTelemetryBatchItem {
   model?: string;
   metrics?: Record<string, number | boolean | string>;
   online?: boolean;
+  device?: TuyaDiscoveredLanDevice;
   log?: CoreLogEntry;
   receivedAtIso: string;
 }
@@ -126,7 +131,7 @@ export interface CoreConfigureInput {
   url?: string;
   token?: string;
   coreKey?: string;
-  transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+  transportMode?: CoreTransportMode;
 }
 
 export interface CoreZigbeeDeviceEvent {
@@ -200,9 +205,9 @@ export interface IRuangKitCoreClient {
   getCoreKey(): string;
   setCoreKey(coreKey: string): void;
   getTransportMode(): 'http' | 'cloud-mqtt' | 'hybrid';
-  configure(config: CoreConfigureInput, traceparent?: string): Promise<void>;
+  configure(config: CoreConfigureInput, traceparent?: string): Promise<CoreStateSnapshot | undefined>;
   disconnect(): void;
-  ingestCloudMqttState(envelope: CloudCoreStateEnvelope): CoreStateSnapshot | undefined;
+  ingestCloudMqttState(envelope: CloudCoreStateEnvelope, topicCoreKey?: string): CoreStateSnapshot | undefined;
   markCloudMqttPresence(online: boolean): void;
   syncState(traceparent: string): Promise<CoreStateSnapshot>;
   fetchLogs(
@@ -270,8 +275,10 @@ export interface IRuangKitCoreClient {
 }
 
 export interface ICoreRegistry {
-  listNodes(deviceCountByCore?: Record<string, number>): CoreNode[];
+  listNodes(deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
+  listNodesForOwner?(ownerId: string, deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
   getClient(coreId: string): IRuangKitCoreClient | undefined;
+  getOwnerId?(coreId: string): string | undefined;
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined;
   getDefaultCoreId(): string;
   addOrConfigureCore(
@@ -281,7 +288,8 @@ export interface ICoreRegistry {
       url?: string;
       token?: string;
       coreKey?: string;
-      transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+      transportMode?: CoreTransportMode;
+      ownerId?: string;
     },
     traceparent: string
   ): Promise<{ client: IRuangKitCoreClient; snapshot?: CoreStateSnapshot }>;
@@ -334,6 +342,8 @@ export interface IRealtimeHub {
 export interface IUserRepository {
   findByEmail(email: string): StoredUserRecord | undefined;
   findById(id: string): StoredUserRecord | undefined;
+  hasAdministrator(): boolean;
+  createAdministratorIfNone(user: StoredUserRecord): boolean;
   save(user: StoredUserRecord): void;
 }
 
@@ -357,9 +367,14 @@ export interface ISessionRepository {
   findByTokenHash(tokenHash: string): StoredSessionRecord | undefined;
   deleteByTokenHash(tokenHash: string): void;
   deleteExpired(nowMs: number): void;
+  saveRefreshToken?(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): void;
+  rotateRefreshToken?(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): { userId: string; familyId: string } | null;
+  revokeRefreshFamily?(familyId: string): void;
+  revokeRefreshToken?(tokenHash: string): string | null;
 }
 
 export interface StoredCloudMqttConfig {
+  ownerId?: string;
   brokerUrl: string;
   username: string;
   password: string;
@@ -376,18 +391,21 @@ export interface ICloudMqttRepository {
 
 export interface StoredCoreRecord {
   id: string;
+  ownerId?: string;
   name: string;
   url: string;
   token: string;
   coreKey: string;
-  transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
+  transportMode: CoreTransportMode;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface ICoreRepository {
   list(): StoredCoreRecord[];
+  listByOwner(ownerId: string): StoredCoreRecord[];
   findById(id: string): StoredCoreRecord | undefined;
+  findByIdForOwner(id: string, ownerId: string): StoredCoreRecord | undefined;
   upsert(core: StoredCoreRecord): void;
   delete(id: string): boolean;
   appendLog(coreId: string, entry: CoreLogEntry): void;

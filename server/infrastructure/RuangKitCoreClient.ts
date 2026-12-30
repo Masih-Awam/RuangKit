@@ -12,7 +12,7 @@ import type {
   TuyaConnectionState,
   TuyaDiscoveredLanDevice,
 } from '../../src/types/iot.ts';
-import { AppError, badGatewayError, validationError } from '../domain/errors.ts';
+import { AppError, validationError } from '../domain/errors.ts';
 import type {
   CloudCoreStateEnvelope,
   CoreConfigureInput,
@@ -28,282 +28,17 @@ import type {
   TuyaLocalDataEvent,
   TuyaLocalDeviceConfig,
 } from '../domain/ports.ts';
-import { isValidCoreKey, validateCoreUrl, validateTuyaLocalIp } from './envConfig.ts';
+import { createPinnedPublicDispatcher, isValidCoreKey, validateCoreUrl, validateResolvedPublicHost, validateTuyaLocalIp } from './envConfig.ts';
+import { CoreClientBase } from './coreClient/base.ts';
+import {
+  DEFAULT_MQTT_STATUS,
+  DEFAULT_TUYA_STATUS,
+  CoreHttpTransportError,
+  performCoreHttpRequest,
+} from './coreClient/http.ts';
 
-interface RuangKitCoreClientOptions {
-  id?: string;
-  name?: string;
-  url?: string;
-  token?: string;
-  coreKey?: string;
-  transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
-  cloudMqtt?: ICloudMqttBridge;
-  allowLoopbackForTest?: boolean;
-}
 
-const DEFAULT_MQTT_STATUS: MqttConnectionState = {
-  status: 'needs_credentials',
-  brokerUrl: '',
-  protocolVersion: 5,
-  messageCount: 0,
-  topicsSeen: [],
-};
-
-const DEFAULT_TUYA_STATUS: TuyaConnectionState = {
-  cloudStatus: 'needs_credentials',
-  region: 'sg',
-  pulsarStatus: 'disconnected',
-  clientIdSet: false,
-  localDevicesOnline: 0,
-  discoveredLan: [],
-};
-
-class CoreHttpTransportError extends AppError {
-  public readonly isTransportOutage = true;
-
-  constructor(detail: string) {
-    super(502, 'Upstream Core Error', detail, 'upstream-core-error');
-  }
-}
-
-function summarizeUpstreamError(
-  res: Response,
-  text: string,
-  parsed: unknown
-): { detail: string; isHtmlProxyError: boolean } {
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  const trimmed = text.trim();
-  const isHtml =
-    contentType.includes('text/html') ||
-    /^<(?:!doctype|html|head|body)\b/i.test(trimmed) ||
-    (trimmed.startsWith('<') && trimmed.includes('</'));
-
-  if (isHtml) {
-    const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = (titleMatch?.[1] || '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 160);
-    const detail = title
-      ? `Upstream proxy returned HTTP ${res.status} (${title}). Direct Core HTTP origin is unreachable.`
-      : `Upstream proxy returned HTTP ${res.status} HTML error page. Direct Core HTTP origin is unreachable.`;
-    return { detail, isHtmlProxyError: true };
-  }
-
-  const problem = (parsed && typeof parsed === 'object' ? parsed : {}) as Partial<ProblemDetail>;
-  const rawDetail = String(problem.detail || problem.title || `Core HTTP ${res.status}`)
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 300);
-
-  return {
-    detail: rawDetail || `Core HTTP ${res.status}`,
-    isHtmlProxyError: false,
-  };
-}
-
-export class RuangKitCoreClient implements IRuangKitCoreClient {
-  public readonly id: string;
-  private name: string;
-  private coreKey = '';
-  private transportMode: 'http' | 'cloud-mqtt' | 'hybrid' = 'http';
-  private httpBaseUrl: string | null = null;
-  private token: string | null = null;
-  private cloudMqtt?: ICloudMqttBridge;
-  private readonly allowLoopbackForTest: boolean;
-
-  private status: CoreConnectionState = {
-    status: 'unconfigured',
-    transportMode: 'http',
-    urlSet: false,
-    tokenSet: false,
-    tuyaLocalOnline: 0,
-    zigbeeOnline: false,
-  };
-  private mqttStatus: MqttConnectionState = { ...DEFAULT_MQTT_STATUS };
-  private cloudMqttStatus: CoreCloudMqttStatus | undefined;
-  private tuyaStatus: TuyaConnectionState = { ...DEFAULT_TUYA_STATUS };
-  private zigbeePermitJoinSeconds = 0;
-  private cachedLogs: CoreLogEntry[] = [];
-
-  private readonly statusListeners = new Set<(status: CoreConnectionState) => void>();
-  private readonly logListeners = new Set<(entry: CoreLogEntry) => void>();
-  private readonly mqttPacketListeners = new Set<(packet: IncomingMqttPacket) => void>();
-  private readonly mqttStatusListeners = new Set<(status: MqttConnectionState) => void>();
-  private readonly tuyaDataListeners = new Set<(event: TuyaLocalDataEvent) => void>();
-  private readonly tuyaConnListeners = new Set<(deviceId: string, online: boolean) => void>();
-  private readonly zigbeeDataListeners = new Set<(event: CoreZigbeeDeviceEvent) => void>();
-  private readonly snapshotListeners = new Set<(snapshot: CoreStateSnapshot) => void>();
-
-  constructor(options: RuangKitCoreClientOptions = {}) {
-    this.id = options.id?.trim() || 'core-primary';
-    this.name = options.name?.trim() || 'Home Core';
-    this.coreKey = options.coreKey?.trim() || '';
-    this.transportMode = options.transportMode || (this.coreKey && !options.url ? 'cloud-mqtt' : 'http');
-    this.cloudMqtt = options.cloudMqtt;
-    this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
-
-    if (options.url || (this.transportMode === 'cloud-mqtt' && this.coreKey)) {
-      void this.configure({
-        name: this.name,
-        url: options.url,
-        token: options.token,
-        coreKey: this.coreKey,
-        transportMode: this.transportMode,
-      }).catch(() => {
-        // Initial connection failure reflected in CoreConnectionState
-      });
-    }
-  }
-
-  getName(): string {
-    return this.name;
-  }
-
-  setName(name: string): void {
-    const clean = name.trim();
-    if (clean) this.name = clean;
-  }
-
-  getCoreKey(): string {
-    return this.coreKey;
-  }
-
-  setCoreKey(coreKey: string): void {
-    const clean = coreKey.trim();
-    if (clean && clean !== this.coreKey) {
-      this.coreKey = clean;
-      this.emitStatus({ coreKey: this.coreKey });
-    }
-  }
-
-  getTransportMode(): 'http' | 'cloud-mqtt' | 'hybrid' {
-    return this.transportMode;
-  }
-
-  onStatus(listener: (status: CoreConnectionState) => void): () => void {
-    this.statusListeners.add(listener);
-    return () => this.statusListeners.delete(listener);
-  }
-
-  onLog(listener: (entry: CoreLogEntry) => void): () => void {
-    this.logListeners.add(listener);
-    return () => this.logListeners.delete(listener);
-  }
-
-  onMqttPacket(listener: (packet: IncomingMqttPacket) => void): () => void {
-    this.mqttPacketListeners.add(listener);
-    return () => this.mqttPacketListeners.delete(listener);
-  }
-
-  onMqttStatus(listener: (status: MqttConnectionState) => void): () => void {
-    this.mqttStatusListeners.add(listener);
-    return () => this.mqttStatusListeners.delete(listener);
-  }
-
-  onTuyaLocalData(listener: (event: TuyaLocalDataEvent) => void): () => void {
-    this.tuyaDataListeners.add(listener);
-    return () => this.tuyaDataListeners.delete(listener);
-  }
-
-  onTuyaLocalConnection(listener: (deviceId: string, online: boolean) => void): () => void {
-    this.tuyaConnListeners.add(listener);
-    return () => this.tuyaConnListeners.delete(listener);
-  }
-
-  onZigbeeData(listener: (event: CoreZigbeeDeviceEvent) => void): () => void {
-    this.zigbeeDataListeners.add(listener);
-    return () => this.zigbeeDataListeners.delete(listener);
-  }
-
-  onSnapshot(listener: (snapshot: CoreStateSnapshot) => void): () => void {
-    this.snapshotListeners.add(listener);
-    return () => this.snapshotListeners.delete(listener);
-  }
-
-  getStatus(): CoreConnectionState {
-    return this.status;
-  }
-
-  getNodeSummary(deviceCount = 0): CoreNode {
-    return {
-      id: this.id,
-      name: this.name,
-      coreKey: this.coreKey || undefined,
-      transportMode: this.transportMode,
-      status: this.status.status,
-      urlSet: this.status.urlSet,
-      urlDisplay: this.status.urlDisplay,
-      tokenSet: this.status.tokenSet,
-      version: this.status.version,
-      uptimeSec: this.status.uptimeSec,
-      latencyMs: this.status.latencyMs,
-      lastHeartbeatIso: this.status.lastHeartbeatIso,
-      mqttStatus: this.mqttStatus,
-      cloudMqttStatus: this.cloudMqttStatus,
-      tuyaStatus: {
-        ...this.tuyaStatus,
-        localDevicesOnline: this.status.tuyaLocalOnline,
-      },
-      zigbeeOnline: this.status.zigbeeOnline,
-      zigbeePermitJoinSeconds: this.zigbeePermitJoinSeconds,
-      deviceCount,
-      error: this.status.error,
-    };
-  }
-
-  getCachedLogs(): CoreLogEntry[] {
-    return this.cachedLogs;
-  }
-
-  clearCachedLogs(): void {
-    this.cachedLogs = [];
-  }
-
-  private emitStatus(patch: Partial<CoreConnectionState>): void {
-    this.status = {
-      ...this.status,
-      transportMode: this.transportMode,
-      coreKey: this.coreKey || undefined,
-      ...patch,
-    };
-    for (const listener of this.statusListeners) {
-      listener(this.status);
-    }
-  }
-
-  private canDispatchViaCloudMqtt(): boolean {
-    if (!this.cloudMqtt || !this.coreKey) return false;
-    // When Core Domain URL is configured, direct device management & config go to Core HTTP;
-    // Cloud MQTTS downlink is used when Core has no direct Domain URL (NAT-only).
-    return !this.httpBaseUrl || this.transportMode === 'cloud-mqtt';
-  }
-
-  private canFallbackViaCloudMqtt(): boolean {
-    return Boolean(
-      this.cloudMqtt &&
-        this.coreKey &&
-        this.cloudMqtt.getStatus().status === 'connected'
-    );
-  }
-
-  private async dispatchCloudCommand(
-    action: string,
-    payload: Record<string, unknown>,
-    traceparent: string
-  ): Promise<void> {
-    if (!this.cloudMqtt || !this.coreKey) {
-      throw new AppError(
-        400,
-        'Cloud MQTT Unconfigured',
-        `Core "${this.name}" needs a Cloud MQTT Broker & Core Key.`,
-        'cloud-mqtt-unconfigured'
-      );
-    }
-    await this.cloudMqtt.publishCoreCommand(this.coreKey, action, payload, traceparent);
-  }
-
+export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreClient {
   private applySnapshotMetadata(data: CoreStateSnapshot, latencyMs?: number): void {
     if (data.coreKey?.trim() && isValidCoreKey(data.coreKey)) {
       this.coreKey = data.coreKey.trim();
@@ -351,9 +86,17 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
     });
   }
 
-  ingestCloudMqttState(envelope: CloudCoreStateEnvelope): CoreStateSnapshot | undefined {
-    if (envelope.coreKey && isValidCoreKey(envelope.coreKey)) {
-      this.coreKey = envelope.coreKey;
+  ingestCloudMqttState(
+    envelope: CloudCoreStateEnvelope,
+    topicCoreKey = envelope.coreKey
+  ): CoreStateSnapshot | undefined {
+    if (
+      !isValidCoreKey(topicCoreKey) ||
+      topicCoreKey !== this.coreKey ||
+      envelope.coreKey !== topicCoreKey ||
+      (envelope.snapshot?.coreKey && envelope.snapshot.coreKey !== topicCoreKey)
+    ) {
+      return undefined;
     }
     if (!envelope.online) {
       this.emitStatus({
@@ -398,7 +141,46 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
   async configure(
     config: CoreConfigureInput,
     traceparent = createTraceparent()
-  ): Promise<void> {
+  ): Promise<CoreStateSnapshot | undefined> {
+    const previous = {
+      name: this.name,
+      coreKey: this.coreKey,
+      transportMode: this.transportMode,
+      httpBaseUrl: this.httpBaseUrl,
+      token: this.token,
+      status: this.status,
+      mqttStatus: this.mqttStatus,
+      cloudMqttStatus: this.cloudMqttStatus,
+      tuyaStatus: this.tuyaStatus,
+      zigbeePermitJoinSeconds: this.zigbeePermitJoinSeconds,
+      cachedLogs: this.cachedLogs,
+    };
+    try {
+      return await this.configureCandidate(config, traceparent);
+    } catch (error) {
+      this.name = previous.name;
+      this.coreKey = previous.coreKey;
+      this.transportMode = previous.transportMode;
+      this.httpBaseUrl = previous.httpBaseUrl;
+      this.token = previous.token;
+      const failureStatus = this.status;
+      this.status = previous.status.status === 'unconfigured' && failureStatus.status === 'error'
+        ? failureStatus
+        : previous.status;
+      this.mqttStatus = previous.mqttStatus;
+      this.cloudMqttStatus = previous.cloudMqttStatus;
+      this.tuyaStatus = previous.tuyaStatus;
+      this.zigbeePermitJoinSeconds = previous.zigbeePermitJoinSeconds;
+      this.cachedLogs = previous.cachedLogs;
+      this.emitStatus(this.status);
+      throw error;
+    }
+  }
+
+  private async configureCandidate(
+    config: CoreConfigureInput,
+    traceparent: string
+  ): Promise<CoreStateSnapshot | undefined> {
     if (config.name?.trim()) {
       this.name = config.name.trim();
     }
@@ -452,7 +234,7 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
       if (brokerOnline) {
         await this.cloudMqtt?.publishCoreCommand(this.coreKey, 'state:sync', {}, traceparent).catch(() => {});
       }
-      return;
+      return undefined;
     }
 
     const check = validateCoreUrl(config.url || '', {
@@ -464,6 +246,14 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
         error: check.reason,
       });
       throw validationError(check.reason, { url: check.reason });
+    }
+    if (!this.allowLoopbackForTest) {
+      try {
+        await this.resolvePublicHost(new URL(check.httpUrl).hostname);
+      } catch {
+        const reason = 'Core host must resolve only to public IP addresses.';
+        throw validationError(reason, { url: reason });
+      }
     }
 
     const token = config.token?.trim() || this.token || '';
@@ -495,6 +285,7 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
       for (const listener of this.snapshotListeners) {
         listener(snap);
       }
+      return snap;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to reach RuangKitCore.';
       this.emitStatus({
@@ -535,57 +326,17 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
         { coreId: 'Direct HTTP URL required for DB/Console tools.' }
       );
     }
-
-    const started = Date.now();
-    let res: Response;
-    try {
-      res = await fetch(`${this.httpBaseUrl}${path}`, {
-        method,
-        headers: {
-          Authorization: `Bearer ${this.token}`,
-          traceparent,
-          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      throw new CoreHttpTransportError(`Core "${this.name}" unreachable on ${path}: ${rawMsg}`);
-    }
-    const latencyMs = Date.now() - started;
-
-    const text = await res.text();
-    let parsed: unknown = {};
-    if (text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = {};
-      }
-    }
-
-    if (!res.ok) {
-      const problem = (parsed && typeof parsed === 'object' ? parsed : {}) as Partial<ProblemDetail>;
-      const { detail, isHtmlProxyError } = summarizeUpstreamError(res, text, parsed);
-      if (isHtmlProxyError && res.status >= 502 && res.status <= 504) {
-        throw new CoreHttpTransportError(
-          `Core "${this.name}" HTTP ${res.status} on ${path}: ${detail}`
-        );
-      }
-      if (res.status >= 500) {
-        throw badGatewayError(`Core "${this.name}" HTTP ${res.status} on ${path}: ${detail}`);
-      }
-      throw new AppError(
-        res.status,
-        problem.title || 'Core Request Error',
-        detail,
-        'core-client-error',
-        problem.fieldErrors
-      );
-    }
-
-    return { data: parsed as T, latencyMs };
+    return performCoreHttpRequest<T>({
+      baseUrl: this.httpBaseUrl,
+      token: this.token,
+      name: this.name,
+      allowLoopbackForTest: this.allowLoopbackForTest,
+      method,
+      path,
+      traceparent,
+      body,
+      timeoutMs,
+    });
   }
 
   private async requestWithCloudFallback<T>(opts: {
@@ -1002,3 +753,5 @@ export class RuangKitCoreClient implements IRuangKitCoreClient {
     });
   }
 }
+
+export type { RuangKitCoreClientOptions } from './coreClient/base.ts';

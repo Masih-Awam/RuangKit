@@ -1,9 +1,43 @@
 services:
-  # Internal Local MQTT Broker (zero host ports exposed — Core & Zigbee2MQTT only)
+  # Internal broker. It has no published port in the default bridge profile.
+  # First-party setup writes a random username/password to the mode-0600 .env.
   mosquitto:
-    image: eclipse-mosquitto:2
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: mosquitto
+    image: ruangkit-mosquitto:2.0.22
     container_name: ruangkit-mosquitto
     restart: unless-stopped
+    init: true
+    user: "1883:1883"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$MOSQUITTO_USERNAME" in
+          ''|*[!A-Za-z0-9._-]*) echo 'Invalid Mosquitto username' >&2; exit 1 ;;
+        esac
+        case "$$MOSQUITTO_PASSWORD" in
+          ''|*:* ) echo 'Invalid Mosquitto password' >&2; exit 1 ;;
+        esac
+        if printf '%s' "$$MOSQUITTO_PASSWORD" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+          echo 'Mosquitto password cannot contain control characters' >&2
+          exit 1
+        fi
+        umask 077
+        PASS_TMP="/mosquitto/data/.passwd.$$$$"
+        ACL_TMP="/mosquitto/data/.acl.$$$$"
+        printf '%s:%s\n' "$$MOSQUITTO_USERNAME" "$$MOSQUITTO_PASSWORD" > "$$PASS_TMP"
+        mosquitto_passwd -U "$$PASS_TMP"
+        chmod 0600 "$$PASS_TMP"
+        printf 'user %s\ntopic readwrite #\n' "$$MOSQUITTO_USERNAME" > "$$ACL_TMP"
+        chmod 0600 "$$ACL_TMP"
+        mv -f "$$PASS_TMP" /mosquitto/data/passwd
+        mv -f "$$ACL_TMP" /mosquitto/data/acl
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    environment:
+      MOSQUITTO_USERNAME: ${LOCAL_MQTT_USER:?Run ruangkit-core setup to generate LOCAL_MQTT_USER}
+      MOSQUITTO_PASSWORD: ${LOCAL_MQTT_PASS:?Run ruangkit-core setup to generate LOCAL_MQTT_PASS}
     expose:
       - "1883"
     volumes:
@@ -11,12 +45,23 @@ services:
       - mosquitto_data:/mosquitto/data
     networks:
       - core_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 128m
+    stop_grace_period: 20s
 
-  # Internal Zigbee2MQTT Coordinator Bridge (zero host ports exposed — talks to mosquitto internally)
   zigbee2mqtt:
-    image: koenkk/zigbee2mqtt:latest
+    image: koenkk/zigbee2mqtt:2.3.0@sha256:42de8c55dc578a8404a18c43aeb2b7c75be7988179abe9a8195d99a9e7ebb917
     container_name: ruangkit-z2m
     restart: unless-stopped
+    init: true
+    user: "1000:1000"
     depends_on:
       - mosquitto
     expose:
@@ -27,6 +72,8 @@ services:
       ZIGBEE2MQTT_CONFIG_PERMIT_JOIN: "false"
       ZIGBEE2MQTT_CONFIG_MQTT_BASE_TOPIC: ${ZIGBEE_BASE_TOPIC:-zigbee2mqtt}
       ZIGBEE2MQTT_CONFIG_MQTT_SERVER: mqtt://mosquitto:1883
+      ZIGBEE2MQTT_CONFIG_MQTT_USER: ${LOCAL_MQTT_USER:?Run ruangkit-core setup to generate LOCAL_MQTT_USER}
+      ZIGBEE2MQTT_CONFIG_MQTT_PASSWORD: ${LOCAL_MQTT_PASS:?Run ruangkit-core setup to generate LOCAL_MQTT_PASS}
       ZIGBEE2MQTT_CONFIG_SERIAL_PORT: ${ZIGBEE_SERIAL_PORT:-tcp://127.0.0.1:6638}
       ZIGBEE2MQTT_CONFIG_FRONTEND_ENABLED: "false"
     volumes:
@@ -34,46 +81,71 @@ services:
       - /run/udev:/run/udev:ro
     networks:
       - core_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    stop_grace_period: 30s
 
-  # RuangKitCore Edge Gateway — ONLY service exposing a port (${CORE_PORT:-8080}) to host
   ruangkit-core:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
+      args:
+        CORE_SIGNING_PUBLIC_KEY: ${CORE_SIGNING_PUBLIC_KEY:-}
+    image: ruangkit-core:local
     container_name: ruangkit-core
     restart: unless-stopped
+    init: true
     depends_on:
       - mosquitto
     ports:
-      - "${CORE_PORT:-8080}:${CORE_PORT:-8080}"
+      - "127.0.0.1:${CORE_PORT:-8080}:${CORE_PORT:-8080}"
     networks:
       - core_net
     environment:
       PORT: ${CORE_PORT:-8080}
+      CORE_BIND_HOST: 0.0.0.0
       CORE_NAME: ${CORE_NAME:-Home Core}
       CORE_AUTH_TOKEN: ${CORE_AUTH_TOKEN:?Set CORE_AUTH_TOKEN in .env}
       CORE_DB_PATH: /app/data/ruangkit-core.db
-      # Broker 1: External Cloud MQTT Broker (RuangKit Cloud <-> RuangKitCore outbound TLS)
+      RUANGKIT_ENV_PATH: /app/data/.env
+      RUANGKIT_SECRET_KEY: ${RUANGKIT_SECRET_KEY:?Run ruangkit-core setup to generate RUANGKIT_SECRET_KEY}
       CLOUD_MQTT_URL: ${CLOUD_MQTT_URL:-}
       CLOUD_MQTT_USER: ${CLOUD_MQTT_USER:-}
       CLOUD_MQTT_PASS: ${CLOUD_MQTT_PASS:-}
       CLOUD_MQTT_CORE_KEY: ${CLOUD_MQTT_CORE_KEY:-}
+      CLOUD_MQTT_COMMAND_KEY: ${CLOUD_MQTT_COMMAND_KEY:?Set CLOUD_MQTT_COMMAND_KEY in .env}
       CLOUD_MQTT_COALESCE_MS: ${CLOUD_MQTT_COALESCE_MS:-120}
-      # Broker 2: Internal Local MQTT Broker (Core + Zigbee2MQTT + LAN devices inside Docker net)
       LOCAL_MQTT_URL: ${LOCAL_MQTT_URL:-mqtt://mosquitto:1883}
-      LOCAL_MQTT_USER: ${LOCAL_MQTT_USER:-}
-      LOCAL_MQTT_PASS: ${LOCAL_MQTT_PASS:-}
+      LOCAL_MQTT_USER: ${LOCAL_MQTT_USER:?Run ruangkit-core setup to generate LOCAL_MQTT_USER}
+      LOCAL_MQTT_PASS: ${LOCAL_MQTT_PASS:?Run ruangkit-core setup to generate LOCAL_MQTT_PASS}
       ZIGBEE_MQTT_URL: ${ZIGBEE_MQTT_URL:-mqtt://mosquitto:1883}
-      ZIGBEE_MQTT_USER: ${ZIGBEE_MQTT_USER:-}
-      ZIGBEE_MQTT_PASS: ${ZIGBEE_MQTT_PASS:-}
+      ZIGBEE_MQTT_USER: ${ZIGBEE_MQTT_USER:-${LOCAL_MQTT_USER}}
+      ZIGBEE_MQTT_PASS: ${ZIGBEE_MQTT_PASS:-${LOCAL_MQTT_PASS}}
       ZIGBEE_BASE_TOPIC: ${ZIGBEE_BASE_TOPIC:-zigbee2mqtt}
-      # Tuya Cloud OpenAPI v2.0 (Direct TCP 6668 to LAN Tuya Local also works on bridge)
       TUYA_REGION: ${TUYA_REGION:-sg}
       TUYA_CLIENT_ID: ${TUYA_CLIENT_ID:-}
       TUYA_CLIENT_SECRET: ${TUYA_CLIENT_SECRET:-}
       TUYA_UID: ${TUYA_UID:-}
     volumes:
       - core_data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    stop_grace_period: 30s
 
 volumes:
   core_data:

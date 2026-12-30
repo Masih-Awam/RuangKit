@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Cloud, Eye, EyeOff, Lock, Server, User, X } from 'lucide-react';
 import type { CloudMqttBrokerState } from '../../types/iot';
+import { validateBrokerUrl } from '../../utils/secureUrls';
 
 interface MqttConnectModalProps {
   open: boolean;
@@ -60,15 +61,19 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
       onNotifyError('Invalid Broker', 'Cloud Broker URL required.');
       return;
     }
-    if (!/^(mqtts?|wss?):\/\//i.test(clean)) {
-      const msg = 'Use mqtts://, mqtt://, wss://, or ws:// URL.';
+    const validation = validateBrokerUrl(clean);
+    if (!validation.valid) {
+      const msg = validation.message;
       setError(msg);
       onNotifyError('Invalid Broker', msg);
       return;
     }
+    if (!validation.secure && !window.confirm('This broker uses a cleartext connection. Your broker credentials and commands may be observed on the network. Continue?')) {
+      return;
+    }
     setError('');
     onConfigureCloud({
-      brokerUrl: clean,
+      brokerUrl: validation.url,
       username: cloudUser.trim() || undefined,
       password: cloudPass || undefined,
       clientGroup: clientGroup.trim() || 'ruangkit-cloud',
@@ -77,6 +82,8 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
     setCloudPass('');
     onClose();
   };
+
+  const brokerValidation = cloudUrl.trim() ? validateBrokerUrl(cloudUrl) : null;
 
   return (
     <div
@@ -138,6 +145,11 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
             {error && (
               <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
                 {error}
+              </p>
+            )}
+            {brokerValidation?.valid && !brokerValidation.secure && (
+              <p role="note" className="mt-1 text-[11px] text-[#B45309] font-medium">
+                Cleartext MQTT/WebSocket is not encrypted. Use mqtts:// or wss:// when possible.
               </p>
             )}
           </div>

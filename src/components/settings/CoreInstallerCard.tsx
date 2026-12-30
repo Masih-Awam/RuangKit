@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, RefreshCw, Terminal } from 'lucide-react';
+import { getSafeDownloadUrl } from '../../utils/secureUrls';
 
 type TargetOS = 'windows' | 'darwin' | 'linux';
 
@@ -52,32 +53,58 @@ export const CoreInstallerCard: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const manifestControllerRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(false);
 
   const loadManifest = async () => {
+    manifestControllerRef.current?.abort();
+    const controller = new AbortController();
+    manifestControllerRef.current = controller;
+    const { signal } = controller;
     setLoading(true);
     setError('');
     try {
       const resp = await fetch('/api/installer/core/manifest', {
         headers: { Accept: 'application/json' },
+        signal,
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = (await resp.json()) as CoreInstallerManifest;
-      setManifest(data);
+      if (!signal.aborted) setManifest(data);
     } catch {
-      setError('Unable to load installer right now.');
+      if (!signal.aborted) setError('Unable to load installer right now.');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadManifest();
+    return () => {
+      mountedRef.current = false;
+      manifestControllerRef.current?.abort();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   const osPackages = useMemo(
-    () => (manifest?.packages || []).filter((p) => p.os === selectedOS && p.available),
+    () => (manifest?.packages || []).filter(
+      (p) => p.os === selectedOS && p.available && getSafeDownloadUrl(p.url) !== null
+    ),
     [manifest, selectedOS]
   );
+
+  const bundleUrl = manifest
+    ? getSafeDownloadUrl(selectedOS === 'windows' ? manifest.bundleZipUrl : manifest.bundleTarGzUrl)
+    : null;
+  const scriptUrl = manifest
+    ? getSafeDownloadUrl(
+        selectedOS === 'windows' ? manifest.scripts.windows : manifest.scripts.unix,
+        true
+      )
+    : null;
 
   const cliCommand = useMemo(() => {
     if (!manifest) return '';
@@ -92,8 +119,13 @@ export const CoreInstallerCard: React.FC = () => {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(cliCommand);
+      if (!mountedRef.current) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       // Clipboard blocked; ignore
     }
@@ -169,7 +201,7 @@ export const CoreInstallerCard: React.FC = () => {
           osPackages.map((pkg) => (
             <a
               key={pkg.id}
-              href={pkg.url}
+              href={getSafeDownloadUrl(pkg.url) ?? undefined}
               download={pkg.filename}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 pkg.primary
@@ -188,32 +220,26 @@ export const CoreInstallerCard: React.FC = () => {
           ))
         ) : manifest ? (
           <>
-            <a
-              href={selectedOS === 'windows' ? manifest.bundleZipUrl : manifest.bundleTarGzUrl}
-              download={`ruangkit-core-v${manifest.version}.${selectedOS === 'windows' ? 'zip' : 'tar.gz'}`}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D]"
-            >
-              <Download className="w-3.5 h-3.5 text-[#14260D]" />
-              <span>
-                Source Bundle ({selectedOS === 'windows' ? '.zip' : '.tar.gz'})
-              </span>
-            </a>
-            <a
-              href={
-                selectedOS === 'windows'
-                  ? manifest.scripts.windows.startsWith('http')
-                    ? manifest.scripts.windows
-                    : `${manifest.scripts.windows}?download=1`
-                  : manifest.scripts.unix.startsWith('http')
-                    ? manifest.scripts.unix
-                    : `${manifest.scripts.unix}?download=1`
-              }
-              download={selectedOS === 'windows' ? 'install-ruangkit-core.ps1' : 'install-ruangkit-core.sh'}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#EFF4F0] dark:bg-[#1E2822] hover:bg-[#E1EAE2] dark:hover:bg-[#26322B] text-[#142217] dark:text-[#EEF4EF]"
-            >
-              <Download className="w-3.5 h-3.5 text-[#556358] dark:text-[#98A69B]" />
-              <span>{selectedOS === 'windows' ? 'install.ps1' : 'install.sh'}</span>
-            </a>
+            {bundleUrl && (
+              <a
+                href={bundleUrl}
+                download={`ruangkit-core-v${manifest.version}.${selectedOS === 'windows' ? 'zip' : 'tar.gz'}`}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#14260D]" />
+                <span>Source Bundle ({selectedOS === 'windows' ? '.zip' : '.tar.gz'})</span>
+              </a>
+            )}
+            {scriptUrl && (
+              <a
+                href={scriptUrl}
+                download={selectedOS === 'windows' ? 'install-ruangkit-core.ps1' : 'install-ruangkit-core.sh'}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#EFF4F0] dark:bg-[#1E2822] hover:bg-[#E1EAE2] dark:hover:bg-[#26322B] text-[#142217] dark:text-[#EEF4EF]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#556358] dark:text-[#98A69B]" />
+                <span>{selectedOS === 'windows' ? 'install.ps1' : 'install.sh'}</span>
+              </a>
+            )}
           </>
         ) : null}
       </div>
@@ -250,8 +276,8 @@ export const CoreInstallerCard: React.FC = () => {
             Download the Source Bundle above, extract it, and run:{' '}
             <code className="font-mono text-[#142217] dark:text-[#EEF4EF] select-all">
               {selectedOS === 'windows'
-                ? 'go build -o ruangkit-core.exe ./cmd/ruangkit-core; .\\ruangkit-core.exe tui'
-                : 'go build -o ruangkit-core ./cmd/ruangkit-core; ./ruangkit-core tui'}
+                ? 'cargo build --release --bin ruangkit-core; .\\target\\release\\ruangkit-core.exe tui'
+                : 'cargo build --release --bin ruangkit-core; ./target/release/ruangkit-core tui'}
             </code>
           </p>
         </div>

@@ -12,7 +12,7 @@ import type {
   ICloudMqttRepository,
   StoredCloudMqttConfig,
 } from '../domain/ports.ts';
-import { isValidCoreKey, validateBrokerUrl } from './envConfig.ts';
+import { isValidCoreKey, resolvePublicAddresses, validateBrokerUrl, validateResolvedPublicHost } from './envConfig.ts';
 
 interface CloudMqttBridgeOptions {
   repo?: ICloudMqttRepository;
@@ -22,9 +22,38 @@ interface CloudMqttBridgeOptions {
     password?: string;
   };
   allowLoopbackForTest?: boolean;
+  resolvePublicHost?: (host: string) => Promise<void>;
+  resolvePublicAddresses?: (host: string) => Promise<Array<{ address: string; family: number }>>;
 }
 
 const GROUP_RE = /^[a-zA-Z0-9_-]{2,32}$/;
+const MAX_ACTIVE_CORE_KEYS = 1024;
+const MAX_CLOUD_TELEMETRY_PACKETS = 256;
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+export function signCloudCommand(
+  key: string,
+  requestId: string,
+  coreKey: string,
+  action: string,
+  payload: Record<string, unknown>,
+  sentAtIso: string
+): string {
+  return crypto
+    .createHmac('sha256', key)
+    .update(`${requestId}\n${coreKey}\n${action}\n${canonicalJson(payload)}\n${sentAtIso}`)
+    .digest('hex');
+}
 
 export function buildCloudMqttSubscriptions(clientGroup: string, useSharedSub: boolean): string[] {
   const baseTopics = [
@@ -40,6 +69,8 @@ export function buildCloudMqttSubscriptions(clientGroup: string, useSharedSub: b
 export class CloudMqttClient implements ICloudMqttBridge {
   private readonly repo?: ICloudMqttRepository;
   private readonly allowLoopbackForTest: boolean;
+  private readonly resolvePublicHost: (host: string) => Promise<void>;
+  private readonly resolvePublicAddresses: (host: string) => Promise<Array<{ address: string; family: number }>>;
   private client: MqttClient | null = null;
   private persisted: StoredCloudMqttConfig | undefined;
 
@@ -68,6 +99,8 @@ export class CloudMqttClient implements ICloudMqttBridge {
   constructor(options: CloudMqttBridgeOptions = {}) {
     this.repo = options.repo;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
+    this.resolvePublicHost = options.resolvePublicHost ?? validateResolvedPublicHost;
+    this.resolvePublicAddresses = options.resolvePublicAddresses ?? resolvePublicAddresses;
 
     let saved = this.repo?.get();
     if (!saved && options.envSeed?.brokerUrl) {
@@ -95,6 +128,18 @@ export class CloudMqttClient implements ICloudMqttBridge {
         createTraceparent()
       ).catch(() => {});
     }
+  }
+
+  private rememberActiveCore(coreKey: string, isOnline: boolean): boolean | undefined {
+    const previous = this.activeCoreKeys.get(coreKey);
+    this.activeCoreKeys.delete(coreKey);
+    this.activeCoreKeys.set(coreKey, isOnline);
+    while (this.activeCoreKeys.size > MAX_ACTIVE_CORE_KEYS) {
+      const oldest = this.activeCoreKeys.keys().next().value;
+      if (oldest === undefined) break;
+      this.activeCoreKeys.delete(oldest);
+    }
+    return previous;
   }
 
   getStatus(): CloudMqttBrokerState {
@@ -151,10 +196,23 @@ export class CloudMqttClient implements ICloudMqttBridge {
       throw validationError('Cloud Broker URL required.', { brokerUrl: 'Broker URL required.' });
     }
 
+    let pinnedAddress: { address: string; family: number } | undefined;
     if (!this.allowLoopbackForTest) {
       const check = validateBrokerUrl(rawUrl);
       if (!check.ok) {
         throw validationError(check.reason, { brokerUrl: check.reason });
+      }
+      try {
+        if (this.resolvePublicAddresses !== resolvePublicAddresses) {
+          pinnedAddress = (await this.resolvePublicAddresses(check.url.hostname))[0];
+        } else if (this.resolvePublicHost !== validateResolvedPublicHost) {
+          await this.resolvePublicHost(check.url.hostname);
+        } else {
+          pinnedAddress = (await resolvePublicAddresses(check.url.hostname))[0];
+        }
+      } catch {
+        const reason = 'Broker host must resolve only to public IP addresses.';
+        throw validationError(reason, { brokerUrl: reason });
       }
     } else {
       let parsed: URL;
@@ -181,10 +239,12 @@ export class CloudMqttClient implements ICloudMqttBridge {
     const useSharedSub = config.useSharedSub !== false;
 
     const existing = this.persisted;
+    const brokerChanged = Boolean(existing?.brokerUrl && existing.brokerUrl !== rawUrl);
     const nextRecord: StoredCloudMqttConfig = {
+      ownerId: config.ownerId || existing?.ownerId,
       brokerUrl: rawUrl,
-      username: config.username !== undefined ? config.username.trim() : existing?.username || '',
-      password: config.password !== undefined && config.password !== '' ? config.password : existing?.password || '',
+      username: config.username !== undefined ? config.username.trim() : brokerChanged ? '' : existing?.username || '',
+      password: config.password !== undefined && config.password !== '' ? config.password : brokerChanged ? '' : existing?.password || '',
       clientGroup,
       useSharedSub,
       updatedAt: nowIso(),
@@ -204,6 +264,11 @@ export class CloudMqttClient implements ICloudMqttBridge {
     });
 
     const client = mqtt.connect(rawUrl, {
+      ...(pinnedAddress ? {
+        hostname: pinnedAddress.address,
+        servername: new URL(rawUrl).hostname,
+        wsOptions: { servername: new URL(rawUrl).hostname } as never,
+      } : {}),
       clientId: `rk-cloud-${crypto.randomBytes(4).toString('hex')}`,
       protocolVersion: useSharedSub ? 5 : 4,
       clean: true,
@@ -274,9 +339,15 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     if (channel === 'state') {
       const env = parsed as CloudCoreStateEnvelope;
+      if (
+        env.coreKey !== coreKey ||
+        !isValidCoreKey(env.coreKey) ||
+        (env.snapshot?.coreKey && env.snapshot.coreKey !== coreKey)
+      ) {
+        return;
+      }
       const isOnline = Boolean(env.online);
-      const prevOnline = this.activeCoreKeys.get(coreKey);
-      this.activeCoreKeys.set(coreKey, isOnline);
+      const prevOnline = this.rememberActiveCore(coreKey, isOnline);
       if (prevOnline !== isOnline) {
         this.emitStatus({});
       }
@@ -285,14 +356,16 @@ export class CloudMqttClient implements ICloudMqttBridge {
     }
 
     if (channel === 'telemetry') {
-      const wasOnline = this.activeCoreKeys.get(coreKey);
-      if (!wasOnline) {
-        this.activeCoreKeys.set(coreKey, true);
+      const wasOnline = this.rememberActiveCore(coreKey, true);
+      if (wasOnline !== true) {
         this.emitStatus({});
       }
       const batch = parsed as CloudTelemetryBatchEnvelope;
       if (Array.isArray(batch.packets)) {
-        for (const l of this.telemetryListeners) l(coreKey, batch);
+        const boundedBatch = batch.packets.length > MAX_CLOUD_TELEMETRY_PACKETS
+          ? { ...batch, packets: batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS) }
+          : batch;
+        for (const l of this.telemetryListeners) l(coreKey, boundedBatch);
       }
       return;
     }
@@ -313,14 +386,23 @@ export class CloudMqttClient implements ICloudMqttBridge {
     if (!this.client || !this.client.connected) {
       throw badGatewayError('Cloud MQTT Broker not connected.');
     }
+    const signingKey = process.env.CLOUD_MQTT_COMMAND_KEY;
+    if (!signingKey) {
+      throw badGatewayError('Cloud MQTT command signing is not configured.');
+    }
 
     const topic = `ruangkit/v1/cores/${coreKey}/cmd`;
+    const requestId = `cmd-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const sentAtIso = nowIso();
+    const signature = signCloudCommand(signingKey, requestId, coreKey, action, payload, sentAtIso);
     const envelope = {
-      requestId: `cmd-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      requestId,
+      coreKey,
       action,
       payload,
       traceparent,
-      sentAtIso: nowIso(),
+      sentAtIso,
+      signature,
     };
 
     await new Promise<void>((resolve, reject) => {

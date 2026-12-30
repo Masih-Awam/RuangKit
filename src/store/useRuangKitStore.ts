@@ -5,6 +5,7 @@ import {
   inspectCoreDbRequest,
   loginRequest,
   logoutRequest,
+  refreshRequest,
   registerRequest,
   runCoreConsoleRequest,
 } from '../infrastructure/authClient';
@@ -23,6 +24,8 @@ import type {
   Scene,
   SecurityMode,
 } from '../types/iot';
+
+let sessionRestorePromise: ReturnType<typeof refreshRequest> | undefined;
 
 const SUCCESS_TOAST_MAP: Partial<Record<WsClientAction, { title: string; message?: string }>> = {
   'core:add': { title: 'Core linked' },
@@ -64,9 +67,31 @@ export function useRuangKitStore() {
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
 
+  const authRequestSequenceRef = useRef(0);
+  const toastTimersRef = useRef(new Map<string, number>());
+
   const wsClientRef = useRef<RuangKitWsClient | null>(null);
+  const sessionRestoredRef = useRef(false);
+
+  useEffect(() => {
+    if (sessionRestoredRef.current) return;
+    sessionRestoredRef.current = true;
+    const requestSequence = authRequestSequenceRef.current;
+    sessionRestorePromise ??= refreshRequest().finally(() => { sessionRestorePromise = undefined; });
+    void sessionRestorePromise.then((res) => {
+      if (requestSequence !== authRequestSequenceRef.current) return;
+      setToken(res.token);
+      setUser(res.user);
+      setState(res.state);
+    }).catch(() => {});
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
@@ -74,12 +99,19 @@ export function useRuangKitStore() {
     (toast: Omit<ToastItem, 'id'>) => {
       const id = `tst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setToasts((prev) => [{ ...toast, id }, ...prev].slice(0, 4));
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
         setToasts((prev) => prev.filter((t) => t.id !== id));
       }, 4500);
+      toastTimersRef.current.set(id, timer);
     },
     []
   );
+
+  useEffect(() => () => {
+    toastTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    toastTimersRef.current.clear();
+  }, []);
 
   const notifyFormError = useCallback(
     (title: string, message?: string) => {
@@ -89,12 +121,29 @@ export function useRuangKitStore() {
   );
 
   const handleUnauthorized = useCallback(() => {
+    authRequestSequenceRef.current += 1;
     setToken(null);
     setUser(null);
     setState(null);
+    setAuthLoading(false);
+    setAuthProblem(null);
     setWsStatus('closed');
     pushToast({ tone: 'warning', title: 'Session ended', message: 'Please sign in again.' });
   }, [pushToast]);
+
+  useEffect(() => {
+    if (!token) return;
+    const requestSequence = authRequestSequenceRef.current;
+    const timer = window.setTimeout(() => {
+      void refreshRequest().then((res) => {
+        if (requestSequence !== authRequestSequenceRef.current) return;
+        setToken(res.token);
+        setUser(res.user);
+        setState(res.state);
+      }).catch(() => { if (requestSequence === authRequestSequenceRef.current) handleUnauthorized(); });
+    }, 12 * 60 * 1000);
+    return () => window.clearTimeout(timer);
+  }, [token, handleUnauthorized]);
 
   useEffect(() => {
     const client = new RuangKitWsClient({
@@ -135,7 +184,8 @@ export function useRuangKitStore() {
   }, [handleUnauthorized, pushToast]);
 
   useEffect(() => {
-    const client = wsClientRef.current!;
+    const client = wsClientRef.current;
+    if (!client) return;
     if (token) {
       client.connect(token);
     } else {
@@ -153,16 +203,19 @@ export function useRuangKitStore() {
 
   const login = useCallback(
     async (email: string, password: string): Promise<boolean> => {
+      const requestSequence = ++authRequestSequenceRef.current;
       setAuthLoading(true);
       setAuthProblem(null);
       try {
         const res = await loginRequest(email, password);
+        if (requestSequence !== authRequestSequenceRef.current) return false;
         setToken(res.token);
         setUser(res.user);
         setState(res.state);
         pushToast({ tone: 'success', title: 'Signed in', message: res.user.name });
         return true;
       } catch (err) {
+        if (requestSequence !== authRequestSequenceRef.current) return false;
         if (err instanceof ApiProblemError) {
           setAuthProblem(err.problem);
           pushToast({
@@ -183,7 +236,7 @@ export function useRuangKitStore() {
         }
         return false;
       } finally {
-        setAuthLoading(false);
+        if (requestSequence === authRequestSequenceRef.current) setAuthLoading(false);
       }
     },
     [pushToast]
@@ -191,16 +244,19 @@ export function useRuangKitStore() {
 
   const register = useCallback(
     async (name: string, email: string, password: string): Promise<boolean> => {
+      const requestSequence = ++authRequestSequenceRef.current;
       setAuthLoading(true);
       setAuthProblem(null);
       try {
         const res = await registerRequest(name, email, password);
+        if (requestSequence !== authRequestSequenceRef.current) return false;
         setToken(res.token);
         setUser(res.user);
         setState(res.state);
         pushToast({ tone: 'success', title: 'Account created', message: res.user.name });
         return true;
       } catch (err) {
+        if (requestSequence !== authRequestSequenceRef.current) return false;
         if (err instanceof ApiProblemError) {
           setAuthProblem(err.problem);
           pushToast({
@@ -221,7 +277,7 @@ export function useRuangKitStore() {
         }
         return false;
       } finally {
-        setAuthLoading(false);
+        if (requestSequence === authRequestSequenceRef.current) setAuthLoading(false);
       }
     },
     [pushToast]
@@ -229,10 +285,12 @@ export function useRuangKitStore() {
 
   const logout = useCallback(async () => {
     const current = tokenRef.current;
+    authRequestSequenceRef.current += 1;
     wsClientRef.current?.disconnect();
     setToken(null);
     setUser(null);
     setState(null);
+    setAuthLoading(false);
     setAuthProblem(null);
     setLastProblem(null);
     pushToast({ tone: 'info', title: 'Signed out' });
@@ -270,13 +328,18 @@ export function useRuangKitStore() {
     syncCore: useCallback((coreId?: string) => send('core:sync', { coreId }), [send]),
     clearCoreLogs: useCallback((coreId?: string) => send('core:logs:clear', { coreId }), [send]),
     inspectCoreDb: useCallback(
-      async (coreId: string, table = 'core_logs', limit = 25) => {
+      async (coreId: string, table = 'core_logs', limit = 25, signal?: AbortSignal) => {
         const current = tokenRef.current;
         if (!current) return null;
         try {
-          return await inspectCoreDbRequest(current, coreId, table, limit);
+          return await inspectCoreDbRequest(current, coreId, table, limit, signal);
         } catch (err) {
+          if (signal?.aborted) return null;
           if (err instanceof ApiProblemError) {
+            if (err.problem.status === 401) {
+              if (current === tokenRef.current) handleUnauthorized();
+              return null;
+            }
             pushToast({
               tone: 'error',
               title: err.problem.status >= 500 ? 'Server Error' : err.problem.title,
@@ -289,16 +352,21 @@ export function useRuangKitStore() {
           return null;
         }
       },
-      [pushToast]
+      [handleUnauthorized, pushToast]
     ),
     runCoreConsole: useCallback(
-      async (coreId: string, command: string) => {
+      async (coreId: string, command: string, signal?: AbortSignal) => {
         const current = tokenRef.current;
         if (!current) return null;
         try {
-          return await runCoreConsoleRequest(current, coreId, command);
+          return await runCoreConsoleRequest(current, coreId, command, signal);
         } catch (err) {
+          if (signal?.aborted) return null;
           if (err instanceof ApiProblemError) {
+            if (err.problem.status === 401) {
+              if (current === tokenRef.current) handleUnauthorized();
+              return null;
+            }
             pushToast({
               tone: 'error',
               title: err.problem.status >= 500 ? 'Server Error' : err.problem.title,
@@ -311,7 +379,7 @@ export function useRuangKitStore() {
           return null;
         }
       },
-      [pushToast]
+      [handleUnauthorized, pushToast]
     ),
     toggleDevice: useCallback(
       (deviceId: string, source?: string) => send('device:toggle', { deviceId, source }),

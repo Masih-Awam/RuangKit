@@ -2,13 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CoreInstallerService } from './CoreInstallerService.ts';
-
-interface ServiceAccountKey {
-  type?: string;
-  client_email: string;
-  private_key: string;
-  project_id?: string;
-}
+import { GoogleAuth } from 'google-auth-library';
+import { fetchServiceAccountAccessToken, getGoogleAccessToken, readServiceAccount, type ServiceAccountKey } from './GcsServiceAccountAuth.ts';
 
 export interface GcsPublishResult {
   publicBaseUrl: string;
@@ -16,23 +11,18 @@ export interface GcsPublishResult {
   prebuiltCount: number;
 }
 
-function base64Url(input: unknown): string {
-  return Buffer.from(JSON.stringify(input)).toString('base64url');
-}
-
-const DEFAULT_BUCKET = 'farismnrr-storage';
+const DEFAULT_BUCKET = 'ruangkit-public-installers';
 const DEFAULT_PREFIX = 'ruangkit-core';
-const SKIP_SCAN_JSON = new Set(['package.json', 'package-lock.json', 'tsconfig.json', 'metadata.json']);
 
 export class GcsInstallerPublisher {
   private readonly bucket: string;
   private readonly prefix: string;
-  private readonly workspaceRoot: string;
+  private readonly serviceAccountPath: string;
 
-  constructor(options: { bucket?: string; prefix?: string; workspaceRoot?: string } = {}) {
-    this.bucket = (options.bucket || DEFAULT_BUCKET).trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+  constructor(options: { bucket?: string; prefix?: string; workspaceRoot?: string; serviceAccountPath?: string } = {}) {
+    this.bucket = (options.bucket || process.env.GCS_INSTALLER_BUCKET || DEFAULT_BUCKET).trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
     this.prefix = (options.prefix ?? DEFAULT_PREFIX).trim().replace(/^\/+|\/+$/g, '');
-    this.workspaceRoot = path.resolve(options.workspaceRoot || process.cwd());
+    this.serviceAccountPath = options.serviceAccountPath || process.env.GOOGLE_APPLICATION_CREDENTIALS || '';
   }
 
   getPublicBaseUrl(): string {
@@ -42,71 +32,28 @@ export class GcsInstallerPublisher {
   }
 
   private findServiceAccount(): ServiceAccountKey | null {
-    try {
-      const entries = fs.readdirSync(this.workspaceRoot, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        if (!entry.name.endsWith('.json') || SKIP_SCAN_JSON.has(entry.name)) continue;
-        const full = path.resolve(this.workspaceRoot, entry.name);
-        try {
-          const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as Partial<ServiceAccountKey>;
-          if (parsed.type === 'service_account' && parsed.client_email && parsed.private_key) {
-            return {
-              type: parsed.type,
-              client_email: parsed.client_email,
-              private_key: parsed.private_key,
-              project_id: parsed.project_id,
-            };
-          }
-        } catch {
-          // ignore non-service-account JSON
-        }
-      }
-    } catch {
-      // ignore fs errors
-    }
-    return null;
+    return readServiceAccount(this.serviceAccountPath);
   }
 
   hasServiceAccount(): boolean {
-    return this.findServiceAccount() !== null;
+    return this.findServiceAccount() !== null || this.isAdcEnabled();
   }
 
-  private loadServiceAccount(): ServiceAccountKey {
+  private isAdcEnabled(): boolean { return process.env.NODE_ENV === 'production' && process.env.GCS_USE_ADC !== 'false'; }
+
+  private loadServiceAccount(): ServiceAccountKey | undefined {
     const sa = this.findServiceAccount();
-    if (!sa) {
+    if (!sa && !this.isAdcEnabled()) {
       throw new Error('No GCP service account JSON file found in workspace root.');
     }
-    return sa;
+    return sa || undefined;
   }
 
-  private async fetchAccessToken(sa: ServiceAccountKey): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
-    const header = base64Url({ alg: 'RS256', typ: 'JWT' });
-    const claim = base64Url({
-      iss: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/devstorage.full_control',
-      aud: 'https://oauth2.googleapis.com/token',
-      exp: now + 3600,
-      iat: now,
-    });
-    const unsigned = `${header}.${claim}`;
-    const signature = crypto.sign('RSA-SHA256', Buffer.from(unsigned), sa.private_key).toString('base64url');
-
-    const resp = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-        assertion: `${unsigned}.${signature}`,
-      }),
-    });
-
-    const data = (await resp.json()) as { access_token?: string; error?: string; error_description?: string };
-    if (!resp.ok || !data.access_token) {
-      throw new Error(`GCS OAuth token error (${resp.status}): ${data.error_description || data.error || 'unknown'}`);
+  private async fetchAccessToken(sa?: ServiceAccountKey): Promise<string> {
+    if (!sa) {
+      return getGoogleAccessToken();
     }
-    return data.access_token;
+    return (await fetchServiceAccountAccessToken(sa)).token;
   }
 
   private async ensureBucket(token: string, projectId?: string): Promise<void> {
@@ -199,7 +146,8 @@ export class GcsInstallerPublisher {
   ): Promise<GcsPublishResult> {
     const sa = this.loadServiceAccount();
     const token = await this.fetchAccessToken(sa);
-    await this.ensureBucket(token, sa.project_id);
+    const projectId = sa ? sa.project_id : await new GoogleAuth().getProjectId();
+    await this.ensureBucket(token, projectId);
 
     const publicBaseUrl = this.getPublicBaseUrl();
     const cloudUrl = (options.cloudUrl || '').trim();

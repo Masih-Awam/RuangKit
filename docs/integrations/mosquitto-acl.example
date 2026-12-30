@@ -1,0 +1,54 @@
+# Example Mosquitto ACL for a single RuangKit Core gateway.
+# Broker must have `allow_anonymous false` and a password_file.
+# Replace CORE_ID with your c_... Core ID and use dedicated credentials:
+#   - gateway-user: Core publisher/subscriber (writes state/availability/info/ack)
+#   - ha-user: Home Assistant (reads gateway topics + discovery, writes HA set topics)
+#   - observer-user: read-only MQTT clients
+#   - controller-user: generic MQTT command writers (devices/+/set only)
+#   - node-red-user: example automation client (read + command write)
+
+user observer-user
+topic read ruangkit/v1/gateways/CORE_ID/availability
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/info
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/state
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/availability
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/ack
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/event
+topic read ruangkit/v1/gateways/CORE_ID/ha/+/+/state
+topic read homeassistant/+/CORE_ID/+/config
+
+user controller-user
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/ack
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/set
+
+user node-red-user
+topic read ruangkit/v1/gateways/CORE_ID/#
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/set
+
+user ha-user
+topic read homeassistant/status
+topic write homeassistant/status
+topic read ruangkit/v1/gateways/CORE_ID/availability
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/info
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/state
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/availability
+topic read ruangkit/v1/gateways/CORE_ID/ha/+/+/state
+topic write ruangkit/v1/gateways/CORE_ID/ha/+/+/set
+
+user gateway-user
+topic write ruangkit/v1/gateways/CORE_ID/availability
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/info
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/state
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/availability
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/ack
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/removed
+topic write ruangkit/v1/gateways/CORE_ID/devices/+/event
+topic write ruangkit/v1/gateways/CORE_ID/ha/+/+/state
+topic write homeassistant/switch/CORE_ID/+/config
+topic write homeassistant/light/CORE_ID/+/config
+topic write homeassistant/sensor/CORE_ID/+/config
+topic write homeassistant/binary_sensor/CORE_ID/+/config
+topic write homeassistant/event/CORE_ID/+/config
+topic read ruangkit/v1/gateways/CORE_ID/devices/+/set
+topic read ruangkit/v1/gateways/CORE_ID/ha/+/+/set
+topic read homeassistant/status

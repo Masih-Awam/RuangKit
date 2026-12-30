@@ -1,0 +1,48 @@
+name: Runtime Integration (Mosquitto + Home Assistant)
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  home-assistant:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      RUANGKIT_CONTAINER_RUNTIME: docker
+      RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/debug/ruangkit-core
+      RUANGKIT_MOSQUITTO_IMAGE: docker.io/library/eclipse-mosquitto@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+      RUANGKIT_HOMEASSISTANT_IMAGE: ghcr.io/home-assistant/home-assistant@sha256:5501371073e240d0577c82c5558e1020849de6b9d33547cdffd06983b68d5bdc
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build Core binary
+        working-directory: ruangkit-core
+        run: cargo build --bin ruangkit-core
+
+      - name: Pull pinned integration images
+        run: |
+          docker pull "$RUANGKIT_MOSQUITTO_IMAGE"
+          docker pull "$RUANGKIT_HOMEASSISTANT_IMAGE"
+
+      - name: Real Home Assistant MQTT discovery runtime test
+        run: npm run test:homeassistant

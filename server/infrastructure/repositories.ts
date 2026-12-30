@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { SecretStore } from './SecretStore.ts';
 import { nowIso } from '../../src/domain/standards.ts';
 import type { AppState, CoreLogEntry, CoreLogLevel, CoreLogModule } from '../../src/types/iot.ts';
 import type {
@@ -52,6 +53,22 @@ export class SqliteUserRepository implements IUserRepository {
       passwordHash: row.password_hash,
       role: row.role,
     };
+  }
+
+  hasAdministrator(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM users WHERE role = 'Administrator' LIMIT 1").get());
+  }
+
+  createAdministratorIfNone(user: StoredUserRecord): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO users (id, name, email, password_hash, role, created_at)
+         SELECT ?, ?, ?, ?, 'Administrator', ?
+         WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'Administrator')
+         ON CONFLICT(email) DO NOTHING`
+      )
+      .run(user.id, user.name, user.email.toLowerCase(), user.passwordHash, nowIso());
+    return Number(result.changes) === 1;
   }
 
   save(user: StoredUserRecord): void {
@@ -110,6 +127,49 @@ export class SqliteSessionRepository implements ISessionRepository {
 
   deleteExpired(nowMs: number): void {
     this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowMs);
+    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at <= ?').run(nowMs);
+  }
+
+  saveRefreshToken(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): void {
+    this.db.prepare('INSERT INTO refresh_tokens (token_hash, user_id, family_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+      .run(tokenHash, userId, familyId, createdAt, expiresAt);
+  }
+
+  rotateRefreshToken(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): { userId: string; familyId: string } | null {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT user_id, family_id, expires_at, used_at FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as
+        { user_id: string; family_id: string; expires_at: number; used_at: number | null } | undefined;
+      if (!row || row.expires_at <= nowMs) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      if (row.used_at !== null) {
+        this.revokeRefreshFamily(row.family_id);
+        this.db.exec('COMMIT');
+        return null;
+      }
+      this.db.prepare('UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL').run(nowMs, tokenHash);
+      this.saveRefreshToken(replacementHash, row.user_id, row.family_id, nowMs, expiresAt);
+      this.db.exec('COMMIT');
+      return { userId: row.user_id, familyId: row.family_id };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  revokeRefreshFamily(familyId: string): void {
+    const rows = this.db.prepare('SELECT DISTINCT user_id FROM refresh_tokens WHERE family_id = ?').all(familyId) as Array<{ user_id: string }>;
+    this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(familyId);
+    // A replay means the family may have been stolen. Invalidate that user's outstanding access sessions.
+    for (const row of rows) this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+  }
+
+  revokeRefreshToken(tokenHash: string): string | null {
+    const row = this.db.prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as { family_id: string } | undefined;
+    if (row) this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+    return row?.family_id ?? null;
   }
 }
 
@@ -167,20 +227,25 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
 
 export class SqliteCloudMqttRepository implements ICloudMqttRepository {
   private readonly db: DatabaseSync;
+  private readonly secrets: SecretStore;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.secrets = new SecretStore();
+    this.secrets.migrateColumn(db, 'cloud_mqtt_config', 'username');
+    this.secrets.migrateColumn(db, 'cloud_mqtt_config', 'password');
   }
 
   get(): StoredCloudMqttConfig | undefined {
     const row = this.db
       .prepare(
-        `SELECT broker_url, username, password, client_group, use_shared_sub, updated_at
+        `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
          FROM cloud_mqtt_config WHERE id = 'default' LIMIT 1`
       )
       .get() as
       | {
           broker_url: string;
+        owner_id: string;
           username: string;
           password: string;
           client_group: string;
@@ -191,9 +256,10 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
 
     if (!row) return undefined;
     return {
+      ownerId: row.owner_id || undefined,
       brokerUrl: row.broker_url,
-      username: row.username,
-      password: row.password,
+      username: this.secrets.decrypt(row.username),
+      password: this.secrets.decrypt(row.password),
       clientGroup: row.client_group,
       useSharedSub: row.use_shared_sub === 1,
       updatedAt: row.updated_at,
@@ -203,20 +269,24 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
   save(config: StoredCloudMqttConfig): void {
     this.db
       .prepare(
-        `INSERT INTO cloud_mqtt_config (id, broker_url, username, password, client_group, use_shared_sub, updated_at)
-         VALUES ('default', ?, ?, ?, ?, ?, ?)
+        `INSERT INTO cloud_mqtt_config (id, owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at)
+         VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           owner_id = CASE WHEN excluded.owner_id != '' THEN excluded.owner_id ELSE cloud_mqtt_config.owner_id END,
            broker_url = excluded.broker_url,
-           username = CASE WHEN excluded.username != '' THEN excluded.username ELSE cloud_mqtt_config.username END,
-           password = CASE WHEN excluded.password != '' THEN excluded.password ELSE cloud_mqtt_config.password END,
+           username = CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.username
+                           WHEN excluded.username != '' THEN excluded.username ELSE cloud_mqtt_config.username END,
+           password = CASE WHEN excluded.broker_url != cloud_mqtt_config.broker_url THEN excluded.password
+                           WHEN excluded.password != '' THEN excluded.password ELSE cloud_mqtt_config.password END,
            client_group = excluded.client_group,
            use_shared_sub = excluded.use_shared_sub,
            updated_at = excluded.updated_at`
       )
       .run(
+        config.ownerId || '',
         config.brokerUrl.trim(),
-        config.username,
-        config.password,
+        this.secrets.encrypt(config.username),
+        this.secrets.encrypt(config.password),
         config.clientGroup,
         config.useSharedSub ? 1 : 0,
         config.updatedAt || nowIso()
@@ -230,18 +300,23 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
 
 export class SqliteCoreRepository implements ICoreRepository {
   private readonly db: DatabaseSync;
+  private logInsertCount = 0;
+  private readonly secrets: SecretStore;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.secrets = new SecretStore();
+    this.secrets.migrateColumn(db, 'core_nodes', 'token');
   }
 
   list(): StoredCoreRecord[] {
     const rows = this.db
       .prepare(
-        'SELECT id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes ORDER BY created_at ASC'
+        'SELECT id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes ORDER BY created_at ASC'
       )
       .all() as Array<{
       id: string;
+      owner_id: string;
       name: string;
       url: string;
       token: string;
@@ -253,9 +328,10 @@ export class SqliteCoreRepository implements ICoreRepository {
 
     return rows.map((r) => ({
       id: r.id,
+      ownerId: r.owner_id || '',
       name: r.name,
       url: r.url,
-      token: r.token,
+      token: this.secrets.decrypt(r.token),
       coreKey: r.core_key || '',
       transportMode:
         r.transport_mode === 'cloud-mqtt' || r.transport_mode === 'hybrid'
@@ -266,14 +342,19 @@ export class SqliteCoreRepository implements ICoreRepository {
     }));
   }
 
+  listByOwner(ownerId: string): StoredCoreRecord[] {
+    return this.list().filter((record) => record.ownerId === ownerId);
+  }
+
   findById(id: string): StoredCoreRecord | undefined {
     const row = this.db
       .prepare(
-        'SELECT id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes WHERE id = ? LIMIT 1'
+        'SELECT id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes WHERE id = ? LIMIT 1'
       )
       .get(id) as
       | {
           id: string;
+          owner_id: string;
           name: string;
           url: string;
           token: string;
@@ -287,9 +368,10 @@ export class SqliteCoreRepository implements ICoreRepository {
     if (!row) return undefined;
     return {
       id: row.id,
+      ownerId: row.owner_id || '',
       name: row.name,
       url: row.url,
-      token: row.token,
+      token: this.secrets.decrypt(row.token),
       coreKey: row.core_key || '',
       transportMode:
         row.transport_mode === 'cloud-mqtt' || row.transport_mode === 'hybrid'
@@ -300,12 +382,18 @@ export class SqliteCoreRepository implements ICoreRepository {
     };
   }
 
+  findByIdForOwner(id: string, ownerId: string): StoredCoreRecord | undefined {
+    const record = this.findById(id);
+    return record?.ownerId === ownerId ? record : undefined;
+  }
+
   upsert(core: StoredCoreRecord): void {
     this.db
       .prepare(
-        `INSERT INTO core_nodes (id, name, url, token, core_key, transport_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           owner_id = CASE WHEN excluded.owner_id != '' THEN excluded.owner_id ELSE core_nodes.owner_id END,
            name = excluded.name,
            url = excluded.url,
            token = excluded.token,
@@ -315,9 +403,10 @@ export class SqliteCoreRepository implements ICoreRepository {
       )
       .run(
         core.id,
+        core.ownerId || '',
         core.name,
         core.url,
-        core.token,
+        this.secrets.encrypt(core.token),
         core.coreKey || '',
         core.transportMode || 'http',
         core.createdAt,
@@ -332,13 +421,15 @@ export class SqliteCoreRepository implements ICoreRepository {
 
   appendLog(coreId: string, entry: CoreLogEntry): void {
     const logId = entry.id || `cl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const ownerId = this.findById(coreId)?.ownerId || '';
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO core_logs (id, core_id, timestamp, level, module, device_id, message, traceparent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO core_logs (id, owner_id, core_id, timestamp, level, module, device_id, message, traceparent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         logId,
+        ownerId,
         coreId,
         entry.timestamp,
         entry.level,
@@ -348,13 +439,16 @@ export class SqliteCoreRepository implements ICoreRepository {
         entry.traceparent ?? null
       );
 
-    this.db
-      .prepare(
-        `DELETE FROM core_logs WHERE id NOT IN (
-           SELECT id FROM core_logs ORDER BY timestamp DESC LIMIT 300
+    this.logInsertCount += 1;
+    if (this.logInsertCount % 25 !== 0) return;
+    const total = this.db.prepare('SELECT COUNT(*) AS total FROM core_logs').get() as { total: number };
+    if (total.total > 350) {
+      this.db.prepare(
+        `DELETE FROM core_logs WHERE id IN (
+           SELECT id FROM core_logs ORDER BY timestamp ASC LIMIT ?
          )`
-      )
-      .run();
+      ).run(total.total - 300);
+    }
   }
 
   listLogs(coreId?: string, limit = 160): CoreLogEntry[] {

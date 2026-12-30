@@ -2,19 +2,85 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export function openSqliteDatabase(dbPath: string): DatabaseSync {
-  if (dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+const SQLITE_FILE_SUFFIXES = ['', '-wal', '-shm'] as const;
+
+function assertRegularSqliteFile(filePath: string): void {
+  const stat = fs.lstatSync(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`SQLite database path must be a regular file: ${filePath}`);
+  }
+}
+
+function secureSqliteFile(filePath: string): void {
+  if (process.platform !== 'win32') {
+    fs.chmodSync(filePath, 0o600);
+  }
+}
+
+function prepareSqliteStorage(dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  const parent = path.dirname(dbPath);
+  const parentExisted = fs.existsSync(parent);
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (!parentExisted && process.platform !== 'win32') {
+    fs.chmodSync(parent, 0o700);
   }
 
-  const db = new DatabaseSync(dbPath);
-  if (dbPath !== ':memory:') {
-    db.exec('PRAGMA journal_mode = WAL;');
+  try {
+    assertRegularSqliteFile(dbPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const descriptor = fs.openSync(dbPath, 'a', 0o600);
+    fs.closeSync(descriptor);
+  }
+  secureSqliteFile(dbPath);
+
+  // Existing sidecars must also be regular private files. Missing sidecars
+  // are created by SQLite under a restrictive temporary umask while opening.
+  for (const suffix of ['-wal', '-shm'] as const) {
+    const filePath = `${dbPath}${suffix}`;
+    try {
+      assertRegularSqliteFile(filePath);
+      secureSqliteFile(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+function secureSqliteStorage(dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  for (const suffix of SQLITE_FILE_SUFFIXES) {
+    const filePath = `${dbPath}${suffix}`;
+    try {
+      assertRegularSqliteFile(filePath);
+      secureSqliteFile(filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+export function openSqliteDatabase(dbPath: string): DatabaseSync {
+  prepareSqliteStorage(dbPath);
+
+  const previousUmask = dbPath !== ':memory:' && process.platform !== 'win32' ? process.umask(0o077) : undefined;
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(dbPath);
+    if (dbPath !== ':memory:') {
+      db.exec('PRAGMA journal_mode = WAL;');
+    }
+  } finally {
+    if (previousUmask !== undefined) process.umask(previousUmask);
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
+  secureSqliteStorage(dbPath);
 
-  db.exec(`
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -33,6 +99,17 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
+    CREATE TABLE IF NOT EXISTS refresh_tokens (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      family_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_refresh_family ON refresh_tokens(family_id);
+    CREATE INDEX IF NOT EXISTS idx_refresh_expiry ON refresh_tokens(expires_at);
+
     CREATE TABLE IF NOT EXISTS workspaces (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       state_json TEXT NOT NULL,
@@ -41,6 +118,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS cloud_mqtt_config (
       id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
       broker_url TEXT NOT NULL,
       username TEXT NOT NULL DEFAULT '',
       password TEXT NOT NULL DEFAULT '',
@@ -51,6 +129,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS core_nodes (
       id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
       name TEXT NOT NULL,
       url TEXT NOT NULL DEFAULT '',
       token TEXT NOT NULL DEFAULT '',
@@ -62,6 +141,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS core_logs (
       id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
       core_id TEXT NOT NULL REFERENCES core_nodes(id) ON DELETE CASCADE,
       timestamp TEXT NOT NULL,
       level TEXT NOT NULL,
@@ -72,6 +152,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
     );
 
     CREATE INDEX IF NOT EXISTS idx_core_logs_core_ts ON core_logs(core_id, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_core_logs_ts_id ON core_logs(timestamp ASC, id ASC);
 
     CREATE TABLE IF NOT EXISTS trace_errors (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -96,16 +177,25 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
   // Safe schema upgrades for existing SQLite files
   const safeMigrations = [
+    `ALTER TABLE core_nodes ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE cloud_mqtt_config ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE core_logs ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE core_nodes ADD COLUMN core_key TEXT NOT NULL DEFAULT ''`,
     `ALTER TABLE core_nodes ADD COLUMN transport_mode TEXT NOT NULL DEFAULT 'http'`,
   ];
-  for (const sql of safeMigrations) {
-    try {
-      db.exec(sql);
-    } catch {
-      // Column already exists
+    for (const sql of safeMigrations) {
+      try {
+        db.exec(sql);
+      } catch {
+        // Column already exists
+      }
     }
+    db.exec('COMMIT;');
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore rollback failure */ }
+    throw error;
   }
 
+  secureSqliteStorage(dbPath);
   return db;
 }

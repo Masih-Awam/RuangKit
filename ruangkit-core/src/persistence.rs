@@ -1,0 +1,254 @@
+use rusqlite::Connection;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::{fs, path::Path};
+
+pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let store = crate::secret_store::SecretStore::from_environment(path == Path::new(":memory:"))
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    open_with_secrets(path, &store)
+}
+
+pub fn open_with_secrets(
+    path: &Path,
+    secrets: &crate::secret_store::SecretStore,
+) -> rusqlite::Result<Connection> {
+    if path != Path::new(":memory:") {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        #[cfg(unix)]
+        let parent_existed = parent.exists();
+        fs::create_dir_all(parent).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        #[cfg(unix)]
+        {
+            if !parent_existed {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            }
+            for file in [
+                path.to_owned(),
+                sidecar_path(path, "-wal"),
+                sidecar_path(path, "-shm"),
+            ] {
+                match fs::symlink_metadata(&file) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        return Err(rusqlite::Error::InvalidQuery)
+                    }
+                    Ok(_) => fs::set_permissions(&file, fs::Permissions::from_mode(0o600))
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        use std::fs::OpenOptions;
+                        use std::os::unix::fs::OpenOptionsExt;
+                        OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(&file)
+                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    }
+                    Err(_) => return Err(rusqlite::Error::InvalidQuery),
+                }
+            }
+        }
+    }
+    let mut db = Connection::open(path)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+    secure_database_files(path)?;
+    db.execute_batch(SCHEMA)?;
+    secrets.migrate_database(&mut db)?;
+    migrate_schema(&mut db)?;
+    secure_database_files(path)?;
+    Ok(db)
+}
+
+/// Additive, idempotent schema migrations for existing SQLite files. Never
+/// drops or rewrites legacy tables/rows; only creates new tables and adds
+/// nullable/defaulted columns.
+pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    tx.execute_batch(CANONICAL_SCHEMA)?;
+    for (table, column, definition) in [
+        ("zigbee_devices", "exposes_json", "TEXT NOT NULL DEFAULT ''"),
+        ("devices", "ha_export", "INTEGER"),
+    ] {
+        if !column_exists(&tx, table, column)? {
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            )?;
+        }
+    }
+    let applied_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(2, ?1)",
+        [applied_at],
+    )?;
+    tx.pragma_update(None, "user_version", 2)?;
+    tx.commit()
+}
+
+fn column_exists(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut statement = db.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn secure_database_files(path: &Path) -> rusqlite::Result<()> {
+    #[cfg(unix)]
+    if path != Path::new(":memory:") {
+        for file in [
+            path.to_owned(),
+            sidecar_path(path, "-wal"),
+            sidecar_path(path, "-shm"),
+        ] {
+            match fs::set_permissions(&file, fs::Permissions::from_mode(0o600)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(rusqlite::Error::InvalidQuery),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    value.into()
+}
+
+pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cloud_mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',core_key TEXT NOT NULL,coalesce_ms INTEGER NOT NULL DEFAULT 120,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_cloud_config(id TEXT PRIMARY KEY,region TEXT NOT NULL,client_id TEXT NOT NULL,client_secret TEXT NOT NULL,uid TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_cloud_devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',product_name TEXT NOT NULL DEFAULT '',online INTEGER NOT NULL DEFAULT 0,ip TEXT NOT NULL DEFAULT '',local_key TEXT NOT NULL DEFAULT '',status_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_local_devices(device_id TEXT PRIMARY KEY,local_key TEXT NOT NULL,ip TEXT NOT NULL,version TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',dp_index INTEGER NOT NULL DEFAULT 1,dp_code TEXT NOT NULL DEFAULT '',dps_json TEXT NOT NULL DEFAULT '{}',online INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS zigbee_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',base_topic TEXT NOT NULL DEFAULT 'zigbee2mqtt',updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS zigbee_devices(ieee_address TEXT PRIMARY KEY,friendly_name TEXT NOT NULL,online INTEGER NOT NULL DEFAULT 0,metrics_json TEXT NOT NULL DEFAULT '{}',model TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS core_logs(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,timestamp TEXT NOT NULL,level TEXT NOT NULL,module TEXT NOT NULL,device_id TEXT NOT NULL DEFAULT '',message TEXT NOT NULL,traceparent TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_core_logs_seq ON core_logs(seq DESC);
+CREATE INDEX IF NOT EXISTS idx_core_logs_mod_lvl ON core_logs(module,level,seq DESC);
+"#;
+
+pub const CANONICAL_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS core_identity(id INTEGER PRIMARY KEY CHECK(id=1), core_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS api_tokens(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK(scope IN ('read','control','admin')),
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS devices(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT '',
+  manufacturer TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  availability TEXT NOT NULL DEFAULT 'unknown',
+  revision INTEGER NOT NULL DEFAULT 0,
+  state_json TEXT NOT NULL DEFAULT '{}',
+  observed_at TEXT,
+  removed INTEGER NOT NULL DEFAULT 0,
+  ha_export INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_bindings(
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  adapter TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  endpoint TEXT NOT NULL DEFAULT '',
+  priority INTEGER NOT NULL DEFAULT 100,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(adapter,native_id,endpoint)
+);
+CREATE INDEX IF NOT EXISTS idx_device_bindings_device ON device_bindings(device_id);
+CREATE TABLE IF NOT EXISTS device_capabilities(
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL DEFAULT '',
+  capability_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  access TEXT NOT NULL,
+  value_type TEXT NOT NULL,
+  unit TEXT,
+  min REAL,
+  max REAL,
+  step REAL,
+  enum_json TEXT,
+  device_class TEXT,
+  fields_json TEXT,
+  PRIMARY KEY(device_id, endpoint, capability_id)
+);
+CREATE TABLE IF NOT EXISTS capability_mappings(
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL DEFAULT '',
+  capability_id TEXT NOT NULL,
+  adapter TEXT NOT NULL,
+  mapping_json TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY(device_id, endpoint, capability_id, adapter)
+);
+CREATE TABLE IF NOT EXISTS device_profiles(
+  device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+  profile_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS command_journal(
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  principal TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  endpoint TEXT NOT NULL DEFAULT '',
+  value_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  UNIQUE(principal, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_command_device ON command_journal(device_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_command_expires ON command_journal(expires_at);
+CREATE TABLE IF NOT EXISTS integration_config(
+  id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  url TEXT NOT NULL DEFAULT '',
+  username TEXT NOT NULL DEFAULT '',
+  password TEXT NOT NULL DEFAULT '',
+  settings_json TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS generic_mqtt_devices(
+  device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+  config_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ha_discovery_manifest(
+  topic TEXT PRIMARY KEY,
+  entity_key TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mqtt_pending_cleanup(
+  topic TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL
+);
+"#;
+
+#[cfg(test)]
+#[path = "../test/persistence.rs"]
+mod tests;

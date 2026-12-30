@@ -1,0 +1,6 @@
+{
+  "requestId": "a-client-generated-unique-id",
+  "capability": "brightness",
+  "value": 80,
+  "expiresAt": "2026-12-29T13:00:00.000Z"
+}

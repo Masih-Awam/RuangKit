@@ -1,4 +1,5 @@
 import { createTraceparent, nowIso } from '../../src/domain/standards.ts';
+import { AppError, validationError } from '../domain/errors.ts';
 import type {
   CoreConnectionState,
   CoreLogEntry,
@@ -150,23 +151,44 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
   }
 
-  listNodes(deviceCountByCore: Record<string, number> = {}): CoreNode[] {
+  closeAll(): void {
+    for (const coreId of [...this.clients.keys()]) {
+      this.unregisterClient(coreId);
+    }
+    this.unsubs.clear();
+  }
+
+  listNodes(deviceCountByCore: ReadonlyMap<string, number> = new Map()): CoreNode[] {
     return Array.from(this.clients.values()).map((c) =>
-      c.getNodeSummary(deviceCountByCore[c.id] ?? 0)
+      c.getNodeSummary(deviceCountByCore.get(c.id) ?? 0)
     );
+  }
+
+  listNodesForOwner(ownerId: string, deviceCountByCore: ReadonlyMap<string, number> = new Map()): CoreNode[] {
+    return this.coreRepo.listByOwner(ownerId).flatMap((record) => {
+      const client = this.clients.get(record.id);
+      return client ? [client.getNodeSummary(deviceCountByCore.get(record.id) ?? 0)] : [];
+    });
   }
 
   getClient(coreId: string): IRuangKitCoreClient | undefined {
     return this.clients.get(coreId);
   }
 
+  getOwnerId(coreId: string): string | undefined {
+    return this.coreRepo.findById(coreId)?.ownerId || undefined;
+  }
+
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined {
     const clean = coreKey.trim();
     if (!clean) return undefined;
+    let match: IRuangKitCoreClient | undefined;
     for (const client of this.clients.values()) {
-      if (client.getCoreKey() === clean) return client;
+      if (client.getCoreKey() !== clean) continue;
+      if (match) return undefined;
+      match = client;
     }
-    return undefined;
+    return match;
   }
 
   getDefaultCoreId(): string {
@@ -181,6 +203,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
       token?: string;
       coreKey?: string;
       transportMode?: 'http' | 'cloud-mqtt' | 'hybrid';
+      ownerId?: string;
     },
     traceparent = createTraceparent()
   ): Promise<{ client: IRuangKitCoreClient; snapshot?: CoreStateSnapshot }> {
@@ -188,14 +211,39 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     const isNew = !requestedId || !this.clients.has(requestedId);
     const targetId =
       requestedId ||
-      `core-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      `core-${crypto.randomUUID()}`;
 
     const existingRecord = this.coreRepo.findById(targetId);
+    if (input.ownerId && existingRecord && existingRecord.ownerId !== input.ownerId) {
+      throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
+    }
     const resolvedName =
       input.name?.trim() || existingRecord?.name || `Core ${this.clients.size + 1}`;
-    const resolvedToken = input.token?.trim() || existingRecord?.token || '';
     const resolvedUrl = input.url?.trim() || '';
+    const existingUrl = existingRecord?.url?.trim() || '';
+    let originChanged = false;
+    if (existingUrl && resolvedUrl) {
+      try {
+        originChanged = new URL(existingUrl).origin !== new URL(resolvedUrl).origin;
+      } catch {
+        originChanged = true;
+      }
+    }
+    if (originChanged && !input.token?.trim()) {
+      throw validationError('A new Core token is required when the Core URL changes.', {
+        token: 'Re-enter the Core token for the new URL.',
+      });
+    }
+    const resolvedToken = input.token?.trim() || (originChanged ? '' : existingRecord?.token || '');
     const resolvedCoreKey = input.coreKey?.trim() || existingRecord?.coreKey || '';
+    if (resolvedCoreKey) {
+      const duplicate = [...this.clients.values()].find(
+        (candidate) => candidate.id !== targetId && candidate.getCoreKey() === resolvedCoreKey
+      );
+      if (duplicate) {
+        throw new AppError(409, 'Conflict', 'Core Key is already assigned to another Core.', 'core-key-conflict');
+      }
+    }
     const resolvedMode: 'http' | 'cloud-mqtt' | 'hybrid' =
       resolvedUrl && resolvedCoreKey
         ? 'hybrid'
@@ -219,7 +267,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
 
     try {
-      await client.configure(
+      const configuredSnapshot = await client.configure(
         {
           name: resolvedName,
           url: resolvedUrl,
@@ -234,6 +282,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         const ts = nowIso();
         this.coreRepo.upsert({
           id: targetId,
+          ownerId: existingRecord?.ownerId || input.ownerId || '',
           name: client.getName(),
           url: '',
           token: '',
@@ -245,11 +294,13 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         return { client };
       }
 
-      const snapshot = await client.syncState(traceparent);
+      const snapshot = configuredSnapshot;
+      if (!snapshot) throw new Error('Core configure completed without a state snapshot.');
 
       const ts = nowIso();
       this.coreRepo.upsert({
         id: targetId,
+        ownerId: existingRecord?.ownerId || input.ownerId || '',
         name: client.getName(),
         url: resolvedUrl,
         token: resolvedToken,
