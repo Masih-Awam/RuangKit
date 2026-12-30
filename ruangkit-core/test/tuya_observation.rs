@@ -46,3 +46,128 @@ fn cloud_ir_status_codes_are_filtered_from_ordinary_outputs() {
     assert_eq!(filtered[0].code, "switch_1");
     assert_eq!(filtered[1].code, "level");
 }
+
+#[test]
+fn cloud_filter_preserves_unrelated_control_codes_and_context_filters_ir() {
+    let items = vec![
+        TuyaCloudStatusItem {
+            code: "control".into(),
+            value: Value::String("normal".into()),
+        },
+        TuyaCloudStatusItem {
+            code: "study".into(),
+            value: Value::Bool(false),
+        },
+        TuyaCloudStatusItem {
+            code: "ir_send".into(),
+            value: Value::String("secret".into()),
+        },
+    ];
+    let non_ir = filter_cloud_status(&items);
+    assert_eq!(non_ir.len(), 2);
+    assert_eq!(non_ir[0].code, "control");
+    assert_eq!(non_ir[1].code, "study");
+    let ir = filter_cloud_status_with_context(&items, true);
+    assert_eq!(ir.len(), 0);
+}
+
+#[test]
+fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_preserves_keys() {
+    use crate::registry::{self, ObservationEvidence};
+    let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    let db =
+        crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
+    let core_id = registry::ensure_core_id(&db).unwrap();
+    let ts = |offset: i64| {
+        (chrono::Utc::now() + chrono::Duration::seconds(offset))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_loc','Local','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_loc','tuya_local','native-1','',10,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type) VALUES('d_loc','','power','property','read_write','boolean')", []).unwrap();
+    db.execute("INSERT INTO capability_mappings(device_id,endpoint,capability_id,adapter,mapping_json) VALUES('d_loc','','power','tuya_local','{\"dp\":1}')", []).unwrap();
+    db.execute("INSERT INTO tuya_local_devices(device_id,local_key,ip,version,enabled,online,dps_json,updated_at,ir_profile) VALUES('native-1','enc','192.168.1.2','3.3',1,1,'{}',?1,'')", [ts(0)]).unwrap();
+    let first = serde_json::json!({"1": true}).as_object().unwrap().clone();
+    observe_local_dps_locked(&db, &core_id, "native-1", &first, Some(10), "test", &ts(1)).unwrap();
+    let old = serde_json::json!({"1": false}).as_object().unwrap().clone();
+    let events =
+        observe_local_dps_locked(&db, &core_id, "native-1", &old, Some(9), "test", &ts(2)).unwrap();
+    assert!(events.is_empty());
+    let raw: String = db
+        .query_row(
+            "SELECT dps_json FROM tuya_local_devices WHERE device_id='native-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        raw.contains("true"),
+        "stale generation must not overwrite raw cache: {raw}"
+    );
+    assert!(!raw.contains("false"));
+    // Restart epoch reset makes the first new Local generation acceptable.
+    registry::reset_local_observation_epoch(&db).unwrap();
+    let fresh =
+        observe_local_dps_locked(&db, &core_id, "native-1", &old, Some(1), "test", &ts(3)).unwrap();
+    assert!(!fresh.is_empty());
+    // Cloud partial snapshot merges cache without losing keys absent from the delta.
+    db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_cloud','Cloud','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_cloud','tuya_cloud','cloud-1','',10,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type) VALUES('d_cloud','','power','property','read_write','boolean')", []).unwrap();
+    db.execute("INSERT INTO capability_mappings(device_id,endpoint,capability_id,adapter,mapping_json) VALUES('d_cloud','','power','tuya_cloud','{\"code\":\"switch_1\"}')", []).unwrap();
+    db.execute("INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,status_json,updated_at) VALUES('cloud-1','C','x','x',1,'[]',?1)", [ts(0)]).unwrap();
+    let first_items = vec![
+        TuyaCloudStatusItem {
+            code: "switch_1".into(),
+            value: Value::Bool(true),
+        },
+        TuyaCloudStatusItem {
+            code: "level".into(),
+            value: Value::Number(1.into()),
+        },
+    ];
+    observe_cloud_status_locked(
+        &db,
+        &core_id,
+        "cloud-1",
+        &first_items,
+        Some(Availability::Online),
+        &ts(1),
+        "test",
+    )
+    .unwrap();
+    let partial = vec![TuyaCloudStatusItem {
+        code: "level".into(),
+        value: Value::Number(2.into()),
+    }];
+    observe_cloud_status_locked(
+        &db,
+        &core_id,
+        "cloud-1",
+        &partial,
+        Some(Availability::Online),
+        &ts(2),
+        "test",
+    )
+    .unwrap();
+    let status_json: String = db
+        .query_row(
+            "SELECT status_json FROM tuya_cloud_devices WHERE id='cloud-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let cached: Vec<TuyaCloudStatusItem> = serde_json::from_str(&status_json).unwrap();
+    assert!(cached
+        .iter()
+        .any(|item| item.code == "switch_1" && item.value == Value::Bool(true)));
+    assert!(cached
+        .iter()
+        .any(|item| item.code == "level" && item.value == Value::Number(2.into())));
+    let _ = ObservationEvidence {
+        adapter: registry::ADAPTER_TUYA_CLOUD.into(),
+        native_id: "cloud-1".into(),
+        generation: None,
+        source: "test".into(),
+    };
+}

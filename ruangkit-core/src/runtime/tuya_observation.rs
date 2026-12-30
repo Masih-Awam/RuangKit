@@ -24,8 +24,16 @@ pub(crate) fn filter_local_dps(ir_profile: &str, dps: &Map<String, Value>) -> Ma
 
 pub(crate) fn is_sensitive_cloud_status_code(code: &str) -> bool {
     let lower = code.to_ascii_lowercase();
-    lower.starts_with("ir_")
-        || matches!(lower.as_str(), "ir" | "control" | "study" | "study_result")
+    lower.starts_with("ir_") || lower == "ir"
+}
+
+fn is_context_sensitive_cloud_code(code: &str, ir_context: bool) -> bool {
+    is_sensitive_cloud_status_code(code)
+        || (ir_context
+            && matches!(
+                code.to_ascii_lowercase().as_str(),
+                "control" | "study" | "study_result"
+            ))
 }
 
 pub(crate) fn filter_cloud_status(items: &[TuyaCloudStatusItem]) -> Vec<TuyaCloudStatusItem> {
@@ -34,6 +42,37 @@ pub(crate) fn filter_cloud_status(items: &[TuyaCloudStatusItem]) -> Vec<TuyaClou
         .filter(|item| !is_sensitive_cloud_status_code(&item.code))
         .cloned()
         .collect()
+}
+
+pub(crate) fn filter_cloud_status_with_context(
+    items: &[TuyaCloudStatusItem],
+    ir_context: bool,
+) -> Vec<TuyaCloudStatusItem> {
+    items
+        .iter()
+        .filter(|item| !is_context_sensitive_cloud_code(&item.code, ir_context))
+        .cloned()
+        .collect()
+}
+
+fn cloud_ir_context_locked(db: &Connection, canonical_id: &str) -> bool {
+    let has_ir_capability: bool = db
+        .query_row(
+            "SELECT COUNT(*) FROM device_capabilities WHERE device_id=?1 AND capability_id LIKE 'ir_%'",
+            [canonical_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
+    let has_ir_profile: bool = db
+        .query_row(
+            "SELECT COUNT(*) FROM device_profiles WHERE device_id=?1 AND profile_json LIKE '%\"irProfile\"%'",
+            [canonical_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
+    has_ir_capability || has_ir_profile
 }
 
 pub(crate) fn mapped_values_from_dps(
@@ -132,72 +171,108 @@ pub(crate) fn observe_local_dps_locked(
     if !registry::device_exists(db, &canonical_id)? {
         return Ok(Vec::new());
     }
-    let ir_profile = local_ir_profile_locked(db, native_id);
-    let filtered = filter_local_dps(&ir_profile, dps);
-    if !filtered.is_empty() {
-        let existing: Option<String> = db
-            .query_row(
-                "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
-                [native_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?;
-        let mut cached = existing
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<Map<String, Value>>(text).ok())
-            .unwrap_or_default();
-        cached.retain(|key, _| !is_sensitive_local_dp(&ir_profile, key));
-        for (key, value) in &filtered {
-            cached.insert(key.clone(), value.clone());
-        }
-        let dps_json = Value::Object(cached).to_string();
-        db.execute(
-            "UPDATE tuya_local_devices SET dps_json=?2,online=1,connection_state='ready',last_success_at=?3,last_error_code=NULL,updated_at=?3 WHERE device_id=?1",
-            params![native_id, dps_json, observed_at],
+    // Validate current ownership and enabled state BEFORE any mutation.
+    let row: Option<(String, i64)> = db
+        .query_row(
+            "SELECT ir_profile,enabled FROM tuya_local_devices WHERE device_id=?1",
+            [native_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
+        .optional()
         .map_err(|error| error.to_string())?;
+    let Some((ir_profile, enabled)) = row else {
+        return Ok(Vec::new());
+    };
+    if enabled == 0
+        || canonical_for_native(db, registry::ADAPTER_TUYA_LOCAL, native_id)?.as_deref()
+            != Some(canonical_id.as_str())
+        || registry::ensure_device_isolation(db, &canonical_id).is_err()
+    {
+        return Ok(Vec::new());
     }
-    // Remove any legacy raw IR values even on an event containing only
-    // sensitive DPs.
-    if is_ir_profile(&ir_profile) {
-        if let Some(existing) = db
-            .query_row(
-                "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
-                [native_id],
-                |row| row.get::<_, String>(0),
+    let evidence = ObservationEvidence {
+        adapter: registry::ADAPTER_TUYA_LOCAL.into(),
+        native_id: native_id.to_owned(),
+        generation,
+        source: source.to_owned(),
+    };
+    // Stale/future-generation evidence must not touch the raw cache either.
+    if !registry::observation_evidence_fresh(db, &canonical_id, observed_at, Some(&evidence))? {
+        return Ok(Vec::new());
+    }
+    let filtered = filter_local_dps(&ir_profile, dps);
+    db.execute_batch("SAVEPOINT tuya_local_observe")
+        .map_err(|error| error.to_string())?;
+    let result = (|| -> Result<Vec<CanonicalEvent>, String> {
+        if !filtered.is_empty() {
+            let existing: Option<String> = db
+                .query_row(
+                    "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
+                    [native_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            let mut cached = existing
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Map<String, Value>>(text).ok())
+                .unwrap_or_default();
+            cached.retain(|key, _| !is_sensitive_local_dp(&ir_profile, key));
+            for (key, value) in &filtered {
+                cached.insert(key.clone(), value.clone());
+            }
+            db.execute(
+                "UPDATE tuya_local_devices SET dps_json=?2,online=1,connection_state='ready',last_success_at=?3,last_error_code=NULL,updated_at=?3 WHERE device_id=?1",
+                params![native_id, Value::Object(cached).to_string(), observed_at],
             )
-            .optional()
-            .map_err(|error| error.to_string())?
-        {
-            if let Ok(mut cached) = serde_json::from_str::<Map<String, Value>>(&existing) {
-                let before = cached.len();
-                cached.retain(|key, _| !is_sensitive_local_dp(&ir_profile, key));
-                if cached.len() != before {
-                    let _ = db.execute(
-                        "UPDATE tuya_local_devices SET dps_json=?2 WHERE device_id=?1",
-                        params![native_id, Value::Object(cached).to_string()],
-                    );
+            .map_err(|error| error.to_string())?;
+        }
+        if is_ir_profile(&ir_profile) {
+            if let Some(existing) = db
+                .query_row(
+                    "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
+                    [native_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?
+            {
+                if let Ok(mut cached) = serde_json::from_str::<Map<String, Value>>(&existing) {
+                    let before = cached.len();
+                    cached.retain(|key, _| !is_sensitive_local_dp(&ir_profile, key));
+                    if cached.len() != before {
+                        db.execute(
+                            "UPDATE tuya_local_devices SET dps_json=?2 WHERE device_id=?1",
+                            params![native_id, Value::Object(cached).to_string()],
+                        )
+                        .map_err(|error| error.to_string())?;
+                    }
                 }
             }
         }
+        let values = mapped_values_from_dps(db, &canonical_id, &filtered)?;
+        let outcome = registry::observe_state_with_evidence(
+            db,
+            core_id,
+            &canonical_id,
+            &values,
+            Some(Availability::Online),
+            observed_at,
+            Some(&evidence),
+        )?;
+        Ok(outcome.events)
+    })();
+    match result {
+        Ok(events) => {
+            db.execute_batch("RELEASE tuya_local_observe")
+                .map_err(|error| error.to_string())?;
+            Ok(events)
+        }
+        Err(error) => {
+            let _ = db.execute_batch("ROLLBACK TO tuya_local_observe; RELEASE tuya_local_observe");
+            Err(error)
+        }
     }
-    let values = mapped_values_from_dps(db, &canonical_id, &filtered)?;
-    let outcome = registry::observe_state_with_evidence(
-        db,
-        core_id,
-        &canonical_id,
-        &values,
-        Some(Availability::Online),
-        observed_at,
-        Some(&ObservationEvidence {
-            adapter: registry::ADAPTER_TUYA_LOCAL.into(),
-            native_id: native_id.to_owned(),
-            generation,
-            source: source.to_owned(),
-        }),
-    )?;
-    Ok(outcome.events)
 }
 
 pub(crate) fn observe_local_availability_locked(
@@ -239,37 +314,91 @@ pub(crate) fn observe_cloud_status_locked(
     observed_at: &str,
     source: &str,
 ) -> Result<(ObservationOutcome, Vec<CanonicalEvent>), String> {
-    let filtered = filter_cloud_status(status);
     let Some(canonical_id) = canonical_for_native(db, registry::ADAPTER_TUYA_CLOUD, native_id)?
     else {
         return Err("Unknown Cloud device binding".into());
     };
-    if !registry::device_exists(db, &canonical_id)? {
-        return Err("Cloud device is removed".into());
+    if !registry::device_exists(db, &canonical_id)?
+        || canonical_for_native(db, registry::ADAPTER_TUYA_CLOUD, native_id)?.as_deref()
+            != Some(canonical_id.as_str())
+        || registry::ensure_device_isolation(db, &canonical_id).is_err()
+    {
+        return Err("Cloud device is removed or rebound".into());
     }
-    let cache_json = serde_json::to_string(&filtered).unwrap_or_else(|_| "[]".into());
-    db.execute(
-        "UPDATE tuya_cloud_devices SET status_json=?2,updated_at=?3 WHERE id=?1",
-        params![native_id, cache_json, observed_at],
-    )
-    .map_err(|error| error.to_string())?;
-    let values = mapped_values_from_cloud_status(db, &canonical_id, &filtered)?;
-    let outcome = registry::observe_state_with_evidence(
-        db,
-        core_id,
-        &canonical_id,
-        &values,
-        availability,
-        observed_at,
-        Some(&ObservationEvidence {
-            adapter: registry::ADAPTER_TUYA_CLOUD.into(),
-            native_id: native_id.to_owned(),
-            generation: None,
-            source: source.to_owned(),
-        }),
-    )?;
-    let events = outcome.events.clone();
-    Ok((outcome, events))
+    let ir_context = cloud_ir_context_locked(db, &canonical_id);
+    let filtered = filter_cloud_status_with_context(status, ir_context);
+    let evidence = ObservationEvidence {
+        adapter: registry::ADAPTER_TUYA_CLOUD.into(),
+        native_id: native_id.to_owned(),
+        generation: None,
+        source: source.to_owned(),
+    };
+    if !registry::observation_evidence_fresh(db, &canonical_id, observed_at, Some(&evidence))? {
+        return Ok((
+            ObservationOutcome {
+                changed: false,
+                revision: 0,
+                events: Vec::new(),
+                confirmed_commands: Vec::new(),
+            },
+            Vec::new(),
+        ));
+    }
+    db.execute_batch("SAVEPOINT tuya_cloud_observe")
+        .map_err(|error| error.to_string())?;
+    let result = (|| -> Result<(ObservationOutcome, Vec<CanonicalEvent>), String> {
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT status_json FROM tuya_cloud_devices WHERE id=?1",
+                [native_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let mut merged: Vec<TuyaCloudStatusItem> = existing
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Vec<TuyaCloudStatusItem>>(text).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| !is_context_sensitive_cloud_code(&item.code, ir_context))
+            .collect();
+        for item in &filtered {
+            if let Some(existing_item) = merged.iter_mut().find(|entry| entry.code == item.code) {
+                existing_item.value = item.value.clone();
+            } else {
+                merged.push(item.clone());
+            }
+        }
+        let cache_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".into());
+        db.execute(
+            "UPDATE tuya_cloud_devices SET status_json=?2,updated_at=?3 WHERE id=?1",
+            params![native_id, cache_json, observed_at],
+        )
+        .map_err(|error| error.to_string())?;
+        let values = mapped_values_from_cloud_status(db, &canonical_id, &filtered)?;
+        let outcome = registry::observe_state_with_evidence(
+            db,
+            core_id,
+            &canonical_id,
+            &values,
+            availability,
+            observed_at,
+            Some(&evidence),
+        )?;
+        let events = outcome.events.clone();
+        Ok((outcome, events))
+    })();
+    match result {
+        Ok(value) => {
+            db.execute_batch("RELEASE tuya_cloud_observe")
+                .map_err(|error| error.to_string())?;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = db.execute_batch("ROLLBACK TO tuya_cloud_observe; RELEASE tuya_cloud_observe");
+            Err(error)
+        }
+    }
 }
 
 /// Apply the same profile-specific IR filtering to admin/diagnostic row
@@ -343,6 +472,29 @@ pub fn sanitize_sensitive_ir_caches(db: &Connection) -> Result<usize, String> {
                 changed += 1;
             }
         }
+        // Scrub legacy canonical state keys whose explicit capability mappings
+        // target sensitive profile DPs, without erasing unrelated state.
+        if let Ok(Some(canonical_id)) =
+            canonical_for_native(db, registry::ADAPTER_TUYA_LOCAL, &device_id)
+        {
+            let mut sensitive_keys = Vec::new();
+            if let Ok(mappings) = registry::load_device_mappings(db, &canonical_id) {
+                for mapping in mappings {
+                    if mapping.adapter != registry::ADAPTER_TUYA_LOCAL {
+                        continue;
+                    }
+                    let dp = mapping.mapping.get("dp").and_then(Value::as_u64);
+                    if dp.is_some_and(|value| is_sensitive_local_dp(&profile, &value.to_string())) {
+                        sensitive_keys.push(state_key(&mapping.endpoint, &mapping.capability_id));
+                    }
+                }
+            }
+            if !sensitive_keys.is_empty()
+                && scrub_canonical_state_keys(db, &canonical_id, &sensitive_keys)?
+            {
+                changed += 1;
+            }
+        }
     }
     let cloud_rows: Vec<(String, String)> = {
         let mut stmt = db
@@ -355,9 +507,15 @@ pub fn sanitize_sensitive_ir_caches(db: &Connection) -> Result<usize, String> {
             .map_err(|error| error.to_string())?
     };
     for (device_id, status_json) in cloud_rows {
+        let canonical = canonical_for_native(db, registry::ADAPTER_TUYA_CLOUD, &device_id)
+            .ok()
+            .flatten();
+        let ir_context = canonical
+            .as_deref()
+            .is_some_and(|canonical| cloud_ir_context_locked(db, canonical));
         if let Ok(mut items) = serde_json::from_str::<Vec<TuyaCloudStatusItem>>(&status_json) {
             let before = items.len();
-            items.retain(|item| !is_sensitive_cloud_status_code(&item.code));
+            items.retain(|item| !is_context_sensitive_cloud_code(&item.code, ir_context));
             if items.len() != before {
                 db.execute(
                     "UPDATE tuya_cloud_devices SET status_json=?2 WHERE id=?1",
@@ -370,8 +528,61 @@ pub fn sanitize_sensitive_ir_caches(db: &Connection) -> Result<usize, String> {
                 changed += 1;
             }
         }
+        if let Some(canonical) = canonical {
+            let mut sensitive_keys = Vec::new();
+            if let Ok(mappings) = registry::load_device_mappings(db, &canonical) {
+                for mapping in mappings {
+                    if mapping.adapter != registry::ADAPTER_TUYA_CLOUD {
+                        continue;
+                    }
+                    if let Some(code) = mapping.mapping.get("code").and_then(Value::as_str) {
+                        if is_context_sensitive_cloud_code(code, ir_context) {
+                            sensitive_keys
+                                .push(state_key(&mapping.endpoint, &mapping.capability_id));
+                        }
+                    }
+                }
+            }
+            if !sensitive_keys.is_empty()
+                && scrub_canonical_state_keys(db, &canonical, &sensitive_keys)?
+            {
+                changed += 1;
+            }
+        }
     }
     Ok(changed)
+}
+
+fn scrub_canonical_state_keys(
+    db: &Connection,
+    canonical_id: &str,
+    keys: &[String],
+) -> Result<bool, String> {
+    let row: Option<(String, i64)> = db
+        .query_row(
+            "SELECT state_json,revision FROM devices WHERE id=?1",
+            [canonical_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((state_json, revision)) = row else {
+        return Ok(false);
+    };
+    let Ok(mut state) = serde_json::from_str::<Map<String, Value>>(&state_json) else {
+        return Ok(false);
+    };
+    let before = state.len();
+    state.retain(|key, _| !keys.iter().any(|sensitive| sensitive == key));
+    if state.len() == before {
+        return Ok(false);
+    }
+    db.execute(
+        "UPDATE devices SET state_json=?2, revision=?3 WHERE id=?1",
+        params![canonical_id, Value::Object(state).to_string(), revision + 1],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]

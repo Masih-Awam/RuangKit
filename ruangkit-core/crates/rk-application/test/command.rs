@@ -95,6 +95,32 @@ impl CommandRepository for StorageRepository {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn update_command_outcome<'a>(
+        &'a self,
+        command_id: &'a str,
+        status: CommandStatus,
+        error: Option<&'a str>,
+        error_code: Option<&'a str>,
+        error_stage: Option<&'a str>,
+        error_kind: Option<&'a str>,
+        dispatch_generation: Option<u64>,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        let db = self.db.clone();
+        Box::pin(async move {
+            registry::update_command_outcome(
+                &db.lock(),
+                command_id,
+                status,
+                error,
+                error_code,
+                error_stage,
+                error_kind,
+                dispatch_generation,
+            )
+        })
+    }
+
     fn get_command<'a>(
         &'a self,
         command_id: &'a str,
@@ -200,8 +226,8 @@ impl CommandDispatcher for TestDispatcher {
         _device_id: &'a str,
         _capability: &'a Capability,
         _value: &'a Value,
-    ) -> BoxFuture<'a, Result<(), DispatchFailure>> {
-        Box::pin(async { Ok(()) })
+    ) -> BoxFuture<'a, Result<DispatchReceipt, DispatchFailure>> {
+        Box::pin(async { Ok(DispatchReceipt::default()) })
     }
 
     fn confirm<'a>(

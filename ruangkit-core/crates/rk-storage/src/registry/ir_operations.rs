@@ -17,6 +17,7 @@ pub struct IrOperationView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     pub cleanup_required: bool,
+    pub overwrite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     pub timeout_seconds: u64,
@@ -26,7 +27,7 @@ pub struct IrOperationView {
 }
 
 const OPERATION_COLUMNS: &str =
-    "id,device_id,remote_name,command_name,state,error_code,cleanup_required,created_at,updated_at,deadline_at,request_id,timeout_seconds";
+    "id,device_id,remote_name,command_name,state,error_code,cleanup_required,created_at,updated_at,deadline_at,request_id,timeout_seconds,overwrite";
 
 fn operation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrOperationView> {
     Ok(IrOperationView {
@@ -37,6 +38,7 @@ fn operation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrOperationVi
         state: row.get(4)?,
         error_code: row.get(5)?,
         cleanup_required: row.get::<_, i64>(6)? != 0,
+        overwrite: row.get::<_, i64>(12)? != 0,
         request_id: {
             let value: String = row.get(10)?;
             (!value.is_empty()).then_some(value)
@@ -62,11 +64,13 @@ fn operation_same_payload(
     remote_name: &str,
     command_name: &str,
     timeout_secs: u64,
+    overwrite: bool,
 ) -> bool {
     existing.device_id == device_id
         && existing.remote_name == remote_name
         && existing.command_name.as_deref() == Some(command_name)
         && existing.timeout_seconds == timeout_secs
+        && existing.overwrite == overwrite
 }
 
 pub fn get_ir_operation_by_request_id(
@@ -125,6 +129,7 @@ pub fn create_ir_operation_with_request(
                 remote_name,
                 command_name,
                 timeout_secs,
+                overwrite,
             ) {
                 return Ok(existing);
             }
@@ -174,6 +179,7 @@ pub fn create_ir_operation_with_request(
                     remote_name,
                     command_name,
                     timeout_secs,
+                    overwrite,
                 ) {
                     return Ok(existing);
                 }
@@ -289,6 +295,17 @@ pub fn mark_ir_cleanup_confirmed(db: &Connection, id: &str) -> Result<IrOperatio
     )
     .map_err(|error| error.to_string())?;
     get_ir_operation(db, id)?.ok_or_else(|| "IR operation not found".into())
+}
+
+pub fn has_pending_ir_cleanup(db: &Connection, device_id: &str) -> Result<bool, String> {
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM tuya_ir_operations WHERE device_id=?1 AND cleanup_required!=0",
+            [device_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(count > 0)
 }
 
 pub fn recover_ir_operations(db: &Connection) -> Result<usize, String> {

@@ -3,9 +3,9 @@
 //! uncertainty preservation for writes whose acknowledgement is lost.
 
 use super::{
-    allocate_event_sequence, now_iso, publish_status, Pending, PendingKind, SessionConfig,
-    SessionEvent, SessionEventKind, SessionEventSource, SessionRequest, SessionState,
-    SessionStatus, CMD_HEARTBEAT, CMD_STATUS,
+    allocate_event_sequence, now_iso, publish_status, Pending, PendingKind, SendReceipt,
+    SessionConfig, SessionEvent, SessionEventKind, SessionEventSource, SessionRequest,
+    SessionState, SessionStatus, CMD_HEARTBEAT, CMD_STATUS,
 };
 use crate::error::{TuyaLocalError, TuyaLocalErrorCode};
 use crate::session_transport::{
@@ -182,6 +182,7 @@ pub(crate) async fn run_connected(
             write_sent: true,
             reply: None,
             set_reply: None,
+            receipt: None,
         }),
         Err(error) => {
             let error = error.into_error();
@@ -251,6 +252,7 @@ pub(crate) async fn run_connected(
                                     write_sent: true,
                                     reply: Some(reply),
                                     set_reply: None,
+                                    receipt: None,
                                 });
                             }
                             Err(error) => {
@@ -260,8 +262,32 @@ pub(crate) async fn run_connected(
                             }
                         }
                     }
-                    SessionRequest::SetDp { dp, value, reply } => {
+                    SessionRequest::SetDp { dp, value, options, reply } => {
                         if reply.is_closed() {
+                            continue;
+                        }
+                        if options.expected_generation.is_some_and(|expected| expected != generation) {
+                            let _ = reply.send(Err(TuyaLocalError::new(
+                                TuyaLocalErrorCode::SessionBusy,
+                                "stale_generation",
+                                "Queued Tuya write was fenced to an older session generation",
+                            )));
+                            continue;
+                        }
+                        if options.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+                            let _ = reply.send(Err(TuyaLocalError::new(
+                                TuyaLocalErrorCode::Cancelled,
+                                "cancelled_before_send",
+                                "Queued Tuya write was cancelled before transmission",
+                            )));
+                            continue;
+                        }
+                        if options.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                            let _ = reply.send(Err(TuyaLocalError::new(
+                                TuyaLocalErrorCode::LanTimeout,
+                                "deadline_before_send",
+                                "Queued Tuya write exceeded its absolute deadline before transmission",
+                            )));
                             continue;
                         }
                         let command = control_command(config.version);
@@ -299,13 +325,31 @@ pub(crate) async fn run_connected(
                             let _ = reply.send(Err(error.with_write_uncertain()));
                             break Disconnect { last_error_code: Some("TUYA_UNKNOWN_OUTCOME".into()) };
                         }
+                        let sent_at = now_iso();
+                        let boundary_sequence = allocate_event_sequence(event_seq);
+                        let _ = events.send(SessionEvent {
+                            generation,
+                            sequence: boundary_sequence,
+                            timestamp: sent_at.clone(),
+                            source: SessionEventSource::Session,
+                            kind: SessionEventKind::SendBoundary { request_sequence },
+                        });
+                        let request_deadline = options
+                            .deadline
+                            .map(|deadline| deadline.min(Instant::now() + config.request_timeout))
+                            .unwrap_or_else(|| Instant::now() + config.request_timeout);
                         pending = Some(Pending {
                             kind: PendingKind::SetDp { expected_command: command },
                             sequence: request_sequence,
-                            deadline: Instant::now() + config.request_timeout,
+                            deadline: request_deadline,
                             write_sent: true,
                             reply: None,
                             set_reply: Some(reply),
+                            receipt: Some(SendReceipt {
+                                generation,
+                                boundary_sequence,
+                                sent_at,
+                            }),
                         });
                     }
                 }
@@ -336,6 +380,13 @@ pub(crate) async fn run_connected(
                         Some((expected, _)) if sequence_matches(config.version, expected, frame.sequence) => {
                             if frame.retcode == Some(0) {
                                 heartbeat_pending = None;
+                                emit_event(
+                                    events,
+                                    event_seq,
+                                    generation,
+                                    SessionEventKind::Liveness,
+                                    SessionEventSource::Session,
+                                );
                             } else {
                                 let error = TuyaLocalError::new(TuyaLocalErrorCode::ProtocolError, "heartbeat", format!("Tuya heartbeat returned retcode {}", frame.retcode.unwrap_or(0)));
                                 fail_pending(&mut pending, error);
@@ -439,7 +490,8 @@ pub(crate) async fn run_connected(
                     }
                     if let Some(item) = pending.take() {
                         if let Some(reply) = item.set_reply {
-                            let _ = reply.send(Ok(()));
+                            let receipt = item.receipt.unwrap_or_default();
+                            let _ = reply.send(Ok(receipt));
                         }
                     }
                 }
@@ -466,6 +518,7 @@ pub(crate) async fn run_connected(
                             write_sent: true,
                             reply: None,
                             set_reply: None,
+                            receipt: None,
                         });
                     }
                     Err(error) => {

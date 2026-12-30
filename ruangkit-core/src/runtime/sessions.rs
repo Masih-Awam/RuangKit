@@ -512,6 +512,27 @@ async fn bridge_tuya_session(
             break;
         };
         match event.kind {
+            SessionEventKind::Liveness => {
+                if active.status().generation != event.generation {
+                    continue;
+                }
+                let mut canonical = Vec::new();
+                {
+                    let db = state.db.lock().await;
+                    if let Ok(list) = observe_local_availability_locked(
+                        &db,
+                        &state.core_id,
+                        &native_id,
+                        crate::domain::Availability::Online,
+                    ) {
+                        canonical.extend(list);
+                    }
+                }
+                for event in canonical {
+                    let _ = state.events.send(event);
+                }
+            }
+            SessionEventKind::SendBoundary { .. } => {}
             SessionEventKind::State(status) => {
                 let online = match status.state {
                     SessionState::Ready => Some(true),

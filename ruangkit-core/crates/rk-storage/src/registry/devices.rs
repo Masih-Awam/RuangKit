@@ -271,19 +271,16 @@ fn stale_after_seconds() -> i64 {
 
 fn effective_availability(
     stored: Availability,
-    observed_at: Option<&str>,
+    availability_at: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> (Availability, bool) {
     if stored != Availability::Online {
         return (stored, false);
     }
     let Some(observed) =
-        observed_at.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        availability_at.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
     else {
-        // Availability evidence without property observations may be Online
-        // (for example an explicitly configured adapter), but it has no data
-        // timestamp to age out; data freshness is tracked by observed_at.
-        return (Availability::Online, false);
+        return (Availability::Stale, true);
     };
     let age = (now - observed.with_timezone(&chrono::Utc)).num_seconds();
     if age > stale_after_seconds() {
@@ -300,7 +297,7 @@ pub fn device_view(
 ) -> Result<Option<DeviceView>, String> {
     let row = db
         .query_row(
-            "SELECT name,type,manufacturer,model,availability,revision,state_json,observed_at,removed FROM devices WHERE id=?1",
+            "SELECT name,type,manufacturer,model,availability,revision,state_json,observed_at,removed,availability_at FROM devices WHERE id=?1",
             [device_id],
             |row| {
                 Ok((
@@ -313,6 +310,7 @@ pub fn device_view(
                     row.get::<_, String>(6)?,
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, i64>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             },
         )
@@ -328,6 +326,7 @@ pub fn device_view(
         state_json,
         observed_at,
         removed,
+        availability_at,
     )) = row
     else {
         return Ok(None);
@@ -343,7 +342,7 @@ pub fn device_view(
     let stored_availability = Availability::parse(&availability).unwrap_or(Availability::Unknown);
     let (effective, _stale) = effective_availability(
         stored_availability,
-        observed_at.as_deref(),
+        availability_at.as_deref(),
         chrono::Utc::now(),
     );
     let capabilities = load_capabilities(db, device_id)?
@@ -375,7 +374,7 @@ pub fn device_state_view(
 ) -> Result<Option<DeviceStateView>, String> {
     let row = db
         .query_row(
-            "SELECT availability,revision,state_json,observed_at,removed FROM devices WHERE id=?1",
+            "SELECT availability,revision,state_json,observed_at,removed,availability_at FROM devices WHERE id=?1",
             [device_id],
             |row| {
                 Ok((
@@ -384,12 +383,14 @@ pub fn device_state_view(
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             },
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((availability, revision, state_json, observed_at, removed)) = row else {
+    let Some((availability, revision, state_json, observed_at, removed, availability_at)) = row
+    else {
         return Ok(None);
     };
     if removed != 0 {
@@ -397,7 +398,7 @@ pub fn device_state_view(
     }
     let stored = Availability::parse(&availability).unwrap_or(Availability::Unknown);
     let (effective, stale) =
-        effective_availability(stored, observed_at.as_deref(), chrono::Utc::now());
+        effective_availability(stored, availability_at.as_deref(), chrono::Utc::now());
     Ok(Some(DeviceStateView {
         schema_version: CONTRACT_SCHEMA_VERSION,
         core_id: core_id.to_owned(),

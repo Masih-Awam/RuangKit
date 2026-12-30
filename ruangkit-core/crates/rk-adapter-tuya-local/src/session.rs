@@ -83,6 +83,14 @@ impl SessionStatus {
 pub enum SessionEventKind {
     Dps(Value),
     State(SessionStatus),
+    /// Actual actor send boundary emitted immediately after a write reached
+    /// the socket, before subsequent response/status frames are decoded.
+    SendBoundary {
+        request_sequence: u32,
+    },
+    /// Validated heartbeat acknowledgement proving live session activity
+    /// without contributing property/command observation evidence.
+    Liveness,
 }
 
 /// Where a session event originated. Only `UnsolicitedStatus` frames are
@@ -150,6 +158,20 @@ impl SessionConfig {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct SetDpOptions {
+    pub expected_generation: Option<u64>,
+    pub deadline: Option<Instant>,
+    pub cancel: Option<tokio_util::sync::CancellationToken>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SendReceipt {
+    pub generation: u64,
+    pub boundary_sequence: u64,
+    pub sent_at: String,
+}
+
 enum SessionRequest {
     Query {
         reply: oneshot::Sender<Result<Value, TuyaLocalError>>,
@@ -157,7 +179,8 @@ enum SessionRequest {
     SetDp {
         dp: u32,
         value: Value,
-        reply: oneshot::Sender<Result<(), TuyaLocalError>>,
+        options: SetDpOptions,
+        reply: oneshot::Sender<Result<SendReceipt, TuyaLocalError>>,
     },
 }
 
@@ -306,6 +329,17 @@ impl LocalSession {
     }
 
     pub async fn set_dp(&self, dp: u32, value: Value) -> Result<(), TuyaLocalError> {
+        self.set_dp_fenced(dp, value, SetDpOptions::default())
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn set_dp_fenced(
+        &self,
+        dp: u32,
+        value: Value,
+        options: SetDpOptions,
+    ) -> Result<SendReceipt, TuyaLocalError> {
         if dp == 0 {
             return Err(TuyaLocalError::new(
                 TuyaLocalErrorCode::InvalidRequest,
@@ -313,9 +347,20 @@ impl LocalSession {
                 "invalid Tuya DP index",
             ));
         }
+        let wait = match options.deadline {
+            Some(deadline) => deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_add(self.request_timeout),
+            None => self.request_timeout,
+        };
         let (reply, response) = oneshot::channel();
         self.tx
-            .try_send(SessionRequest::SetDp { dp, value, reply })
+            .try_send(SessionRequest::SetDp {
+                dp,
+                value,
+                options,
+                reply,
+            })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => TuyaLocalError::new(
                     TuyaLocalErrorCode::Backpressure,
@@ -328,7 +373,7 @@ impl LocalSession {
                     "Tuya Local session is stopped",
                 ),
             })?;
-        tokio::time::timeout(self.request_timeout, response)
+        tokio::time::timeout(wait, response)
             .await
             .map_err(|_| {
                 TuyaLocalError::new(
@@ -340,10 +385,11 @@ impl LocalSession {
             })?
             .map_err(|_| {
                 TuyaLocalError::new(
-                    TuyaLocalErrorCode::LanUnreachable,
+                    TuyaLocalErrorCode::SessionBusy,
                     "session_response",
                     "Tuya Local session ended before replying",
                 )
+                .with_write_uncertain()
             })?
     }
 
@@ -383,7 +429,8 @@ struct Pending {
     deadline: Instant,
     write_sent: bool,
     reply: Option<oneshot::Sender<Result<Value, TuyaLocalError>>>,
-    set_reply: Option<oneshot::Sender<Result<(), TuyaLocalError>>>,
+    set_reply: Option<oneshot::Sender<Result<SendReceipt, TuyaLocalError>>>,
+    receipt: Option<SendReceipt>,
 }
 
 impl Pending {
@@ -580,3 +627,7 @@ async fn wait_backoff(
 #[cfg(test)]
 #[path = "../test/session.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../test/session_fencing.rs"]
+mod fencing_tests;

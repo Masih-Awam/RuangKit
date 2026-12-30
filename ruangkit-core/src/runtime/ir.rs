@@ -146,6 +146,7 @@ pub async fn start_learn(
                 && existing.remote_name == remote_name
                 && existing.command_name.as_deref() == Some(command_name)
                 && existing.timeout_seconds == timeout
+                && existing.overwrite == overwrite
             {
                 return Ok(existing);
             }
@@ -177,6 +178,19 @@ pub async fn start_learn(
                 busy.code()
             ))
         })?;
+    // Revalidate canonical ownership/readiness after acquiring the lease so a
+    // concurrent rotation/disconnect cannot be enrolled into the operation.
+    let (native_check, handle_check, _) = local_session_for_canonical(&state, device_id).await?;
+    let checked_status = handle_check.status();
+    if native_check != native_id
+        || handle_check.instance_id() != handle.instance_id()
+        || checked_status.state != SessionState::Ready
+        || checked_status.generation != status.generation
+    {
+        return Err(IrRuntimeError::Conflict(
+            "TUYA_IR_SESSION_BUSY: device session changed before learn started".into(),
+        ));
+    }
     let operation = {
         let db = state.db.lock().await;
         registry::create_ir_operation_with_request(
@@ -271,8 +285,9 @@ async fn run_learn(
         return;
     }
     let generation = status.generation;
+    let mut armed_generation = generation;
+    let mut boundary = handle.event_cursor();
     let mut events = handle.subscribe();
-    let boundary = handle.event_cursor();
     handle.set_ir_active(true);
     let _active = IrActiveGuard(handle.clone());
     update_op(&state, &operation_id, "arming", None, Some(false)).await;
@@ -283,21 +298,45 @@ async fn run_learn(
     } else if tokio::time::Instant::now() >= deadline {
         arm_failure = Some(("timed_out", "TUYA_IR_LEARN_TIMEOUT"));
     } else {
-        let send_result = tokio::select! {
-            _ = cancel.cancelled() => Err(("cancelled", "TUYA_CANCELLED")),
-            _ = shutdown.cancelled() => Err(("cancelled", "TUYA_CANCELLED")),
-            _ = tokio::time::sleep_until(deadline) => Err(("timed_out", "TUYA_IR_LEARN_TIMEOUT")),
-            result = handle.set_dp(DP_IR_CONTROL, Value::String(study_start_payload())) => Ok(result),
-        };
+        let send_result = handle
+            .set_dp_fenced(
+                DP_IR_CONTROL,
+                Value::String(study_start_payload()),
+                crate::tuya_session::SetDpOptions {
+                    expected_generation: Some(generation),
+                    deadline: Some(deadline),
+                    cancel: Some(cancel.clone()),
+                },
+            )
+            .await;
         match send_result {
-            Ok(Ok(())) => {
+            Ok(receipt) => {
+                // Actual actor send boundary; stale DP202 dispatched before
+                // this sequence is ignored and immediate post-send push kept.
+                boundary = receipt.boundary_sequence;
+                armed_generation = receipt.generation;
                 possibly_sent = true;
             }
-            Ok(Err(error)) => {
+            Err(error) => {
                 // Typed before-send vs possibly-sent evidence from the actor.
                 possibly_sent = error.write_may_be_sent;
-                let _ = error.stage;
-                arm_failure = Some(("failed", error.code_str()));
+                let op_state = match error.code {
+                    crate::tuya_local_error::TuyaLocalErrorCode::Cancelled => "cancelled",
+                    crate::tuya_local_error::TuyaLocalErrorCode::LanTimeout
+                        if !error.write_may_be_sent =>
+                    {
+                        "timed_out"
+                    }
+                    _ => "failed",
+                };
+                let code = if op_state == "cancelled" {
+                    "TUYA_CANCELLED"
+                } else if op_state == "timed_out" {
+                    "TUYA_IR_LEARN_TIMEOUT"
+                } else {
+                    error.code_str()
+                };
+                arm_failure = Some((op_state, code));
                 log_diagnostic(
                     &state,
                     DiagnosticEvent {
@@ -316,18 +355,12 @@ async fn run_learn(
                 )
                 .await;
             }
-            Err((op_state, code)) => {
-                // Cancellation/timeout while the arm request is in flight is
-                // conservatively possibly sent and requires cleanup evidence.
-                possibly_sent = true;
-                arm_failure = Some((op_state, code));
-            }
         }
     }
     if let Some((op_state, error_code)) = arm_failure {
         // Uncertain outcomes are never reported as confirmed cleanup.
         let cleanup_ok = if possibly_sent {
-            cleanup_study(&handle).await
+            cleanup_study_fenced(&handle, armed_generation).await
         } else {
             true
         };
@@ -383,7 +416,7 @@ async fn run_learn(
             event = events.recv() => {
                 match event {
                     Ok(event) => {
-                        if event.generation != generation {
+                        if event.generation != armed_generation {
                             terminal = Some(("failed", "TUYA_UNKNOWN_OUTCOME"));
                             break;
                         }
@@ -412,12 +445,13 @@ async fn run_learn(
                             }
                             SessionEventKind::State(status) => {
                                 if !matches!(status.state, SessionState::Ready)
-                                    && status.generation == generation
+                                    && status.generation == armed_generation
                                 {
                                     terminal = Some(("failed", "TUYA_UNKNOWN_OUTCOME"));
                                     break;
                                 }
                             }
+                            SessionEventKind::SendBoundary { .. } | SessionEventKind::Liveness => {}
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -434,7 +468,7 @@ async fn run_learn(
     }
     update_op(&state, &operation_id, "cleaning", None, Some(true)).await;
     let cleanup_ok = if captured.is_some() || possibly_sent {
-        cleanup_study(&handle).await
+        cleanup_study_fenced(&handle, armed_generation).await
     } else {
         true
     };
@@ -545,17 +579,39 @@ async fn run_learn(
     finish_cancel(&state, &operation_id).await;
 }
 
-async fn cleanup_study(handle: &LocalSession) -> bool {
+async fn cleanup_study_fenced(handle: &LocalSession, expected_generation: u64) -> bool {
+    let status = handle.status();
+    if status.state != SessionState::Ready
+        || status.generation != expected_generation
+        || status.last_inbound_at.is_none()
+    {
+        return false;
+    }
     let timeout =
         Duration::from_millis(env_timeout("CORE_TUYA_IR_CLEANUP_TIMEOUT_SECONDS", 3).min(5) * 1000);
     matches!(
         tokio::time::timeout(
-            timeout,
-            handle.set_dp(DP_IR_CONTROL, Value::String(study_exit_payload()))
+            Duration::from_millis(
+                env_timeout("CORE_TUYA_IR_CLEANUP_TIMEOUT_SECONDS", 3).min(5) * 1000
+            ),
+            handle.set_dp_fenced(
+                DP_IR_CONTROL,
+                Value::String(study_exit_payload()),
+                crate::tuya_session::SetDpOptions {
+                    expected_generation: Some(expected_generation),
+                    deadline: Some(tokio::time::Instant::now() + timeout),
+                    cancel: None,
+                },
+            )
         )
         .await,
-        Ok(Ok(()))
+        Ok(Ok(_))
     )
+}
+
+async fn cleanup_study(handle: &LocalSession) -> bool {
+    let generation = handle.status().generation;
+    cleanup_study_fenced(handle, generation).await
 }
 
 async fn update_op(

@@ -89,7 +89,7 @@ pub(crate) async fn tuya_cloud_configure(
     let db = state.db.lock().await;
     if db
         .execute(
-            "INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,updated_at) VALUES('default',?1,?2,?3,?4,?5,'configured',?6) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,enabled=excluded.enabled,last_sync_status=CASE WHEN tuya_cloud_config.last_sync_status='ready' THEN 'ready' ELSE 'configured' END,last_error_code=NULL,last_error_message=NULL,updated_at=excluded.updated_at",
+            "INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default',?1,?2,?3,?4,?5,'configured',1,?6) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,enabled=excluded.enabled,last_sync_status=CASE WHEN tuya_cloud_config.last_sync_status='ready' THEN 'ready' ELSE 'configured' END,last_error_code=NULL,last_error_message=NULL,config_revision=COALESCE(tuya_cloud_config.config_revision,0)+1,updated_at=excluded.updated_at",
             rusqlite::params![
                 region,
                 client_id,
@@ -259,21 +259,73 @@ pub(crate) async fn tuya_cloud_command(
                 )
             }
         };
-    let (client, _, _) = match tuya_cloud_client(&state).await {
-        Ok(value) => value,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "ok": false,
-                    "error": error,
-                    "errorCode": "TUYA_CLOUD_NOT_CONFIGURED"
-                })),
-            )
-                .into_response()
+    // Raw compatibility route must still honor active bindings, isolation,
+    // serialization and config ownership; it is not an unchecked escape hatch.
+    let canonical_id = {
+        let db = state.db.lock().await;
+        let Some(canonical) = crate::registry::device_id_for_binding(
+            &db,
+            crate::registry::ADAPTER_TUYA_CLOUD,
+            device_id,
+            "",
+        )
+        .ok()
+        .flatten() else {
+            return problem_typed(
+                StatusCode::NOT_FOUND,
+                "Tuya Cloud device not found",
+                "No active Tuya Cloud binding exists for the supplied native device ID",
+                &traceparent,
+                "TUYA_CLOUD_DEVICE_NOT_FOUND",
+                "lookup",
+                false,
+            );
+        };
+        if !crate::registry::device_exists(&db, &canonical).unwrap_or(false) {
+            return problem_typed(
+                StatusCode::NOT_FOUND,
+                "Tuya Cloud device removed",
+                "The canonical device is removed or unavailable",
+                &traceparent,
+                "TUYA_CLOUD_DEVICE_NOT_FOUND",
+                "lookup",
+                false,
+            );
+        }
+        if let Err(message) = crate::registry::ensure_device_isolation(&db, &canonical) {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Adapter binding conflict",
+                &message,
+                &traceparent,
+                "TUYA_BINDING_CONFLICT",
+                "isolation",
+                false,
+            );
+        }
+        canonical
+    };
+    let lock = state.command_locks.lock_for(&canonical_id);
+    let _guard = lock.lock().await;
+    let _lease = match state.device_arbiter.try_acquire(
+        &canonical_id,
+        crate::runtime::operations::OperationKind::Command,
+        None,
+    ) {
+        Ok(lease) => lease,
+        Err(busy) => {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Tuya Cloud device busy",
+                busy.code(),
+                &traceparent,
+                busy.code(),
+                "arbiter",
+                true,
+            );
         }
     };
-    {
+    let revision = {
         let db = state.db.lock().await;
         let enabled: i64 = db
             .query_row(
@@ -296,12 +348,52 @@ pub(crate) async fn tuya_cloud_command(
                 false,
             );
         }
-    }
+        let still_bound = crate::registry::device_id_for_binding(
+            &db,
+            crate::registry::ADAPTER_TUYA_CLOUD,
+            device_id,
+            "",
+        )
+        .ok()
+        .flatten()
+        .as_deref()
+            == Some(canonical_id.as_str())
+            && crate::registry::device_exists(&db, &canonical_id).unwrap_or(false)
+            && crate::registry::ensure_device_isolation(&db, &canonical_id).is_ok();
+        if !still_bound {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Tuya Cloud binding changed",
+                "Device ownership changed before command dispatch",
+                &traceparent,
+                "TUYA_BINDING_CONFLICT",
+                "validate",
+                false,
+            );
+        }
+        crate::registry::cloud_config_revision(&db).ok().flatten()
+    };
+    let (client, _, _) = match tuya_cloud_client(&state).await {
+        Ok(value) => value,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error": error,
+                    "errorCode": "TUYA_CLOUD_NOT_CONFIGURED"
+                })),
+            )
+                .into_response()
+        }
+    };
     match client.send_commands(device_id, &commands).await {
         Ok(()) => {
             {
                 let db = state.db.lock().await;
-                let _ = crate::registry::update_cloud_command_result(&db, "accepted", None);
+                if crate::registry::cloud_config_revision(&db).ok().flatten() == revision {
+                    let _ = crate::registry::update_cloud_command_result(&db, "accepted", None);
+                }
             }
             Json(json!({"ok": true, "outcome": "accepted"})).into_response()
         }
@@ -315,15 +407,17 @@ pub(crate) async fn tuya_cloud_command(
             };
             {
                 let db = state.db.lock().await;
-                let _ = crate::registry::update_cloud_command_result(
-                    &db,
-                    if error_kind == "unknown_outcome" {
-                        "unknown"
-                    } else {
-                        "rejected"
-                    },
-                    Some(error.code()),
-                );
+                if crate::registry::cloud_config_revision(&db).ok().flatten() == revision {
+                    let _ = crate::registry::update_cloud_command_result(
+                        &db,
+                        if error_kind == "unknown_outcome" {
+                            "unknown"
+                        } else {
+                            "rejected"
+                        },
+                        Some(error.code()),
+                    );
+                }
             }
             log_diagnostic(
                 &state,
