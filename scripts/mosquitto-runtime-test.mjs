@@ -365,6 +365,11 @@ async function main() {
   assert.ok(fs.existsSync(coreBin), `Core binary not found at ${coreBin}; run cargo build --bin ruangkit-core first`);
   assertValidCoreProvenance(repoRoot, coreBin, {
     provenancePath: process.env.RUANGKIT_CORE_PROVENANCE?.trim() || undefined,
+    expectedProfile: process.env.RUANGKIT_CORE_PROFILE?.trim() || 'debug',
+    expectedFeatures: (process.env.RUANGKIT_CORE_FEATURES?.trim() || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean),
   });
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-mosquitto-it-'));
   const brokerDir = path.join(tempDir, 'broker');

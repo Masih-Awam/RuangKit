@@ -163,7 +163,9 @@ npm run test:scripts
 npm run affected -- --local --dry-run
 npm run affected -- --base <ref> --head <ref> --dry-run   # --run executes
 node scripts/core-provenance.mjs digest|build|verify ...
-node scripts/sync-remote.mjs --host sandbox --remote-root rk-issue5 --run 'npm ci && npm test'
+node scripts/core-provenance.mjs build --root . --profile debug --artifact-dir <new-dir>
+node scripts/sync-remote.mjs --host sandbox --remote-root rk-issue5 --job <id> [--include <new-source-path>] --run 'npm ci && npm test'
+node scripts/sync-remote.mjs --host sandbox --remote-root rk-issue5 --cleanup-job <id>
 # ruangkit-core/
 cargo fmt --all --check
 cargo check --locked --workspace --all-targets
@@ -173,41 +175,77 @@ cargo build --locked --release -p ruangkit-core --bin ruangkit-core
 cargo audit
 ```
 
-**Core provenance (R2):** `scripts/lib/core-provenance.mjs` computes a
-content digest over `ruangkit-core/Cargo.toml`, `Cargo.lock`, crate manifests,
-`src`/crate `src` Rust files, `vendor` build sources, build/config inputs
-(`build.rs`, `.cargo/config*`, rust-toolchain), and records manifest version,
-binary SHA-256, target triple/ABI, profile, feature list, toolchain release/host,
-git commit/dirty and snapshot identifier (or `snapshot:<digest>` without Git).
-`RustCoreContract.test.ts` requires `RUANGKIT_CORE_BIN` plus a valid provenance
-manifest next to it (or `RUANGKIT_CORE_PROVENANCE`) and runs the verifier; it
-never accepts mtime/version alone. `scripts/run-tests.mjs` generates the
-manifest after its build and verifies externally supplied binaries before use;
-runtime scripts (`test:mosquitto`, `test:homeassistant`, `test:resource-sim`)
-verify provenance too. No timestamps are trusted for freshness. Negative tests
-in `scripts/test/core-provenance.test.mjs` cover same-version stale source,
-changed Cargo.toml/source, tampered artifact, missing manifest, incompatible
-version/target/profile/features, timestamp/copy changes, valid artifact and CLI
-failure. CI prebuild generates the manifest for `RUANGKIT_CORE_BIN`.
+**Core provenance (R2a):** `scripts/lib/core-build-inputs.mjs` is the single
+deterministic production build-input policy shared by provenance digests and
+remote snapshot sync. It covers root/crate/vendor Cargo manifests and
+`Cargo.lock`, optional `build.rs`, `.cargo/config*`, rust-toolchain files, all
+files under root/crate/vendor `src` (including referenced non-Rust files),
+root `include!`/`include_str!`/`include_bytes!` targets, and non-`CARGO_*`
+compile-time environment inputs (explicit public allowlist:
+`CORE_SIGNING_PUBLIC_KEY`; unknown names fail closed). Vendor test, example,
+bench and certificate directories (`tests`, `certs`, `examples`, `benches`,
+including cfg(test) include references such as `broker.example.crt`/`.key`)
+are not production inputs. Required inputs must exist as regular files;
+symlinks and missing include targets fail closed. Local and remote digests
+therefore hash the same production files without private credentials or test
+certificate fixtures.
 
-**Snapshot sync (R2):** `scripts/sync-remote.mjs` replaces unsafe tar
-extraction over an existing tree. It collects tracked files plus untracked,
-allowlisted source files (`git ls-files`), denies `.env*` except `.env.example`,
-keys/certs/DB/log/credential/secret/data/generated directories, creates a
-deterministic-per-content tar preserving source mtimes, verifies SHA-256 on the
-remote **before** extraction, extracts into a fresh `jobs/<digest>` directory
-(pruning only previous job directories in our own remote root), and leaves
-persistent `caches/cargo-target` and `caches/npm` separate. Remote job metadata
-contains only digest/archive hash/file count/commit/dirty/job id (no secrets).
-Fixture tests in `scripts/test/sync-remote.test.mjs` verify renamed/deleted
-files disappear from snapshots, untracked `.env.local`/credentials/keys/DB/
-outside-allowlist files are excluded, mtimes survive archive extraction, no-HEAD
-repositories work and arguments validate. The remote workflow used:
+`scripts/core-provenance.mjs build` is a trusted build wrapper implemented in
+`scripts/lib/core-build.mjs`; it no longer stamps an arbitrary existing binary
+(and rejects `--binary`). Under a target build lock it recomputes the source
+digest and bound build configuration (profile, sorted features, explicit host
+target, `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`, public compile-time env,
+toolchain, git revision), runs Cargo with `--locked --manifest-path --bin
+ruangkit-core --profile --target --message-format=json-render-diagnostics`
+(plus explicit `--features`), captures the actual produced executable from
+Cargo's JSON `compiler-artifact` record, validates its profile/features/target
+directory/regular-file status, recomputes source/config/git inputs after the
+build (failing on source/config mutation during build), and publishes an
+immutable `binary + .provenance.json` pair into a new artifact directory
+(refusing overwrite). The pair is verified before the lock is released.
+Manifest schema version 2 binds version, binary SHA-256, source digest/count,
+input digest, build-config digest, target/ABI, profile, features, rustflags,
+public compile-time env, toolchain release/host, commit/dirty and snapshot id.
+`verify` always checks the manifest against current local sources, current
+public env/flags and explicit expected profile/features/target (CLI defaults:
+debug/empty features; `--profile`/`--features`/`--target` select requested
+config), rejects post-hoc/unbound manifests, and runs the binary `version`
+check. `scripts/run-tests.mjs` builds/verifies via the wrapper; CI/runtime
+workflows call the wrapper; `RustCoreContract.test.ts` and runtime scripts pass
+the expected profile/features from `RUANGKIT_CORE_PROFILE`/
+`RUANGKIT_CORE_FEATURES`. Negative tests cover vendor cert exclusion, required
+input/symlink/unknown-env failures, fake-Cargo wrapper capture/failure/source
+mutation/overwrite, stale same-version source change, tampering, target/
+profile/features/env/flag mismatch, CLI fail-closed behavior and deterministic
+manifests. Verification is integrity/freshness within the trusted sandbox, not
+release signing.
 
-```bash
-node scripts/sync-remote.mjs --host sandbox --remote-root rk-issue5 \
-  --run 'npm ci --no-audit --no-fund && npm run lint && npm test'
-```
+**Snapshot sync (R2b):** `scripts/sync-remote.mjs` defaults to tracked/staged
+files (`git ls-files --cached`) plus explicitly approved new source paths via
+repeatable `--include <path>`; untracked source is reported as omitted, and
+missing required Core production inputs stop the sync with reasons (denied vs
+unapproved/untracked) rather than syncing a different input. Snapshot
+collection uses `lstat` and rejects symlinks/non-regular entries. SSH alias,
+remote root, job names and include paths are strictly validated (relative safe
+root, no `.`/`..`/absolute/control characters). Each sync creates a fresh
+unique job directory by default (or refuses an existing explicit `--job`);
+other jobs are never deleted or overwritten. `--cleanup-job <id>` is an
+explicit scoped cleanup that only removes that validated job directory when it
+contains our `.rk-snapshot.json` metadata marker. Local files are re-hashed
+after archive creation to detect changes during snapshot preparation. The
+archive SHA-256 is checked before extraction; a transient per-file manifest is
+then verified inside the fresh job by Node, checking every extracted path,
+regular-file type, per-file SHA-256, unexpected/missing files, overall snapshot
+digest and file count before writing metadata and deleting the transient files.
+No secrets/keys/certs/databases/logs/generated trees are transferred. `--run`
+executes under an exclusive `flock` per remote root with persistent
+`caches/cargo-target` and `caches/npm` preserved; the Core build wrapper also
+serializes target/artifact publication, preventing overlapping jobs from racing
+shared caches or overwriting artifacts. Tests use harmless local fixtures for
+approval/policy, tracked-only default, explicit include, omitted required input,
+symlink rejection, rename/deletion/no-HEAD, overlapping jobs, overwrite refusal,
+scoped cleanup, local mutation during snapshot, post-extraction digest mismatch
+and unsafe argument rejection.
 
 **Affected planner (R3):** `scripts/affected.mjs` combines Cargo metadata
 (normal + dev dependents), TS import graph, workspace manifests and tsconfig

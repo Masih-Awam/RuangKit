@@ -19,7 +19,22 @@ function resolveVerifiedCoreBinary(): string {
   }
   const binary = path.resolve(supplied);
   const provenance = process.env.RUANGKIT_CORE_PROVENANCE?.trim();
-  const args = ['scripts/core-provenance.mjs', 'verify', '--root', repoRoot, '--binary', binary];
+  const profile = process.env.RUANGKIT_CORE_PROFILE?.trim() || 'debug';
+  const features = (process.env.RUANGKIT_CORE_FEATURES?.trim() || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const args = [
+    'scripts/core-provenance.mjs',
+    'verify',
+    '--root',
+    repoRoot,
+    '--binary',
+    binary,
+    '--profile',
+    profile,
+  ];
+  if (features.length > 0) args.push('--features', features.join(','));
   if (provenance) args.push('--provenance', path.resolve(provenance));
   try {
     execFileSync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });

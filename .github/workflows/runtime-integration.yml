@@ -12,7 +12,10 @@ jobs:
       contents: read
     env:
       RUANGKIT_CONTAINER_RUNTIME: docker
-      RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/debug/ruangkit-core
+      RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core
+      RUANGKIT_CORE_PROVENANCE: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core.provenance.json
+      RUANGKIT_CORE_PROFILE: debug
+      RUANGKIT_CORE_FEATURES: ""
       RUANGKIT_MOSQUITTO_IMAGE: docker.io/library/eclipse-mosquitto@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
       RUANGKIT_HOMEASSISTANT_IMAGE: ghcr.io/home-assistant/home-assistant@sha256:5501371073e240d0577c82c5558e1020849de6b9d33547cdffd06983b68d5bdc
     steps:
@@ -35,10 +38,9 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Build Core binary and provenance
+      - name: Build verified Core artifact
         run: |
-          cargo build --locked --manifest-path ruangkit-core/Cargo.toml --bin ruangkit-core
-          node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --binary "$GITHUB_WORKSPACE/ruangkit-core/target/debug/ruangkit-core" --profile debug
+          node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --profile debug --artifact-dir "$GITHUB_WORKSPACE/ruangkit-core/target/verified-core"
 
       - name: Pull pinned integration images
         run: |
