@@ -16,8 +16,8 @@ COPY vendor/rumqttc ./vendor/rumqttc
 COPY src ./src
 ARG CORE_SIGNING_PUBLIC_KEY=""
 RUN CORE_SIGNING_PUBLIC_KEY="${CORE_SIGNING_PUBLIC_KEY}" \
-  cargo build --locked --release --bin ruangkit-core \
-  && mkdir -p /out/data \
+  cargo build --locked --release --bin ruangkit-core
+RUN mkdir -m 0700 -p /out/data \
   && chown 65532:65532 /out/data
 
 # Compose builds this target locally from the same immutable Mosquitto base.

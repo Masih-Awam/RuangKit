@@ -14,6 +14,7 @@
 // graceful SIGTERM gateway offline publish.
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -24,6 +25,17 @@ import mqtt from 'mqtt';
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const coreBin = process.env.RUANGKIT_CORE_BIN || path.join(repoRoot, 'ruangkit-core', 'target', 'debug', 'ruangkit-core');
 const mosquittoImage = process.env.RUANGKIT_MOSQUITTO_IMAGE;
+
+function randomSecret() {
+  return crypto.randomBytes(18).toString('hex');
+}
+
+const brokerCredentials = {
+  gateway: randomSecret(),
+  controller: randomSecret(),
+  observer: randomSecret(),
+  local: randomSecret(),
+};
 
 function log(message) {
   process.stdout.write(`[mosquitto-it] ${message}\n`);
@@ -116,10 +128,10 @@ function makeBrokerConfig(dir, port, passwordFile, aclFile) {
 function makePasswordFileHost(dir) {
   const passwd = path.join(dir, 'passwd');
   const users = [
-    ['gateway-user', 'gateway-pass'],
-    ['controller-user', 'controller-pass'],
-    ['observer-user', 'observer-pass'],
-    ['local-user', 'local-pass'],
+    ['gateway-user', brokerCredentials.gateway],
+    ['controller-user', brokerCredentials.controller],
+    ['observer-user', brokerCredentials.observer],
+    ['local-user', brokerCredentials.local],
   ];
   users.forEach(([user, pass], index) => {
     const args = ['-b', ...(index === 0 ? ['-c'] : []), passwd, user, pass];
@@ -134,10 +146,10 @@ function makePasswordFileHost(dir) {
 function makePasswordFilePodman(dir) {
   const passwd = path.join(dir, 'passwd');
   const users = [
-    ['gateway-user', 'gateway-pass'],
-    ['controller-user', 'controller-pass'],
-    ['observer-user', 'observer-pass'],
-    ['local-user', 'local-pass'],
+    ['gateway-user', brokerCredentials.gateway],
+    ['controller-user', brokerCredentials.controller],
+    ['observer-user', brokerCredentials.observer],
+    ['local-user', brokerCredentials.local],
   ];
   users.forEach(([user, pass], index) => {
     const args = [
@@ -392,15 +404,15 @@ async function main() {
       enabled: true,
       brokerUrl: `mqtt://127.0.0.1:${broker.port}`,
       username: 'gateway-user',
-      password: 'gateway-pass',
+      password: brokerCredentials.gateway,
     });
     assert.equal(setupMqtt.status, 200, JSON.stringify(setupMqtt.body));
     assert.equal(setupMqtt.body.northboundMqtt.usernameSet, true);
-    assert.ok(!JSON.stringify(setupMqtt.body).includes('gateway-pass'));
+    assert.ok(!JSON.stringify(setupMqtt.body).includes(brokerCredentials.gateway));
     const localMqtt = await api(baseUrl, 'POST', '/api/v1/mqtt/configure', adminToken, {
       brokerUrl: `mqtt://127.0.0.1:${broker.port}`,
       username: 'local-user',
-      password: 'local-pass',
+      password: brokerCredentials.local,
     });
     assert.equal(localMqtt.status, 200, JSON.stringify(localMqtt.body));
     await waitUntil(
@@ -421,9 +433,9 @@ async function main() {
     );
     log('Authenticated northbound + local MQTT connections established');
 
-    const observer = await connectClient(broker.port, 'observer-user', 'observer-pass', 'test-observer');
-    const controller = await connectClient(broker.port, 'controller-user', 'controller-pass', 'test-controller');
-    const local = await connectClient(broker.port, 'local-user', 'local-pass', 'test-local');
+    const observer = await connectClient(broker.port, 'observer-user', brokerCredentials.observer, 'test-observer');
+    const controller = await connectClient(broker.port, 'controller-user', brokerCredentials.controller, 'test-controller');
+    const local = await connectClient(broker.port, 'local-user', brokerCredentials.local, 'test-local');
     clients.push(observer.client, controller.client, local.client);
     await local.subscribe(['devices/lamp/set']);
 
@@ -477,7 +489,7 @@ async function main() {
     assert.equal(info.id, deviceId);
     assert.equal(info.coreId, coreId);
     assert.equal(info.adapter, 'generic_mqtt');
-    assert.ok(!infoMessage.payload.includes('local-pass'));
+    assert.ok(!infoMessage.payload.includes(brokerCredentials.local));
 
     await local.publish('devices/lamp/state', { power: true, brightness: 80 });
     const stateMessage = await observer.waitFor((message) => {
@@ -595,7 +607,7 @@ async function main() {
     assert.equal(JSON.parse(expiredAck.payload).status, 'failed');
     assert.match(JSON.parse(expiredAck.payload).error, /expired/i);
 
-    const unauthorized = await connectClient(broker.port, 'observer-user', 'observer-pass', 'test-unauth');
+    const unauthorized = await connectClient(broker.port, 'observer-user', brokerCredentials.observer, 'test-unauth');
     clients.push(unauthorized.client);
     await Promise.race([
       unauthorized
@@ -649,7 +661,7 @@ async function main() {
     const afterDelete = await api(baseUrl, 'GET', `/api/v1/devices/${deviceId}`, readToken);
     assert.equal(afterDelete.status, 404);
     await sleep(400);
-    const freshObserver = await connectClient(broker.port, 'observer-user', 'observer-pass', 'test-observer2');
+    const freshObserver = await connectClient(broker.port, 'observer-user', brokerCredentials.observer, 'test-observer2');
     clients.push(freshObserver.client);
     await freshObserver.subscribe([
       `${base}/devices/${deviceId}/info`,
@@ -672,7 +684,7 @@ async function main() {
     const exitCode = await stopCore(core);
     core = undefined;
     assert.equal(exitCode, 0, `Core graceful shutdown exit code ${exitCode}\n${coreOutput}`);
-    const offlineObserver = await connectClient(broker.port, 'observer-user', 'observer-pass', 'test-offline');
+    const offlineObserver = await connectClient(broker.port, 'observer-user', brokerCredentials.observer, 'test-offline');
     clients.push(offlineObserver.client);
     await offlineObserver.subscribe([`${base}/availability`]);
     const offline = await offlineObserver.waitFor(

@@ -187,11 +187,10 @@ verify_signed_checksums() {
       fail "Installer signing key is not configured. Maintainers must pin CORE_SIGNING_PUBLIC_KEY_B64 in this script."
       ;;
   esac
-  command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 is required to verify the signed release checksums."
-  case "$(openssl version 2>/dev/null)" in
-    "OpenSSL 3."*) ;;
-    *) fail "OpenSSL 3 is required to verify the signed release checksums." ;;
-  esac
+  command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 or newer is required to verify the signed release checksums."
+  OPENSSL_VERSION="$(openssl version 2>/dev/null || true)"
+  printf '%s\n' "$OPENSSL_VERSION" | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9]+)\.' \
+    || fail "OpenSSL 3 or newer is required to verify the signed release checksums."
   PUB_RAW="${TMP_DIR}/signing-public.raw"
   PUB_DER="${TMP_DIR}/signing-public.der"
   PUB_PEM="${TMP_DIR}/signing-public.pem"
@@ -239,7 +238,7 @@ if [ "$BUILD_FROM_SOURCE" -eq 1 ]; then
   chmod 0755 "$STAGED_BIN"
   BINARY_OK=1
 else
-  command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 is required to verify signed release checksums."
+  command -v openssl >/dev/null 2>&1 || fail "OpenSSL 3 or newer is required to verify signed release checksums."
   RELEASE_TAG="$RUANGKIT_CORE_VERSION"
   if [ -z "$RELEASE_TAG" ]; then
     RELEASE_INFO="${TMP_DIR}/latest-release.json"
@@ -365,6 +364,7 @@ else
   DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/ruangkit-core"
 fi
 mkdir -p "$DATA_DIR"
+chmod 0700 "$DATA_DIR" || fail "Could not secure ${DATA_DIR} with mode 0700."
 
 # Setup initializes the absolute data directory, .env, database, and secrets.
 set -- setup

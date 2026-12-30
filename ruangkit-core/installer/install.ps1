@@ -104,9 +104,9 @@ try {
             throw "Installer signing key is not configured. Maintainers must pin CORE_SIGNING_PUBLIC_KEY_B64 in this script."
         }
         $OpenSsl = Get-Command openssl -ErrorAction SilentlyContinue
-        if ($null -eq $OpenSsl) { throw "OpenSSL 3 is required to verify signed release checksums." }
+        if ($null -eq $OpenSsl) { throw "OpenSSL 3 or newer is required to verify signed release checksums." }
         $OpenSslVersion = (& $OpenSsl.Source version 2>$null | Out-String).Trim()
-        if ($OpenSslVersion -notmatch '^OpenSSL 3\.') { throw "OpenSSL 3 is required to verify signed release checksums." }
+        if ($OpenSslVersion -notmatch '^OpenSSL ([3-9]|[1-9][0-9]+)\.') { throw "OpenSSL 3 or newer is required to verify signed release checksums." }
 
         $AssetName = "ruangkit-core-windows-$Arch.exe"
         if ([string]::IsNullOrWhiteSpace($Version)) {
