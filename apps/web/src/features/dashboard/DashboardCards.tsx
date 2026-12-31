@@ -53,7 +53,7 @@ const HeroCard: React.FC<DashboardCardProps> = ({
       className="absolute inset-0 bg-gradient-to-t from-black/25 via-black/5 to-black/10 pointer-events-none"
     />
 
-    <div className="relative z-10 w-full max-w-[270px] rounded-[24px] bg-white/88 dark:bg-[#161E1A]/88 backdrop-blur-md p-5 shadow-[0_20px_50px_rgba(16,28,18,0.2)] border border-white/60 dark:border-white/10">
+    <div className="relative z-10 w-full max-w-[270px] rounded-[24px] bg-white/88 dark:bg-[#161E1A]/88 backdrop-blur-md p-4 shadow-[0_20px_50px_rgba(16,28,18,0.2)] border border-white/60 dark:border-white/10">
       <div className="flex items-center justify-between gap-2 mb-1">
         <div className="flex items-center gap-2 min-w-0">
           <span className="w-7 h-7 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#559129] dark:text-[#8CE63C] flex items-center justify-center shrink-0">
@@ -206,7 +206,7 @@ const PowerConsumptionCard: React.FC<DashboardCardProps> = ({
   interactive,
   onNavigate,
 }) => (
-  <section className="rk-card rk-card-hover p-5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
+  <section className="rk-card rk-card-hover p-4 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
     <div className={`flex items-center justify-between gap-2 ${interactive ? '' : 'pr-11'}`}>
       <div className="flex items-center gap-2.5 min-w-0">
         <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0">
@@ -230,8 +230,8 @@ const PowerConsumptionCard: React.FC<DashboardCardProps> = ({
       )}
     </div>
 
-    <div className="mt-2 flex items-baseline justify-between gap-2 flex-wrap">
-      <div className="text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+    <div className="mt-1.5 flex items-baseline justify-between gap-x-2 gap-y-0.5 flex-wrap">
+      <div className="text-[24px] sm:text-[26px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
         {m.energySummary.latestKwh}{' '}
         <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">kWh</span>
       </div>
@@ -247,10 +247,10 @@ const PowerConsumptionCard: React.FC<DashboardCardProps> = ({
       </div>
     </div>
 
-    <div className="mt-3 grid grid-cols-7 gap-2 items-end">
+    <div className="mt-2 grid grid-cols-7 gap-1 sm:gap-2 items-end flex-1 min-h-0">
       {m.energyBuckets.map((bucket, idx) => (
-        <div key={`${bucket.label}-${idx}`} className="flex flex-col items-center gap-1.5">
-          <div className="h-11 flex items-end gap-[2px]">
+        <div key={`${bucket.label}-${idx}`} className="flex flex-col items-center gap-1 h-full min-h-0 justify-end">
+          <div className="flex-1 min-h-0 max-h-10 w-full flex items-end justify-center gap-[2px]">
             {bucket.heights.map((h, bIdx) => (
               <span
                 key={bIdx}
@@ -265,7 +265,7 @@ const PowerConsumptionCard: React.FC<DashboardCardProps> = ({
               />
             ))}
           </div>
-          <span className="text-[10px] text-[#6C796F] dark:text-[#98A69B] font-mono truncate max-w-full">
+          <span className="shrink-0 text-[10px] leading-tight text-[#6C796F] dark:text-[#98A69B] font-mono truncate max-w-full">
             {bucket.label}
           </span>
         </div>
@@ -291,18 +291,22 @@ const MetricTileCard: React.FC<DashboardCardProps & { tile: MetricTile }> = ({
   const content = (
     <>
       <div
-        className={`flex items-center justify-between gap-2 min-w-0 ${
+        className={`flex items-center justify-between gap-1.5 min-w-0 ${
           interactive ? '' : 'pr-11'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0">
-            <Icon className="w-4 h-4" />
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`${
+              interactive ? 'w-8 h-8' : 'w-7 h-7'
+            } rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0`}
+          >
+            <Icon className={interactive ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
           </span>
           <span
             title={tile.title}
             className={`${
-              interactive ? 'text-xs sm:text-[13px]' : 'text-[11px]'
+              interactive ? 'text-xs sm:text-[13px]' : 'text-[11px] leading-tight'
             } font-medium text-[#142217] dark:text-[#EEF4EF] truncate`}
           >
             {tile.title}
@@ -310,15 +314,15 @@ const MetricTileCard: React.FC<DashboardCardProps & { tile: MetricTile }> = ({
         </div>
       </div>
 
-      <div className="flex items-end justify-between gap-2 mt-2">
-        <div className="text-[24px] sm:text-[26px] leading-none font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
+      <div className="flex items-end justify-between gap-1.5 mt-2">
+        <div className="text-[22px] sm:text-[26px] leading-none font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate min-w-0">
           {tile.value}
           <span className="text-xs sm:text-sm font-medium text-[#6C796F] dark:text-[#98A69B] ml-1">
             {tile.unit}
           </span>
         </div>
         {interactive && (
-          <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0">
+          <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0">
             <ArrowUpRight className="w-3.5 h-3.5" />
           </span>
         )}
@@ -328,7 +332,7 @@ const MetricTileCard: React.FC<DashboardCardProps & { tile: MetricTile }> = ({
 
   if (!interactive) {
     return (
-      <div className="rk-card rk-card-hover p-4 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
+      <div className="rk-card rk-card-hover p-3.5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
         {content}
       </div>
     );
@@ -345,7 +349,7 @@ const MetricTileCard: React.FC<DashboardCardProps & { tile: MetricTile }> = ({
           tile.onOpen();
         }
       }}
-      className="rk-card rk-card-hover p-4 h-full min-h-0 flex flex-col justify-between relative overflow-hidden"
+      className="rk-card rk-card-hover p-3.5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden"
     >
       {content}
     </div>
@@ -353,7 +357,7 @@ const MetricTileCard: React.FC<DashboardCardProps & { tile: MetricTile }> = ({
 };
 
 const TelemetryTrendCard: React.FC<DashboardCardProps> = ({ state, model: m, interactive, onNavigate }) => (
-  <section className="rk-card rk-card-hover p-5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
+  <section className="rk-card rk-card-hover p-4 sm:p-5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
     <div>
       <div className={`flex items-center justify-between gap-2 ${interactive ? '' : 'pr-11'}`}>
         <div className="flex items-center gap-2.5 min-w-0">
@@ -378,8 +382,8 @@ const TelemetryTrendCard: React.FC<DashboardCardProps> = ({ state, model: m, int
         )}
       </div>
 
-      <div className="mt-2 flex items-baseline gap-2">
-        <span className="text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+      <div className="mt-2 flex items-baseline gap-x-2 gap-y-0.5 flex-wrap">
+        <span className="text-[26px] sm:text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
           {m.energySummary.latestWatt}
         </span>
         <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">
@@ -388,10 +392,10 @@ const TelemetryTrendCard: React.FC<DashboardCardProps> = ({ state, model: m, int
       </div>
     </div>
 
-    <div className="mt-4 grid grid-cols-7 gap-2.5 items-end pt-2">
+    <div className="mt-3 grid grid-cols-7 gap-1.5 sm:gap-2.5 items-end pt-1 flex-1 min-h-0">
       {m.trendGroups.map((grp, idx) => (
-        <div key={`${grp.label}-${idx}`} className="flex flex-col items-center gap-2">
-          <div className="h-32 flex items-end gap-[3px]">
+        <div key={`${grp.label}-${idx}`} className="flex flex-col items-center gap-1.5 h-full min-h-0 justify-end">
+          <div className="flex-1 min-h-[4rem] max-h-32 w-full flex items-end justify-center gap-[3px]">
             {grp.bars.map((val, bIdx) => (
               <span
                 key={bIdx}
@@ -404,7 +408,7 @@ const TelemetryTrendCard: React.FC<DashboardCardProps> = ({ state, model: m, int
               />
             ))}
           </div>
-          <span className="text-[10px] text-[#6C796F] dark:text-[#98A69B] font-medium truncate max-w-full">
+          <span className="text-[10px] leading-none text-[#6C796F] dark:text-[#98A69B] font-medium truncate max-w-full">
             {grp.label}
           </span>
         </div>
@@ -414,7 +418,7 @@ const TelemetryTrendCard: React.FC<DashboardCardProps> = ({ state, model: m, int
 );
 
 const AirCo2Card: React.FC<DashboardCardProps> = ({ model: m, interactive, onNavigate }) => (
-  <section className="rk-card rk-card-hover p-5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
+  <section className="rk-card rk-card-hover p-4 sm:p-5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">
     <div>
       <div className={`flex items-center justify-between gap-2 ${interactive ? '' : 'pr-11'}`}>
         <div className="flex items-center gap-2.5 min-w-0">
@@ -438,18 +442,18 @@ const AirCo2Card: React.FC<DashboardCardProps> = ({ model: m, interactive, onNav
       </div>
 
       {m.hasLiveCo2 ? (
-        <div className="mt-2 text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+        <div className="mt-2 text-[26px] sm:text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
           {m.liveCo2Num}{' '}
           <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">ppm</span>
         </div>
       ) : (
-        <p role="status" className="mt-4 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-4 text-xs text-[#6C796F] dark:text-[#98A69B]">
+        <p role="status" className="mt-3 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-3 text-xs text-[#6C796F] dark:text-[#98A69B]">
           No CO₂ sensor data available.
         </p>
       )}
     </div>
     {m.hasLiveCo2 && (
-      <div className="mt-5 space-y-2">
+      <div className="mt-3 space-y-1.5">
         <div
           role="meter"
           aria-label="Current CO₂ level"

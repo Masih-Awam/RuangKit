@@ -1,6 +1,5 @@
 import {
   createDefaultPreferences,
-  isAllowedHeroImageUrl,
   normalizePreferences,
   normalizeVisibleCards,
   type DashboardCardId,
@@ -20,7 +19,10 @@ export interface DashboardStorage {
 
 export interface LegacyDashboardPreferences {
   visibleCards: DashboardCardId[] | null;
-  heroImage: string | null;
+}
+
+export interface SaveDashboardPreferencesOptions {
+  consumeLegacy?: boolean;
 }
 
 export const DASHBOARD_PREFERENCES_VERSION = 2;
@@ -78,42 +80,48 @@ function safeRemove(storage: DashboardStorage, key: string): boolean {
   }
 }
 
+/**
+ * Only legacy card visibility is read. Unscoped legacy hero photos
+ * (`LEGACY_HERO_IMAGE_STORAGE_KEY`) have unknown ownership and must not be
+ * imported or deleted automatically by explicit card-layout opt-in.
+ */
 function parseLegacyValues(storage: DashboardStorage): LegacyDashboardPreferences | null {
   const rawCards = safeGet(storage, LEGACY_CARDS_STORAGE_KEY);
-  const rawHero = safeGet(storage, LEGACY_HERO_IMAGE_STORAGE_KEY);
-  if (rawCards === null && rawHero === null) return null;
+  if (rawCards === null) return null;
 
-  let visibleCards: DashboardCardId[] | null = null;
-  if (rawCards !== null) {
-    try {
-      const parsed = JSON.parse(rawCards) as unknown;
-      if (Array.isArray(parsed)) visibleCards = normalizeVisibleCards(parsed);
-    } catch {
-      // Malformed legacy JSON is ignored rather than treated as empty visibility.
-    }
+  try {
+    const parsed = JSON.parse(rawCards) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    return { visibleCards: normalizeVisibleCards(parsed) };
+  } catch {
+    // Malformed legacy JSON is ignored rather than treated as empty visibility.
+    return null;
   }
-
-  let heroImage: string | null = null;
-  if (rawHero !== null) {
-    const trimmed = rawHero.trim();
-    if (isAllowedHeroImageUrl(trimmed)) heroImage = trimmed;
-  }
-
-  if (visibleCards === null && heroImage === null) return null;
-  return { visibleCards, heroImage };
 }
 
 function cleanupOwnedLegacyKeys(scope: DashboardScope, storage: DashboardStorage): void {
   if (safeGet(storage, LEGACY_CLAIM_STORAGE_KEY) !== scopeClaimToken(scope)) return;
-  const cardsCleared = safeRemove(storage, LEGACY_CARDS_STORAGE_KEY);
-  const heroCleared = safeRemove(storage, LEGACY_HERO_IMAGE_STORAGE_KEY);
-  if (cardsCleared && heroCleared) safeRemove(storage, LEGACY_CLAIM_STORAGE_KEY);
+  if (safeRemove(storage, LEGACY_CARDS_STORAGE_KEY)) {
+    safeRemove(storage, LEGACY_CLAIM_STORAGE_KEY);
+  }
+}
+
+function consumeLegacyCardsKey(scope: DashboardScope, storage: DashboardStorage): void {
+  const token = scopeClaimToken(scope);
+  const existingClaim = safeGet(storage, LEGACY_CLAIM_STORAGE_KEY);
+  if (existingClaim !== null && existingClaim !== token) return;
+  if (safeRemove(storage, LEGACY_CARDS_STORAGE_KEY)) {
+    if (existingClaim === token) safeRemove(storage, LEGACY_CLAIM_STORAGE_KEY);
+    return;
+  }
+  // Defer cleanup retry to this account's next load without blocking others before Save.
+  safeSet(storage, LEGACY_CLAIM_STORAGE_KEY, token);
 }
 
 /**
  * Legacy v1 keys are intentionally never migrated automatically: they have no
- * owner, so importing them on load could hand one account's private photo or
- * preferences to whichever account signs in first on a shared browser.
+ * owner, so importing them on load could hand one account's preferences to
+ * whichever account signs in first on a shared browser.
  * Callers may surface an explicit opt-in import while editing instead.
  */
 export function getLegacyDashboardPreferences(
@@ -132,6 +140,11 @@ export type LegacyImportResult =
   | { ok: true; preferences: LegacyDashboardPreferences }
   | { ok: false; error: string };
 
+/**
+ * Reads legacy card visibility without writing a durable claim or deleting keys.
+ * Claim/cleanup is deferred until `saveDashboardPreferences` succeeds with
+ * `{ consumeLegacy: true }`, so cancelling an edit leaves no side effects.
+ */
 export function importLegacyDashboardPreferences(
   scope: DashboardScope,
   storageOverride?: DashboardStorage | null
@@ -147,17 +160,9 @@ export function importLegacyDashboardPreferences(
   if (existingClaim !== null && existingClaim !== token) {
     return { ok: false, error: LEGACY_IMPORT_ERROR };
   }
-  let wroteClaim = false;
-  if (existingClaim === null) {
-    if (!safeSet(storage, LEGACY_CLAIM_STORAGE_KEY, token)) {
-      return { ok: false, error: LEGACY_IMPORT_ERROR };
-    }
-    wroteClaim = true;
-  }
 
   const preferences = parseLegacyValues(storage);
   if (!preferences) {
-    if (wroteClaim) safeRemove(storage, LEGACY_CLAIM_STORAGE_KEY);
     return { ok: false, error: LEGACY_IMPORT_ERROR };
   }
   return { ok: true, preferences };
@@ -191,7 +196,8 @@ export type SaveDashboardPreferencesResult =
 export function saveDashboardPreferences(
   scope: DashboardScope,
   preferences: DashboardPreferences,
-  storageOverride?: DashboardStorage | null
+  storageOverride?: DashboardStorage | null,
+  options?: SaveDashboardPreferencesOptions
 ): SaveDashboardPreferencesResult {
   const storage = resolveStorage(storageOverride);
   if (!storage) return { ok: false, error: DASHBOARD_SAVE_ERROR };
@@ -216,6 +222,10 @@ export function saveDashboardPreferences(
   if (!safeSet(storage, dashboardPreferencesStorageKey(scope), serialized)) {
     return { ok: false, error: DASHBOARD_SAVE_ERROR };
   }
-  cleanupOwnedLegacyKeys(scope, storage);
+  if (options?.consumeLegacy) {
+    consumeLegacyCardsKey(scope, storage);
+  } else {
+    cleanupOwnedLegacyKeys(scope, storage);
+  }
   return { ok: true, preferences: normalized };
 }

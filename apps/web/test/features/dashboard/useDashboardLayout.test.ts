@@ -286,7 +286,7 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
     vi.restoreAllMocks();
   });
 
-  it('does not auto-import legacy keys and only offers them in the edit draft', () => {
+  it('does not auto-import legacy keys, ignores unknown-owner photos, and leaves no claim on Cancel', () => {
     window.localStorage.setItem(
       LEGACY_CARDS_STORAGE_KEY,
       JSON.stringify(['hero', 'power_consumption'])
@@ -312,33 +312,32 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
     });
     expect(imported.ok).toBe(true);
     expect(first.result.current.visibleCards).toEqual(['hero', 'power_consumption']);
-    expect(first.result.current.heroImage).toBe('https://example.com/legacy.jpg');
+    // Legacy hero photo is never imported because ownership is unknown.
+    expect(first.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
     expect(first.result.current.isDirty).toBe(true);
     expect(first.result.current.legacyImportAvailable).toBe(false);
-    expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBe('user-a:home-1');
+    // No durable claim written before Save.
+    expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
     expect(window.localStorage.getItem(dashboardPreferencesStorageKey(scopeA))).toBeNull();
 
-    // Cancel discards the imported draft; the owning scope is offered it again.
+    // Cancel discards the imported draft and leaves no durable side effects.
     act(() => first.result.current.cancelEdit());
     expect(first.result.current.visibleCards).toHaveLength(9);
     expect(first.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
     expect(first.result.current.legacyImportAvailable).toBe(true);
-    act(() => first.result.current.beginEdit());
-    expect(first.result.current.legacyImportAvailable).toBe(true);
+    expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_CARDS_STORAGE_KEY)).not.toBeNull();
     first.unmount();
 
+    // Another account can still import because Account A cancelled without saving.
     const other = renderHook(() => useDashboardLayout(scopeB));
-    expect(other.result.current.legacyImportAvailable).toBe(false);
-    expect(other.result.current.visibleCards).toHaveLength(9);
+    expect(other.result.current.legacyImportAvailable).toBe(true);
     act(() => other.result.current.beginEdit());
-    let blocked: ReturnType<typeof other.result.current.importLegacyPreferences> = {
-      ok: true,
-    };
     act(() => {
-      blocked = other.result.current.importLegacyPreferences();
+      expect(other.result.current.importLegacyPreferences().ok).toBe(true);
     });
-    expect(blocked).toEqual({ ok: false, error: LEGACY_IMPORT_ERROR });
-    expect(other.result.current.visibleCards).toHaveLength(9);
+    act(() => other.result.current.cancelEdit());
+    expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
     other.unmount();
 
     const retry = renderHook(() => useDashboardLayout(scopeA));
@@ -353,18 +352,17 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
     });
     expect(saveResult.ok).toBe(true);
     expect(window.localStorage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
-    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
+      'https://example.com/legacy.jpg'
+    );
     expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
     expect(retry.result.current.visibleCards).toEqual(['hero', 'power_consumption']);
-    expect(retry.result.current.heroImage).toBe('https://example.com/legacy.jpg');
+    expect(retry.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
     expect(retry.result.current.legacyImportAvailable).toBe(false);
   });
 
-  it('keeps legacy keys and the draft recoverable when import persistence fails', () => {
-    window.localStorage.setItem(
-      LEGACY_CARDS_STORAGE_KEY,
-      JSON.stringify(['hero'])
-    );
+  it('keeps legacy keys and the draft recoverable when save fails', () => {
+    window.localStorage.setItem(LEGACY_CARDS_STORAGE_KEY, JSON.stringify(['hero']));
     window.localStorage.setItem(
       LEGACY_HERO_IMAGE_STORAGE_KEY,
       'https://example.com/legacy.jpg'
@@ -373,37 +371,16 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
     expect(hook.result.current.legacyImportAvailable).toBe(true);
     act(() => hook.result.current.beginEdit());
 
-    const originalSetItem = Storage.prototype.setItem;
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-      this: Storage,
-      key: string,
-      value: string
-    ) {
-      if (key === LEGACY_CLAIM_STORAGE_KEY) throw new Error('blocked');
-      originalSetItem.call(this, key, value);
-    });
-    let failedImport: ReturnType<typeof hook.result.current.importLegacyPreferences> = {
-      ok: true,
-    };
-    act(() => {
-      failedImport = hook.result.current.importLegacyPreferences();
-    });
-    expect(failedImport).toEqual({ ok: false, error: LEGACY_IMPORT_ERROR });
-    expect(hook.result.current.saveError).toBe(LEGACY_IMPORT_ERROR);
-    expect(hook.result.current.legacyImportAvailable).toBe(true);
-    expect(hook.result.current.visibleCards).toHaveLength(9);
-    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
-      'https://example.com/legacy.jpg'
-    );
-    setItemSpy.mockRestore();
-
     act(() => {
       expect(hook.result.current.importLegacyPreferences().ok).toBe(true);
     });
     expect(hook.result.current.legacyImportAvailable).toBe(false);
-    expect(hook.result.current.heroImage).toBe('https://example.com/legacy.jpg');
+    expect(hook.result.current.visibleCards).toEqual(['hero']);
+    expect(hook.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
+    expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
 
     const scopedKey = dashboardPreferencesStorageKey(scopeA);
+    const originalSetItem = Storage.prototype.setItem;
     const saveSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
       this: Storage,
       key: string,
@@ -418,10 +395,9 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
     });
     expect(failedSave).toEqual({ ok: false, error: DASHBOARD_SAVE_ERROR });
     expect(hook.result.current.isEditing).toBe(true);
-    expect(hook.result.current.heroImage).toBe('https://example.com/legacy.jpg');
-    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
-      'https://example.com/legacy.jpg'
-    );
+    expect(hook.result.current.visibleCards).toEqual(['hero']);
+    expect(window.localStorage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBe(JSON.stringify(['hero']));
+    expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
     saveSpy.mockRestore();
 
     let saved: ReturnType<typeof hook.result.current.saveEdit> = { ok: false, error: '' };
@@ -429,22 +405,26 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
       saved = hook.result.current.saveEdit();
     });
     expect(saved.ok).toBe(true);
-    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBeNull();
-    expect(hook.result.current.heroImage).toBe('https://example.com/legacy.jpg');
+    expect(window.localStorage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
+      'https://example.com/legacy.jpg'
+    );
+    expect(hook.result.current.visibleCards).toEqual(['hero']);
+    expect(hook.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
   });
 
   it('reports an error when importing outside edit mode', () => {
-    window.localStorage.setItem(
-      LEGACY_HERO_IMAGE_STORAGE_KEY,
-      'https://example.com/legacy.jpg'
-    );
+    window.localStorage.setItem(LEGACY_CARDS_STORAGE_KEY, JSON.stringify(['hero']));
     const hook = renderHook(() => useDashboardLayout(scopeA));
     let result: ReturnType<typeof hook.result.current.importLegacyPreferences> = { ok: true };
     act(() => {
       result = hook.result.current.importLegacyPreferences();
     });
     expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ ok: false });
     expect(hook.result.current.legacyImportAvailable).toBe(true);
-    expect(hook.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
+    expect(hook.result.current.visibleCards).toHaveLength(9);
+    expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
+    expect(LEGACY_IMPORT_ERROR).toBeTruthy();
   });
 });

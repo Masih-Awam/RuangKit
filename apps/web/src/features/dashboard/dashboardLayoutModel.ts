@@ -61,11 +61,11 @@ const MAX_CARD_HEIGHT = DASHBOARD_MAX_CARD_HEIGHT;
 
 export const DASHBOARD_CARDS: readonly DashboardCardMeta[] = [
   { id: 'hero', label: 'Home Climate Hero', minW: { lg: 4, md: 4, sm: 1 }, minH: 8 },
-  { id: 'power_load', label: 'Power Load', minW: { lg: 3, md: 2, sm: 1 }, minH: 5 },
+  { id: 'power_load', label: 'Power Load', minW: { lg: 3, md: 3, sm: 1 }, minH: 5 },
   {
     id: 'power_consumption',
     label: 'Power Consumption',
-    minW: { lg: 3, md: 2, sm: 1 },
+    minW: { lg: 3, md: 3, sm: 1 },
     minH: 5,
   },
   {
@@ -83,7 +83,7 @@ export const DASHBOARD_CARDS: readonly DashboardCardMeta[] = [
     minW: { lg: 4, md: 3, sm: 1 },
     minH: 8,
   },
-  { id: 'air_co2', label: 'Air CO₂', minW: { lg: 2, md: 2, sm: 1 }, minH: 5 },
+  { id: 'air_co2', label: 'Air CO₂', minW: { lg: 3, md: 2, sm: 1 }, minH: 5 },
 ] as const;
 
 export const DASHBOARD_BREAKPOINT_KEYS: readonly DashboardBreakpoint[] = ['lg', 'md', 'sm'];

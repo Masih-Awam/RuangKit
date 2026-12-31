@@ -162,7 +162,7 @@ describe('DashboardView', () => {
     expect(container.querySelectorAll('.dashboard-drag-handle')).toHaveLength(0);
     expect(container.querySelectorAll('.react-resizable-handle')).toHaveLength(0);
     expect(screen.queryByRole('region', { name: 'Edit dashboard' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Remove Relay Switch' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove Relay Switch' })).toBeEnabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle climate power' }));
     fireEvent.click(screen.getByRole('button', { name: 'Pause climate' }));
@@ -227,7 +227,8 @@ describe('DashboardView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
     const panel = await screen.findByRole('region', { name: 'Edit dashboard' });
     expect(panel).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Add Widget/i })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Add Widget/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /Pin Control/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Reset Layout' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
@@ -287,10 +288,15 @@ describe('DashboardView', () => {
     expect(screen.getByText('Add Card (1 hidden)')).toBeInTheDocument();
     expect(screen.getByText('27°C')).toBeInTheDocument();
 
-    // The pinned widget remove button is separate from the disabled toggle.
-    const removeWidget = screen.getByRole('button', { name: 'Remove Relay Switch' });
-    fireEvent.click(removeWidget);
-    expect(handlers.onRemoveWidget).toHaveBeenCalledWith('w1');
+    // Immediate server-mutating widget add/remove actions are unavailable while editing.
+    expect(screen.queryByRole('button', { name: 'Remove Relay Switch' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Pin Control/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Edit dashboard' })).toBeNull()
+    );
+    expect(handlers.onOpenAddWidget).not.toHaveBeenCalled();
+    expect(handlers.onRemoveWidget).not.toHaveBeenCalled();
   });
 
   it('saves geometry, visibility and photo only on Save, and restores them after reload', async () => {
@@ -490,7 +496,7 @@ describe('DashboardView', () => {
     expect(document.querySelectorAll('[data-dashboard-card]')).toHaveLength(9);
   });
 
-  it('imports legacy settings only through the explicit edit-panel opt-in', async () => {
+  it('imports legacy card visibility only through explicit opt-in without claiming on Cancel or importing photos', async () => {
     window.localStorage.setItem(
       LEGACY_CARDS_STORAGE_KEY,
       JSON.stringify(['hero', 'indoor_climate'])
@@ -510,15 +516,13 @@ describe('DashboardView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
     await screen.findByRole('region', { name: 'Edit dashboard' });
-    expect(screen.getByText('Legacy dashboard settings found')).toBeInTheDocument();
+    expect(screen.getByText('Legacy card layout found')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Import legacy settings' }));
-    expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute(
-      'src',
-      'https://example.com/legacy.jpg'
-    );
+    expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute('src', DEFAULT_IMAGE);
     expect(container.querySelector('[data-dashboard-card="power_load"]')).toBeNull();
     expect(screen.getByText('Add Card (7 hidden)')).toBeInTheDocument();
     expect(window.localStorage.getItem(LEGACY_CARDS_STORAGE_KEY)).not.toBeNull();
+    expect(window.localStorage.getItem('ruangkit.dashboard.legacy.v1.claim')).toBeNull();
 
     // Cancel discards the imported draft and re-offers legacy import next time.
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -527,9 +531,10 @@ describe('DashboardView', () => {
     );
     expect(container.querySelectorAll('[data-dashboard-card]')).toHaveLength(9);
     expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute('src', DEFAULT_IMAGE);
+    expect(window.localStorage.getItem('ruangkit.dashboard.legacy.v1.claim')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
     await screen.findByRole('region', { name: 'Edit dashboard' });
-    expect(screen.getByText('Legacy dashboard settings found')).toBeInTheDocument();
+    expect(screen.getByText('Legacy card layout found')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Import legacy settings' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -537,12 +542,14 @@ describe('DashboardView', () => {
       expect(screen.queryByRole('region', { name: 'Edit dashboard' })).toBeNull()
     );
     expect(window.localStorage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
-    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
+      'https://example.com/legacy.jpg'
+    );
     const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY)!) as {
       visibleCards: string[];
       heroImage: string;
     };
     expect(saved.visibleCards).toEqual(['hero', 'indoor_climate']);
-    expect(saved.heroImage).toBe('https://example.com/legacy.jpg');
+    expect(saved.heroImage).toBe(DEFAULT_IMAGE);
   });
 });
