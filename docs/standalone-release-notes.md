@@ -220,3 +220,21 @@ and exit codes `0`/`1`/`2`.
 - Remaining full Core/broker/Home Assistant restart-order permutations,
   broker-unreachable-at-boot and broker-URL-change cleanup validation.
 - Reference-hardware performance baseline against explicit thresholds.
+
+
+## Issue #20 full-stack modernization (2026-12-31)
+
+The version, warning and runtime-image notes above are historical snapshots from
+issues #2/#3. Issue #20 updated the stack to Node 26.15.1 / Express 5.3.0 /
+TypeScript 7.1.2 / Vite 8.4.6 / React 19.3.1 / Tailwind 4.3.5, Rust 1.101.0
+(Axum 0.8.9, reqwest 0.13.6, utoipa 6.0.0, RustCrypto 2026 releases), static
+musl Core on Distroless `static-debian13`, Mosquitto 2.1.4, Zigbee2MQTT 2.14.4
+and pinned current GitHub Actions on Ubuntu 26.04/macOS 26/Windows 2025.
+`chrono` and `rustls-pemfile` (and the stale vendored `Cargo.lock`) were
+removed. `cargo audit` is now 0 vulnerabilities / 0 warnings; `npm audit` is 0
+vulnerabilities; shipped Core, Mosquitto and Zigbee2MQTT images have 0 Trivy
+findings; Mosquitto 2.1.4 + Home Assistant 2026.12.4 runtime tests and
+resource simulation pass locally. Remaining upstream/test-image limitations
+(including Home Assistant image advisory findings and the non-shipped builder
+stage) and exact commands are recorded in
+[docs/stack-modernization.md](stack-modernization.md).
