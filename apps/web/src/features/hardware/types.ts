@@ -28,13 +28,7 @@ export interface HardwareHubViewProps {
 }
 export type HubSubTab = 'stream' | 'core' | 'nodes' | 'map';
 
-export interface WsCommandResult {
-  seq: number;
-  action: WsClientAction;
-  traceparent: string;
-  ok: boolean;
-  problem?: ProblemDetail;
-}
+export type { WsCommandResult } from '../../shared/session/commandResult.ts';
 
 export const COMMAND_PENDING_TIMEOUT_MS = 30_000;
 
