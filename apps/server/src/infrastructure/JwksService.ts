@@ -234,7 +234,7 @@ export class JwksService {
       this.publicJwks.push(publicJwk);
       this.publicKeysByKid.set(
         publicJwk.kid,
-        crypto.createPublicKey({ key: { ...publicJwk } as crypto.JsonWebKey, format: 'jwk' })
+        crypto.createPublicKey({ key: { ...publicJwk } as crypto.webcrypto.JsonWebKey, format: 'jwk' })
       );
     }
   }
