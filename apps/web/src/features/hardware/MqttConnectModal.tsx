@@ -200,32 +200,47 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
           </div>
 
           <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor="cloud-group" className="text-[11px] font-semibold text-[#556358] dark:text-[#98A69B]">
-                $share Group
-              </label>
-              <input
-                id="cloud-group"
-                type="text"
-                value={clientGroup}
-                onChange={(e) => setClientGroup(e.target.value)}
-                className="w-full sm:w-36 px-2.5 py-1 rounded-xl bg-white dark:bg-[#161E1A] border border-[#DCE5DD] dark:border-[#2A362F] text-[11px] font-mono text-[#142217] dark:text-[#EEF4EF]"
-              />
-            </div>
-            <label className="flex items-center justify-between gap-2 text-[11px] text-[#556358] dark:text-[#98A69B] cursor-pointer">
-              <span>MQTT 5.0 Shared Subscription</span>
-              <input
-                type="checkbox"
-                checked={useSharedSub}
-                onChange={(e) => setUseSharedSub(e.target.checked)}
-                className="accent-[#559129] shrink-0"
-              />
-            </label>
+            {cloudMqtt?.usernameSet && (
+              <p className="text-[11px] text-[#556358] dark:text-[#98A69B]">
+                Leave username or password blank to keep saved broker credentials.
+              </p>
+            )}
+            <details>
+              <summary className="cursor-pointer text-[11px] font-semibold text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] select-none">
+                Advanced settings
+              </summary>
+              <div className="mt-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="cloud-group" className="text-[11px] font-semibold text-[#556358] dark:text-[#98A69B]">
+                    $share Group
+                  </label>
+                  <input
+                    id="cloud-group"
+                    type="text"
+                    value={clientGroup}
+                    onChange={(e) => setClientGroup(e.target.value)}
+                    className="w-full sm:w-36 px-2.5 py-1 rounded-xl bg-white dark:bg-[#161E1A] border border-[#DCE5DD] dark:border-[#2A362F] text-[11px] font-mono text-[#142217] dark:text-[#EEF4EF]"
+                  />
+                </div>
+                <label className="flex items-center justify-between gap-2 text-[11px] text-[#556358] dark:text-[#98A69B] cursor-pointer">
+                  <span>MQTT 5.0 Shared Subscription</span>
+                  <input
+                    type="checkbox"
+                    checked={useSharedSub}
+                    onChange={(e) => setUseSharedSub(e.target.checked)}
+                    className="accent-[#559129] shrink-0"
+                  />
+                </label>
+              </div>
+            </details>
             {cloudMqtt && cloudMqtt.connectedCoreKeys.length > 0 && (
               <div className="text-[10px] font-mono text-[#559129] dark:text-[#8CE63C]">
                 Online Cores: {cloudMqtt.connectedCoreKeys.length}
               </div>
             )}
+            <p className="text-[10px] text-[#6C796F] dark:text-[#98A69B]">
+              Saving updates broker settings; connection status reflects live broker state.
+            </p>
           </div>
 
           {!error && cloudMqtt?.error && (

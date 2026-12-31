@@ -217,6 +217,23 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
             )}
           </div>
 
+          {mode === 'add' && (
+            <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-[11px] text-[#556358] dark:text-[#98A69B]">
+              Mode:{' '}
+              <strong className="text-[#142217] dark:text-[#EEF4EF]">
+                {coreKey.trim()
+                  ? url.trim()
+                    ? 'Hybrid (Direct HTTP(S) + Cloud MQTT)'
+                    : 'Cloud MQTT (via configured broker)'
+                  : 'Direct HTTP(S)'}
+              </strong>
+              {' · '}
+              {coreKey.trim() && !url.trim()
+                ? 'Requires Core Key and a configured Cloud Broker.'
+                : 'Requires Domain URL and Bearer Token.'}
+            </div>
+          )}
+
           <div>
             <label htmlFor="core-key" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
               Core Key (optional)
