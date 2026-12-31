@@ -248,7 +248,7 @@ describe('server/domain/tuyaMapper', () => {
     // Local DPS new & existing
     const loc1 = applyTuyaLocalDataToState(
       base,
-      { coreId: '', deviceId: 'loc9999', dps: { '1': true }, online: true, receivedAtIso: '' },
+      { coreId: '', deviceId: 'loc9999', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
       undefined
     );
     expect(loc1.eventLog.summary).toBe('dp1:true');
@@ -267,7 +267,7 @@ describe('server/domain/tuyaMapper', () => {
         deviceId: 'loc9999',
         dps: null as unknown as Record<string, unknown>,
         online: false,
-        receivedAtIso: '2026-01-01T00:00:00Z',
+        receivedAtIso: '2026-01-01T00:00:01Z',
       },
       { ip: '192.168.1.99', version: '3.4' }
     );
@@ -280,7 +280,7 @@ describe('server/domain/tuyaMapper', () => {
       friendlyName: '',
       online: true,
       metrics: { state: 'ON', power: 15.2, temperature: 25.1, linkquality: 180, nested: { a: 1 } as unknown as string },
-      receivedAtIso: '',
+      receivedAtIso: '2026-01-01T00:00:00Z',
     });
     expect(zb1.nextState.devices[0].category).toBe('sensors');
 
@@ -299,7 +299,7 @@ describe('server/domain/tuyaMapper', () => {
         friendlyName: '',
         online: false,
         metrics: { state: false, watt: 8.5, brightness: 200 },
-        receivedAtIso: '2026-01-01T00:00:00Z',
+        receivedAtIso: '2026-01-01T00:00:01Z',
       }
     );
     expect(zb2.nextState.devices[0].isOn).toBe(false);

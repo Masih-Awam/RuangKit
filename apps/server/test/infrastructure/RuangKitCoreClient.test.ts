@@ -316,7 +316,7 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
         headers: { 'content-type': 'text/html' },
       })
     );
-    await client.publishMqtt('t/fallback', { ok: true });
+    await client.syncTuyaCloud();
 
     // HTML 503 without <title> when Cloud MQTT bridge is disconnected
     vi.mocked(bridge.getStatus).mockReturnValue({

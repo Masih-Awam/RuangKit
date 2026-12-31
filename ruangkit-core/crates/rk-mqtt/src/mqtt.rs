@@ -612,13 +612,13 @@ pub async fn publish(
 }
 
 pub fn core_topics(core_key: &str) -> Result<[String; 4], String> {
-    if core_key.len() < 32
+    if core_key.len() < 3
         || core_key.len() > 48
         || !core_key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
-        return Err("Core key must contain at least 128 bits of key material".into());
+        return Err("Core key must be 3-48 chars [a-zA-Z0-9_-].".into());
     }
     let base = format!("ruangkit/v1/cores/{core_key}");
     Ok([
