@@ -116,6 +116,11 @@ export async function provisionWorkspaceDevice(
     signalStrength: 0, lastSeen: '',
     mqttTopic, commandTopic, coreId: core.id, coreManaged: true, traceparent,
   };
+  const deviceKey = `${core.id}:${protocol}:${mqttTopic || commandTopic || name}`;
+  const removedKeys = new Set(state.removedDeviceKeys || []);
+  if (removedKeys.has(deviceKey) && data.forceReimport !== true) {
+    throw validationError('Device was previously removed. Use explicit reimport to add it again.', { deviceId: 'Previously removed device.' });
+  }
   const existingIdx = state.devices.findIndex((item) =>
     item.coreId === core.id &&
     item.protocol === protocol &&
@@ -140,7 +145,10 @@ export async function provisionWorkspaceDevice(
   } else {
     devices.push(device);
   }
-  return { ...state, devices, activityLogs: [makeLog({
+  const nextRemovedKeys = data.forceReimport === true
+    ? (state.removedDeviceKeys || []).filter((key) => key !== deviceKey)
+    : state.removedDeviceKeys;
+  return { ...state, devices, removedDeviceKeys: nextRemovedKeys, activityLogs: [makeLog({
     deviceOrPlace: name, roomName: getRoomName(state, roomId), source: core.getName(), sourceDetail: mqttTopic,
     statusLabel: 'Added', badgeTone: 'blue', traceparent,
   }), ...state.activityLogs] };
