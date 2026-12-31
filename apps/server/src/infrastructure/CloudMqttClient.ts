@@ -353,7 +353,12 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     client.on('close', () => {
       if (this.client !== client) return;
+      this.connectGeneration += 1;
       this.subscriptionsReady = false;
+      for (const key of this.activeCoreKeys.keys()) {
+        this.activeCoreKeys.set(key, false);
+      }
+      this.emitStatus({ status: 'disconnected', error: 'Cloud MQTT Broker connection closed.' });
     });
 
     return this.getStatus();
