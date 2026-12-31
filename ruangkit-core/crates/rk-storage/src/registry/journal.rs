@@ -146,7 +146,7 @@ pub fn recover_interrupted_commands(db: &Connection) -> Result<usize, String> {
 /// high-water mark, while old-boot commands were already recovered above.
 pub fn reset_local_observation_epoch(db: &Connection) -> Result<usize, String> {
     db.execute(
-        "UPDATE devices SET observation_generation=NULL WHERE observation_adapter LIKE 'tuya_local:%'",
+        "UPDATE devices SET observation_generation=NULL, observation_event_sequence=NULL WHERE observation_adapter LIKE 'tuya_local:%'",
         [],
     )
     .map_err(|error| error.to_string())

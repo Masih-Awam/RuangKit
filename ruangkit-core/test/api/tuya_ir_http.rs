@@ -455,3 +455,258 @@ async fn http_connect_rolls_back_previous_config_and_session_when_rotation_fails
     server.abort();
     std::env::remove_var("RUANGKIT_TUYA_TEST_PORT");
 }
+
+#[tokio::test]
+async fn http_ir_restart_recovery_remediation_failure_retry_and_cancel_cleanup() {
+    let _env_guard = IR_ENV_LOCK.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let key = *b"0123456789abcdef";
+    let actions = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let actions_server = std::sync::Arc::clone(&actions);
+    let server = tokio::spawn(async move {
+        let (mut probe, _) = listener.accept().await.unwrap();
+        let mut decoder = TuyaFrameDecoder::default();
+        let mut buf = BytesMut::new();
+        let raw = read_packet(&mut probe, &mut decoder, &mut buf).await;
+        let frame = decode_frame(TuyaProtocolVersion::V33, &raw, &key, false).unwrap();
+        assert_eq!(frame.command, 0x0a);
+        probe
+            .write_all(&query_response(&key, frame.sequence, json!({"1": true})))
+            .await
+            .unwrap();
+        drop(probe);
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut decoder = TuyaFrameDecoder::default();
+        let mut buf = BytesMut::new();
+        loop {
+            let raw = match tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                read_packet(&mut socket, &mut decoder, &mut buf),
+            )
+            .await
+            {
+                Ok(raw) => raw,
+                Err(_) => break,
+            };
+            let frame = decode_frame(TuyaProtocolVersion::V33, &raw, &key, false).unwrap();
+            if frame.command == 0x0a {
+                socket
+                    .write_all(&query_response(&key, frame.sequence, json!({"1": true})))
+                    .await
+                    .unwrap();
+            } else if frame.command == 0x07 {
+                let action = control_action(&frame, &key);
+                actions_server.lock().unwrap().push(action);
+                socket
+                    .write_all(&control_ack(&key, frame.sequence))
+                    .await
+                    .unwrap();
+            } else if frame.command == 0x09 {
+                socket
+                    .write_all(
+                        &encode_frame(
+                            TuyaProtocolVersion::V33,
+                            frame.sequence,
+                            0x09,
+                            &[],
+                            &key,
+                            Some(0),
+                        )
+                        .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    std::env::set_var("RUANGKIT_TUYA_TEST_PORT", port.to_string());
+    let state = test_state();
+    let (canonical, operation_id) = {
+        let db = state.db.lock().await;
+        let (canonical, _) = crate::registry::ensure_binding(
+            &db,
+            crate::registry::ADAPTER_TUYA_LOCAL,
+            "ir-restart-native",
+            "",
+            10,
+            "IR Restart",
+            "",
+            "",
+            "",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tuya_local_devices(device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,enabled,connection_state,updated_at,ir_profile) VALUES('ir-restart-native','enc','127.0.0.1','3.3','IR Restart',0,'','{}',0,1,'connecting','2026-01-01T00:00:00Z','wifi_system_dp201_202_v1')",
+            [],
+        )
+        .unwrap();
+        let op = crate::registry::create_ir_operation(&db, &canonical, "AC", "Power", 15, false)
+            .unwrap();
+        crate::registry::update_ir_operation(&db, &op.id, "arming", None, None, Some(false))
+            .unwrap();
+        assert_eq!(crate::registry::recover_ir_operations(&db).unwrap(), 1);
+        (canonical, op.id)
+    };
+    let failed = {
+        let db = state.db.lock().await;
+        crate::registry::get_ir_operation(&db, &operation_id)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(failed.state, "failed");
+    assert!(failed.cleanup_required);
+    assert_eq!(
+        failed.error_code.as_deref(),
+        Some("TUYA_IR_OPERATION_INTERRUPTED")
+    );
+    let (s, body, _) = call(
+        &state,
+        Method::GET,
+        &format!("/api/v1/tuya/local/ir/operations/{operation_id}"),
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["cleanupRequired"], true);
+    // Remediation fails while no ready session exists and leaves cleanup pending.
+    let (s, body, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v1/tuya/local/ir/operations/{operation_id}/remediate"),
+        Some(ADMIN),
+        Some(json!({})),
+    )
+    .await;
+    assert!(!s.is_success(), "{s} {body}");
+    {
+        let db = state.db.lock().await;
+        let still = crate::registry::get_ir_operation(&db, &operation_id)
+            .unwrap()
+            .unwrap();
+        assert!(still.cleanup_required);
+    }
+    let (status, connected, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/local/connect",
+        Some(ADMIN),
+        Some(json!({
+            "deviceId": "ir-restart-native",
+            "name": "IR Restart",
+            "ip": "127.0.0.1",
+            "version": "3.3",
+            "localKey": "0123456789abcdef",
+            "irProfile": "wifi_system_dp201_202_v1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{connected}");
+    assert_eq!(connected["canonicalDeviceId"], canonical);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let ready = state
+            .tuya_sessions
+            .lock()
+            .await
+            .get("ir-restart-native")
+            .map(|session| session.status().state == crate::tuya_session::SessionState::Ready)
+            .unwrap_or(false);
+        if ready {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "session never ready"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let (s, remediated, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v1/tuya/local/ir/operations/{operation_id}/remediate"),
+        Some(ADMIN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{remediated}");
+    assert_eq!(remediated["cleanupRequired"], false, "{remediated}");
+    // Start a learn, then cancel it through HTTP; cleanup exit is acknowledged.
+    let (s, operation, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/local/ir/learn",
+        Some(ADMIN),
+        Some(json!({
+            "deviceId": canonical,
+            "remote": "AC",
+            "command": "CancelMe",
+            "requestId": "learn-cancel-http",
+            "timeoutSeconds": 10
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{operation}");
+    let cancel_id = operation["id"].as_str().unwrap().to_owned();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let (_, current, _) = call(
+            &state,
+            Method::GET,
+            &format!("/api/v1/tuya/local/ir/operations/{cancel_id}"),
+            Some(ADMIN),
+            None,
+        )
+        .await;
+        if current["state"] == "waiting" {
+            break;
+        }
+        assert_ne!(current["state"], "failed", "{current}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "learn never waited: {current}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let (s, _, _) = call(
+        &state,
+        Method::DELETE,
+        &format!("/api/v1/tuya/local/ir/operations/{cancel_id}"),
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let cancelled = loop {
+        let (_, current, _) = call(
+            &state,
+            Method::GET,
+            &format!("/api/v1/tuya/local/ir/operations/{cancel_id}"),
+            Some(ADMIN),
+            None,
+        )
+        .await;
+        if current["state"] == "cancelled" {
+            break current;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "cancel did not finish: {current}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(cancelled["cleanupRequired"], false, "{cancelled}");
+    let recorded = actions.lock().unwrap().clone();
+    assert!(
+        recorded.iter().any(|action| action == "study_exit"),
+        "{recorded:?}"
+    );
+    assert!(
+        recorded.iter().any(|action| action == "study"),
+        "{recorded:?}"
+    );
+    state.shutdown_workers().await;
+    server.abort();
+    std::env::remove_var("RUANGKIT_TUYA_TEST_PORT");
+}

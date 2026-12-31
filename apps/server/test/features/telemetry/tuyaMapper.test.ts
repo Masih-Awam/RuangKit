@@ -95,8 +95,8 @@ describe('server/domain/tuyaMapper', () => {
     expect(fallbackSw.isOn).toBe(true);
     expect(fallbackSw.dpCode).toBe('switch_led');
 
-    expect(extractMetricsFromLocalDps(null).dpIndex).toBe(1);
-    expect(extractMetricsFromLocalDps([] as unknown as Record<string, unknown>).dpIndex).toBe(1);
+    expect(extractMetricsFromLocalDps(null).dpIndex).toBeUndefined();
+    expect(extractMetricsFromLocalDps([] as unknown as Record<string, unknown>).dpIndex).toBeUndefined();
 
     const localParsed = extractMetricsFromLocalDps({
       '20': true,

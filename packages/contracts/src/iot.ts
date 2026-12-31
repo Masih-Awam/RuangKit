@@ -33,6 +33,22 @@ export interface Room {
   mapY: number;
 }
 
+export interface TuyaMappedCapability {
+  id: string;
+  endpoint?: string;
+  kind?: string;
+  access: string;
+  valueType: string;
+  deviceClass?: string;
+  displayName?: string;
+  unit?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  enum?: Array<string | number | boolean>;
+  fields?: string[];
+}
+
 export interface Device {
   id: string;
   name: string;
@@ -65,6 +81,7 @@ export interface Device {
   tuyaCanonicalCoreId?: string;
   tuyaIrProfile?: string;
   tuyaIrCapable?: boolean;
+  tuyaCapabilities?: TuyaMappedCapability[];
   coreId?: string;
   coreManaged?: boolean;
   traceparent?: string;

@@ -189,6 +189,25 @@ impl TuyaCloudClient {
         Self::build(client_id, client_secret, host.to_owned(), true)
     }
 
+    /// Loopback-only constructor used by integration tests; production code
+    /// always selects an allowlisted regional HTTPS endpoint via `new`.
+    pub fn with_loopback_base_url(
+        client_id: String,
+        client_secret: SecretString,
+        base_url: String,
+    ) -> Result<Self, TuyaCloudError> {
+        let parsed = reqwest::Url::parse(&base_url).map_err(|_| TuyaCloudError::Region)?;
+        if parsed.scheme() != "http" || parsed.host_str() != Some("127.0.0.1") {
+            return Err(TuyaCloudError::Region);
+        }
+        Self::build(
+            client_id,
+            client_secret,
+            base_url.trim_end_matches('/').to_owned(),
+            false,
+        )
+    }
+
     fn build(
         client_id: String,
         client_secret: SecretString,

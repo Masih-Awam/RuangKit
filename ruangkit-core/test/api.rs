@@ -577,6 +577,15 @@ async fn appstate_command_repository_persists_typed_outcome_metadata() {
 #[path = "api/tuya_ir_http.rs"]
 mod tuya_ir_http;
 
+#[path = "api/mqtt_dispatch.rs"]
+mod mqtt_dispatch;
+
+#[path = "api/cloud_http_race.rs"]
+mod cloud_http_race;
+
+#[path = "api/surface_sentinel.rs"]
+mod surface_sentinel;
+
 #[tokio::test]
 async fn cloud_account_change_invalidates_inventory_specs_and_stale_dispatch() {
     let state = test_state();

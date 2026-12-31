@@ -30,15 +30,7 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
         .as_ref()
         .and_then(|value| state.secrets.decrypt(&value.2).ok());
     let tuya_cloud_config = crate::registry::cloud_config_status(&db).ok().flatten();
-    let tuya_cloud_devices = db
-        .prepare("SELECT id,name,category,product_name,online,ip,local_key,status_json,updated_at FROM tuya_cloud_devices ORDER BY name LIMIT 1000")
-        .and_then(|mut stmt| stmt.query_map([], |row| {
-            let status: String = row.get(7)?;
-            let items = serde_json::from_str::<Vec<crate::tuya_cloud::TuyaCloudStatusItem>>(&status).unwrap_or_default();
-            let status_value = serde_json::to_value(crate::runtime::tuya_observation::filter_cloud_status(&items)).unwrap_or_else(|_| json!([]));
-            Ok(json!({"id":row.get::<_,String>(0)?,"name":row.get::<_,String>(1)?,"category":row.get::<_,String>(2)?,"productName":row.get::<_,String>(3)?,"online":row.get::<_,i64>(4)?!=0,"ip":row.get::<_,String>(5)?,"hasLocalKey":!row.get::<_,String>(6)?.is_empty(),"status":status_value,"updatedAtIso":row.get::<_,String>(8)?}))
-        }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
-        .unwrap_or_default();
+    let tuya_cloud_devices = super::tuya_cloud::query_cloud_devices(&db).unwrap_or_default();
     let tuya_devices = super::tuya_local_status::local_device_rows(&db)
         .into_iter()
         .map(|row| {
@@ -58,6 +50,17 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
                     ))
                 })
                 .unwrap_or_else(|| json!({}));
+            let canonical = row["canonicalDeviceId"].as_str().unwrap_or("");
+            let capabilities = if canonical.is_empty() {
+                Vec::new()
+            } else {
+                crate::registry::mapped_capabilities(
+                    &db,
+                    canonical,
+                    crate::registry::ADAPTER_TUYA_LOCAL,
+                )
+                .unwrap_or_default()
+            };
             json!({
                 "deviceId": row["nativeId"],
                 "canonicalDeviceId": row["canonicalDeviceId"],
@@ -72,6 +75,8 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
                 "lastFailureAt": row["lastFailureAt"],
                 "lastErrorCode": row["lastErrorCode"],
                 "irProfile": row["irProfile"],
+                "mappingStatus": row["mappingStatus"],
+                "capabilities": capabilities,
             })
         })
         .collect::<Vec<_>>();

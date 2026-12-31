@@ -139,6 +139,7 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
     .unwrap();
     assert!(!fresh.is_empty());
     // Cloud partial snapshot merges cache without losing keys absent from the delta.
+    db.execute("INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default','sg','c','s','u',1,'ready',1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_cloud','Cloud','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_cloud','tuya_cloud','cloud-1','',10,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type) VALUES('d_cloud','','power','property','read_write','boolean')", []).unwrap();
@@ -162,7 +163,7 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
         Some(Availability::Online),
         &ts(1),
         "test",
-        None,
+        Some(1),
     )
     .unwrap();
     let partial = vec![TuyaCloudStatusItem {
@@ -177,7 +178,7 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
         Some(Availability::Online),
         &ts(2),
         "test",
-        None,
+        Some(1),
     )
     .unwrap();
     let status_json: String = db
@@ -511,3 +512,6 @@ fn cloud_observation_confirmation_requires_matching_config_revision() {
     assert_eq!(old_after.status, crate::domain::CommandStatus::Dispatched);
     assert_eq!(new_after.status, crate::domain::CommandStatus::Confirmed);
 }
+
+#[path = "tuya_observation/rotation.rs"]
+mod rotation;

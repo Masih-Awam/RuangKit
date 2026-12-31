@@ -73,17 +73,20 @@ pub(crate) fn action_value_is_press(value: &Value) -> bool {
     value.as_str() == Some("press")
 }
 
-pub(crate) fn publish_failure(message: &str) -> DispatchFailure {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("not configured")
-        || lower.contains("missing")
-        || lower.contains("invalid")
-        || lower.contains("decrypt")
-    {
-        DispatchFailure::not_sent("TUYA_COMMAND_NOT_SENT", "adapter_config", message)
+pub(crate) fn publish_failure(error: &crate::runtime::adapters::PublishFailure) -> DispatchFailure {
+    if error.unknown {
+        DispatchFailure::unknown_outcome(error.code, error.stage, error.message.clone())
     } else {
-        DispatchFailure::unknown_outcome("TUYA_COMMAND_UNKNOWN_OUTCOME", "publish", message)
+        DispatchFailure::not_sent(error.code, error.stage, error.message.clone())
     }
+}
+
+pub(crate) async fn lock_cloud_config(state: &AppState) -> tokio::sync::OwnedMutexGuard<()> {
+    state
+        .command_locks
+        .lock_for("tuya-cloud-config")
+        .lock_owned()
+        .await
 }
 
 pub(crate) fn now_iso() -> String {

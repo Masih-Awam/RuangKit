@@ -101,6 +101,11 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     configureTuyaCloud: vi.fn(async () => [
       {
         id: 'tc-1',
+        canonicalDeviceId: 'd_cloud000000000000000001',
+        capabilities: [
+          { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', deviceClass: 'switch' },
+          { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+        ],
         name: 'Cloud Plug',
         category: 'cz',
         online: true,
@@ -110,6 +115,11 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     syncTuyaCloud: vi.fn(async () => [
       {
         id: 'tc-1',
+        canonicalDeviceId: 'd_cloud000000000000000001',
+        capabilities: [
+          { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', deviceClass: 'switch' },
+          { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+        ],
         name: 'Cloud Plug',
         category: 'cz',
         online: true,
@@ -118,9 +128,18 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     ]),
     sendTuyaCloudCommands: vi.fn(async () => {}),
     discoverTuyaLan: vi.fn(async () => [{ id: 'lan1', ip: '192.168.1.40', version: '3.3' as const }]),
-    connectTuyaLocal: vi.fn(async () => ({ deviceId: 'd1', canonicalDeviceId: 'd_0123456789abcdef01234567', dps: { '1': true } })),
+    connectTuyaLocal: vi.fn(async () => ({
+      deviceId: 'd1',
+      canonicalDeviceId: 'd_0123456789abcdef01234567',
+      capabilities: [
+        { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', deviceClass: 'switch' },
+        { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+      ],
+      dps: { '1': true },
+    })),
     disconnectTuyaLocal: vi.fn(async () => {}),
     setTuyaLocalDps: vi.fn(async () => {}),
+    sendDeviceCommand: vi.fn(async () => {}),
     tuyaIrRequest: vi.fn(async () => ({})) as unknown as IRuangKitCoreClient['tuyaIrRequest'],
     permitZigbeeJoin: vi.fn(async () => {}),
     sendZigbeeCommand: vi.fn(async () => {}),

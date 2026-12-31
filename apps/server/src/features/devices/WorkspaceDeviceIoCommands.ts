@@ -1,6 +1,7 @@
 import { AppError, validationError } from '../../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
+import { sendTuyaLevelControl } from './tuyaCanonicalControl.ts';
 import type { ActivityLog, AppState, Device, DeviceCategory } from '@ruangkit/contracts';
 
 interface DeviceIoContext {
@@ -40,31 +41,13 @@ export async function setWorkspaceDeviceLevel(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-  const source = device.tuyaSource ?? device.tuyaMode;
-  if (device.tuyaDeviceId && source === 'local') {
-    if (
-      device.protocol !== 'tuya_local' ||
-      device.coreId !== core.id ||
-      device.tuyaIrCapable ||
-      device.tuyaIrProfile === 'wifi_system_dp201_202_v1' ||
-      !Number.isInteger(device.tuyaLocalDpIndex) ||
-      (device.tuyaLocalDpIndex ?? 0) < 1
-    ) {
-      throw new AppError(409, 'Ambiguous Tuya Local device', 'Tuya Local level control requires explicit validated metadata.', 'tuya-control-ambiguous');
-    }
-    await core.setTuyaLocalDps(device.tuyaDeviceId, 2, level, traceparent);
-  } else if (device.tuyaDeviceId && source === 'cloud') {
-    if (device.protocol !== 'tuya_cloud' || device.coreId !== core.id || !device.tuyaDpCode) {
-      throw new AppError(409, 'Ambiguous Tuya Cloud device', 'Tuya Cloud level control requires explicit validated metadata.', 'tuya-control-ambiguous');
-    }
-    await core.sendTuyaCloudCommands(device.tuyaDeviceId, [{ code: 'bright_value_v2', value: Math.round((level / 100) * 1000) }], traceparent);
-  } else if (
+  if (
     device.tuyaDeviceId ||
     device.tuyaMode !== undefined ||
     device.protocol === 'tuya_local' ||
     device.protocol === 'tuya_cloud'
   ) {
-    throw new AppError(409, 'Ambiguous Tuya device', 'Tuya level control requires an explicit synchronized Local or Cloud source.', 'tuya-control-ambiguous');
+    await sendTuyaLevelControl(core, device, level, traceparent);
   } else if (device.protocol === 'zigbee2mqtt') {
     await core.sendZigbeeCommand(device.ieeeAddress || device.name, { brightness: Math.round((level / 100) * 254) }, traceparent);
   } else if (device.commandTopic) {

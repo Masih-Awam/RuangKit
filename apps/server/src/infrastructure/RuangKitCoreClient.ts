@@ -591,11 +591,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     return Array.isArray(data.devices) ? data.devices : [];
   }
 
-  async sendTuyaCloudCommands(
-    deviceId: string,
-    commands: Array<{ code: string; value: unknown }>,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async sendTuyaCloudCommands(deviceId: string, commands: Array<{ code: string; value: unknown }>, traceparent = createTraceparent()): Promise<void> {
     const body = { deviceId, commands };
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:cloud:command', body, traceparent);
@@ -651,8 +647,8 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       ip: config.ip?.trim() || undefined,
       version: config.version,
       name: config.name,
-      dpIndex: config.dpIndex ?? 1,
-      dpCode: config.dpCode ?? 'switch_1',
+      dpIndex: config.dpIndex,
+      dpCode: config.dpCode,
       ...(config.importCloudKey ? { importCloudKey: true } : {}),
       ...(config.irProfile ? { irProfile: config.irProfile } : {}),
       ...(config.productKey ? { productKey: config.productKey } : {}),
@@ -668,6 +664,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       dps?: Record<string, unknown>;
       deviceId?: string;
       canonicalDeviceId?: string;
+      capabilities?: TuyaLocalConnectResult['capabilities'];
       version?: string;
       connectionState?: string;
     }>({
@@ -685,16 +682,14 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       ...(typeof data.canonicalDeviceId === 'string' && data.canonicalDeviceId
         ? { canonicalDeviceId: data.canonicalDeviceId }
         : {}),
+      ...(Array.isArray(data.capabilities) ? { capabilities: data.capabilities } : {}),
       dps: data.dps && typeof data.dps === 'object' && !Array.isArray(data.dps) ? data.dps : {},
       ...(typeof data.version === 'string' ? { version: data.version } : {}),
       ...(typeof data.connectionState === 'string' ? { connectionState: data.connectionState } : {}),
     };
   }
 
-  async disconnectTuyaLocal(
-    deviceId: string,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async disconnectTuyaLocal(deviceId: string, traceparent = createTraceparent()): Promise<void> {
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:local:disconnect', { deviceId }, traceparent);
       return;
@@ -709,12 +704,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
-  async setTuyaLocalDps(
-    deviceId: string,
-    dpIndex: number,
-    value: unknown,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async setTuyaLocalDps(deviceId: string, dpIndex: number, value: unknown, traceparent = createTraceparent()): Promise<void> {
     const body = { deviceId, dpIndex, value };
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:dps', body, traceparent);
@@ -729,6 +719,15 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       cloudPayload: body,
       fallbackData: { ok: true },
     });
+  }
+
+  async sendDeviceCommand(canonicalDeviceId: string, capabilityId: string, value: unknown, traceparent = createTraceparent()): Promise<void> {
+    if (!this.httpBaseUrl) throw new AppError(400, 'Core HTTP Required', 'Canonical device commands require direct Core HTTP transport.', 'core-unconfigured');
+    await this.request<unknown>('POST', `/api/v1/devices/${encodeURIComponent(canonicalDeviceId)}/command`, traceparent, {
+      requestId: `devcmd_${crypto.randomUUID().replace(/-/g, '')}`,
+      capability: capabilityId,
+      value,
+    }, 15_000);
   }
 
   async tuyaIrRequest<T>(
@@ -754,10 +753,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     );
   }
 
-  async permitZigbeeJoin(
-    seconds: number,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async permitZigbeeJoin(seconds: number, traceparent = createTraceparent()): Promise<void> {
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('zigbee:permit-join', { seconds }, traceparent);
       this.zigbeePermitJoinSeconds = seconds;
