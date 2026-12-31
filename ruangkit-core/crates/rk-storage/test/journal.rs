@@ -272,3 +272,22 @@ fn active_expired_commands_are_not_pruned_and_fresh_state_confirmation_is_genera
     .unwrap();
     assert_eq!(late.status, CommandStatus::Confirmed);
 }
+
+#[test]
+fn cloud_spec_cache_ttl_product_mismatch_and_stale_flag_are_enforced() {
+    let db = memory_db();
+    save_cloud_specification_versioned(
+        &db,
+        "dev-1",
+        &json!({"category": "cz", "functions": [], "status": []}),
+        "test",
+        "cz",
+        "product-a",
+    )
+    .unwrap();
+    assert!(cloud_specification_fresh(&db, "dev-1", "product-a", 3600).unwrap());
+    assert!(!cloud_specification_fresh(&db, "dev-1", "product-b", 3600).unwrap());
+    assert!(!cloud_specification_fresh(&db, "dev-1", "product-a", 0).unwrap());
+    mark_cloud_specification_stale(&db, "dev-1").unwrap();
+    assert!(!cloud_specification_fresh(&db, "dev-1", "product-a", 3600).unwrap());
+}

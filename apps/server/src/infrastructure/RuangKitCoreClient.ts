@@ -717,6 +717,30 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
+  async tuyaIrRequest<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    body: unknown,
+    traceparent = createTraceparent()
+  ): Promise<T> {
+    if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
+      throw new AppError(
+        400,
+        'Core HTTP Required',
+        'Tuya Local IR management requires direct Core HTTP transport.',
+        'core-unconfigured'
+      );
+    }
+    const { data } = await this.request<T>(
+      method,
+      path,
+      traceparent,
+      method === 'GET' || method === 'DELETE' ? undefined : body,
+      20_000
+    );
+    return data;
+  }
+
   async permitZigbeeJoin(
     seconds: number,
     traceparent = createTraceparent()

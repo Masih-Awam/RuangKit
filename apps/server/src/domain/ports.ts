@@ -254,6 +254,12 @@ export interface IRuangKitCoreClient {
     traceparent: string
   ): Promise<Record<string, unknown>>;
   disconnectTuyaLocal(deviceId: string, traceparent: string): Promise<void>;
+  tuyaIrRequest<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    body: unknown,
+    traceparent: string
+  ): Promise<T>;
   setTuyaLocalDps(
     deviceId: string,
     dpIndex: number,

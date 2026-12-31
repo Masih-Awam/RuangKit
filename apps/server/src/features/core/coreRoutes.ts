@@ -99,3 +99,185 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
     }
   });
 }
+
+type IrProxyMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+function coreIrPath(raw: string): string {
+  // Only fixed IR route suffixes built by this router are forwarded.
+  if (!raw.startsWith('/api/v1/tuya/local/ir/') || raw.includes('..')) {
+    throw new Error('Invalid Core IR proxy path');
+  }
+  return raw;
+}
+
+async function requireOwnedCore(
+  req: TracedRequest,
+  res: Response,
+  deps: CoreRouteDeps
+): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
+  const user = deps.auth.authenticateBearer(extractBearer(req));
+  if (!user) {
+    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+    return null;
+  }
+  const coreId = String(req.params.coreId || '').trim();
+  if (!coreId || deps.coreRegistry.getOwnerId(coreId) !== user.id) {
+    sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+    return null;
+  }
+  const client = deps.coreRegistry.getClient(coreId);
+  if (!client) {
+    sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+    return null;
+  }
+  return { coreId, client };
+}
+
+function registerIrProxy(
+  app: Express,
+  deps: CoreRouteDeps,
+  method: IrProxyMethod,
+  route: string,
+  corePath: (req: TracedRequest) => string,
+  bodyOf: (req: TracedRequest) => unknown
+): void {
+  app[method.toLowerCase() as 'get' | 'post' | 'patch' | 'delete'](route, async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCore(req, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const path = coreIrPath(corePath(traced));
+      const data = await owned.client.tuyaIrRequest(
+        method,
+        path,
+        method === 'GET' || method === 'DELETE' ? undefined : bodyOf(traced),
+        traced.traceparent!
+      );
+      res.status(200).json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+export function registerTuyaIrRoutes(app: Express, deps: CoreRouteDeps): void {
+  const req = (r: TracedRequest, name: string) => encodeURIComponent(String(r.params[name] || ''));
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/remotes',
+    (r) => `/api/v1/tuya/local/ir/remotes?deviceId=${encodeURIComponent(String(r.query.deviceId || ''))}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/remotes',
+    () => '/api/v1/tuya/local/ir/remotes',
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'PATCH',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'DELETE',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId/codes',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}/codes`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId/codes',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}/codes`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'PATCH',
+    '/api/cores/:coreId/tuya/ir/codes/:codeId',
+    (r) => `/api/v1/tuya/local/ir/codes/${req(r, 'codeId')}`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'DELETE',
+    '/api/cores/:coreId/tuya/ir/codes/:codeId',
+    (r) => `/api/v1/tuya/local/ir/codes/${req(r, 'codeId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/codes/:codeId/send',
+    (r) => `/api/v1/tuya/local/ir/codes/${req(r, 'codeId')}/send`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/learn',
+    () => '/api/v1/tuya/local/ir/learn',
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/operations',
+    (r) => {
+      const q = new URLSearchParams();
+      if (typeof r.query.deviceId === 'string' && r.query.deviceId) q.set('deviceId', r.query.deviceId);
+      if (typeof r.query.limit === 'string' && r.query.limit) q.set('limit', r.query.limit);
+      const suffix = q.toString();
+      return `/api/v1/tuya/local/ir/operations${suffix ? `?${suffix}` : ''}`;
+    },
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/operations/:operationId',
+    (r) => `/api/v1/tuya/local/ir/operations/${req(r, 'operationId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'DELETE',
+    '/api/cores/:coreId/tuya/ir/operations/:operationId',
+    (r) => `/api/v1/tuya/local/ir/operations/${req(r, 'operationId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/operations/:operationId/remediate',
+    (r) => `/api/v1/tuya/local/ir/operations/${req(r, 'operationId')}/remediate`,
+    (r) => r.body ?? {}
+  );
+}

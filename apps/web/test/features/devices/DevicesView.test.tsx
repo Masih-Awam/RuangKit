@@ -148,6 +148,12 @@ describe('src/components/views/DevicesView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cloud' }));
     expect(onSwitchTuyaMode).toHaveBeenCalledWith('d-switch', 'local');
 
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Local IR for AC Unit' }));
+    expect(screen.getByRole('dialog', { name: 'Tuya Local IR' })).toBeInTheDocument();
+    expect(screen.getByText(/independent from Tuya Cloud/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog', { name: 'Tuya Local IR' })).toBeNull();
+
     fireEvent.click(screen.getByRole('button', { name: 'Star Ceiling Light' }));
     expect(onToggleFavorite).toHaveBeenCalledWith('d-light');
 

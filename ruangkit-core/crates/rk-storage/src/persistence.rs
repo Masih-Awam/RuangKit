@@ -166,6 +166,12 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             "config_revision",
             "INTEGER NOT NULL DEFAULT 0",
         ),
+        (
+            "tuya_cloud_devices",
+            "account_revision",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("command_journal", "dispatch_config_revision", "INTEGER"),
         ("devices", "availability_at", "TEXT"),
         ("devices", "observation_adapter", "TEXT NOT NULL DEFAULT ''"),
         ("devices", "observation_generation", "INTEGER"),
@@ -248,8 +254,8 @@ fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cloud_mqtt_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',core_key TEXT NOT NULL,coalesce_ms INTEGER NOT NULL DEFAULT 120,updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tuya_cloud_config(id TEXT PRIMARY KEY,region TEXT NOT NULL,client_id TEXT NOT NULL,client_secret TEXT NOT NULL,uid TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,last_sync_at TEXT,last_sync_status TEXT NOT NULL DEFAULT '',last_error_code TEXT,last_error_message TEXT,last_command_at TEXT,last_command_status TEXT NOT NULL DEFAULT '',last_command_error_code TEXT,updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tuya_cloud_devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',product_name TEXT NOT NULL DEFAULT '',product_id TEXT NOT NULL DEFAULT '',spec_version TEXT NOT NULL DEFAULT '',online INTEGER NOT NULL DEFAULT 0,ip TEXT NOT NULL DEFAULT '',local_key TEXT NOT NULL DEFAULT '',status_json TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_cloud_config(id TEXT PRIMARY KEY,region TEXT NOT NULL,client_id TEXT NOT NULL,client_secret TEXT NOT NULL,uid TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,last_sync_at TEXT,last_sync_status TEXT NOT NULL DEFAULT '',last_error_code TEXT,last_error_message TEXT,last_command_at TEXT,last_command_status TEXT NOT NULL DEFAULT '',last_command_error_code TEXT,config_revision INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tuya_cloud_devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,category TEXT NOT NULL DEFAULT '',product_name TEXT NOT NULL DEFAULT '',product_id TEXT NOT NULL DEFAULT '',spec_version TEXT NOT NULL DEFAULT '',online INTEGER NOT NULL DEFAULT 0,ip TEXT NOT NULL DEFAULT '',local_key TEXT NOT NULL DEFAULT '',status_json TEXT NOT NULL DEFAULT '[]',account_revision INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tuya_local_devices(device_id TEXT PRIMARY KEY,local_key TEXT NOT NULL,ip TEXT NOT NULL,version TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',dp_index INTEGER NOT NULL DEFAULT 1,dp_code TEXT NOT NULL DEFAULT '',dps_json TEXT NOT NULL DEFAULT '{}',online INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,connection_state TEXT NOT NULL DEFAULT 'unknown',last_success_at TEXT,last_failure_at TEXT,last_error_code TEXT,product_key TEXT NOT NULL DEFAULT '',product_id TEXT NOT NULL DEFAULT '',firmware TEXT NOT NULL DEFAULT '',profile_id TEXT NOT NULL DEFAULT '',ir_profile TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS zigbee_config(id TEXT PRIMARY KEY,broker_url TEXT NOT NULL,username TEXT NOT NULL DEFAULT '',password TEXT NOT NULL DEFAULT '',base_topic TEXT NOT NULL DEFAULT 'zigbee2mqtt',updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS zigbee_devices(ieee_address TEXT PRIMARY KEY,friendly_name TEXT NOT NULL,online INTEGER NOT NULL DEFAULT 0,metrics_json TEXT NOT NULL DEFAULT '{}',model TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);

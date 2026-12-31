@@ -116,7 +116,7 @@ pub fn cloud_specification_fresh(
     let Some((fetched_at, stale, stored_product)) = row else {
         return Ok(false);
     };
-    if stale != 0 {
+    if stale != 0 || ttl_seconds <= 0 {
         return Ok(false);
     }
     if !product_id.is_empty() && !stored_product.is_empty() && stored_product != product_id {

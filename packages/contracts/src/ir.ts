@@ -1,0 +1,107 @@
+/** Shared DTOs for Local Tuya IR library, learn operations and playback. */
+export const TUYA_IR_PROFILE_WIFI_SYSTEM = 'wifi_system_dp201_202_v1' as const;
+export const TUYA_IR_ENCODING_WIFI_SYSTEM_BASE64 = 'wifi_system_dp_base64_v1' as const;
+
+export const TUYA_IR_OPERATION_STATES = [
+  'queued', 'arming', 'waiting', 'captured', 'cleaning', 'completed',
+  'failed', 'timed_out', 'cancelled', 'unknown',
+] as const;
+export type TuyaIrOperationState = (typeof TUYA_IR_OPERATION_STATES)[number];
+export type TuyaIrTerminalState = 'completed' | 'failed' | 'timed_out' | 'cancelled' | 'unknown';
+
+export interface TuyaIrRemote {
+  id: string;
+  deviceId: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TuyaIrCode {
+  id: string;
+  remoteId: string;
+  commandName: string;
+  encodingFormat: string;
+  profile: string;
+  head?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TuyaIrOperation {
+  id: string;
+  deviceId: string;
+  remoteName: string;
+  commandName?: string;
+  state: TuyaIrOperationState;
+  errorCode?: string;
+  cleanupRequired: boolean;
+  overwrite?: boolean;
+  requestId?: string;
+  timeoutSeconds?: number;
+  createdAt: string;
+  updatedAt: string;
+  deadlineAt: string;
+}
+
+export interface TuyaIrRemoteListResponse {
+  remoteCount: number;
+  remotes: TuyaIrRemote[];
+}
+
+export interface TuyaIrCodeListResponse {
+  codes: TuyaIrCode[];
+}
+
+export interface TuyaIrOperationListResponse {
+  operations: TuyaIrOperation[];
+}
+
+export interface TuyaIrLearnRequest {
+  deviceId: string;
+  remote: string;
+  command: string;
+  timeoutSeconds?: number;
+  overwrite?: boolean;
+  requestId?: string;
+}
+
+export interface TuyaIrCommandRequest {
+  requestId?: string;
+  value: 'press';
+  expiresAt?: string;
+}
+
+export interface TuyaIrCommandResponse {
+  id: string;
+  deviceId: string;
+  requestId: string;
+  capability: string;
+  endpoint?: string;
+  value: 'press';
+  status: 'accepted' | 'dispatched' | 'confirmed' | 'failed' | 'timeout' | 'unknown';
+  error?: string;
+  errorCode?: string;
+  errorStage?: string;
+  errorKind?: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  idempotentReplay?: boolean;
+}
+
+/** Core command error metadata exposed to Node/Web clients. */
+export interface TuyaCommandViewErrorMetadata {
+  errorCode?: string;
+  errorStage?: string;
+  errorKind?: 'not_sent' | 'rejected' | 'unknown_outcome';
+}
+
+export function isTuyaIrTerminalState(state: string): state is TuyaIrTerminalState {
+  return state === 'completed' || state === 'failed' || state === 'timed_out' ||
+    state === 'cancelled' || state === 'unknown';
+}
+
+export function tuyaIrCleanupPending(operation: Pick<TuyaIrOperation, 'cleanupRequired' | 'state'>): boolean {
+  return operation.cleanupRequired === true && isTuyaIrTerminalState(operation.state);
+}

@@ -422,6 +422,7 @@ describe('server.ts', () => {
     const mockCoreClient = {
       inspectDatabase: vi.fn(async () => ({ table: 'core_logs', rows: [] })),
       runConsoleCommand: vi.fn(async () => ({ ok: true, output: 'pong' })),
+      tuyaIrRequest: vi.fn(async (method: string, path: string, body: unknown) => ({ method, path, body })),
     };
     vi.spyOn(srv.coreRegistry, 'getClient').mockReturnValue(mockCoreClient as never);
     expect(
@@ -439,6 +440,64 @@ describe('server.ts', () => {
     expect(
       (await fetch(`${baseUrl}/api/cores/c1/db`, { headers: { Authorization: `Bearer ${token}` } })).status
     ).toBe(503);
+
+    // Tuya Local IR proxy: authenticated owner routes forward exact Core paths/bodies.
+    expect(
+      (await fetch(`${baseUrl}/api/cores/c1/tuya/ir/remotes?deviceId=dev%201`)).status
+    ).toBe(401);
+    const remotesRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/remotes?deviceId=dev%201`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(remotesRes.status).toBe(200);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'GET',
+      '/api/v1/tuya/local/ir/remotes?deviceId=dev%201',
+      undefined,
+      expect.any(String)
+    );
+    const learnRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/learn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ deviceId: 'dev-1', remote: 'AC', command: 'Power' }),
+    });
+    expect(learnRes.status).toBe(200);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/v1/tuya/local/ir/learn',
+      { deviceId: 'dev-1', remote: 'AC', command: 'Power' },
+      expect.any(String)
+    );
+    const sendRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/codes/c%2F1/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ value: 'press', requestId: 'req-1' }),
+    });
+    expect(sendRes.status).toBe(200);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/v1/tuya/local/ir/codes/c%2F1/send',
+      { value: 'press', requestId: 'req-1' },
+      expect.any(String)
+    );
+    const remediateRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/operations/op-1/remediate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    });
+    expect(remediateRes.status).toBe(200);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/v1/tuya/local/ir/operations/op-1/remediate',
+      {},
+      expect.any(String)
+    );
+    mockCoreClient.tuyaIrRequest.mockRejectedValueOnce(new AppError(409, 'Busy', 'TUYA_IR_SESSION_BUSY', 'core-client-error'));
+    expect(
+      (await fetch(`${baseUrl}/api/cores/c1/tuya/ir/learn`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ deviceId: 'dev-1', remote: 'AC', command: 'Power' }),
+      })).status
+    ).toBe(409);
 
     expect(
       (

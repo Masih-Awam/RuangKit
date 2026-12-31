@@ -281,6 +281,7 @@ export function useRuangKitStore() {
   };
 
   return {
+    token,
     user,
     state,
     wsStatus,
