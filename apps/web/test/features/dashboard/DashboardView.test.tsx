@@ -551,4 +551,74 @@ describe('DashboardView', () => {
     expect(saved.visibleCards).toEqual(['hero', 'indoor_climate']);
     expect(saved.heroImage).toBe(DEFAULT_IMAGE);
   });
+
+  it('does not duplicate a device that is already pinned in the grid in the quick strip', async () => {
+    const handlers = createHandlers();
+    const state = richState();
+    render(<Harness state={state} handlers={handlers} />);
+
+    expect(screen.getAllByRole('switch', { name: 'Toggle Ceiling Lamp' })).toHaveLength(1);
+    expect(screen.getByRole('switch', { name: 'Toggle Bedroom AC' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
+    await screen.findByRole('region', { name: 'Edit dashboard' });
+    fireEvent.click(screen.getByRole('button', { name: 'Ceiling Lamp' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Edit dashboard' })).toBeNull()
+    );
+
+    expect(document.querySelector('[data-dashboard-card="device:d-light"]')).not.toBeNull();
+    expect(screen.getAllByRole('switch', { name: 'Toggle Ceiling Lamp' })).toHaveLength(1);
+    expect(screen.getByRole('switch', { name: 'Toggle Bedroom AC' })).toBeInTheDocument();
+  });
+
+  it('honors widget roomId visibility in view mode without mutating saved geometry or edit drafts', async () => {
+    const handlers = createHandlers();
+    const state = richState();
+    const { rerender } = render(<Harness state={state} handlers={handlers} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
+    await screen.findByRole('region', { name: 'Edit dashboard' });
+    fireEvent.click(screen.getByRole('button', { name: 'Move Home Climate Hero right' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Edit dashboard' })).toBeNull()
+    );
+    const savedRaw = window.localStorage.getItem(STORAGE_KEY);
+    expect(savedRaw).not.toBeNull();
+    expect(screen.getByText('Relay Switch')).toBeInTheDocument();
+
+    rerender(<Harness state={state} handlers={handlers} selectedRoomId="room-2" />);
+    expect(document.querySelector('[data-dashboard-card="widget:w1"]')).toBeNull();
+    expect(document.querySelector('[data-dashboard-card="widget:w2"]')).not.toBeNull();
+    expect(document.querySelector('[data-dashboard-card="hero"]')).not.toBeNull();
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(savedRaw);
+
+    rerender(<Harness state={state} handlers={handlers} selectedRoomId="room-1" />);
+    expect(document.querySelector('[data-dashboard-card="widget:w1"]')).not.toBeNull();
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(savedRaw);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
+    await screen.findByRole('region', { name: 'Edit dashboard' });
+    fireEvent.click(screen.getByRole('button', { name: 'Move Home Climate Hero right' }));
+    const draftTransform = (
+      document.querySelector('[data-dashboard-card="hero"]') as HTMLElement
+    ).style.transform;
+
+    rerender(<Harness state={state} handlers={handlers} selectedRoomId="room-2" />);
+    expect(screen.getByRole('region', { name: 'Edit dashboard' })).toBeInTheDocument();
+    expect(document.querySelector('[data-dashboard-card="widget:w1"]')).not.toBeNull();
+    expect(
+      (document.querySelector('[data-dashboard-card="hero"]') as HTMLElement).style.transform
+    ).toBe(draftTransform);
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(savedRaw);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Edit dashboard' })).toBeNull()
+    );
+    expect(document.querySelector('[data-dashboard-card="widget:w1"]')).toBeNull();
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(savedRaw);
+  });
 });

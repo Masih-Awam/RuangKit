@@ -56,6 +56,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
   const layout = useDashboardLayout({ accountId, homeId: state.activeHomeId, entities });
   const editing = customizeMode && layout.isEditing;
+  const visiblePinnedDeviceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const cardId of layout.visibleCards) {
+      const parsed = parseDynamicCardId(cardId);
+      if (parsed?.kind === 'device') ids.add(parsed.entityId);
+    }
+    return ids;
+  }, [layout.visibleCards]);
+  const gridCards = useMemo(() => {
+    if (editing || selectedRoomId === 'all') return layout.visibleCards;
+    return layout.visibleCards.filter((cardId) => {
+      const parsed = parseDynamicCardId(cardId);
+      if (parsed?.kind !== 'widget') return true;
+      const widget = state.widgets.find((item) => item.id === parsed.entityId);
+      return Boolean(widget && (widget.roomId === 'all' || widget.roomId === selectedRoomId));
+    });
+  }, [editing, layout.visibleCards, selectedRoomId, state.widgets]);
+  const quickDevices = m.visibleDevices
+    .filter((device) => !visiblePinnedDeviceIds.has(device.id))
+    .slice(0, 4);
   const wasCustomizeModeRef = useRef(false);
   const [selectedCardId, setSelectedCardId] = useState<DashboardCardId | null>(null);
   const [breakpoint, setBreakpoint] = useState<DashboardBreakpoint>('lg');
@@ -236,9 +256,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {layout.visibleCards.length > 0 ? (
+      {gridCards.length > 0 ? (
         <DashboardGrid
-          visibleCards={layout.visibleCards}
+          visibleCards={gridCards}
           layouts={layout.layouts}
           editing={editing}
           cardLabels={layout.cardLabels}
@@ -254,11 +274,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
-              Your dashboard is empty
+              {layout.visibleCards.length > 0 ? 'No cards in this room' : 'Your dashboard is empty'}
             </h2>
             <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
-              All cards are hidden. Add a card from the edit panel or reset the layout to restore
-              the defaults.
+              {layout.visibleCards.length > 0
+                ? 'No dashboard cards are visible for this room. Switch to All Rooms or edit the dashboard.'
+                : 'All cards are hidden. Add a card from the edit panel or reset the layout to restore the defaults.'}
             </p>
           </div>
           {editing ? (
@@ -333,7 +354,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Live Devices Strip */}
-        {m.featuredDevices.length === 0 ? (
+        {quickDevices.length === 0 ? (
+          m.visibleDevices.length === 0 && (
           <div className="rk-card p-5 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-[#6C796F] dark:text-[#98A69B]">
               {state.cloudMqtt?.status === 'connected' || state.coreStatus.status === 'connected'
@@ -366,9 +388,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             )}
           </div>
+          )
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {m.featuredDevices.map((device) => {
+            {quickDevices.map((device) => {
               const Icon = getDeviceIcon(device);
               const isControllable =
                 device.category === 'switches' ||
