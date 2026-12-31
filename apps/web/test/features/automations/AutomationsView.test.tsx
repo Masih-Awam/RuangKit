@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { AutomationsView } from '../../../src/features/automations/AutomationsView.tsx';
 import { createMockAppState } from '../../fixtures/mockAppState.ts';
 
@@ -179,5 +179,115 @@ describe('src/components/views/AutomationsView', () => {
     fireEvent.click(screen.getByRole('button', { name: /New Rule/i }));
     expect(screen.getByText('No nodes available')).toBeInTheDocument();
     expect(screen.getByText('No devices available')).toBeInTheDocument();
+  });
+});
+
+describe('AutomationsView pagination and searchable device selectors', () => {
+  it('paginates scenes and rules independently and bounds searchable device pickers', () => {
+    const onAddAutomation = vi.fn();
+    const onRunScene = vi.fn();
+    const onAddSceneProp = vi.fn();
+    const onDeleteScene = vi.fn();
+    const onToggleAutomation = vi.fn();
+    const onTestRunAutomation = vi.fn();
+    const onDeleteAutomation = vi.fn();
+    const onNotifyError = vi.fn();
+    const base = createMockAppState();
+    const devices = Array.from({ length: 40 }, (_, index) => ({
+      ...base.devices[index % base.devices.length],
+      id: `auto-dev-${index}`,
+      name: `Selector Device ${index + 1}`,
+      commandTopic: index === 0 ? 'cmd/0' : undefined,
+    }));
+    const scenes = Array.from({ length: 20 }, (_, index) => ({
+      ...base.scenes[index % base.scenes.length],
+      id: `auto-scene-${index}`,
+      name: `Scene ${index + 1}`,
+    }));
+    const automations = Array.from({ length: 15 }, (_, index) => ({
+      ...base.automations[index % base.automations.length],
+      id: `auto-rule-${index}`,
+      name: `Rule ${index + 1}`,
+    }));
+    const state = createMockAppState({ devices, scenes, automations });
+    const renderView = (nextState: typeof state) => (
+      <AutomationsView
+        state={nextState}
+        onRunScene={onRunScene}
+        onAddScene={onAddSceneProp}
+        onDeleteScene={onDeleteScene}
+        onToggleAutomation={onToggleAutomation}
+        onTestRunAutomation={onTestRunAutomation}
+        onAddAutomation={onAddAutomation}
+        onDeleteAutomation={onDeleteAutomation}
+        onNotifyError={onNotifyError}
+      />
+    );
+    const { rerender } = render(renderView(state));
+    const scenesSection = screen.getByRole('region', { name: 'Scenes' });
+    const rulesSection = screen.getByRole('region', { name: 'Rules' });
+
+    expect(within(scenesSection).getAllByRole('button', { name: /^Delete scene / })).toHaveLength(8);
+    expect(within(scenesSection).getByText('20 total')).toBeInTheDocument();
+    expect(within(scenesSection).getByText('1/3')).toBeInTheDocument();
+    expect(within(rulesSection).getAllByRole('button', { name: /^Delete Rule / })).toHaveLength(6);
+    expect(within(rulesSection).getByText('15 total')).toBeInTheDocument();
+    expect(within(rulesSection).getByText('1/3')).toBeInTheDocument();
+
+    fireEvent.click(within(scenesSection).getByRole('button', { name: 'Next' }));
+    expect(within(scenesSection).getByText('2/3')).toBeInTheDocument();
+    expect(within(scenesSection).getByText('Scene 9')).toBeInTheDocument();
+    expect(within(scenesSection).queryByText('Scene 1')).toBeNull();
+    expect(within(rulesSection).getByText('1/3')).toBeInTheDocument();
+
+    fireEvent.change(within(scenesSection).getByLabelText('Rows per page'), { target: { value: '16' } });
+    expect(within(scenesSection).getByText('1/2')).toBeInTheDocument();
+    expect(within(scenesSection).getAllByRole('button', { name: /^Delete scene / })).toHaveLength(16);
+
+    fireEvent.click(within(rulesSection).getByRole('button', { name: 'Next' }));
+    expect(within(rulesSection).getByText('2/3')).toBeInTheDocument();
+    expect(within(rulesSection).getByText('Rule 7')).toBeInTheDocument();
+
+    // Shrink clamps page and hides controls when no longer needed.
+    rerender(renderView({ ...state, scenes: scenes.slice(0, 2), automations: automations.slice(0, 2) }));
+    expect(within(screen.getByRole('region', { name: 'Scenes' })).queryByText('2 total')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Scenes' })?.querySelector('[data-pagination]')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Rules' })).getByText('Rule 2')).toBeInTheDocument();
+    rerender(renderView(state));
+
+    // Scene picker is searchable and bounded at 32 rendered choices.
+    fireEvent.click(screen.getByRole('button', { name: /New Scene/i }));
+    const sceneForm = screen.getByLabelText('Scene name').closest('form')!;
+    expect(within(sceneForm).getAllByRole('button', { name: /^Selector Device / })).toHaveLength(32);
+    expect(within(sceneForm).getByText(/Showing first 32 of 40 devices/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search scene devices'), { target: { value: 'Selector Device 40' } });
+    const hiddenDevice = within(sceneForm).getByRole('button', { name: 'Selector Device 40' });
+    fireEvent.click(hiddenDevice);
+    expect(within(sceneForm).getByText('1 selected')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Scene name'), { target: { value: 'Hidden Pick' } });
+    fireEvent.submit(sceneForm);
+    expect(onAddSceneProp).toHaveBeenCalledWith({
+      name: 'Hidden Pick',
+      accent: 'emerald',
+      icon: 'sun',
+      actions: [{ targetType: 'device', targetId: 'auto-dev-39', value: true }],
+    });
+
+    // Rule target picker supports searching while preserving the current selection.
+    fireEvent.click(screen.getByRole('button', { name: /New Rule/i }));
+    const ruleForm = screen.getByLabelText('Rule name').closest('form')!;
+    fireEvent.change(screen.getByLabelText('Search target devices'), { target: { value: 'Selector Device 40' } });
+    const targetSelect = screen.getByLabelText('Target device');
+    expect(within(targetSelect).getByRole('option', { name: 'Selector Device 40' })).toBeInTheDocument();
+    expect(within(targetSelect).queryByRole('option', { name: 'Selector Device 20' })).toBeNull();
+    fireEvent.change(targetSelect, { target: { value: 'auto-dev-39' } });
+    fireEvent.change(screen.getByLabelText('Rule name'), { target: { value: 'Search Rule' } });
+    fireEvent.change(screen.getByPlaceholderText('Sensor key (e.g. CO2)'), { target: { value: 'temp' } });
+    fireEvent.change(screen.getByLabelText('Threshold'), { target: { value: '25' } });
+    fireEvent.submit(ruleForm);
+    expect(onAddAutomation).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Search Rule',
+      action: expect.objectContaining({ targetId: 'auto-dev-39' }),
+    }));
   });
 });

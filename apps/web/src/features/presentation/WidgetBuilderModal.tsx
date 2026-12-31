@@ -105,6 +105,7 @@ const OVERVIEW_ICONS: Record<string, typeof Cpu> = {
 };
 
 const OVERVIEW_IDS = new Set(OVERVIEW_CARD_CATALOG.map((card) => card.id));
+const MAX_CATALOG_ITEMS = 48;
 
 const INPUT_CLS =
   'w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink focus:outline-none focus:ring-2 focus:ring-focus';
@@ -414,28 +415,35 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                 {query.trim() ? `No cards matched “${query.trim()}”.` : 'No cards in this category.'}
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {matchingItems.map((item) => {
-                  const Icon = item.icon;
-                  const key = item.kind === 'card' ? item.id : `new:${item.type}`;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      title={item.kind === 'widgetType' ? item.description : item.label}
-                      onClick={() => handleCatalogItem(item)}
-                      className="text-left rounded-2xl bg-surface-subtle hover:bg-secondary-hover p-3 flex flex-col gap-2 transition-colors"
-                    >
-                      <span className="w-9 h-9 rounded-full bg-surface text-accent flex items-center justify-center shrink-0">
-                        <Icon className="w-4 h-4" />
-                      </span>
-                      <span className="text-xs font-semibold text-ink line-clamp-2">
-                        {item.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {matchingItems.slice(0, MAX_CATALOG_ITEMS).map((item) => {
+                    const Icon = item.icon;
+                    const key = item.kind === 'card' ? item.id : `new:${item.type}`;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        title={item.kind === 'widgetType' ? item.description : item.label}
+                        onClick={() => handleCatalogItem(item)}
+                        className="text-left rounded-2xl bg-surface-subtle hover:bg-secondary-hover p-3 flex flex-col gap-2 transition-colors"
+                      >
+                        <span className="w-9 h-9 rounded-full bg-surface text-accent flex items-center justify-center shrink-0">
+                          <Icon className="w-4 h-4" />
+                        </span>
+                        <span className="text-xs font-semibold text-ink line-clamp-2">
+                          {item.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {matchingItems.length > MAX_CATALOG_ITEMS && (
+                  <p className="text-[11px] text-ink-muted">
+                    Showing first {MAX_CATALOG_ITEMS} of {matchingItems.length} matching items. Search or pick a category to narrow.
+                  </p>
+                )}
+              </>
             )}
           </div>
         ) : (

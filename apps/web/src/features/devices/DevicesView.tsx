@@ -1,10 +1,11 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cpu,
   Gauge,
   Lightbulb,
   Plus,
   Power,
+  Search,
   Star,
   Thermometer,
   Trash2,
@@ -14,6 +15,7 @@ import { AppState, Device, DeviceCategory } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
 import { ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 
 const TuyaIrModal = lazy(() =>
   import('./TuyaIrModal.tsx').then((module) => ({ default: module.TuyaIrModal }))
@@ -32,6 +34,8 @@ interface DevicesViewProps {
   onOpenProvision: () => void;
   token?: string | null;
 }
+
+const DEVICE_PAGE_SIZES = [12, 24, 48] as const;
 
 const CATEGORIES: Array<{ id: 'all' | DeviceCategory; label: string }> = [
   { id: 'all', label: 'All' },
@@ -84,6 +88,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
+  const [query, setQuery] = useState('');
   const [irDeviceId, setIrDeviceId] = useState<string | null>(null);
   const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, boolean>>({});
   const [cloudSyncing, setCloudSyncing] = useState(false);
@@ -137,11 +142,43 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     onSyncCloud();
   };
 
-  const filtered = state.devices.filter((d) => {
-    if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
-    if (category !== 'all' && d.category !== category) return false;
-    return true;
+  const deviceById = useMemo(
+    () => new Map(state.devices.map((device) => [device.id, device])),
+    [state.devices]
+  );
+  const roomNameById = useMemo(
+    () => new Map(state.rooms.map((room) => [room.id, room.name])),
+    [state.rooms]
+  );
+  const normalizedQuery = query.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      state.devices.filter((d) => {
+        if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
+        if (category !== 'all' && d.category !== category) return false;
+        if (!normalizedQuery) return true;
+        const roomName = roomNameById.get(d.roomId) ?? 'Unassigned';
+        return [
+          d.name,
+          d.category,
+          d.protocol.replace('_', ' '),
+          roomName,
+          d.mqttTopic ?? '',
+          d.tuyaDeviceId ?? '',
+        ].some((value) => value.toLowerCase().includes(normalizedQuery));
+      }),
+    [category, normalizedQuery, roomNameById, selectedRoomId, state.devices]
+  );
+  const pagination = usePagination({
+    totalItems: filtered.length,
+    initialPageSize: 12,
+    pageSizeOptions: DEVICE_PAGE_SIZES,
   });
+  const visibleDevices = pagination.slicePage(filtered);
+
+  useEffect(() => {
+    pagination.resetPage();
+  }, [selectedRoomId, pagination.resetPage]);
 
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
@@ -186,31 +223,48 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       )}
 
-      {/* Category Filters */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            onClick={() => setCategory(c.id)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
-              category === c.id
-                ? 'border border-selected-border bg-selected text-ink'
-                : 'border border-border bg-surface text-ink-muted hover:bg-surface-subtle hover:text-ink rk-pill-shadow'
-            }`}
-          >
-            {c.label}
-          </button>
-        ))}
+      {/* Search + Category Filters (applied before pagination) */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="relative w-full sm:max-w-xs">
+          <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              pagination.resetPage();
+            }}
+            placeholder="Search devices..."
+            aria-label="Search devices"
+            className="w-full pl-10 pr-4 py-2 rounded-full bg-surface text-xs text-ink placeholder:text-ink-subtle rk-pill-shadow"
+          />
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          {CATEGORIES.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                setCategory(c.id);
+                pagination.resetPage();
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+                category === c.id
+                  ? 'border border-selected-border bg-selected text-ink'
+                  : 'border border-border bg-surface text-ink-muted hover:bg-surface-subtle hover:text-ink rk-pill-shadow'
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Device Groups if any */}
       {state.deviceGroups.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {state.deviceGroups.map((group) => {
-            const anyOn = state.devices
-              .filter((d) => group.deviceIds.includes(d.id))
-              .some((d) => d.isOn);
+            const anyOn = group.deviceIds.some((deviceId) => deviceById.get(deviceId)?.isOn);
             return (
               <div key={group.id} className="rk-card p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -240,9 +294,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filtered.map((device) => {
+          {visibleDevices.map((device) => {
             const Icon = getIcon(device.category);
-            const roomName = state.rooms.find((r) => r.id === device.roomId)?.name ?? 'Unassigned';
+            const roomName = roomNameById.get(device.roomId) ?? 'Unassigned';
             const isControllable =
               device.category === 'switches' ||
               device.category === 'lighting' ||
@@ -414,6 +468,15 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           })}
         </div>
       )}
+      <Pagination
+        page={pagination.page}
+        pageCount={pagination.pageCount}
+        pageSize={pagination.pageSize}
+        totalItems={filtered.length}
+        pageSizeOptions={DEVICE_PAGE_SIZES}
+        onPageChange={pagination.setPage}
+        onPageSizeChange={pagination.setPageSize}
+      />
       {irDevice && (
         <Suspense fallback={<ModalSkeleton label="Loading Local IR" />}>
           <TuyaIrModal

@@ -100,3 +100,52 @@ describe('TuyaProvisionPanels', () => {
     expect(onEditConfig).toHaveBeenCalledWith(true);
   });
 });
+
+describe('TuyaLocalPanel discovery search and bounds', () => {
+  it('bounds rendered LAN discovery results and supports search without implicit requests', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const onSelectDiscovered = vi.fn();
+    const discoveredLan = Array.from({ length: 100 }, (_, index) => ({
+      id: `lan-${index + 1}`,
+      ip: `192.168.1.${index + 10}`,
+      version: '3.4' as const,
+    }));
+    render(
+      <TuyaLocalPanel
+        cloudConfigured={false}
+        discoveryShown
+        discoveredLan={discoveredLan}
+        localDeviceId=""
+        setLocalDeviceId={vi.fn()}
+        localKey=""
+        setLocalKey={vi.fn()}
+        localIp=""
+        setLocalIp={vi.fn()}
+        localVersion="3.3"
+        setLocalVersion={vi.fn()}
+        importCloudKey={false}
+        setImportCloudKey={vi.fn()}
+        name=""
+        setName={vi.fn()}
+        pending={false}
+        onDiscover={vi.fn()}
+        onSelectDiscovered={onSelectDiscovered}
+        onSubmit={vi.fn()}
+      />
+    );
+    expect(screen.getAllByRole('button', { name: /^lan-\d+/ })).toHaveLength(32);
+    expect(screen.getByText(/Showing first 32 of 100 discovered devices/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search discovered devices'), {
+      target: { value: 'lan-100' },
+    });
+    expect(screen.getAllByRole('button', { name: /^lan-\d+/ })).toHaveLength(1);
+    fireEvent.click(screen.getByText('lan-100').closest('button')!);
+    expect(onSelectDiscovered).toHaveBeenCalledWith(discoveredLan[99]);
+    fireEvent.change(screen.getByLabelText('Search discovered devices'), {
+      target: { value: 'missing' },
+    });
+    expect(screen.getByText('No matching discovered devices.')).toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+});

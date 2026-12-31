@@ -1,6 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Layers, Plus, Trash2, X } from 'lucide-react';
 import { AppState, DeviceGroup, Room } from '@ruangkit/contracts';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+
+const ROOM_PAGE_SIZES = [8, 16, 32] as const;
+const GROUP_PAGE_SIZES = [8, 16, 32] as const;
+const MAX_DEVICE_CHOICES = 24;
 
 interface RoomManagerModalProps {
   open: boolean;
@@ -31,7 +36,36 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
   const [groupName, setGroupName] = useState('');
   const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([]);
   const [groupError, setGroupError] = useState('');
+  const [deviceQuery, setDeviceQuery] = useState('');
   const wasOpenRef = useRef(false);
+  const roomPagination = usePagination({
+    totalItems: state.rooms.length,
+    initialPageSize: 8,
+    pageSizeOptions: ROOM_PAGE_SIZES,
+  });
+  const groupPagination = usePagination({
+    totalItems: state.deviceGroups.length,
+    initialPageSize: 8,
+    pageSizeOptions: GROUP_PAGE_SIZES,
+  });
+  const deviceCountByRoom = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const device of state.devices) {
+      counts.set(device.roomId, (counts.get(device.roomId) ?? 0) + 1);
+    }
+    return counts;
+  }, [state.devices]);
+  const filteredDevices = useMemo(() => {
+    const query = deviceQuery.trim().toLowerCase();
+    if (!query) return state.devices;
+    return state.devices.filter(
+      (device) =>
+        device.name.toLowerCase().includes(query) ||
+        device.protocol.toLowerCase().includes(query) ||
+        (device.mqttTopic?.toLowerCase().includes(query) ?? false)
+    );
+  }, [deviceQuery, state.devices]);
+  const visibleDevices = filteredDevices.slice(0, MAX_DEVICE_CHOICES);
 
   useEffect(() => {
     if (!open) {
@@ -47,6 +81,7 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
       setGroupName('');
       setSelectedDeviceIds([]);
       setGroupError('');
+      setDeviceQuery('');
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -197,8 +232,8 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                     No rooms created yet. Add one above to organize devices.
                   </div>
                 ) : (
-                  state.rooms.map((room) => {
-                    const count = state.devices.filter((d) => d.roomId === room.id).length;
+                  roomPagination.slicePage(state.rooms).map((room) => {
+                    const count = deviceCountByRoom.get(room.id) ?? 0;
                     return (
                       <div
                         key={room.id}
@@ -229,6 +264,15 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                   })
                 )}
               </div>
+              <Pagination
+                page={roomPagination.page}
+                pageCount={roomPagination.pageCount}
+                pageSize={roomPagination.pageSize}
+                totalItems={state.rooms.length}
+                pageSizeOptions={ROOM_PAGE_SIZES}
+                onPageChange={roomPagination.setPage}
+                onPageSizeChange={roomPagination.setPageSize}
+              />
             </div>
           ) : (
             <div className="space-y-4">
@@ -246,25 +290,47 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                     No devices available yet. Sync a Core or add a device first.
                   </div>
                 ) : (
-                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                    {state.devices.map((dev) => {
-                      const picked = selectedDeviceIds.includes(dev.id);
-                      return (
-                        <button
-                          key={dev.id}
-                          type="button"
-                          onClick={() => toggleDevSelection(dev.id)}
-                          className={`px-3 py-1.5 rounded-full text-[11px] font-medium transition-colors ${
-                            picked
-                              ? 'border border-selected-border bg-selected text-ink'
-                              : 'bg-surface text-ink-muted border border-border-strong'
-                          }`}
-                        >
-                          {dev.name}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <>
+                    <input
+                      type="search"
+                      value={deviceQuery}
+                      onChange={(event) => setDeviceQuery(event.target.value)}
+                      placeholder="Search devices..."
+                      aria-label="Search devices"
+                      className="w-full px-3.5 py-2 rounded-xl bg-surface border border-border-strong text-xs text-ink placeholder:text-ink-subtle"
+                    />
+                    {visibleDevices.length === 0 ? (
+                      <div className="text-[11px] text-ink-muted py-1">No matching devices.</div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {visibleDevices.map((dev) => {
+                          const picked = selectedDeviceIds.includes(dev.id);
+                          return (
+                            <button
+                              key={dev.id}
+                              type="button"
+                              onClick={() => toggleDevSelection(dev.id)}
+                              className={`px-3 py-1.5 rounded-full text-[11px] font-medium transition-colors ${
+                                picked
+                                  ? 'border border-selected-border bg-selected text-ink'
+                                  : 'bg-surface text-ink-muted border border-border-strong'
+                              }`}
+                            >
+                              {dev.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {filteredDevices.length > MAX_DEVICE_CHOICES && (
+                      <p className="text-[10px] text-ink-muted">
+                        Showing first {MAX_DEVICE_CHOICES} of {filteredDevices.length} devices. Search to narrow.
+                      </p>
+                    )}
+                    {selectedDeviceIds.length > 0 && (
+                      <p className="text-[10px] text-ink-muted">{selectedDeviceIds.length} selected</p>
+                    )}
+                  </>
                 )}
                 {groupError && <p className="text-xs text-error">{groupError}</p>}
                 <button
@@ -282,7 +348,7 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                     No device groups yet.
                   </div>
                 ) : (
-                  state.deviceGroups.map((grp) => (
+                  groupPagination.slicePage(state.deviceGroups).map((grp) => (
                     <div
                       key={grp.id}
                       className="rounded-2xl bg-surface-subtle px-4 py-3 flex items-center justify-between gap-2"
@@ -312,6 +378,15 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                   ))
                 )}
               </div>
+              <Pagination
+                page={groupPagination.page}
+                pageCount={groupPagination.pageCount}
+                pageSize={groupPagination.pageSize}
+                totalItems={state.deviceGroups.length}
+                pageSizeOptions={GROUP_PAGE_SIZES}
+                onPageChange={groupPagination.setPage}
+                onPageSizeChange={groupPagination.setPageSize}
+              />
             </div>
           )}
         </div>

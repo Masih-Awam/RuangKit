@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Cpu,
   MapPin,
@@ -17,6 +17,7 @@ import {
 } from '@ruangkit/contracts';
 import { AvatarIllustration, ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { FormSkeleton, TableListSkeleton } from '../../shared/ui/Skeleton.tsx';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { useHardwareHub } from './useHardwareHub.ts';
 import type { HardwareHubViewProps } from './types.ts';
 
@@ -30,6 +31,9 @@ const HardwareCoreDbPane = lazy(() =>
     default: module.HardwareCoreDbPane,
   }))
 );
+
+const HARDWARE_PAGE_SIZES = [25, 50, 100] as const;
+const MCU_PAGE_SIZES = [20, 50, 100] as const;
 
 
 
@@ -53,6 +57,41 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
     onPublishMqtt,
     onNotifyError,
   });
+  const [nodeQuery, setNodeQuery] = useState('');
+  const packetPagination = usePagination({
+    totalItems: hub.scopedPackets.length,
+    initialPageSize: 25,
+    pageSizeOptions: HARDWARE_PAGE_SIZES,
+  });
+  const logPagination = usePagination({
+    totalItems: hub.scopedLogs.length,
+    initialPageSize: 25,
+    pageSizeOptions: HARDWARE_PAGE_SIZES,
+  });
+  const filteredMcus = useMemo(() => {
+    const query = nodeQuery.trim().toLowerCase();
+    if (!query) return hub.scopedMcus;
+    return hub.scopedMcus.filter(
+      (mcu) =>
+        mcu.name.toLowerCase().includes(query) ||
+        (mcu.mqttTopic?.toLowerCase().includes(query) ?? false) ||
+        (mcu.boardModel?.toLowerCase().includes(query) ?? false)
+    );
+  }, [hub.scopedMcus, nodeQuery]);
+  const mcuPagination = usePagination({
+    totalItems: filteredMcus.length,
+    initialPageSize: 20,
+    pageSizeOptions: MCU_PAGE_SIZES,
+  });
+  const visiblePackets = packetPagination.slicePage(hub.scopedPackets);
+  const visibleLogs = logPagination.slicePage(hub.scopedLogs);
+  const visibleMcus = mcuPagination.slicePage(filteredMcus);
+
+  useEffect(() => {
+    packetPagination.resetPage();
+    logPagination.resetPage();
+    mcuPagination.resetPage();
+  }, [state.activeCoreId, packetPagination.resetPage, logPagination.resetPage, mcuPagination.resetPage]);
 
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
@@ -185,27 +224,38 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 Waiting for {hub.activeCore?.name || 'Core'} telemetry...
               </div>
             ) : (
-              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                {hub.scopedPackets.map((pkt) => (
-                  <div
-                    key={pkt.id}
-                    className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-mono font-semibold text-ink truncate">
-                        {pkt.topic}
+              <>
+                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                  {visiblePackets.map((pkt) => (
+                    <div
+                      key={pkt.id}
+                      className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono font-semibold text-ink truncate">
+                          {pkt.topic}
+                        </div>
+                        <div className="text-[11px] text-ink-muted truncate">{pkt.summary}</div>
                       </div>
-                      <div className="text-[11px] text-ink-muted truncate">{pkt.summary}</div>
-                    </div>
-                    <div className="text-right shrink-0 font-mono">
-                      <div className="text-[11px] text-ink">{formatIsoTime(pkt.timestamp)}</div>
-                      <div className="text-[10px] text-ink-muted">
-                        {extractTraceId(pkt.traceparent)}
+                      <div className="text-right shrink-0 font-mono">
+                        <div className="text-[11px] text-ink">{formatIsoTime(pkt.timestamp)}</div>
+                        <div className="text-[10px] text-ink-muted">
+                          {extractTraceId(pkt.traceparent)}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+                <Pagination
+                  page={packetPagination.page}
+                  pageCount={packetPagination.pageCount}
+                  pageSize={packetPagination.pageSize}
+                  totalItems={hub.scopedPackets.length}
+                  pageSizeOptions={HARDWARE_PAGE_SIZES}
+                  onPageChange={packetPagination.setPage}
+                  onPageSizeChange={packetPagination.setPageSize}
+                />
+              </>
             )}
           </section>
         </div>
@@ -301,7 +351,10 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   <button
                     key={mod}
                     type="button"
-                    onClick={() => hub.setCoreModuleFilter(mod)}
+                    onClick={() => {
+                      hub.setCoreModuleFilter(mod);
+                      logPagination.resetPage();
+                    }}
                     className={`px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors ${
                       hub.coreModuleFilter === mod
                         ? 'border border-selected-border bg-selected text-ink'
@@ -320,45 +373,56 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     : 'Connect RuangKitCore to manage MQTT, Tuya, and Zigbee.'}
                 </div>
               ) : (
-                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                  {hub.scopedLogs.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              entry.level === 'error'
-                                ? 'border border-error-border bg-error-bg text-error'
-                                : entry.level === 'warn'
-                                ? 'border border-warning-border bg-warning-bg text-warning'
-                                : 'border border-success-border bg-success-bg text-success'
-                            }`}
-                          >
-                            {entry.level}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full bg-surface text-[10px] font-mono font-semibold text-ink">
-                            {entry.module}
-                          </span>
-                          {entry.deviceId && (
-                            <span className="text-[11px] font-mono text-accent truncate">
-                              {entry.deviceId}
+                <>
+                  <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                    {visibleLogs.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                entry.level === 'error'
+                                  ? 'border border-error-border bg-error-bg text-error'
+                                  : entry.level === 'warn'
+                                  ? 'border border-warning-border bg-warning-bg text-warning'
+                                  : 'border border-success-border bg-success-bg text-success'
+                              }`}
+                            >
+                              {entry.level}
                             </span>
-                          )}
+                            <span className="px-2 py-0.5 rounded-full bg-surface text-[10px] font-mono font-semibold text-ink">
+                              {entry.module}
+                            </span>
+                            {entry.deviceId && (
+                              <span className="text-[11px] font-mono text-accent truncate">
+                                {entry.deviceId}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-ink mt-1 break-words">{entry.message}</div>
                         </div>
-                        <div className="text-xs text-ink mt-1 break-words">{entry.message}</div>
-                      </div>
-                      <div className="text-right shrink-0 font-mono">
-                        <div className="text-[11px] text-ink">{formatIsoTime(entry.timestamp)}</div>
-                        <div className="text-[10px] text-ink-muted">
-                          {extractTraceId(entry.traceparent)}
+                        <div className="text-right shrink-0 font-mono">
+                          <div className="text-[11px] text-ink">{formatIsoTime(entry.timestamp)}</div>
+                          <div className="text-[10px] text-ink-muted">
+                            {extractTraceId(entry.traceparent)}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                  <Pagination
+                    page={logPagination.page}
+                    pageCount={logPagination.pageCount}
+                    pageSize={logPagination.pageSize}
+                    totalItems={hub.scopedLogs.length}
+                    pageSizeOptions={HARDWARE_PAGE_SIZES}
+                    onPageChange={logPagination.setPage}
+                    onPageSizeChange={logPagination.setPageSize}
+                  />
+                </>
               )}
             </>
           )}
@@ -406,26 +470,52 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
             {hub.scopedMcus.length === 0 ? (
               <div className="rk-card p-6 text-xs text-ink-muted">No active nodes yet.</div>
             ) : (
-              hub.scopedMcus.map((mcu) => (
-                <button
-                  key={mcu.id}
-                  type="button"
-                  onClick={() => hub.setSelectedMcuId(mcu.id)}
-                  className={`w-full rk-card p-4 text-left transition-all ${
-                    hub.selectedMcu?.id === mcu.id ? 'ring-2 ring-focus' : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-ink">{mcu.name}</span>
-                    <span className="text-[11px] font-semibold text-accent">
-                      {mcu.pins.length} pins
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-ink-muted font-mono truncate mt-0.5">
-                    {mcu.mqttTopic || mcu.boardModel}
-                  </div>
-                </button>
-              ))
+              <>
+                <input
+                  type="search"
+                  value={nodeQuery}
+                  onChange={(event) => {
+                    setNodeQuery(event.target.value);
+                    mcuPagination.resetPage();
+                  }}
+                  placeholder="Search nodes..."
+                  aria-label="Search nodes"
+                  className="w-full px-3.5 py-2 rounded-full bg-surface text-xs text-ink placeholder:text-ink-subtle border border-border rk-pill-shadow"
+                />
+                {filteredMcus.length === 0 ? (
+                  <div className="rk-card p-6 text-xs text-ink-muted">No matching nodes.</div>
+                ) : (
+                  visibleMcus.map((mcu) => (
+                    <button
+                      key={mcu.id}
+                      type="button"
+                      onClick={() => hub.setSelectedMcuId(mcu.id)}
+                      className={`w-full rk-card p-4 text-left transition-all ${
+                        hub.selectedMcu?.id === mcu.id ? 'ring-2 ring-focus' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-ink">{mcu.name}</span>
+                        <span className="text-[11px] font-semibold text-accent">
+                          {mcu.pins.length} pins
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-ink-muted font-mono truncate mt-0.5">
+                        {mcu.mqttTopic || mcu.boardModel}
+                      </div>
+                    </button>
+                  ))
+                )}
+                <Pagination
+                  page={mcuPagination.page}
+                  pageCount={mcuPagination.pageCount}
+                  pageSize={mcuPagination.pageSize}
+                  totalItems={filteredMcus.length}
+                  pageSizeOptions={MCU_PAGE_SIZES}
+                  onPageChange={mcuPagination.setPage}
+                  onPageSizeChange={mcuPagination.setPageSize}
+                />
+              </>
             )}
           </div>
 

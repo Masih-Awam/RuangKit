@@ -3,6 +3,7 @@ import { Check, LogOut, Plus, RefreshCw, RotateCcw, Server, Trash2 } from 'lucid
 import { AppState, AuthUser, HouseholdMember } from '@ruangkit/contracts';
 import { CoreInstallerCard } from './CoreInstallerCard.tsx';
 import { AvatarIllustration } from '../../shared/ui/Primitives.tsx';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 
 interface ProfileSettingsViewProps {
   state: AppState;
@@ -18,6 +19,9 @@ interface ProfileSettingsViewProps {
   onLogout: () => void;
   onNotifyError: (title: string, message?: string) => void;
 }
+
+const MEMBER_PAGE_SIZES = [8, 16, 32] as const;
+const CORE_PAGE_SIZES = [6, 12, 24] as const;
 
 export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   state,
@@ -43,6 +47,18 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   const [memName, setMemName] = useState('');
   const [memRole, setMemRole] = useState<HouseholdMember['role']>('Member');
   const [memError, setMemError] = useState('');
+  const memberPagination = usePagination({
+    totalItems: state.members.length,
+    initialPageSize: 8,
+    pageSizeOptions: MEMBER_PAGE_SIZES,
+  });
+  const corePagination = usePagination({
+    totalItems: state.cores.length,
+    initialPageSize: 6,
+    pageSizeOptions: CORE_PAGE_SIZES,
+  });
+  const visibleMembers = memberPagination.slicePage(state.members);
+  const visibleCores = corePagination.slicePage(state.cores);
 
   useEffect(() => {
     setNameInput(state.profile.name);
@@ -265,7 +281,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
           )}
 
           <div className="divide-y divide-border">
-            {state.members.map((member) => (
+            {visibleMembers.map((member) => (
               <div key={member.id} className="py-2.5 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <AvatarIllustration variant={member.avatarVariant} size={36} />
@@ -291,6 +307,15 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
               </div>
             ))}
           </div>
+          <Pagination
+            page={memberPagination.page}
+            pageCount={memberPagination.pageCount}
+            pageSize={memberPagination.pageSize}
+            totalItems={state.members.length}
+            pageSizeOptions={MEMBER_PAGE_SIZES}
+            onPageChange={memberPagination.setPage}
+            onPageSizeChange={memberPagination.setPageSize}
+          />
         </section>
 
         <section className="rk-card p-6 space-y-4">
@@ -325,7 +350,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
                 No Core nodes saved yet.
               </p>
             ) : (
-              state.cores.map((core) => (
+              visibleCores.map((core) => (
                 <div key={core.id} className="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     <div className="w-9 h-9 rounded-full bg-success-bg text-success flex items-center justify-center shrink-0">
@@ -384,6 +409,15 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
               ))
             )}
           </div>
+          <Pagination
+            page={corePagination.page}
+            pageCount={corePagination.pageCount}
+            pageSize={corePagination.pageSize}
+            totalItems={state.cores.length}
+            pageSizeOptions={CORE_PAGE_SIZES}
+            onPageChange={corePagination.setPage}
+            onPageSizeChange={corePagination.setPageSize}
+          />
         </section>
       </div>
 

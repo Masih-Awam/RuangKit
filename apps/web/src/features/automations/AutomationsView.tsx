@@ -1,7 +1,12 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Play, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { AppState, AutomationRule, Scene, WidgetAccent } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+
+const SCENE_PAGE_SIZES = [8, 16, 32] as const;
+const RULE_PAGE_SIZES = [6, 12, 24] as const;
+const MAX_DEVICE_CHOICES = 32;
 
 interface AutomationsViewProps {
   state: AppState;
@@ -45,6 +50,8 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
   const [sceneDeviceIds, setSceneDeviceIds] = useState<string[]>([]);
   const [scenePowerOn, setScenePowerOn] = useState(true);
   const [sceneError, setSceneError] = useState('');
+  const [sceneDeviceQuery, setSceneDeviceQuery] = useState('');
+  const [ruleDeviceQuery, setRuleDeviceQuery] = useState('');
 
   const resolvedMcuId =
     mcuId && state.microcontrollers.some((m) => m.id === mcuId)
@@ -54,6 +61,47 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
     targetId && state.devices.some((d) => d.id === targetId)
       ? targetId
       : (state.devices.find((d) => d.commandTopic)?.id ?? state.devices[0]?.id ?? '');
+  const scenePagination = usePagination({
+    totalItems: state.scenes.length,
+    initialPageSize: 8,
+    pageSizeOptions: SCENE_PAGE_SIZES,
+  });
+  const rulePagination = usePagination({
+    totalItems: state.automations.length,
+    initialPageSize: 6,
+    pageSizeOptions: RULE_PAGE_SIZES,
+  });
+  const visibleScenes = scenePagination.slicePage(state.scenes);
+  const visibleRules = rulePagination.slicePage(state.automations);
+  const sceneFilteredDevices = useMemo(() => {
+    const query = sceneDeviceQuery.trim().toLowerCase();
+    if (!query) return state.devices;
+    return state.devices.filter(
+      (device) =>
+        device.name.toLowerCase().includes(query) ||
+        device.protocol.toLowerCase().includes(query) ||
+        (device.mqttTopic?.toLowerCase().includes(query) ?? false)
+    );
+  }, [sceneDeviceQuery, state.devices]);
+  const visibleSceneDevices = sceneFilteredDevices.slice(0, MAX_DEVICE_CHOICES);
+  const ruleFilteredDevices = useMemo(() => {
+    const query = ruleDeviceQuery.trim().toLowerCase();
+    if (!query) return state.devices;
+    return state.devices.filter(
+      (device) =>
+        device.name.toLowerCase().includes(query) ||
+        device.protocol.toLowerCase().includes(query) ||
+        (device.mqttTopic?.toLowerCase().includes(query) ?? false)
+    );
+  }, [ruleDeviceQuery, state.devices]);
+  const ruleDeviceChoices = useMemo(() => {
+    const selected = state.devices.find((device) => device.id === resolvedTargetId);
+    const base = ruleFilteredDevices.slice(0, MAX_DEVICE_CHOICES);
+    if (selected && !base.some((device) => device.id === selected.id)) {
+      return [selected, ...base].slice(0, MAX_DEVICE_CHOICES);
+    }
+    return base;
+  }, [resolvedTargetId, ruleFilteredDevices, state.devices]);
 
   const handleCreateRule = (e: React.FormEvent) => {
     e.preventDefault();
@@ -230,25 +278,47 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                 No devices synced yet. Connect a Core or add devices first.
               </p>
             ) : (
-              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                {state.devices.map((dev) => {
-                  const picked = sceneDeviceIds.includes(dev.id);
-                  return (
-                    <button
-                      key={dev.id}
-                      type="button"
-                      onClick={() => toggleSceneDevice(dev.id)}
-                      className={`px-3 py-1.5 rounded-full text-[11px] font-medium transition-colors ${
-                        picked
-                          ? 'border border-selected-border bg-selected text-ink'
-                          : 'bg-surface-subtle text-ink-muted border border-border-strong'
-                      }`}
-                    >
-                      {dev.name}
-                    </button>
-                  );
-                })}
-              </div>
+              <>
+                <input
+                  type="search"
+                  value={sceneDeviceQuery}
+                  onChange={(event) => setSceneDeviceQuery(event.target.value)}
+                  placeholder="Search devices..."
+                  aria-label="Search scene devices"
+                  className={`w-full ${inputClass}`}
+                />
+                {visibleSceneDevices.length === 0 ? (
+                  <p className="text-xs text-ink-muted">No matching devices.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {visibleSceneDevices.map((dev) => {
+                      const picked = sceneDeviceIds.includes(dev.id);
+                      return (
+                        <button
+                          key={dev.id}
+                          type="button"
+                          onClick={() => toggleSceneDevice(dev.id)}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-medium transition-colors ${
+                            picked
+                              ? 'border border-selected-border bg-selected text-ink'
+                              : 'bg-surface-subtle text-ink-muted border border-border-strong'
+                          }`}
+                        >
+                          {dev.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {sceneFilteredDevices.length > MAX_DEVICE_CHOICES && (
+                  <p className="text-[11px] text-ink-muted">
+                    Showing first {MAX_DEVICE_CHOICES} of {sceneFilteredDevices.length} devices. Search to narrow.
+                  </p>
+                )}
+                {sceneDeviceIds.length > 0 && (
+                  <p className="text-[11px] text-ink-muted">{sceneDeviceIds.length} selected</p>
+                )}
+              </>
             )}
           </div>
 
@@ -332,31 +402,50 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             </p>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1 sm:flex-initial">
-              <select
-                value={resolvedTargetId}
-                onChange={(e) => setTargetId(e.target.value)}
-                aria-label="Target device"
-                className={`min-w-0 flex-1 sm:flex-initial ${inputClass}`}
-              >
-                {state.devices.length === 0 ? (
-                  <option value="">No devices available</option>
-                ) : (
-                  state.devices.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))
-                )}
-              </select>
-              <button
-                type="button"
-                onClick={() => setTargetOn((v) => !v)}
-                className="px-3 py-2 rounded-xl bg-secondary hover:bg-secondary-hover text-xs font-semibold shrink-0"
-              >
-                {targetOn ? 'Turn ON' : 'Turn OFF'}
-              </button>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-2 sm:flex-initial">
+              {state.devices.length > 0 && (
+                <input
+                  type="search"
+                  value={ruleDeviceQuery}
+                  onChange={(event) => setRuleDeviceQuery(event.target.value)}
+                  placeholder="Search target devices..."
+                  aria-label="Search target devices"
+                  className={`w-full sm:w-64 ${inputClass}`}
+                />
+              )}
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <select
+                  value={resolvedTargetId}
+                  onChange={(e) => setTargetId(e.target.value)}
+                  aria-label="Target device"
+                  className={`min-w-0 flex-1 sm:flex-initial ${inputClass}`}
+                >
+                  {state.devices.length === 0 ? (
+                    <option value="">No devices available</option>
+                  ) : ruleDeviceChoices.length === 0 ? (
+                    <option value="">No matching devices</option>
+                  ) : (
+                    ruleDeviceChoices.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setTargetOn((v) => !v)}
+                  className="px-3 py-2 rounded-xl bg-secondary hover:bg-secondary-hover text-xs font-semibold shrink-0"
+                >
+                  {targetOn ? 'Turn ON' : 'Turn OFF'}
+                </button>
+              </div>
+              {ruleFilteredDevices.length > MAX_DEVICE_CHOICES && (
+                <p className="text-[11px] text-ink-muted">
+                  Showing first {MAX_DEVICE_CHOICES} of {ruleFilteredDevices.length} devices. Search to narrow.
+                </p>
+              )}
             </div>
             <button
               type="submit"
@@ -370,7 +459,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       )}
 
       {/* Scenes Strip */}
-      <section className="space-y-2.5">
+      <section aria-label="Scenes" className="space-y-2.5">
         <h2 className="text-sm font-semibold text-ink">Scenes</h2>
         {state.scenes.length === 0 ? (
           <div className="rk-card p-6 text-center text-xs text-ink-muted">
@@ -378,7 +467,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {state.scenes.map((scene) => (
+            {visibleScenes.map((scene) => (
               <div key={scene.id} className="rk-card rk-card-hover p-4 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <Sparkles className="w-4 h-4 text-accent shrink-0" />
@@ -411,10 +500,20 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             ))}
           </div>
         )}
+        <Pagination
+          page={scenePagination.page}
+          pageCount={scenePagination.pageCount}
+          pageSize={scenePagination.pageSize}
+          totalItems={state.scenes.length}
+          pageSizeOptions={SCENE_PAGE_SIZES}
+          onPageChange={scenePagination.setPage}
+          onPageSizeChange={scenePagination.setPageSize}
+          className="pt-1"
+        />
       </section>
 
       {/* Rules List */}
-      <section className="space-y-2.5">
+      <section aria-label="Rules" className="space-y-2.5">
         <h2 className="text-sm font-semibold text-ink">Rules</h2>
         {state.automations.length === 0 ? (
           <div className="rk-card p-8 text-center text-xs text-ink-muted">
@@ -422,7 +521,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {state.automations.map((rule) => (
+            {visibleRules.map((rule) => (
               <div key={rule.id} className="rk-card rk-card-hover p-5 flex flex-col justify-between gap-4">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -471,6 +570,16 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             ))}
           </div>
         )}
+        <Pagination
+          page={rulePagination.page}
+          pageCount={rulePagination.pageCount}
+          pageSize={rulePagination.pageSize}
+          totalItems={state.automations.length}
+          pageSizeOptions={RULE_PAGE_SIZES}
+          onPageChange={rulePagination.setPage}
+          onPageSizeChange={rulePagination.setPageSize}
+          className="pt-1"
+        />
       </section>
     </div>
   );

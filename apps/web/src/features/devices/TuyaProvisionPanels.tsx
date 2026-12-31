@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import {
   TUYA_LOCAL_VERSIONS,
@@ -9,6 +9,8 @@ import {
   type TuyaLocalVersion,
   type TuyaRegion,
 } from '@ruangkit/contracts';
+
+const MAX_DISCOVERED_CHOICES = 32;
 
 const FIELD_CLS =
   'w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink';
@@ -55,7 +57,20 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   onDiscover,
   onSelectDiscovered,
   onSubmit,
-}) => (
+}) => {
+  const [discoveryQuery, setDiscoveryQuery] = useState('');
+  const normalizedQuery = discoveryQuery.trim().toLowerCase();
+  const filteredLan = useMemo(() => {
+    if (!normalizedQuery) return discoveredLan;
+    return discoveredLan.filter((device) =>
+      [device.id, device.ip, device.version, device.productKey ?? ''].some((value) =>
+        value.toLowerCase().includes(normalizedQuery)
+      )
+    );
+  }, [discoveredLan, normalizedQuery]);
+  const visibleLan = filteredLan.slice(0, MAX_DISCOVERED_CHOICES);
+
+  return (
   <form onSubmit={onSubmit} className="space-y-3" noValidate>
     <div className="flex items-center justify-between gap-2">
       <p className="text-[11px] text-ink-muted">
@@ -78,21 +93,40 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
             ? `Found ${discoveredLan.length} device${discoveredLan.length === 1 ? '' : 's'}`
             : 'No Tuya Local devices returned. Enter details manually.'}
         </p>
-        {discoveredLan.map((device) => (
-          <button
-            key={device.id}
-            type="button"
-            onClick={() => onSelectDiscovered(device)}
-            className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
-          >
-            <span className="text-[11px] font-mono text-ink truncate">
-              {device.id}
-            </span>
-            <span className="text-[10px] text-ink-muted shrink-0">
-              {device.ip} · v{device.version}
-            </span>
-          </button>
-        ))}
+        {discoveredLan.length > 0 && (
+          <input
+            type="search"
+            value={discoveryQuery}
+            onChange={(event) => setDiscoveryQuery(event.target.value)}
+            placeholder="Search discovered devices..."
+            aria-label="Search discovered devices"
+            className="w-full px-3 py-1.5 rounded-xl bg-surface border border-border-strong text-[11px] text-ink placeholder:text-ink-subtle"
+          />
+        )}
+        {visibleLan.length === 0 ? (
+          <p className="text-[11px] text-ink-muted">No matching discovered devices.</p>
+        ) : (
+          visibleLan.map((device) => (
+            <button
+              key={device.id}
+              type="button"
+              onClick={() => onSelectDiscovered(device)}
+              className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
+            >
+              <span className="text-[11px] font-mono text-ink truncate">
+                {device.id}
+              </span>
+              <span className="text-[10px] text-ink-muted shrink-0">
+                {device.ip} · v{device.version}
+              </span>
+            </button>
+          ))
+        )}
+        {filteredLan.length > MAX_DISCOVERED_CHOICES && (
+          <p className="text-[10px] text-ink-muted">
+            Showing first {MAX_DISCOVERED_CHOICES} of {filteredLan.length} discovered devices. Search to narrow.
+          </p>
+        )}
       </div>
     )}
 
@@ -165,7 +199,8 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
       Connect Local Device
     </button>
   </form>
-);
+  );
+};
 
 export interface TuyaCloudPanelProps {
   configured: boolean;

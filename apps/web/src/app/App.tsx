@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { NavTab } from '../shared/navigation.ts';
 import { useRuangKitStore } from './useRuangKitStore.ts';
 import { selectActiveCore, selectUnreadNotificationCount } from '../shared/session/selectors.ts';
@@ -30,6 +30,51 @@ const MqttConnectModal = lazy(() => import('../features/hardware/MqttConnectModa
 const CoreConnectModal = lazy(() => import('../features/hardware/CoreConnectModal.tsx').then((m) => ({ default: m.CoreConnectModal })));
 const NotificationsDrawer = lazy(() => import('../features/overlays/QuickOverlays.tsx').then((m) => ({ default: m.NotificationsDrawer })));
 const QuickSearchModal = lazy(() => import('../features/overlays/QuickOverlays.tsx').then((m) => ({ default: m.QuickSearchModal })));
+
+interface LazyModalProps {
+  loadingLabel: string;
+  errorLabel: string;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+function LazyModal({ loadingLabel, errorLabel, onClose, children }: LazyModalProps) {
+  return (
+    <ErrorBoundary
+      fallback={(retry) => (
+        <div
+          role="alert"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <div className="pointer-events-auto w-full max-w-sm space-y-3 rounded-2xl border border-border bg-surface p-5 text-center shadow-modal">
+            <p className="text-sm font-semibold text-ink">{errorLabel}</p>
+            <p className="text-xs text-ink-muted">
+              This dialog could not be loaded. Check your connection and try again.
+            </p>
+            <div className="flex justify-center gap-2">
+              <button
+                type="button"
+                onClick={retry}
+                className="rounded-full bg-secondary px-3.5 py-1.5 text-xs font-semibold text-ink hover:bg-secondary-hover"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-on-primary hover:bg-primary-hover"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    >
+      <Suspense fallback={<ModalSkeleton label={loadingLabel} />}>{children}</Suspense>
+    </ErrorBoundary>
+  );
+}
 
 const THEME_STORAGE_KEY = 'ruangkit_theme';
 
@@ -457,7 +502,7 @@ export default function App() {
       </div>
 
       {provisionOpen && (
-        <Suspense fallback={<ModalSkeleton label="Loading Add Device" />}>
+        <LazyModal loadingLabel="Loading Add Device" errorLabel="Add Device failed to load" onClose={closeProvision}>
         <ProvisionModal
           open={provisionOpen}
           state={state}
@@ -476,11 +521,11 @@ export default function App() {
           onOpenHardwareHub={openHardwareHubFromProvision}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {widgetBuilderOpen && (
-        <Suspense fallback={<ModalSkeleton label="Loading card picker" />}>
+        <LazyModal loadingLabel="Loading card picker" errorLabel="Add Card failed to load" onClose={closeWidgetBuilder}>
         <WidgetBuilderModal
           open={widgetBuilderOpen}
           state={state}
@@ -491,11 +536,11 @@ export default function App() {
           availableCards={dashboardLayout.hiddenCards}
           onAddCard={handleAddCardFromCatalog}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {roomManagerOpen && (
-        <Suspense fallback={<ModalSkeleton label="Loading room manager" />}>
+        <LazyModal loadingLabel="Loading room manager" errorLabel="Room manager failed to load" onClose={closeRoomManager}>
         <RoomManagerModal
           open={roomManagerOpen}
           state={state}
@@ -506,11 +551,11 @@ export default function App() {
           onDeleteGroup={actions.deleteDeviceGroup}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {mqttModalOpen && (
-        <Suspense fallback={<ModalSkeleton label="Loading Cloud Broker" />}>
+        <LazyModal loadingLabel="Loading Cloud Broker" errorLabel="Cloud Broker dialog failed to load" onClose={closeMqttModal}>
         <MqttConnectModal
           open={mqttModalOpen}
           cloudMqtt={state.cloudMqtt}
@@ -521,11 +566,11 @@ export default function App() {
           onConfigureCloud={actions.configureCloudMqtt}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {coreModalOpen && (
-        <Suspense fallback={<ModalSkeleton label="Loading Core settings" />}>
+        <LazyModal loadingLabel="Loading Core settings" errorLabel="Core dialog failed to load" onClose={closeCoreModal}>
         <CoreConnectModal
           open={coreModalOpen}
           mode={coreModalMode}
@@ -544,22 +589,22 @@ export default function App() {
           onRemove={actions.removeCore}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {notificationsOpen && (
-        <Suspense fallback={<ModalSkeleton label="Loading alerts" />}>
+        <LazyModal loadingLabel="Loading alerts" errorLabel="Alerts failed to load" onClose={closeNotifications}>
         <NotificationsDrawer
           open={notificationsOpen}
           state={state}
           onClose={closeNotifications}
           onMarkAllRead={actions.markAllNotificationsRead}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {searchOpen && (
-        <Suspense fallback={<ModalSkeleton label="Loading search" />}>
+        <LazyModal loadingLabel="Loading search" errorLabel="Search failed to load" onClose={closeSearch}>
         <QuickSearchModal
           open={searchOpen}
           state={state}
@@ -568,7 +613,7 @@ export default function App() {
           onRunScene={actions.runScene}
           onNavigate={handleSelectTab}
         />
-        </Suspense>
+        </LazyModal>
       )}
     </div>
   );
