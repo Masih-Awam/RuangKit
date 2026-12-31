@@ -60,4 +60,25 @@ describe('server/telemetry/telemetryMappers - tombstone and user metadata author
     expect(zero.nextState.devices[0]?.wattage).toBe(0);
     expect(zero.nextState.devices[0]?.signalStrength).toBeUndefined();
   });
+
+  it('preserves existing stable device IDs when MQTT telemetry arrives on their topic', () => {
+    const provisionedId = 'dev-core-1-12345678-1234-1234-1234-123456789abc';
+    const state = {
+      ...emptyState(),
+      devices: [{
+        id: provisionedId, name: 'My Shelly', roomId: '', category: 'meters' as const,
+        protocol: 'mqtt' as const, isOn: false, isFavorite: false, online: false,
+        signalStrength: undefined, lastSeen: '', mqttTopic: 'gw/shelly/data',
+        coreId: 'core-1', coreManaged: true,
+      }],
+    };
+    const after = ingestMqttPacketIntoState(state, {
+      coreId: 'core-1', topic: 'gw/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 42.5 }),
+      receivedAtIso: '2026-01-01T00:00:00Z',
+    })!;
+    const existing = after.nextState.devices.find((d) => d.id === provisionedId);
+    expect(existing).toMatchObject({ id: provisionedId, name: 'My Shelly' });
+    expect(after.nextState.devices.some((d) => d.id === `core-1-${provisionedId}`)).toBe(false);
+  });
 });

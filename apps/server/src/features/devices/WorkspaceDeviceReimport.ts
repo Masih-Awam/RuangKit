@@ -1,14 +1,15 @@
 import { AppError, validationError } from '../../domain/errors.ts';
-import { parseDeviceRemovalKey } from '@ruangkit/contracts';
-import type { ActivityLog, AppState } from '@ruangkit/contracts';
-import type { IRuangKitCoreClient } from '../../domain/ports.ts';
+import { deviceRemovalKey, parseDeviceRemovalKey } from '@ruangkit/contracts';
+import type { ActivityLog, AppState, DeviceCommandMapping } from '@ruangkit/contracts';
+import type { CoreStateSnapshot, IRuangKitCoreClient } from '../../domain/ports.ts';
 import { provisionWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
-import type { CoreStateSnapshot } from '../../domain/ports.ts';
+import { clearRemovedBinding } from '../../domain/tombstones.ts';
 
 /**
  * Explicit, authorized reimport of a tombstoned binding.
- * MQTT re-provisions the exact binding; Tuya/Zigbee restore only from cached Core
- * inventory fetched via local Core state (never automatic vendor polling).
+ * MQTT re-provisions the exact captured/configured binding (never guessed topics or keys);
+ * Tuya/Zigbee restore only from cached Core inventory fetched via local Core state
+ * (never automatic vendor polling) and only when the exact target projection exists.
  */
 export async function restoreWorkspaceDevice(
   state: AppState,
@@ -41,21 +42,56 @@ export async function restoreWorkspaceDevice(
   if (data.forceReimport !== true) {
     throw validationError('Explicit restore confirmation required.', { key: 'Confirm restore before clearing the tombstone.' });
   }
+  const binding = state.removedDeviceBindings?.[key];
+  const canonicalKey = deviceRemovalKey({
+    coreId: parsed.coreId, protocol: parsed.protocol as 'mqtt',
+    ...(parsed.mode ? { tuyaMode: parsed.mode as 'local' | 'cloud' } : {}),
+    ...(parsed.protocol === 'tuya_cloud' || parsed.protocol === 'tuya_local'
+      ? { tuyaDeviceId: parsed.nativeId }
+      : parsed.protocol === 'zigbee2mqtt'
+        ? { ieeeAddress: parsed.nativeId }
+        : { mqttTopic: parsed.nativeId }),
+  });
+  const matchesRestored = (device: AppState['devices'][number]): boolean =>
+    deviceRemovalKey(device) === canonicalKey;
 
   if (parsed.protocol === 'mqtt') {
-    const commandTopic = typeof data.commandTopic === 'string' && data.commandTopic.trim()
+    const explicitCommandTopic = typeof data.commandTopic === 'string' && data.commandTopic.trim()
       ? data.commandTopic.trim()
-      : parsed.nativeId.endsWith('/data')
-        ? `${parsed.nativeId.slice(0, -'/data'.length)}/set`
-        : `${parsed.nativeId}/set`;
-    return provisionWorkspaceDevice(state, userId, parsed.coreId, {
-      ...data,
-      name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : parsed.nativeId,
+      : binding?.commandTopic;
+    const explicitMapping = data.commandMapping && typeof data.commandMapping === 'object' && !Array.isArray(data.commandMapping)
+      ? data.commandMapping as DeviceCommandMapping
+      : binding?.commandMapping;
+    const explicitCommandKey = typeof data.commandKey === 'string' && data.commandKey.trim()
+      ? data.commandKey.trim()
+      : binding?.commandKey;
+    if (!explicitCommandTopic) {
+      throw new AppError(
+        409,
+        'Conflict',
+        'Original MQTT command topic is unavailable. Provide the exact command topic and command mapping in the provisioning form.',
+        'reimport-binding-missing'
+      );
+    }
+    const provisioned = await provisionWorkspaceDevice(state, userId, parsed.coreId, {
+      name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : binding?.name || parsed.nativeId,
+      roomId: typeof data.roomId === 'string' ? data.roomId : binding?.roomId,
+      category: binding?.category,
       protocol: 'mqtt',
       mqttTopic: parsed.nativeId,
-      commandTopic,
+      commandTopic: explicitCommandTopic,
+      ...(explicitCommandKey ? { commandKey: explicitCommandKey } : {}),
+      ...(explicitMapping ? { commandMapping: explicitMapping } : {}),
       forceReimport: true,
     }, traceparent, requireCoreClient, getRoomName, makeLog);
+    const restoredTarget = provisioned.devices.find(matchesRestored);
+    if (!restoredTarget || (provisioned.removedDeviceKeys || []).includes(canonicalKey)) {
+      throw new AppError(409, 'Conflict', 'MQTT restore did not restore the exact binding.', 'reimport-projection-failed');
+    }
+    return clearRemovedBinding({
+      ...provisioned,
+      removedDeviceKeys: (provisioned.removedDeviceKeys || []).filter((item) => item !== key && item !== canonicalKey),
+    }, key);
   }
 
   // Local Core cached inventory only: no vendor API requests are issued here.
@@ -72,21 +108,26 @@ export async function restoreWorkspaceDevice(
       'reimport-inventory-missing'
     );
   }
-  const cleared: AppState = {
+  // Transactional: clear tombstone only on a projected state containing the exact scoped binding.
+  const cleared = clearRemovedBinding({
     ...state,
-    removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) => item !== key),
-  };
-  const restored = applySnapshot(cleared, snapshot, traceparent, parsed.coreId);
+    removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) => item !== key && item !== canonicalKey),
+  }, key);
+  const projected = applySnapshot(cleared, snapshot, traceparent, parsed.coreId);
+  const restoredTarget = projected.devices.find(matchesRestored);
+  if (!restoredTarget || (projected.removedDeviceKeys || []).includes(canonicalKey)) {
+    throw new AppError(409, 'Conflict', 'Cached inventory did not restore the exact binding.', 'reimport-projection-failed');
+  }
   return {
-    ...restored,
+    ...projected,
     activityLogs: [makeLog({
-      deviceOrPlace: parsed.nativeId,
-      roomName: getRoomName(state, data.roomId as string || ''),
+      deviceOrPlace: restoredTarget.name || parsed.nativeId,
+      roomName: getRoomName(state, typeof data.roomId === 'string' ? data.roomId : restoredTarget.roomId),
       source: core.getName(),
       sourceDetail: `${parsed.protocol} cached Core inventory`,
       statusLabel: 'Restored',
       badgeTone: 'blue',
       traceparent,
-    }), ...restored.activityLogs],
+    }), ...projected.activityLogs],
   };
 }

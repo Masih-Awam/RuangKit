@@ -37,6 +37,9 @@ export function useDeviceActions(
         coreId?: string;
         mqttTopic?: string;
         commandTopic?: string;
+        commandKey?: string;
+        commandMapping?: { power?: string; level?: string; levelScale?: number };
+        powerContract?: 'state';
         wattage?: number;
         addAsFavorite?: boolean;
       }) => send('device:provision', payload),

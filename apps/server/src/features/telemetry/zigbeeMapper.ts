@@ -1,10 +1,37 @@
 import { createTraceparent, deviceRemovalKey, nowIso } from '@ruangkit/contracts';
-import type { AppState, DeviceCategory, MqttPacketLog } from '@ruangkit/contracts';
+import type { AppState, DeviceCategory, MqttPacketLog, TuyaMappedCapability } from '@ruangkit/contracts';
 import type { CoreZigbeeDeviceEvent } from '../../domain/ports.ts';
 
 function round(val: number, decimals = 2): number {
   const factor = 10 ** decimals;
   return Math.round(val * factor) / factor;
+}
+
+/** Preserves only verified Core catalog fields; never derives capability from metrics. */
+function sanitizeCapabilities(input: TuyaMappedCapability[] | undefined): TuyaMappedCapability[] {
+  if (!Array.isArray(input)) return [];
+  const out: TuyaMappedCapability[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) continue;
+    if (typeof raw.access !== 'string' || typeof raw.valueType !== 'string') continue;
+    const cap: TuyaMappedCapability = {
+      id: raw.id.trim(), access: raw.access, valueType: raw.valueType,
+    };
+    if (typeof raw.endpoint === 'string') cap.endpoint = raw.endpoint;
+    if (typeof raw.kind === 'string') cap.kind = raw.kind;
+    if (typeof raw.deviceClass === 'string') cap.deviceClass = raw.deviceClass;
+    if (typeof raw.unit === 'string') cap.unit = raw.unit;
+    if (typeof raw.min === 'number' && Number.isFinite(raw.min)) cap.min = raw.min;
+    if (typeof raw.max === 'number' && Number.isFinite(raw.max)) cap.max = raw.max;
+    if (typeof raw.step === 'number' && Number.isFinite(raw.step)) cap.step = raw.step;
+    if (Array.isArray(raw.enum)) {
+      cap.enum = raw.enum.filter((v): v is string | number | boolean =>
+        typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+      );
+    }
+    out.push(cap);
+  }
+  return out;
 }
 
 function signalFromLinkquality(linkquality: number): number {
@@ -107,9 +134,11 @@ export function applyCoreZigbeeDataToState(
         : 'switches';
 
   const devices = [...state.devices];
+  const capabilities = event.capabilities === undefined ? undefined : sanitizeCapabilities(event.capabilities);
   if (targetIdx === -1) {
     devices.push({
       id: scopedId,
+      ...(capabilities ? { capabilities } : {}),
       name: event.friendlyName || `Zigbee ${ieee.slice(-4)}`,
       roomId: state.rooms[0]?.id ?? '',
       category,
@@ -133,6 +162,7 @@ export function applyCoreZigbeeDataToState(
       ...prev,
       // Preserve user rename across telemetry; name-derived commandTopic is not authorization.
       name: prev.name || event.friendlyName || `Zigbee ${ieee.slice(-4)}`,
+      ...(capabilities ? { capabilities } : {}),
       protocol: 'zigbee2mqtt',
       online: Boolean(event.online),
       isOn: isOnVal ?? prev.isOn,

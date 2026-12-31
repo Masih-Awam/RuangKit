@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { parseDeviceRemovalKey } from '@ruangkit/contracts';
+import { SUBMISSION_TIMEOUT_MS } from './provisionModalHelpers.ts';
 
 interface RemovedDevicesPanelProps {
   removedKeys?: string[];
@@ -39,8 +40,8 @@ export const RemovedDevicesPanel: React.FC<RemovedDevicesPanelProps> = ({
     if (!pending) return;
     const timer = window.setTimeout(() => {
       setPending(null);
-      setError('Restore unconfirmed (timeout); removed status was kept.');
-    }, 8_000);
+      setError('Restore outcome unknown (confirmation timeout). Check the device list before retrying.');
+    }, SUBMISSION_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
   }, [pending]);
 

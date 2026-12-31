@@ -644,14 +644,20 @@ export function ingestMqttPacketIntoState(
   if (!visibleDevices.some((d) => d.id === deviceId || d.mqttTopic === packet.topic)) {
     return null;
   }
+  const knownDeviceIds = new Set(state.devices.map((d) => d.id));
+  const knownMcuIds = new Set(state.microcontrollers.map((m) => m.id));
   const taggedDevices = visibleDevices.map((d) =>
     (d.id === deviceId || d.mqttTopic === packet.topic) && (!d.coreId || d.coreId === coreId)
-      ? { ...d, id: d.id.startsWith(`${coreId}-`) ? d.id : `${coreId}-${d.id}`, coreId, coreManaged: true }
+      ? {
+          ...d,
+          id: knownDeviceIds.has(d.id) || d.id.startsWith(`${coreId}-`) ? d.id : `${coreId}-${d.id}`,
+          coreId, coreManaged: true,
+        }
       : d
   );
   const taggedMcus = mappedState.microcontrollers.map((m) =>
     m.mqttTopic === packet.topic && (!m.coreId || m.coreId === coreId)
-      ? { ...m, id: m.id.startsWith(`${coreId}-`) ? m.id : `${coreId}-${m.id}`, coreId }
+      ? { ...m, id: knownMcuIds.has(m.id) || m.id.startsWith(`${coreId}-`) ? m.id : `${coreId}-${m.id}`, coreId }
       : m
   );
 

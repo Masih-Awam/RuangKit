@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { createInitialAppState } from '../../../src/domain/workspaceFactory.ts';
 import { applyCoreZigbeeDataToState } from '../../../src/features/telemetry/zigbeeMapper.ts';
-import { deviceRemovalKey } from '@ruangkit/contracts';
+import { deviceRemovalKey, deviceSupportsLevel, deviceSupportsPower } from '@ruangkit/contracts';
+import { resolveLevelCommand, resolvePowerCommand } from '../../../src/domain/deviceCommandValidation.ts';
 import type { AppState } from '@ruangkit/contracts';
 
 function emptyState(): AppState {
@@ -89,5 +90,29 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
     // Legacy name-derived commandTopic does not authorize power/level.
     expect(zeroPower.devices[0]?.capabilities).toBeUndefined();
     expect(zeroPower.devices[0]?.commandTopic).toBe('zigbee2mqtt/Hall Lamp/set');
+  });
+
+  it('authorizes Zigbee actuators only from verified Core capabilities, not metrics or category', () => {
+    const metricsOnly = applyCoreZigbeeDataToState(
+      emptyState(),
+      event('core-a', { metrics: { state: 'ON', brightness: 200 }, friendlyName: 'Bulb' })
+    ).nextState.devices[0]!;
+    expect(metricsOnly.category).toBe('lighting');
+    expect(deviceSupportsPower(metricsOnly)).toBe(false);
+    expect(deviceSupportsLevel(metricsOnly)).toBe(false);
+
+    const catalog = [
+      { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean' },
+      { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100, step: 1 },
+    ];
+    const actuator = applyCoreZigbeeDataToState(
+      emptyState(),
+      event('core-a', { metrics: { state: 'ON', brightness: 200 }, capabilities: catalog })
+    ).nextState.devices[0]!;
+    expect(actuator.capabilities).toEqual(catalog);
+    expect(deviceSupportsPower(actuator)).toBe(true);
+    expect(deviceSupportsLevel(actuator)).toBe(true);
+    expect(resolvePowerCommand(actuator)).toMatchObject({ kind: 'zigbee', target: '0xaabbccdd' });
+    expect(resolveLevelCommand(actuator, 60)).toMatchObject({ kind: 'zigbee', payload: { brightness: 60 } });
   });
 });
