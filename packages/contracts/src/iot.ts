@@ -138,6 +138,7 @@ export interface Device {
   tuyaIrProfile?: string;
   tuyaIrCapable?: boolean;
   tuyaCapabilities?: TuyaMappedCapability[];
+  capabilities?: TuyaMappedCapability[];
   tuyaCommand?: TuyaCommandStatus;
   coreId?: string;
   coreManaged?: boolean;

@@ -298,17 +298,23 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           {visibleDevices.map((device) => {
             const Icon = getIcon(device.category);
             const roomName = roomNameById.get(device.roomId) ?? 'Unassigned';
+            const caps = Array.isArray(device.capabilities) && device.capabilities.length > 0
+              ? device.capabilities
+              : (Array.isArray(device.tuyaCapabilities) ? device.tuyaCapabilities : []);
+            const hasWritableCapability = caps.some((cap) => cap.access === 'read_write' || cap.access === 'write_only');
             const hasWritableTuyaControl = Boolean(
               device.tuyaDeviceId &&
               Array.isArray(device.tuyaCapabilities) &&
               device.tuyaCapabilities.some((cap) => cap.access === 'read_write' || cap.access === 'write_only')
             );
             const isControllable =
-              device.category === 'switches' ||
-              device.category === 'lighting' ||
-              Boolean(device.commandTopic) ||
-              device.protocol === 'zigbee2mqtt' ||
-              hasWritableTuyaControl;
+              caps.length > 0
+                ? hasWritableCapability
+                : (device.category === 'switches' ||
+                    device.category === 'lighting' ||
+                    Boolean(device.commandTopic) ||
+                    device.protocol === 'zigbee2mqtt' ||
+                    hasWritableTuyaControl);
             const isTuya = Boolean(device.tuyaDeviceId);
             const cloudCanRefresh = Boolean(
               isTuya &&
