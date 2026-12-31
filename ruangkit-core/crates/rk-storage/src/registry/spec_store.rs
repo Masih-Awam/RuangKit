@@ -142,6 +142,34 @@ pub fn update_cloud_command_result(
     Ok(())
 }
 
+pub fn set_command_dispatch_config_revision(
+    db: &Connection,
+    command_id: &str,
+    revision: i64,
+) -> Result<(), String> {
+    db.execute(
+        "UPDATE command_journal SET dispatch_config_revision=?2 WHERE id=?1",
+        params![command_id, revision],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub fn command_dispatch_config_revision(
+    db: &Connection,
+    command_id: &str,
+) -> Result<Option<i64>, String> {
+    Ok(db
+        .query_row(
+            "SELECT dispatch_config_revision FROM command_journal WHERE id=?1",
+            [command_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten())
+}
+
 pub fn cloud_config_revision(db: &Connection) -> Result<Option<i64>, String> {
     db.query_row(
         "SELECT config_revision FROM tuya_cloud_config WHERE id='default'",

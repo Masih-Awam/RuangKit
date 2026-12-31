@@ -345,6 +345,7 @@ CREATE TABLE IF NOT EXISTS command_journal(
   error_stage TEXT,
   error_kind TEXT,
   dispatch_generation INTEGER,
+  dispatch_config_revision INTEGER,
   UNIQUE(principal, request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_command_device ON command_journal(device_id, updated_at DESC);

@@ -379,3 +379,62 @@ async fn fenced_write_queued_across_reconnect_is_rejected_on_new_generation() {
     bad.port = 0;
     assert!(LocalSession::spawn(bad).is_err());
 }
+
+#[tokio::test]
+async fn in_flight_cancel_returns_uncertain_and_closes_stream_without_replay() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let key = *b"0123456789abcdef";
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut decoder = TuyaFrameDecoder::default();
+        let mut buf = BytesMut::new();
+        let raw = read_packet(&mut socket, &mut decoder, &mut buf).await;
+        let readiness = decode_frame(TuyaProtocolVersion::V33, &raw, &key, false).unwrap();
+        socket
+            .write_all(&query_response(
+                &key,
+                readiness.sequence,
+                json!({"0": true}),
+            ))
+            .await
+            .unwrap();
+        let raw = read_packet(&mut socket, &mut decoder, &mut buf).await;
+        let control = decode_frame(TuyaProtocolVersion::V33, &raw, &key, false).unwrap();
+        assert_eq!(control.command, 0x07);
+        // Never ACK; wait for the actor to close the contaminated stream.
+        let mut chunk = [0u8; 1];
+        let _ = tokio::time::timeout(Duration::from_secs(2), socket.read(&mut chunk)).await;
+    });
+    let handle = LocalSession::spawn(config(port)).unwrap();
+    let status = wait_ready(&handle).await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = {
+        let handle = handle.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            handle
+                .set_dp_fenced(
+                    201,
+                    json!("arm"),
+                    SetDpOptions {
+                        expected_generation: Some(status.generation),
+                        deadline: Some(tokio::time::Instant::now() + Duration::from_secs(5)),
+                        cancel: Some(cancel),
+                    },
+                )
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    cancel.cancel();
+    let error = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("cancel should resolve promptly")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.write_may_be_sent);
+    assert_eq!(error.code, TuyaLocalErrorCode::Cancelled);
+    handle.shutdown().await;
+    let _ = server.await;
+}

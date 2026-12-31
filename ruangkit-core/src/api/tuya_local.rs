@@ -279,8 +279,20 @@ async fn raw_dps_inner(
             }
         }
     }
-    match tokio::time::timeout(Duration::from_secs(5), handle.set_dp(dp_index, value)).await {
-        Ok(Ok(())) => Ok(json!({
+    let generation = handle.status().generation;
+    match handle
+        .set_dp_fenced(
+            dp_index,
+            value,
+            crate::tuya_session::SetDpOptions {
+                expected_generation: Some(generation),
+                deadline: Some(tokio::time::Instant::now() + Duration::from_secs(5)),
+                cancel: None,
+            },
+        )
+        .await
+    {
+        Ok(_) => Ok(json!({
             "ok": true,
             "deviceId": device_id,
             "dpIndex": dp_index,
@@ -288,7 +300,7 @@ async fn raw_dps_inner(
             "outcome": "accepted",
             "stateUpdated": false,
         })),
-        Ok(Err(error)) => {
+        Err(error) => {
             if error.write_may_be_sent {
                 return Err((
                     StatusCode::BAD_GATEWAY,
@@ -322,17 +334,6 @@ async fn raw_dps_inner(
                 ),
             ))
         }
-        Err(_) => Err((
-            StatusCode::GATEWAY_TIMEOUT,
-            ApiFailure::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                "Tuya device write outcome unknown",
-                "TUYA_UNKNOWN_OUTCOME",
-                "write_ack",
-                "Tuya device write acknowledgement timed out; outcome is uncertain and was not retried",
-                false,
-            ),
-        )),
     }
 }
 
@@ -448,6 +449,9 @@ pub(crate) async fn disconnect(
                 &state.core_id,
                 &native_id,
                 crate::domain::Availability::Offline,
+                &now_iso(),
+                None,
+                "disconnect",
             ) {
                 events.extend(list);
             }

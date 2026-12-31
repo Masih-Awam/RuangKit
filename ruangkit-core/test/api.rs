@@ -533,6 +533,7 @@ async fn appstate_command_repository_persists_typed_outcome_metadata() {
         None,
         None,
         Some(DispatchReceipt::default().generation.unwrap_or(77)),
+        None,
     )
     .await
     .unwrap()
@@ -546,6 +547,7 @@ async fn appstate_command_repository_persists_typed_outcome_metadata() {
         Some("TUYA_UNKNOWN_OUTCOME"),
         Some("write_ack"),
         Some("unknown_outcome"),
+        None,
         None,
     )
     .await

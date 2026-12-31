@@ -121,6 +121,7 @@ impl CommandRepository for AppState {
         error_stage: Option<&'a str>,
         error_kind: Option<&'a str>,
         dispatch_generation: Option<u64>,
+        sent_at: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
         Box::pin(async move {
             let db = self.db.lock().await;
@@ -133,7 +134,29 @@ impl CommandRepository for AppState {
                 error_stage,
                 error_kind,
                 dispatch_generation,
+                sent_at,
             )
+        })
+    }
+
+    fn record_dispatch_config_revision<'a>(
+        &'a self,
+        command_id: &'a str,
+        revision: i64,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let db = self.db.lock().await;
+            crate::registry::set_command_dispatch_config_revision(&db, command_id, revision)
+        })
+    }
+
+    fn confirm_from_fresh_state<'a>(
+        &'a self,
+        command_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        Box::pin(async move {
+            let db = self.db.lock().await;
+            crate::registry::confirm_command_from_fresh_state(&db, &self.core_id, command_id)
         })
     }
 
@@ -268,6 +291,18 @@ async fn select_dispatch_binding(
 
 use rusqlite::OptionalExtension;
 
+fn dispatch_deadline(expires_at: &str) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    let remaining = chrono::DateTime::parse_from_rfc3339(expires_at)
+        .ok()
+        .map(|time| time.with_timezone(&chrono::Utc))
+        .and_then(|expiry| (expiry - chrono::Utc::now()).to_std().ok())
+        .unwrap_or_else(|| std::time::Duration::from_secs(5));
+    now + remaining
+        .min(std::time::Duration::from_secs(5))
+        .max(std::time::Duration::from_millis(1))
+}
+
 fn local_failure(error: crate::tuya_local_error::TuyaLocalError) -> DispatchFailure {
     if error.write_may_be_sent {
         return DispatchFailure::unknown_outcome(
@@ -338,6 +373,7 @@ impl CommandDispatcher for AppState {
         device_id: &'a str,
         capability: &'a Capability,
         value: &'a Value,
+        expires_at: &'a str,
     ) -> BoxFuture<'a, Result<DispatchReceipt, DispatchFailure>> {
         Box::pin(async move {
             let device_value =
@@ -463,16 +499,14 @@ impl CommandDispatcher for AppState {
                         )
                         .map_err(local_failure)?;
                         let generation = handle.status().generation;
+                        let deadline = dispatch_deadline(expires_at);
                         let receipt = handle
                             .set_dp_fenced(
                                 crate::tuya_ir::DP_IR_CONTROL,
                                 Value::String(payload),
                                 crate::tuya_session::SetDpOptions {
                                     expected_generation: Some(generation),
-                                    deadline: Some(
-                                        tokio::time::Instant::now()
-                                            + std::time::Duration::from_secs(5),
-                                    ),
+                                    deadline: Some(deadline),
                                     cancel: None,
                                 },
                             )
@@ -480,6 +514,9 @@ impl CommandDispatcher for AppState {
                             .map_err(local_failure)?;
                         Ok(DispatchReceipt {
                             generation: Some(receipt.generation),
+                            sent_at: Some(receipt.sent_at),
+                            boundary_sequence: Some(receipt.boundary_sequence),
+                            config_revision: None,
                         })
                     } else {
                         let dp = binding
@@ -495,16 +532,14 @@ impl CommandDispatcher for AppState {
                                 )
                             })? as u32;
                         let generation = handle.status().generation;
+                        let deadline = dispatch_deadline(expires_at);
                         let receipt = handle
                             .set_dp_fenced(
                                 dp,
                                 device_value,
                                 crate::tuya_session::SetDpOptions {
                                     expected_generation: Some(generation),
-                                    deadline: Some(
-                                        tokio::time::Instant::now()
-                                            + std::time::Duration::from_secs(5),
-                                    ),
+                                    deadline: Some(deadline),
                                     cancel: None,
                                 },
                             )
@@ -512,6 +547,9 @@ impl CommandDispatcher for AppState {
                             .map_err(local_failure)?;
                         Ok(DispatchReceipt {
                             generation: Some(receipt.generation),
+                            sent_at: Some(receipt.sent_at),
+                            boundary_sequence: Some(receipt.boundary_sequence),
+                            config_revision: None,
                         })
                     }
                 }
@@ -528,7 +566,7 @@ impl CommandDispatcher for AppState {
                                 "Tuya Cloud capability mapping has no valid code",
                             )
                         })?;
-                    {
+                    let revision = {
                         let db = self.db.lock().await;
                         let ready = db
                             .query_row(
@@ -545,7 +583,23 @@ impl CommandDispatcher for AppState {
                                 "Tuya Cloud is not configured or disabled",
                             ));
                         }
-                    }
+                        let revision = crate::registry::cloud_config_revision(&db).ok().flatten();
+                        let synced: i64 = db
+                            .query_row(
+                                "SELECT COUNT(*) FROM tuya_cloud_devices WHERE id=?1 AND account_revision=COALESCE(?2,0)",
+                                rusqlite::params![&binding.native_id, revision],
+                                |row| row.get(0),
+                            )
+                            .unwrap_or(0);
+                        if synced == 0 {
+                            return Err(DispatchFailure::not_sent(
+                                "TUYA_CLOUD_INVENTORY_STALE",
+                                "validate_inventory",
+                                "Cloud inventory has not been synchronized for the active account configuration",
+                            ));
+                        }
+                        revision
+                    };
                     let (client, _, _) =
                         adapters::tuya_cloud_client(self).await.map_err(|message| {
                             DispatchFailure::not_sent("TUYA_CLOUD_UNAVAILABLE", "config", message)
@@ -554,31 +608,58 @@ impl CommandDispatcher for AppState {
                         code: code.to_owned(),
                         value: device_value,
                     }];
-                    let result = client.send_commands(&binding.native_id, &commands).await;
+                    // Recheck config revision immediately before network send.
                     {
                         let db = self.db.lock().await;
-                        match &result {
-                            Ok(()) => {
-                                let _ = crate::registry::update_cloud_command_result(
-                                    &db, "accepted", None,
-                                );
-                            }
-                            Err(error) => {
-                                let status = if error.write_may_be_sent() {
-                                    "unknown"
-                                } else {
-                                    "rejected"
-                                };
-                                let _ = crate::registry::update_cloud_command_result(
-                                    &db,
-                                    status,
-                                    Some(error.code()),
-                                );
+                        if crate::registry::cloud_config_revision(&db).ok().flatten() != revision {
+                            return Err(DispatchFailure::not_sent(
+                                "TUYA_CLOUD_CONFIG_CHANGED",
+                                "validate_cloud",
+                                "Tuya Cloud configuration changed before dispatch",
+                            ));
+                        }
+                    }
+                    let deadline = dispatch_deadline(expires_at);
+                    let result = match tokio::time::timeout_at(
+                        deadline,
+                        client.send_commands(&binding.native_id, &commands),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => Err(crate::tuya_cloud::TuyaCloudError::Transport),
+                    };
+                    {
+                        let db = self.db.lock().await;
+                        if crate::registry::cloud_config_revision(&db).ok().flatten() == revision {
+                            match &result {
+                                Ok(()) => {
+                                    let _ = crate::registry::update_cloud_command_result(
+                                        &db, "accepted", None,
+                                    );
+                                }
+                                Err(error) => {
+                                    let status = if error.write_may_be_sent() {
+                                        "unknown"
+                                    } else {
+                                        "rejected"
+                                    };
+                                    let _ = crate::registry::update_cloud_command_result(
+                                        &db,
+                                        status,
+                                        Some(error.code()),
+                                    );
+                                }
                             }
                         }
                     }
                     result.map_err(cloud_failure)?;
-                    Ok(DispatchReceipt { generation: None })
+                    Ok(DispatchReceipt {
+                        generation: None,
+                        sent_at: None,
+                        boundary_sequence: None,
+                        config_revision: revision,
+                    })
                 }
                 crate::registry::ADAPTER_ZIGBEE => {
                     let property = binding
@@ -629,7 +710,12 @@ impl CommandDispatcher for AppState {
                     )
                     .await
                     .map_err(|error| publish_failure(&error))?;
-                    Ok(DispatchReceipt { generation: None })
+                    Ok(DispatchReceipt {
+                        generation: None,
+                        sent_at: None,
+                        boundary_sequence: None,
+                        config_revision: None,
+                    })
                 }
                 crate::registry::ADAPTER_GENERIC_MQTT => {
                     let topic = binding
@@ -669,7 +755,12 @@ impl CommandDispatcher for AppState {
                     )
                     .await
                     .map_err(|error| publish_failure(&error))?;
-                    Ok(DispatchReceipt { generation: None })
+                    Ok(DispatchReceipt {
+                        generation: None,
+                        sent_at: None,
+                        boundary_sequence: None,
+                        config_revision: None,
+                    })
                 }
                 _ => Err(DispatchFailure::not_sent(
                     "TUYA_UNSUPPORTED_ADAPTER",
@@ -682,6 +773,7 @@ impl CommandDispatcher for AppState {
 
     fn confirm<'a>(
         &'a self,
+        command_id: &'a str,
         device_id: &'a str,
         binding: &'a DispatchBinding,
     ) -> BoxFuture<'a, ()> {
@@ -707,7 +799,17 @@ impl CommandDispatcher for AppState {
             } else if binding.adapter == crate::registry::ADAPTER_TUYA_CLOUD {
                 let revision_before = {
                     let db = self.db.lock().await;
-                    crate::registry::cloud_config_revision(&db).ok().flatten()
+                    let current = crate::registry::cloud_config_revision(&db).ok().flatten();
+                    let expected =
+                        crate::registry::command_dispatch_config_revision(&db, command_id)
+                            .ok()
+                            .flatten();
+                    if let Some(expected) = expected {
+                        if current != Some(expected) {
+                            return;
+                        }
+                    }
+                    current
                 };
                 let Ok((client, _, _)) = adapters::tuya_cloud_client(self).await else {
                     return;

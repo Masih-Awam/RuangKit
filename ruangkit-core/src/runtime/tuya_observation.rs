@@ -280,6 +280,9 @@ pub(crate) fn observe_local_availability_locked(
     core_id: &str,
     native_id: &str,
     availability: Availability,
+    observed_at: &str,
+    generation: Option<u64>,
+    source: &str,
 ) -> Result<Vec<CanonicalEvent>, String> {
     let Some(canonical_id) = canonical_for_native(db, registry::ADAPTER_TUYA_LOCAL, native_id)?
     else {
@@ -294,12 +297,12 @@ pub(crate) fn observe_local_availability_locked(
         &canonical_id,
         &Map::new(),
         Some(availability),
-        &registry::now_iso(),
+        observed_at,
         Some(&ObservationEvidence {
             adapter: registry::ADAPTER_TUYA_LOCAL.into(),
             native_id: native_id.to_owned(),
-            generation: None,
-            source: "availability".into(),
+            generation,
+            source: source.to_owned(),
         }),
     )?;
     Ok(outcome.events)

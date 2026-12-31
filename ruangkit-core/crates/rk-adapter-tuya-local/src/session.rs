@@ -329,9 +329,14 @@ impl LocalSession {
     }
 
     pub async fn set_dp(&self, dp: u32, value: Value) -> Result<(), TuyaLocalError> {
-        self.set_dp_fenced(dp, value, SetDpOptions::default())
-            .await
-            .map(|_| ())
+        // Safe default for legacy callers: fence to the current generation and
+        // bound the whole request by the session request timeout.
+        let options = SetDpOptions {
+            expected_generation: Some(self.status().generation),
+            deadline: Some(Instant::now() + self.request_timeout),
+            cancel: None,
+        };
+        self.set_dp_fenced(dp, value, options).await.map(|_| ())
     }
 
     pub async fn set_dp_fenced(
@@ -348,9 +353,17 @@ impl LocalSession {
             ));
         }
         let wait = match options.deadline {
-            Some(deadline) => deadline
-                .saturating_duration_since(Instant::now())
-                .saturating_add(self.request_timeout),
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(TuyaLocalError::new(
+                        TuyaLocalErrorCode::LanTimeout,
+                        "deadline_before_send",
+                        "Tuya write deadline elapsed before queueing",
+                    ));
+                }
+                remaining.saturating_add(Duration::from_millis(100))
+            }
             None => self.request_timeout,
         };
         let (reply, response) = oneshot::channel();
@@ -431,6 +444,7 @@ struct Pending {
     reply: Option<oneshot::Sender<Result<Value, TuyaLocalError>>>,
     set_reply: Option<oneshot::Sender<Result<SendReceipt, TuyaLocalError>>>,
     receipt: Option<SendReceipt>,
+    cancel: Option<tokio_util::sync::CancellationToken>,
 }
 
 impl Pending {

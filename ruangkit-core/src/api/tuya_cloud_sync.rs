@@ -352,7 +352,7 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
                     _ => String::new(),
                 };
                 db.execute(
-                    "INSERT INTO tuya_cloud_devices(id,name,category,product_name,product_id,spec_version,online,ip,status_json,local_key,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,product_id=CASE WHEN excluded.product_id!='' THEN excluded.product_id ELSE tuya_cloud_devices.product_id END,spec_version=CASE WHEN excluded.spec_version!='' THEN excluded.spec_version ELSE tuya_cloud_devices.spec_version END,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,local_key=CASE WHEN excluded.local_key!='' THEN excluded.local_key ELSE tuya_cloud_devices.local_key END,updated_at=excluded.updated_at",
+                    "INSERT INTO tuya_cloud_devices(id,name,category,product_name,product_id,spec_version,online,ip,status_json,local_key,account_revision,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,?11) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,product_id=CASE WHEN excluded.product_id!='' THEN excluded.product_id ELSE tuya_cloud_devices.product_id END,spec_version=CASE WHEN excluded.spec_version!='' THEN excluded.spec_version ELSE tuya_cloud_devices.spec_version END,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,local_key=CASE WHEN excluded.local_key!='' THEN excluded.local_key ELSE tuya_cloud_devices.local_key END,account_revision=excluded.account_revision,updated_at=excluded.updated_at",
                     rusqlite::params![
                         device.id,
                         device.name,
@@ -364,7 +364,8 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
                         device.ip,
                         status,
                         encrypted_key,
-                        now
+                        now,
+                        initial.revision
                     ],
                 )
                 .map_err(|error| CommitError::storage("persist_inventory", error.to_string()))?;
