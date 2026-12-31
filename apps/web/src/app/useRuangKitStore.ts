@@ -157,7 +157,8 @@ export function useRuangKitStore() {
             problem,
           });
         }
-        const is5xx = problem.status >= 500;
+        const isLocalProblem = problem.errorCode?.startsWith('ws-') === true;
+        const is5xx = !isLocalProblem && problem.status >= 500;
         pushToast({
           tone: 'error',
           title: is5xx ? 'Server Error' : problem.title,

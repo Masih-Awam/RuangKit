@@ -247,7 +247,10 @@ export class WebSocketGateway implements IRealtimeHub {
             payload: { action },
           });
         } catch (err) {
-          if (err instanceof AppError && err.status < 500) {
+          const detailed =
+            err instanceof AppError &&
+            (err.status < 500 || err.slug === 'upstream-core-error' || err.slug === 'core-client-error');
+          if (detailed && err instanceof AppError) {
             this.sendProblem(
               clientId,
               createProblem(
@@ -261,6 +264,15 @@ export class WebSocketGateway implements IRealtimeHub {
               ),
               traceparent
             );
+            if (err.status >= 500) {
+              this.traceLogger.record({
+                status: err.status,
+                traceparent,
+                source: 'ws',
+                location: `/ws#${action}`,
+                error: err,
+              });
+            }
             return;
           }
 
