@@ -158,6 +158,8 @@ function makePasswordFileContainer(dir) {
     const args = [
       'run',
       '--rm',
+      '--user',
+      '1883:1883',
       '-v',
       `${dir}:/mosquitto/config${volumeSuffix}`,
       '--entrypoint',
@@ -193,6 +195,8 @@ async function startBroker(dir) {
         'run',
         '-d',
         '--rm',
+        '--user',
+        '1883:1883',
         '--name',
         containerName,
         '-p',
@@ -374,6 +378,7 @@ async function main() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-mosquitto-it-'));
   const brokerDir = path.join(tempDir, 'broker');
   fs.mkdirSync(brokerDir, { recursive: true });
+  fs.chmodSync(brokerDir, 0o777);
   let broker;
   let core;
   const clients = [];

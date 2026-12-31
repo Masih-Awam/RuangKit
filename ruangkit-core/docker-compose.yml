@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: mosquitto
-    image: ruangkit-mosquitto:2.0.22
+    image: ruangkit-mosquitto:2.1.4
     container_name: ruangkit-mosquitto
     restart: unless-stopped
     init: true
@@ -57,7 +57,11 @@ services:
     stop_grace_period: 20s
 
   zigbee2mqtt:
-    image: koenkk/zigbee2mqtt:2.3.0@sha256:42de8c55dc578a8404a18c43aeb2b7c75be7988179abe9a8195d99a9e7ebb917
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: zigbee2mqtt
+    image: ruangkit-zigbee2mqtt:2.14.4
     container_name: ruangkit-z2m
     restart: unless-stopped
     init: true
