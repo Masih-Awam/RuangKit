@@ -14,7 +14,8 @@ import {
 import { AppState, Device, DeviceCategory } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
-import { ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
+import { LazyChunkError, ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
+import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 
 const TuyaIrModal = lazy(() =>
@@ -478,21 +479,34 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         onPageSizeChange={pagination.setPageSize}
       />
       {irDevice && (
-        <Suspense fallback={<ModalSkeleton label="Loading Local IR" />}>
-          <TuyaIrModal
-            token={token}
-            coreId={irDevice.coreId || state.activeCoreId}
-            device={{
-              id: irDevice.tuyaCanonicalDeviceId || '',
-              name: irDevice.name,
-              coreId: irDevice.tuyaCanonicalCoreId,
-              tuyaMode: irDevice.tuyaMode,
-              irProfile: irDevice.tuyaIrProfile,
-              online: irDevice.online,
-            }}
-            onClose={() => setIrDeviceId(null)}
-          />
-        </Suspense>
+        <ErrorBoundary
+          fallback={
+            <LazyChunkError
+              label="Local IR failed to load"
+              onClose={() => setIrDeviceId(null)}
+            />
+          }
+        >
+          <Suspense
+            fallback={
+              <ModalSkeleton label="Loading Local IR" onClose={() => setIrDeviceId(null)} />
+            }
+          >
+            <TuyaIrModal
+              token={token}
+              coreId={irDevice.coreId || state.activeCoreId}
+              device={{
+                id: irDevice.tuyaCanonicalDeviceId || '',
+                name: irDevice.name,
+                coreId: irDevice.tuyaCanonicalCoreId,
+                tuyaMode: irDevice.tuyaMode,
+                irProfile: irDevice.tuyaIrProfile,
+                online: irDevice.online,
+              }}
+              onClose={() => setIrDeviceId(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </div>
   );

@@ -8,6 +8,7 @@ import { ToastContainer } from '../shared/ui/ToastContainer.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import {
   AuthBootSkeleton,
+  LazyChunkError,
   ModalSkeleton,
   RouteSkeleton,
   type SkeletonVariant,
@@ -40,38 +41,10 @@ interface LazyModalProps {
 
 function LazyModal({ loadingLabel, errorLabel, onClose, children }: LazyModalProps) {
   return (
-    <ErrorBoundary
-      fallback={(retry) => (
-        <div
-          role="alert"
-          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
-        >
-          <div className="pointer-events-auto w-full max-w-sm space-y-3 rounded-2xl border border-border bg-surface p-5 text-center shadow-modal">
-            <p className="text-sm font-semibold text-ink">{errorLabel}</p>
-            <p className="text-xs text-ink-muted">
-              This dialog could not be loaded. Check your connection and try again.
-            </p>
-            <div className="flex justify-center gap-2">
-              <button
-                type="button"
-                onClick={retry}
-                className="rounded-full bg-secondary px-3.5 py-1.5 text-xs font-semibold text-ink hover:bg-secondary-hover"
-              >
-                Try again
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-on-primary hover:bg-primary-hover"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    >
-      <Suspense fallback={<ModalSkeleton label={loadingLabel} />}>{children}</Suspense>
+    <ErrorBoundary fallback={<LazyChunkError label={errorLabel} onClose={onClose} />}>
+      <Suspense fallback={<ModalSkeleton label={loadingLabel} onClose={onClose} />}>
+        {children}
+      </Suspense>
     </ErrorBoundary>
   );
 }
@@ -385,30 +358,21 @@ export default function App() {
             <main className="flex min-h-0 min-w-0 flex-1 flex-col">
               <ErrorBoundary
                 key={activeTab}
-                fallback={(retry) => (
+                fallback={
                   <div
                     role="alert"
                     className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error-border bg-error-bg px-4 py-3 text-xs text-error"
                   >
-                    <span>This section failed to load. Check your connection and try again.</span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={retry}
-                        className="rounded-full bg-surface px-3 py-1.5 text-[11px] font-semibold text-ink border border-border-strong"
-                      >
-                        Try again
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => window.location.reload()}
-                        className="rounded-full bg-primary px-3 py-1.5 text-[11px] font-semibold text-on-primary"
-                      >
-                        Reload page
-                      </button>
-                    </div>
+                    <span>This section failed to load. Reload the page or switch sections.</span>
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="rounded-full bg-primary px-3 py-1.5 text-[11px] font-semibold text-on-primary"
+                    >
+                      Reload page
+                    </button>
                   </div>
-                )}
+                }
               >
               <Suspense fallback={<RouteSkeleton variant={routeSkeletonVariant(activeTab)} />}>
               {activeTab === 'dashboard' && (

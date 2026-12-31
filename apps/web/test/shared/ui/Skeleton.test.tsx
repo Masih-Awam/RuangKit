@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
 import {
   AuthBootSkeleton,
   ChartSkeleton,
   DashboardSkeleton,
   DeviceCardsSkeleton,
   FormSkeleton,
+  LazyChunkError,
   ModalSkeleton,
   RouteSkeleton,
   TableListSkeleton,
@@ -43,15 +44,134 @@ describe('shared loading skeletons', () => {
     expect(container.querySelector('[data-loading-shape="list"]')).not.toBeNull();
   });
 
-  it('renders modal and auth boot placeholders without intercepting pointer events', () => {
-    const { rerender } = render(<ModalSkeleton label="Loading test dialog" />);
-    const modalStatus = screen.getByRole('status', { name: 'Loading test dialog' });
-    expect(modalStatus).toHaveAttribute('aria-busy', 'true');
-    expect(modalStatus.className).toContain('pointer-events-none');
-
-    rerender(<AuthBootSkeleton />);
+  it('renders auth boot placeholder with non-modal status semantics', () => {
+    render(<AuthBootSkeleton />);
     const authStatus = screen.getByRole('status', { name: 'Checking your session' });
     expect(authStatus).toHaveAttribute('aria-busy', 'true');
     expect(authStatus.querySelectorAll('.rk-skeleton').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('renders modal skeletons as real modal dialogs that intercept background interaction', () => {
+    const onClose = vi.fn();
+    const { container } = render(
+      <ModalSkeleton label="Loading test dialog" onClose={onClose} />
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Loading test dialog' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toHaveAttribute('aria-busy', 'true');
+    expect(dialog.className).not.toContain('pointer-events-none');
+    expect(screen.getByRole('status', { name: 'Loading test dialog' })).toBeInTheDocument();
+    for (const skeleton of container.querySelectorAll('.rk-skeleton')) {
+      expect(skeleton).toHaveAttribute('aria-hidden', 'true');
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports Escape, backdrop dismissal, focus trapping, and focus restoration on modal skeletons', () => {
+    const onClose = vi.fn();
+    function Harness({ open }: { open: boolean }) {
+      return (
+        <>
+          <button type="button">Open modal</button>
+          {open && <ModalSkeleton label="Loading pending dialog" onClose={onClose} />}
+        </>
+      );
+    }
+    const { rerender } = render(<Harness open={false} />);
+    const trigger = screen.getByRole('button', { name: 'Open modal' });
+    trigger.focus();
+
+    rerender(<Harness open />);
+    const closeButton = screen.getByRole('button', { name: 'Close dialog' });
+    expect(closeButton).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(closeButton).toHaveFocus();
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(closeButton).toHaveFocus();
+
+    // Clicking inside the dialog card does not dismiss; clicking the backdrop does.
+    fireEvent.click(screen.getByRole('status'));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('dialog'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(<Harness open={false} />);
+    expect(trigger).toHaveFocus();
+
+    // Reopen and dismiss with Escape.
+    trigger.focus();
+    rerender(<Harness open />);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not steal focus from another active element when modal skeleton unmounts', () => {
+    function Harness({ open }: { open: boolean }) {
+      return (
+        <>
+          <button type="button">Trigger</button>
+          <button type="button">Other control</button>
+          {open && <ModalSkeleton label="Loading pending dialog" onClose={vi.fn()} />}
+        </>
+      );
+    }
+    const { rerender } = render(<Harness open />);
+    const other = screen.getByRole('button', { name: 'Other control' });
+    other.focus();
+    rerender(<Harness open={false} />);
+    expect(other).toHaveFocus();
+  });
+
+  it('offers reload and close for rejected modal chunks without misleading retry', () => {
+    const onClose = vi.fn();
+    const onReload = vi.fn();
+    render(
+      <LazyChunkError
+        label="Add Device failed to load"
+        onClose={onClose}
+        onReload={onReload}
+      />
+    );
+    const alertDialog = screen.getByRole('alertdialog', {
+      name: 'Add Device failed to load',
+    });
+    expect(alertDialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
+
+    const closeButton = screen.getByRole('button', { name: 'Close' });
+    expect(closeButton).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload page' }));
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(closeButton);
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders inline pane chunk errors with back and reload actions', () => {
+    const onClose = vi.fn();
+    const onReload = vi.fn();
+    render(
+      <LazyChunkError
+        modal={false}
+        label="Core console failed to load"
+        closeLabel="Back to Core logs"
+        onClose={onClose}
+        onReload={onReload}
+      />
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Core console failed to load');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Core logs' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Reload page' }));
+    expect(onReload).toHaveBeenCalledTimes(1);
   });
 });
