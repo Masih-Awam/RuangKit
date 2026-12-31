@@ -16,7 +16,7 @@ import { getAccentStyle, getButtonPinValue, getSceneIcon } from './helpers.ts';
 interface DashboardBottomStripProps {
   state: AppState;
   visibleWidgets: DashboardWidget[];
-  customizeMode: boolean;
+  editMode: boolean;
   onNavigate: (tab: NavTab) => void;
   onRunScene: (sceneId: string) => void;
   onOpenAddWidget: () => void;
@@ -27,7 +27,7 @@ interface DashboardBottomStripProps {
 export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
   state,
   visibleWidgets,
-  customizeMode,
+  editMode,
   onNavigate,
   onRunScene,
   onOpenAddWidget,
@@ -42,7 +42,8 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
         <button
           type="button"
           onClick={() => onNavigate('automations')}
-          className="text-xs font-medium text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white"
+          disabled={editMode}
+          className="text-xs font-medium text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white disabled:opacity-40 disabled:cursor-default"
         >
           Manage
         </button>
@@ -57,8 +58,11 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
             <button
               key={scene.id}
               type="button"
-              onClick={() => onRunScene(scene.id)}
-              className="w-full rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors"
+              onClick={() => {
+                if (!editMode) onRunScene(scene.id);
+              }}
+              disabled={editMode}
+              className="w-full rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors disabled:opacity-55 disabled:cursor-default"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
@@ -145,19 +149,22 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {widget.type === 'toggle' && mcu && pin && (
-                      <ToggleSwitch checked={Boolean(val)} onChange={() => onUpdateVirtualPin(mcu.id, pin.pin, !val)} ariaLabel={widget.title} size="sm" />
+                      <ToggleSwitch checked={Boolean(val)} disabled={editMode} onChange={() => { if (!editMode) onUpdateVirtualPin(mcu.id, pin.pin, !val); }} ariaLabel={widget.title} size="sm" />
                     )}
                     {widget.type === 'button' && mcu && pin && (
                       <button
                         type="button"
-                        onClick={() => onUpdateVirtualPin(mcu.id, pin.pin, getButtonPinValue(widget, pin))}
+                        onClick={() => {
+                          if (!editMode) onUpdateVirtualPin(mcu.id, pin.pin, getButtonPinValue(widget, pin));
+                        }}
+                        disabled={editMode}
                         aria-label={`Activate ${widget.title}`}
-                        className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold"
+                        className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold disabled:opacity-50 disabled:cursor-default"
                       >
                         Activate
                       </button>
                     )}
-                    {customizeMode && (
+                    {editMode && (
                       <button
                         type="button"
                         onClick={() => {
@@ -182,9 +189,12 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                       max={numericMax}
                       step={pin.dataType === 'integer' ? 1 : 'any'}
                       value={numericValue}
+                      disabled={editMode}
                       aria-label={`${widget.title} level`}
-                      onChange={(event) => onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value))}
-                      className="min-w-0 flex-1 accent-[#559129]"
+                      onChange={(event) => {
+                        if (!editMode) onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value));
+                      }}
+                      className="min-w-0 flex-1 accent-[#559129] disabled:opacity-50"
                     />
                     <span className="tabular-nums">{numericMax} {widget.unit ?? pin?.unit ?? ''}</span>
                   </label>

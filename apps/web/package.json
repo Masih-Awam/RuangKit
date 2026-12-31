@@ -14,7 +14,8 @@
     "@ruangkit/contracts": "1.0.0",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
-    "react-dom": "^19.0.1"
+    "react-dom": "^19.0.1",
+    "react-grid-layout": "^3.1.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
