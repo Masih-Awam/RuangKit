@@ -438,12 +438,16 @@ export default function App() {
                   state={state}
                   onRunScene={actions.runScene}
                   onAddScene={actions.addScene}
+                  onUpdateScene={actions.updateScene}
                   onDeleteScene={actions.deleteScene}
                   onToggleAutomation={actions.toggleAutomation}
                   onTestRunAutomation={actions.testRunAutomation}
                   onAddAutomation={actions.addAutomation}
+                  onUpdateAutomation={actions.updateAutomation}
                   onDeleteAutomation={actions.deleteAutomation}
                   onNotifyError={notifyFormError}
+                  token={token}
+                  commandResult={commandResult}
                 />
               )}
 
