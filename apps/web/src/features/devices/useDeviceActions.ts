@@ -38,6 +38,11 @@ export function useDeviceActions(
       [send]
     ),
     toggleGroup: useCallback((groupId: string) => send('group:toggle', { groupId }), [send]),
+    refreshCloudDevice: useCallback(
+      (deviceId: string, force = false) => send('tuya:cloud:refresh', { deviceId, force }),
+      [send]
+    ),
+    syncCloud: useCallback(() => send('tuya:cloud:sync', {}), [send]),
     addDeviceGroup: useCallback(
       (group: Omit<DeviceGroup, 'id'>) => send('group:add', group),
       [send]

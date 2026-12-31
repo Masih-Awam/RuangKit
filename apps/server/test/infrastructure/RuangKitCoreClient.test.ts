@@ -616,7 +616,9 @@ describe('RuangKitCoreClient canonical device commands', () => {
       id: 'cmd_0123456789abcdef0123456789abcdef',
       status: 'accepted',
     }), { status: 202, headers: { 'content-type': 'application/json' } }));
-    await client.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true, 'tp');
+    const submitted = await client.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true, 'tp');
+    expect(submitted).toMatchObject({ id: 'cmd_0123456789abcdef0123456789abcdef', status: 'accepted' });
+    expect(submitted.requestId).toMatch(/^devcmd_[0-9a-f]{32}$/);
     const [url, init] = fetchSpy.mock.calls.at(-1)!;
     expect(String(url)).toContain('/api/v1/devices/d_0123456789abcdef01234567/command');
     expect(init?.method).toBe('POST');
@@ -626,6 +628,61 @@ describe('RuangKitCoreClient canonical device commands', () => {
     expect(body.requestId).toMatch(/^devcmd_[0-9a-f]{32}$/);
     const unconfigured = new RuangKitCoreClient();
     await expect(unconfigured.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true)).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+  });
+});
+
+describe('RuangKitCoreClient manual Cloud endpoints and configuration fields', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('calls explicit refresh/verify/usage endpoints and forwards quota policy fields without hidden calls', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    fetchSpy.mockResolvedValueOnce(json({
+      version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+      zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+    }));
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(json({ ok: true, devices: [], tuyaCloudStatus: { cloudStatus: 'configured' } }));
+    await client.configureTuyaCloud({
+      region: 'sg', clientId: 'id', clientSecret: 'secret', uid: 'u',
+      enabled: true, localDailyBudget: 25, refreshCooldownSeconds: 8,
+    });
+    const configCall = fetchSpy.mock.calls.at(-1)!;
+    expect(JSON.parse(String(configCall[1]?.body))).toMatchObject({
+      region: 'sg', clientId: 'id', clientSecret: 'secret', uid: 'u',
+      enabled: true, localDailyBudget: 25, refreshCooldownSeconds: 8,
+    });
+    const before = fetchSpy.mock.calls.length;
+    fetchSpy.mockResolvedValueOnce(json({ ok: true, observedAt: '2026-12-31T00:00:00.000Z' }));
+    expect(await client.refreshTuyaCloudDevice('d_0123456789abcdef01234567', { force: true }, 'tp-refresh')).toEqual({
+      ok: true, observedAt: '2026-12-31T00:00:00.000Z',
+    });
+    const refreshCall = fetchSpy.mock.calls.at(-1)!;
+    expect(String(refreshCall[0])).toContain('/api/v1/tuya/cloud/devices/d_0123456789abcdef01234567/refresh');
+    expect(JSON.parse(String(refreshCall[1]?.body))).toEqual({ force: true });
+    fetchSpy.mockResolvedValueOnce(json({ ok: true, verifiedAt: '2026-12-31T00:00:01.000Z' }));
+    await client.verifyTuyaCloud({ force: false }, 'tp-verify');
+    const verifyCall = fetchSpy.mock.calls.at(-1)!;
+    expect(String(verifyCall[0])).toContain('/api/v1/tuya/cloud/verify');
+    expect(JSON.parse(String(verifyCall[1]?.body))).toEqual({ force: false });
+    fetchSpy.mockResolvedValueOnce(json({ manualOnly: true, today: { attempts: 2 } }));
+    const usage = await client.tuyaCloudRequest<{ manualOnly: boolean }>(
+      'GET', '/api/v1/tuya/cloud/usage', undefined, 'tp-usage'
+    );
+    expect(usage).toEqual({ status: 200, data: { manualOnly: true, today: { attempts: 2 } } });
+    expect(fetchSpy.mock.calls.length - before).toBe(3);
+    const unconfigured = new RuangKitCoreClient();
+    await expect(unconfigured.refreshTuyaCloudDevice('d_0123456789abcdef01234567', {})).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+    await expect(unconfigured.verifyTuyaCloud({})).rejects.toMatchObject({ slug: 'core-unconfigured' });
+    await expect(unconfigured.tuyaCloudRequest('GET', '/api/v1/tuya/cloud/usage', undefined)).rejects.toMatchObject({
       slug: 'core-unconfigured',
     });
   });

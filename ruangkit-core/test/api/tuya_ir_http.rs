@@ -2,6 +2,7 @@ use super::*;
 use crate::tuya::{
     decode_frame, encode_application_payload, encode_frame, TuyaFrameDecoder, TuyaProtocolVersion,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bytes::BytesMut;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -239,6 +240,50 @@ async fn http_ir_learn_cleanup_remediation_and_press_playback_through_mock_actor
     assert_eq!(s, StatusCode::OK);
     assert!(!codes.to_string().contains(raw_secret));
     let code_id = codes["codes"][0]["id"].as_str().unwrap().to_owned();
+    // Portable backup/restore roundtrip on the mock actor keeps stable code/action
+    // IDs and performs no IR transmission until the separate explicit press below.
+    let (s, exported, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/local/ir/export",
+        Some(ADMIN),
+        Some(json!({"deviceId": canonical_id})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{exported}");
+    assert!(exported.to_string().contains(raw_secret));
+    let encoded = STANDARD.encode(serde_json::to_vec(&exported).unwrap());
+    let (s, imported, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/local/ir/import",
+        Some(ADMIN),
+        Some(
+            json!({"deviceId": canonical_id, "libraryBase64": encoded, "onConflict": "overwrite"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{imported}");
+    assert_eq!(imported["updatedCommands"], 1);
+    assert!(!imported.to_string().contains(raw_secret));
+    let (_, codes_after, _) = call(
+        &state,
+        Method::GET,
+        &format!("/api/v1/tuya/local/ir/remotes/{remote_id}/codes"),
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    assert_eq!(codes_after["codes"][0]["id"], code_id);
+    assert_eq!(
+        actions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.as_str() == "send_ir")
+            .count(),
+        0
+    );
     let (s, _, _) = call(
         &state,
         Method::POST,

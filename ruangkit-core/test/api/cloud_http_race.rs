@@ -7,8 +7,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Semaphore};
 
-static CLOUD_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 struct CloudBaseGuard;
 impl Drop for CloudBaseGuard {
     fn drop(&mut self) {
@@ -257,7 +255,7 @@ async fn cloud_http_rotation_during_inflight_response_fences_old_command_and_hea
 }
 
 #[tokio::test]
-async fn cloud_http_fresh_current_revision_confirms_fresh_command_and_missing_receipt_never_fetches(
+async fn cloud_http_fresh_current_revision_confirms_only_on_explicit_refresh_and_missing_receipt_never_fetches(
 ) {
     let _serial = CLOUD_TEST_LOCK.lock().await;
     let state = test_state();
@@ -329,6 +327,21 @@ async fn cloud_http_fresh_current_revision_confirms_fresh_command_and_missing_re
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
     let command_id = accepted["id"].as_str().unwrap().to_owned();
+    let dispatched = wait_command_status(&state, &command_id, "dispatched").await;
+    assert_eq!(dispatched["status"], "dispatched");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(mock.command_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.status_hits.load(Ordering::SeqCst), 0);
+    let (refresh_status, refresh_body, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v1/tuya/cloud/devices/{canonical}/refresh"),
+        Some(ADMIN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(refresh_status, StatusCode::OK, "{refresh_body}");
+    assert_eq!(refresh_body["vendorRequestMade"], true);
     let terminal = wait_command_status(&state, &command_id, "confirmed").await;
     assert_eq!(terminal["status"], "confirmed");
     assert_eq!(mock.command_hits.load(Ordering::SeqCst), 1);

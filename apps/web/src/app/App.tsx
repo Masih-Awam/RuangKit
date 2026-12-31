@@ -269,6 +269,8 @@ export default function App() {
                   onToggleFavorite={actions.toggleFavoriteDevice}
                   onDeleteDevice={actions.deleteDevice}
                   onToggleGroup={actions.toggleGroup}
+                  onRefreshCloudDevice={actions.refreshCloudDevice}
+                  onSyncCloud={actions.syncCloud}
                   onOpenProvision={openProvision}
                   onOpenRoomManager={openRoomManager}
                   token={token}

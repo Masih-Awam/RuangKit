@@ -81,7 +81,11 @@ async fn tuya_cli_help_and_new_namespaced_arguments_validate_before_http() {
     let help = String::from_utf8(out).unwrap();
     assert!(help.contains("tuya local status"));
     assert!(help.contains("tuya local ir learn"));
+    assert!(help.contains("tuya local ir export"));
+    assert!(help.contains("tuya local ir import"));
     assert!(help.contains("tuya cloud configure"));
+    assert!(help.contains("tuya cloud refresh"));
+    assert!(help.contains("tuya cloud verify"));
     assert!(help.contains("--import-cloud-key"));
     assert!(help.contains("never a plaintext argument"));
     for bad in [
@@ -110,6 +114,22 @@ async fn tuya_cli_help_and_new_namespaced_arguments_validate_before_http() {
             "2",
         ],
         vec!["cloud", "configure"],
+        vec!["cloud", "refresh"],
+        vec!["cloud", "refresh", "bad-id"],
+        vec!["cloud", "verify", "extra"],
+        vec!["cloud", "sync", "--bogus"],
+        vec!["local", "ir", "export", "bad-id", "--output", "/tmp/x"],
+        vec!["local", "ir", "export", "d_0123456789abcdef01234567"],
+        vec![
+            "local",
+            "ir",
+            "import",
+            "d_0123456789abcdef01234567",
+            "--input",
+            "/tmp/missing",
+            "--on-conflict",
+            "bad",
+        ],
         vec!["local", "disconnect", "bad\nid"],
         vec!["local", "discover", "--unknown-flag", "x"],
     ] {

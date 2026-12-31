@@ -436,3 +436,40 @@ export function getTuyaIrCommandRequest(token: string, coreId: string, commandId
     token, coreId, 'GET', `commands/${encodeURIComponent(commandId)}`, undefined, signal
   );
 }
+export function exportTuyaIrLibraryRequest(
+  token: string,
+  coreId: string,
+  deviceId: string,
+  selection?: { remotes?: string[]; commands?: string[] },
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrLibraryDocument>(
+    token, coreId, 'POST', 'export', { deviceId, ...(selection ?? {}) }, signal
+  );
+}
+
+export function previewTuyaIrImportRequest(
+  token: string,
+  coreId: string,
+  deviceId: string,
+  libraryBase64: string,
+  onConflict: import('@ruangkit/contracts').TuyaIrImportMode = 'reject',
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrImportSummary>(
+    token, coreId, 'POST', 'import/preview', { deviceId, libraryBase64, onConflict }, signal
+  );
+}
+
+export function importTuyaIrLibraryRequest(
+  token: string,
+  coreId: string,
+  deviceId: string,
+  libraryBase64: string,
+  onConflict: import('@ruangkit/contracts').TuyaIrImportMode = 'reject',
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrImportSummary>(
+    token, coreId, 'POST', 'import', { deviceId, libraryBase64, dryRun: false, onConflict }, signal
+  );
+}

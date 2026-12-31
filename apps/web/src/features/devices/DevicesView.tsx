@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Cpu,
   Gauge,
@@ -25,6 +25,8 @@ interface DevicesViewProps {
   onToggleFavorite: (deviceId: string) => void;
   onDeleteDevice: (deviceId: string) => void;
   onToggleGroup: (groupId: string) => void;
+  onRefreshCloudDevice?: (deviceId: string, force?: boolean) => void;
+  onSyncCloud?: () => void;
   onOpenProvision: () => void;
   onOpenRoomManager: () => void;
   token?: string | null;
@@ -76,13 +78,65 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onToggleFavorite,
   onDeleteDevice,
   onToggleGroup,
+  onRefreshCloudDevice,
+  onSyncCloud,
   onOpenProvision,
   onOpenRoomManager,
   token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
   const [irDeviceId, setIrDeviceId] = useState<string | null>(null);
+  const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, boolean>>({});
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const lastRefreshSeen = useRef<string | null | undefined>(undefined);
+  const lastSyncSeen = useRef<string | undefined>(undefined);
   const irDevice = irDeviceId ? state.devices.find((device) => device.id === irDeviceId) ?? null : null;
+  const cloudUsage = state.tuyaStatus?.requestUsage;
+  const retryBlocked = Boolean(
+    cloudUsage?.retryAfterUntil && Number.isFinite(Date.parse(cloudUsage.retryAfterUntil)) &&
+    Date.parse(cloudUsage.retryAfterUntil) > Date.now()
+  );
+  const cloudGuardBlocked = Boolean(cloudUsage?.exhaustedCode || cloudUsage?.budget?.exhausted || retryBlocked);
+  const cooldownMs = Math.max(0, (cloudUsage?.refreshCooldownSeconds ?? 5) * 1000);
+  const lastRefreshMs = cloudUsage?.lastRefreshAt ? Date.parse(cloudUsage.lastRefreshAt) : NaN;
+  const cloudCooldown = Number.isFinite(lastRefreshMs) && Date.now() - lastRefreshMs < cooldownMs;
+
+  useEffect(() => {
+    const latest = cloudUsage?.lastRefreshAt ?? null;
+    if (lastRefreshSeen.current !== undefined && lastRefreshSeen.current !== latest) {
+      setCloudRefreshPending({});
+    }
+    lastRefreshSeen.current = latest;
+  }, [cloudUsage?.lastRefreshAt]);
+
+  useEffect(() => {
+    const latest = state.tuyaStatus?.lastSyncIso;
+    if (lastSyncSeen.current !== undefined && lastSyncSeen.current !== latest) {
+      setCloudSyncing(false);
+    }
+    lastSyncSeen.current = latest;
+  }, [state.tuyaStatus?.lastSyncIso]);
+
+  useEffect(() => {
+    if (!cloudSyncing && Object.keys(cloudRefreshPending).length === 0) return;
+    const timer = window.setTimeout(() => {
+      setCloudSyncing(false);
+      setCloudRefreshPending({});
+    }, 20_000);
+    return () => window.clearTimeout(timer);
+  }, [cloudRefreshPending, cloudSyncing]);
+
+  const triggerCloudRefresh = (device: Device) => {
+    if (!onRefreshCloudDevice || cloudRefreshPending[device.id]) return;
+    setCloudRefreshPending((prev) => ({ ...prev, [device.id]: true }));
+    onRefreshCloudDevice(device.id);
+  };
+
+  const triggerCloudSync = () => {
+    if (!onSyncCloud || cloudSyncing) return;
+    setCloudSyncing(true);
+    onSyncCloud();
+  };
 
   const filtered = state.devices.filter((d) => {
     if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
@@ -97,6 +151,18 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           Devices
         </h1>
         <div className="flex items-center gap-2">
+          {token && onSyncCloud && (
+            <button
+              type="button"
+              onClick={triggerCloudSync}
+              disabled={cloudSyncing || cloudGuardBlocked}
+              aria-label="Sync Tuya Cloud"
+              title={cloudGuardBlocked ? 'Cloud manual request guard active; retry after the indicated time or reconfigure Core' : 'Explicit manual Tuya Cloud inventory sync (vendor API request). No automatic polling.'}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] rk-pill-shadow disabled:opacity-50"
+            >
+              {cloudSyncing ? 'Syncing Cloud…' : 'Sync Tuya Cloud'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenRoomManager}
@@ -113,6 +179,18 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           </button>
         </div>
       </div>
+
+      {cloudUsage && (
+        <div aria-label="Cloud request usage" className="text-[11px] rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-2 text-[#435246] dark:text-[#C5D1C8] flex flex-wrap gap-x-4 gap-y-1">
+          <span>Local estimate (not official Tuya quota)</span>
+          <span>Today requests: {cloudUsage.today?.attempts ?? 0}</span>
+          <span>Failures: {cloudUsage.today?.failures ?? 0}</span>
+          <span>Blocked: {cloudUsage.today?.blocked ?? 0}</span>
+          <span>Last refresh: {cloudUsage.lastRefreshAt || 'never'}</span>
+          {cloudUsage.budget && <span>Daily budget: {cloudUsage.budget.used}/{cloudUsage.budget.dailyLimit}</span>}
+          {cloudUsage.retryAfterUntil && <span>Retry after: {cloudUsage.retryAfterUntil}</span>}
+        </div>
+      )}
 
       {/* Category & Room Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -207,6 +285,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               Boolean(device.commandTopic) ||
               Boolean(device.tuyaDeviceId);
             const isTuya = Boolean(device.tuyaDeviceId);
+            const cloudCanRefresh = Boolean(
+              isTuya &&
+              device.tuyaMode === 'cloud' &&
+              typeof device.tuyaCanonicalDeviceId === 'string' &&
+              /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId) &&
+              (!device.tuyaCanonicalCoreId || device.tuyaCanonicalCoreId === (device.coreId || state.activeCoreId))
+            );
+            const observedMs = device.lastSeen ? Date.parse(device.lastSeen) : NaN;
+            const cloudStale = isTuya && device.tuyaMode === 'cloud' &&
+              Number.isFinite(observedMs) && Date.now() - observedMs > 5 * 60 * 1000;
+            const refreshPending = Boolean(cloudRefreshPending[device.id]);
             return (
               <div key={device.id} className="rk-card rk-card-hover p-5 flex flex-col justify-between gap-4">
                 <div className="flex items-start justify-between gap-2">
@@ -242,6 +331,33 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                 <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-xs text-[#435246] dark:text-[#C5D1C8] font-mono truncate">
                   {formatMetrics(device)}
                 </div>
+
+                {isTuya && device.tuyaMode === 'cloud' && (
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#6C796F] dark:text-[#98A69B]">
+                    <span>Observed {device.lastSeen || 'never'}</span>
+                    {cloudStale && <span className="px-1.5 py-0.5 rounded-full bg-[#FFF4E5] text-[#8E5400]">Stale cache</span>}
+                    {device.tuyaCommand && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28]">
+                        Command {device.tuyaCommand.status}{device.tuyaCommand.pending ? ' (pending)' : ''} → {String(device.tuyaCommand.desiredValue)}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {cloudCanRefresh && onRefreshCloudDevice && (
+                  <button
+                    type="button"
+                    disabled={!token || refreshPending || cloudGuardBlocked || cloudCooldown}
+                    onClick={() => triggerCloudRefresh(device)}
+                    aria-label={`Refresh Cloud ${device.name}`}
+                    title={cloudGuardBlocked || cloudCooldown
+                      ? 'Manual Cloud refresh cooldown/budget/rate guard active'
+                      : 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'}
+                    className="self-start px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[10px] font-semibold text-[#435246] dark:text-[#C5D1C8] disabled:opacity-50"
+                  >
+                    {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
+                  </button>
+                )}
 
                 {isControllable && typeof device.level === 'number' && (
                   <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">

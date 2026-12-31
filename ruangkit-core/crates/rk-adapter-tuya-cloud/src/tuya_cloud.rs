@@ -4,23 +4,71 @@
 //! local HTTP endpoint exists only in unit tests so request behavior can be
 //! exercised without external credentials or network access.
 
-use hmac::{Hmac, Mac};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use thiserror::Error;
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
+#[path = "tuya_cloud_helpers.rs"]
+mod helpers;
+use helpers::*;
+
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_DEVICES: usize = 500;
 const MAX_PAGES: usize = 50;
 const RATE_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudRequestCategory {
+    Auth,
+    Inventory,
+    Status,
+    Specification,
+    Command,
+}
+
+impl CloudRequestCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::Inventory => "inventory",
+            Self::Status => "status",
+            Self::Specification => "specification",
+            Self::Command => "command",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudRequestEventKind {
+    Attempted,
+    Succeeded,
+    Failed,
+}
+
+pub type CloudRequestObserver =
+    Arc<dyn Fn(CloudRequestCategory, CloudRequestEventKind) + Send + Sync>;
+pub type CloudRequestGate =
+    Arc<dyn Fn(CloudRequestCategory) -> Result<(), TuyaCloudError> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct CloudRequestHooks {
+    pub observer: CloudRequestObserver,
+    pub gate: CloudRequestGate,
+}
+
+impl std::fmt::Debug for CloudRequestHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CloudRequestHooks")
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum TuyaCloudError {
@@ -33,7 +81,9 @@ pub enum TuyaCloudError {
     #[error("Tuya Cloud response was invalid or too large")]
     Response,
     #[error("Tuya Cloud rate limit exceeded")]
-    RateLimited,
+    RateLimited { retry_after_secs: Option<u64> },
+    #[error("Tuya Cloud request blocked by local policy")]
+    PolicyBlocked(&'static str),
     #[error("Tuya Cloud API rejected the request ({code})")]
     Api {
         code: u32,
@@ -49,7 +99,8 @@ impl TuyaCloudError {
             Self::Transport => "TUYA_CLOUD_UNREACHABLE",
             Self::Status => "TUYA_CLOUD_HTTP_ERROR",
             Self::Response => "TUYA_CLOUD_PROTOCOL_ERROR",
-            Self::RateLimited => "TUYA_CLOUD_RATE_LIMITED",
+            Self::RateLimited { .. } => "TUYA_CLOUD_RATE_LIMITED",
+            Self::PolicyBlocked(code) => code,
             Self::Api { classification, .. } => match *classification {
                 "auth_failed" => "TUYA_CLOUD_AUTH_FAILED",
                 "permission_denied" => "TUYA_CLOUD_PERMISSION_DENIED",
@@ -68,7 +119,14 @@ impl TuyaCloudError {
     }
 
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Transport | Self::RateLimited)
+        matches!(self, Self::Transport | Self::RateLimited { .. })
+    }
+
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited { retry_after_secs } => *retry_after_secs,
+            _ => None,
+        }
     }
 
     pub fn stage(&self) -> &'static str {
@@ -77,7 +135,8 @@ impl TuyaCloudError {
             Self::Transport => "network",
             Self::Status | Self::Api { .. } => "api",
             Self::Response => "decode",
-            Self::RateLimited => "throttle",
+            Self::RateLimited { .. } => "throttle",
+            Self::PolicyBlocked(_) => "policy",
         }
     }
 
@@ -168,6 +227,7 @@ pub struct TuyaCloudClient {
     client: reqwest::Client,
     token: Mutex<Option<CachedToken>>,
     last_request: Mutex<Option<Instant>>,
+    hooks: Option<Arc<CloudRequestHooks>>,
 }
 
 impl TuyaCloudClient {
@@ -208,6 +268,43 @@ impl TuyaCloudClient {
         )
     }
 
+    pub fn with_hooks(mut self, hooks: Arc<CloudRequestHooks>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
+    fn gate(&self, category: CloudRequestCategory) -> Result<(), TuyaCloudError> {
+        if let Some(hooks) = &self.hooks {
+            (hooks.gate)(category)?;
+        }
+        Ok(())
+    }
+
+    fn observe(&self, category: CloudRequestCategory, kind: CloudRequestEventKind) {
+        if let Some(hooks) = &self.hooks {
+            (hooks.observer)(category, kind);
+        }
+    }
+
+    async fn send_observed<F>(
+        &self,
+        category: CloudRequestCategory,
+        request: F,
+    ) -> Result<reqwest::Response, TuyaCloudError>
+    where
+        F: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    {
+        self.gate(category)?;
+        self.observe(category, CloudRequestEventKind::Attempted);
+        match request.await {
+            Ok(response) => Ok(response),
+            Err(_) => {
+                self.observe(category, CloudRequestEventKind::Failed);
+                Err(TuyaCloudError::Transport)
+            }
+        }
+    }
+
     fn build(
         client_id: String,
         client_secret: SecretString,
@@ -228,6 +325,7 @@ impl TuyaCloudClient {
             client,
             token: Mutex::new(None),
             last_request: Mutex::new(None),
+            hooks: None,
         })
     }
 
@@ -278,20 +376,32 @@ impl TuyaCloudClient {
         let signature = self.sign("GET", path, b"", &timestamp, None, &nonce);
         self.throttle().await;
         let response = self
-            .client
-            .get(format!("{}{}", self.base_url, path))
-            .header("client_id", &self.client_id)
-            .header("sign", signature)
-            .header("t", timestamp)
-            .header("nonce", nonce)
-            .header("sign_method", "HMAC-SHA256")
-            .send()
-            .await
-            .map_err(|_| TuyaCloudError::Transport)?;
-        let value: Value = parse_response(response).await?;
-        if value.get("success").and_then(Value::as_bool) != Some(true) {
-            return Err(api_error_from_envelope(&value));
-        }
+            .send_observed(CloudRequestCategory::Auth, async {
+                self.client
+                    .get(format!("{}{}", self.base_url, path))
+                    .header("client_id", &self.client_id)
+                    .header("sign", signature)
+                    .header("t", timestamp)
+                    .header("nonce", nonce)
+                    .header("sign_method", "HMAC-SHA256")
+                    .send()
+                    .await
+            })
+            .await?;
+        let value: Value = match parse_response(response).await {
+            Ok(value) if value.get("success").and_then(Value::as_bool) == Some(true) => {
+                self.observe(CloudRequestCategory::Auth, CloudRequestEventKind::Succeeded);
+                value
+            }
+            Ok(value) => {
+                self.observe(CloudRequestCategory::Auth, CloudRequestEventKind::Failed);
+                return Err(api_error_from_envelope(&value));
+            }
+            Err(error) => {
+                self.observe(CloudRequestCategory::Auth, CloudRequestEventKind::Failed);
+                return Err(error);
+            }
+        };
         let token = value
             .pointer("/result/access_token")
             .and_then(Value::as_str)
@@ -313,6 +423,7 @@ impl TuyaCloudClient {
 
     async fn request(
         &self,
+        category: CloudRequestCategory,
         method: reqwest::Method,
         path: &str,
         body: Option<Vec<u8>>,
@@ -343,14 +454,19 @@ impl TuyaCloudClient {
                 .header("content-type", "application/json")
                 .body(bytes);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|_| TuyaCloudError::Transport)?;
-        let envelope: Value = parse_response(response).await?;
+        let response = self.send_observed(category, request.send()).await?;
+        let envelope: Value = match parse_response(response).await {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                self.observe(category, CloudRequestEventKind::Failed);
+                return Err(error);
+            }
+        };
         if envelope.get("success").and_then(Value::as_bool) != Some(true) {
+            self.observe(category, CloudRequestEventKind::Failed);
             return Err(api_error_from_envelope(&envelope));
         }
+        self.observe(category, CloudRequestEventKind::Succeeded);
         Ok(envelope.get("result").cloned().unwrap_or(Value::Null))
     }
 
@@ -364,6 +480,7 @@ impl TuyaCloudClient {
             let uid = encode_path_segment(uid)?;
             match self
                 .request(
+                    CloudRequestCategory::Inventory,
                     reqwest::Method::GET,
                     &format!("/v1.0/users/{uid}/devices"),
                     None,
@@ -386,6 +503,7 @@ impl TuyaCloudClient {
                 let id = encode_path_segment(&device.id)?;
                 if let Ok(value) = self
                     .request(
+                        CloudRequestCategory::Status,
                         reqwest::Method::GET,
                         &format!("/v1.0/iot-03/devices/{id}/status"),
                         None,
@@ -407,6 +525,7 @@ impl TuyaCloudClient {
             Err(_) => {
                 let result = self
                     .request(
+                        CloudRequestCategory::Inventory,
                         reqwest::Method::GET,
                         "/v2.0/cloud/thing/device?page_size=20",
                         None,
@@ -429,7 +548,14 @@ impl TuyaCloudClient {
                 ),
                 None => "/v1.0/iot-01/associated-users/devices?size=20".to_owned(),
             };
-            let value = self.request(reqwest::Method::GET, &path, None).await?;
+            let value = self
+                .request(
+                    CloudRequestCategory::Inventory,
+                    reqwest::Method::GET,
+                    &path,
+                    None,
+                )
+                .await?;
             let (rows, more, next) = parse_device_page(value)?;
             all.extend(rows.into_iter().take(MAX_DEVICES.saturating_sub(all.len())));
             if all.len() >= MAX_DEVICES || !more || next.is_empty() || !seen.insert(next.clone()) {
@@ -438,6 +564,10 @@ impl TuyaCloudClient {
             cursor = Some(next);
         }
         Ok(all)
+    }
+
+    pub async fn verify_credentials(&self) -> Result<(), TuyaCloudError> {
+        self.access_token().await.map(|_| ())
     }
 
     pub async fn send_commands(
@@ -458,6 +588,7 @@ impl TuyaCloudClient {
             .map_err(|_| TuyaCloudError::Response)?;
         let result = self
             .request(
+                CloudRequestCategory::Command,
                 reqwest::Method::POST,
                 &format!("/v1.0/iot-03/devices/{id}/commands"),
                 Some(body),
@@ -480,6 +611,7 @@ impl TuyaCloudClient {
         let id = encode_path_segment(device_id)?;
         let result = self
             .request(
+                CloudRequestCategory::Status,
                 reqwest::Method::GET,
                 &format!("/v1.0/iot-03/devices/{id}/status"),
                 None,
@@ -498,6 +630,7 @@ impl TuyaCloudClient {
         let id = encode_path_segment(device_id)?;
         let result = self
             .request(
+                CloudRequestCategory::Specification,
                 reqwest::Method::GET,
                 &format!("/v1.0/iot-03/devices/{id}/specification"),
                 None,
@@ -526,228 +659,6 @@ pub struct TuyaCloudSpecification {
     pub functions: Vec<TuyaCloudSpecItem>,
     #[serde(default)]
     pub status: Vec<TuyaCloudSpecItem>,
-}
-
-fn parse_spec_items(value: Option<&Value>) -> Result<Vec<TuyaCloudSpecItem>, TuyaCloudError> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let Some(array) = value.as_array() else {
-        return Err(TuyaCloudError::Response);
-    };
-    if array.len() > 512 {
-        return Err(TuyaCloudError::Response);
-    }
-    let mut output = Vec::with_capacity(array.len());
-    for entry in array {
-        let Some(object) = entry.as_object() else {
-            return Err(TuyaCloudError::Response);
-        };
-        let Some(code) = object.get("code").and_then(Value::as_str).filter(|code| {
-            !code.is_empty() && code.len() <= 128 && !code.chars().any(char::is_control)
-        }) else {
-            return Err(TuyaCloudError::Response);
-        };
-        let value_type = object
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .chars()
-            .take(64)
-            .collect::<String>();
-        let values = match object.get("values") {
-            None | Some(Value::Null) => Value::Null,
-            Some(Value::String(text)) => {
-                if text.len() > 64 * 1024 {
-                    return Err(TuyaCloudError::Response);
-                }
-                if text.trim().is_empty() {
-                    Value::Null
-                } else {
-                    serde_json::from_str::<Value>(text).map_err(|_| TuyaCloudError::Response)?
-                }
-            }
-            Some(value) if value.is_object() || value.is_array() => value.clone(),
-            Some(_) => return Err(TuyaCloudError::Response),
-        };
-        output.push(TuyaCloudSpecItem {
-            code: code.to_owned(),
-            value_type,
-            values,
-        });
-    }
-    Ok(output)
-}
-
-fn parse_specification(result: &Value) -> Result<TuyaCloudSpecification, TuyaCloudError> {
-    let Some(object) = result.as_object() else {
-        return Err(TuyaCloudError::Response);
-    };
-    let category = object
-        .get("category")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .chars()
-        .take(64)
-        .collect();
-    Ok(TuyaCloudSpecification {
-        category,
-        functions: parse_spec_items(object.get("functions"))?,
-        status: parse_spec_items(object.get("status"))?,
-    })
-}
-
-struct SignatureInput<'a> {
-    method: &'a str,
-    path: &'a str,
-    body: &'a [u8],
-    timestamp: &'a str,
-    token: Option<&'a str>,
-    nonce: &'a str,
-}
-
-fn sign_request(client_id: &str, secret: &str, input: SignatureInput<'_>) -> String {
-    let digest = format!("{:x}", Sha256::digest(input.body));
-    let string_to_sign = format!(
-        "{}\n{}\n\n{}",
-        input.method.to_ascii_uppercase(),
-        digest,
-        input.path
-    );
-    let message = format!(
-        "{}{}{}{}{}",
-        client_id,
-        input.token.unwrap_or(""),
-        input.timestamp,
-        input.nonce,
-        string_to_sign
-    );
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
-        .expect("HMAC accepts all key sizes");
-    mac.update(message.as_bytes());
-    mac.finalize()
-        .into_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02X}"))
-        .collect()
-}
-
-fn request_clock() -> (String, String) {
-    (
-        chrono::Utc::now().timestamp_millis().to_string(),
-        uuid::Uuid::new_v4().simple().to_string(),
-    )
-}
-
-fn api_error_from_envelope(value: &Value) -> TuyaCloudError {
-    let code = value
-        .get("code")
-        .and_then(Value::as_u64)
-        .and_then(|code| u32::try_from(code).ok())
-        .unwrap_or(0);
-    // Never retain or surface untrusted vendor message text; use the numeric
-    // vendor code and fixed classification only.
-    let message = format!("Tuya Cloud API rejected request (vendor code {code})");
-    TuyaCloudError::Api {
-        code,
-        classification: classify_vendor_code(code),
-        message,
-    }
-}
-
-async fn parse_response(response: reqwest::Response) -> Result<Value, TuyaCloudError> {
-    if !response.status().is_success() {
-        return Err(TuyaCloudError::Status);
-    }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_RESPONSE as u64)
-    {
-        return Err(TuyaCloudError::Response);
-    }
-    let mut response = response;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| TuyaCloudError::Transport)?
-    {
-        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE {
-            return Err(TuyaCloudError::Response);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| TuyaCloudError::Response)
-}
-
-fn parse_devices(value: Value) -> Result<Vec<TuyaCloudDevice>, TuyaCloudError> {
-    Ok(parse_device_page(value)?.0)
-}
-
-fn parse_device_page(value: Value) -> Result<(Vec<TuyaCloudDevice>, bool, String), TuyaCloudError> {
-    if value.is_null() {
-        return Ok((Vec::new(), false, String::new()));
-    }
-    if value.is_array() {
-        return serde_json::from_value(value)
-            .map(|rows| (rows, false, String::new()))
-            .map_err(|_| TuyaCloudError::Response);
-    }
-    let rows_value = value
-        .get("devices")
-        .or_else(|| value.get("list"))
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
-    let rows = serde_json::from_value(rows_value).map_err(|_| TuyaCloudError::Response)?;
-    let more = value
-        .get("has_more")
-        .or_else(|| value.get("hasMore"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let cursor = value
-        .get("last_row_key")
-        .or_else(|| value.get("lastRowKey"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    Ok((rows, more, cursor))
-}
-
-fn encode_path_segment(value: &str) -> Result<String, TuyaCloudError> {
-    if value.is_empty()
-        || value.len() > 256
-        || value
-            .chars()
-            .any(|ch| ch.is_control() || ch == '/' || ch == '\\')
-    {
-        return Err(TuyaCloudError::Response);
-    }
-    Ok(value
-        .bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-                (byte as char).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect())
-}
-
-fn encode_query(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-                (byte as char).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

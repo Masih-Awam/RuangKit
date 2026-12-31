@@ -487,3 +487,158 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
     expect(polls).toBe(1);
   });
 });
+
+describe('TuyaIrModal portable IR library export/import', () => {
+  beforeEach(() => vi.spyOn(globalThis, 'fetch'));
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  const library = {
+    format: 'ruangkit-ir-library',
+    schemaVersion: 1,
+    exportedAt: '2026-12-31T00:00:00.000Z',
+    remotes: [{
+      name: 'AC',
+      commands: [{
+        commandName: 'Power',
+        profile: 'wifi_system_dp201_202_v1',
+        encodingFormat: 'wifi_system_dp_base64_v1',
+        rawCode: 'AQIDBA==',
+        head: 'head-one',
+      }],
+    }],
+  };
+  const previewSummary = {
+    ok: true, dryRun: true, mode: 'reject', deviceId: canonical,
+    createdRemotes: 1, reusedRemotes: 0, createdCommands: 1, updatedCommands: 0, skippedCommands: 0,
+    conflictCount: 1, conflicts: [{ remote: 'AC', command: 'Power', kind: 'command' }],
+    rawIncluded: false, transmitted: false,
+  };
+
+  it('downloads the Core-exported library without exposing raw codes in the view and surfaces download failure', async () => {
+    const createObjectURL = vi.fn(() => 'blob:ir-library');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    let failExport = false;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [remote] });
+      if (url.includes('/operations?')) return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) return jsonResponse({ codes: [code] });
+      if (url.endsWith('/export') && method === 'POST') {
+        if (failExport) return jsonResponse({ status: 500, title: 'Export failed', detail: 'storage unavailable', traceId: 'trace-exp' }, 500);
+        return jsonResponse(library);
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    expect(await screen.findByText('Power')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export library' })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Export library' }));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:ir-library');
+    const call = vi.mocked(globalThis.fetch).mock.calls.find(([url]) => String(url).endsWith('/export'))!;
+    expect(JSON.parse(String(call[1]?.body))).toMatchObject({ deviceId: canonical });
+    expect(screen.queryByText(/AQIDBA==/)).toBeNull();
+    expect(screen.getByText(/raw codes were not logged or stored in browser state/i)).toBeInTheDocument();
+    failExport = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Export library' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Server Error.*trace-exp/);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it('previews imported metadata, requires explicit conflict choice and confirms overwrite without rendering raw payload', async () => {
+    const fileText = JSON.stringify(library);
+    let importedBody: Record<string, unknown> | null = null;
+    let importedMode: string | null = null;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [remote] });
+      if (url.includes('/operations?')) return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) return jsonResponse({ codes: [code] });
+      if (url.endsWith('/import/preview') && method === 'POST') {
+        return jsonResponse(previewSummary);
+      }
+      if (url.endsWith('/import') && method === 'POST') {
+        importedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        importedMode = String(importedBody.onConflict);
+        if (importedMode === 'skip') {
+          return jsonResponse({ status: 409, title: 'IR import conflict', detail: 'Conflict', errorCode: 'TUYA_IR_IMPORT_CONFLICT', traceId: 'trace-imp' }, 409);
+        }
+        return jsonResponse({
+          ...previewSummary, dryRun: false, mode: 'overwrite', updatedCommands: 1, conflictCount: 1,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    const input = await screen.findByLabelText('Import IR library file');
+    const file = new File([fileText], 'backup.ruangkit-ir.json', { type: 'application/json' });
+    if (typeof file.arrayBuffer !== 'function') {
+      Object.defineProperty(file, 'arrayBuffer', {
+        value: async () => new TextEncoder().encode(fileText).buffer,
+      });
+    }
+    fireEvent.change(input, { target: { files: [file] } });
+    const preview = await screen.findByLabelText('IR import preview');
+    expect(preview).toHaveTextContent(/1 conflicts/);
+    expect(preview).toHaveTextContent(/command: AC \/ Power/);
+    expect(screen.queryByText(/AQIDBA==/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Confirm import' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Import conflict policy'), { target: { value: 'overwrite' } });
+    expect(screen.getByRole('button', { name: 'Confirm import' })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm import' }));
+    await waitFor(() => expect(importedBody).not.toBeNull());
+    expect(importedBody).toMatchObject({ deviceId: canonical, onConflict: 'overwrite', dryRun: false });
+    const decoded = atob(String(importedBody!.libraryBase64));
+    expect(decoded).toBe(fileText);
+    expect(await screen.findByText(/Import complete \(overwrite\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/AQIDBA==/)).toBeNull();
+    // Rejection after selecting skip preserves error display and does not expose raw payload.
+    const preview2 = await screen.findByLabelText('IR import preview');
+    expect(preview2).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Import conflict policy'), { target: { value: 'reject' } });
+    expect(screen.getByRole('button', { name: 'Confirm import' })).toBeDisabled();
+  });
+
+  it('shows rejected import errors without losing metadata and blocks oversized files locally', async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [remote] });
+      if (url.includes('/operations?')) return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) return jsonResponse({ codes: [code] });
+      if (url.endsWith('/import/preview') && method === 'POST') {
+        return jsonResponse(previewSummary);
+      }
+      if (url.endsWith('/import') && method === 'POST') {
+        return jsonResponse({ status: 409, title: 'IR import conflict', detail: 'Conflict', errorCode: 'TUYA_IR_IMPORT_CONFLICT', traceId: 'trace-imp' }, 409);
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    const input = await screen.findByLabelText('Import IR library file');
+    const fileText = JSON.stringify(library);
+    const file = new File([fileText], 'backup.ruangkit-ir.json', { type: 'application/json' });
+    if (typeof file.arrayBuffer !== 'function') {
+      Object.defineProperty(file, 'arrayBuffer', {
+        value: async () => new TextEncoder().encode(fileText).buffer,
+      });
+    }
+    fireEvent.change(input, { target: { files: [file] } });
+    await screen.findByLabelText('IR import preview');
+    fireEvent.change(screen.getByLabelText('Import conflict policy'), { target: { value: 'skip' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm import' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/IR import conflict/);
+    expect(screen.getByLabelText('IR import preview')).toBeInTheDocument();
+    const oversized = new File([new Uint8Array(257 * 1024)], 'large.json', { type: 'application/json' });
+    fireEvent.change(input, { target: { files: [oversized] } });
+    expect(await screen.findByText(/256 KiB/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirm import' })).toBeDisabled();
+  });
+});
+

@@ -313,8 +313,16 @@ const WS_ACTION_DESCRIPTIONS: Record<
     },
   },
   'tuya:cloud:sync': {
-    summary: 'Sync Tuya Cloud device roster into RuangKitCore',
-    dataSchema: { type: 'object', properties: { coreId: { type: 'string' } } },
+    summary: 'Explicit manual Tuya Cloud inventory synchronization (vendor API request; never automatic)',
+    dataSchema: { type: 'object', properties: { coreId: { type: 'string' }, force: { type: 'boolean' } } },
+  },
+  'tuya:cloud:refresh': {
+    summary: 'Explicit manual Tuya Cloud device status refresh (single vendor request; no automatic polling)',
+    dataSchema: {
+      type: 'object',
+      required: ['deviceId'],
+      properties: { deviceId: { type: 'string' }, force: { type: 'boolean' } },
+    },
   },
   'tuya:local:connect': {
     summary: 'Connect Tuya device directly over LAN TCP 6668',

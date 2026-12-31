@@ -302,6 +302,109 @@ export function buildOpenApiPaths(wsActionsCatalog: Record<string, unknown>) {
       },
     },
   },
+  '/api/cores/{coreId}/tuya/ir/export': {
+    post: {
+      tags: ['Admin'],
+      summary: 'Download a Core-exported portable Local IR library (administrator-only raw attachment, no-store)',
+      security: [{ bearerAuth: [] }],
+      parameters: [
+        { $ref: '#/components/parameters/TraceparentHeader' },
+        { name: 'coreId', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['deviceId'],
+              properties: {
+                deviceId: { type: 'string' },
+                remotes: { type: 'array', items: { type: 'string' } },
+                commands: { type: 'array', items: { type: 'string' } },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        '200': { description: 'ruangkit-ir-library JSON attachment' },
+        '401': problemResponse('Unauthorized'),
+        '403': problemResponse('Administrator role required'),
+        '404': problemResponse('Core node or IR device not found'),
+        '502': problemResponse('Upstream Core error (masked)'),
+      },
+    },
+  },
+  '/api/cores/{coreId}/tuya/ir/import': {
+    post: {
+      tags: ['Admin'],
+      summary: 'Import a portable Local IR library through Core validation/transaction into an explicit canonical device',
+      security: [{ bearerAuth: [] }],
+      parameters: [
+        { $ref: '#/components/parameters/TraceparentHeader' },
+        { name: 'coreId', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['deviceId', 'libraryBase64'],
+              properties: {
+                deviceId: { type: 'string' },
+                libraryBase64: { type: 'string' },
+                dryRun: { type: 'boolean' },
+                onConflict: { type: 'string', enum: ['reject', 'skip', 'overwrite'] },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        '200': { description: 'Metadata-only import summary' },
+        '401': problemResponse('Unauthorized'),
+        '403': problemResponse('Administrator role required'),
+        '409': problemResponse('Conflict or device busy'),
+        '422': problemResponse('Invalid or unsupported library'),
+        '429': problemResponse('Rate limited'),
+      },
+    },
+  },
+  '/api/cores/{coreId}/tuya/ir/import/preview': {
+    post: {
+      tags: ['Admin'],
+      summary: 'Dry-run metadata-only portable Local IR import preview (no writes, events or IR transmission)',
+      security: [{ bearerAuth: [] }],
+      parameters: [
+        { $ref: '#/components/parameters/TraceparentHeader' },
+        { name: 'coreId', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['deviceId', 'libraryBase64'],
+              properties: {
+                deviceId: { type: 'string' },
+                libraryBase64: { type: 'string' },
+                onConflict: { type: 'string', enum: ['reject', 'skip', 'overwrite'] },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        '200': { description: 'Metadata-only preview summary' },
+        '401': problemResponse('Unauthorized'),
+        '403': problemResponse('Administrator role required'),
+        '422': problemResponse('Invalid or unsupported library'),
+      },
+    },
+  },
   '/api/installer/core/manifest': {
     get: {
       tags: ['Installer'],

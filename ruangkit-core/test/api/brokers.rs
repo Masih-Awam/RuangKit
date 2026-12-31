@@ -50,6 +50,7 @@ async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
         command_locks: std::sync::Arc::new(crate::command::CommandLocks::default()),
         device_arbiter: std::sync::Arc::new(crate::runtime::operations::DeviceArbiter::default()),
         northbound: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        cloud_policy: std::sync::Arc::new(crate::runtime::tuya_cloud_policy::CloudPolicy::default()),
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let error = super::restore_saved_sessions(&state, |_, _| async { Ok(()) })

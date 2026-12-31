@@ -112,7 +112,9 @@ async fn fail_sync(
 
 fn lens_cloud_failure(error: &TuyaCloudError, trace: &str, title: &str) -> Response {
     let status = match error {
-        TuyaCloudError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        TuyaCloudError::RateLimited { .. } | TuyaCloudError::PolicyBlocked(_) => {
+            StatusCode::TOO_MANY_REQUESTS
+        }
         TuyaCloudError::Transport | TuyaCloudError::Status | TuyaCloudError::Response => {
             StatusCode::BAD_GATEWAY
         }
@@ -153,12 +155,17 @@ fn sync_still_current(db: &rusqlite::Connection, revision: i64) -> bool {
     read_sync_config(db).is_some_and(|cfg| cfg.revision == revision)
 }
 
-pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Value>, Response> {
-    let _sync_guard = state
-        .command_locks
-        .lock_for("tuya-cloud-sync")
-        .lock_owned()
-        .await;
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SyncOptions {
+    pub force: bool,
+    pub refresh_specifications: bool,
+}
+
+pub(crate) async fn sync_inner_options(
+    state: &AppState,
+    trace: &str,
+    options: SyncOptions,
+) -> Result<Vec<Value>, Response> {
     let initial = {
         let db = state.db.lock().await;
         read_sync_config(&db)
@@ -185,12 +192,38 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
             false,
         ));
     }
+    let identity = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT region,client_id,uid FROM tuya_cloud_config WHERE id='default'",
+            [],
+            |row| {
+                Ok(crate::runtime::tuya_cloud_policy::config_identity(
+                    &row.get::<_, String>(0)?,
+                    &row.get::<_, String>(1)?,
+                    &row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .unwrap_or_default()
+    };
+    let _scope_guard = state
+        .cloud_policy
+        .try_scope("sync", "inventory", &identity)
+        .map_err(|failure| super::tuya_cloud_manual::failure_response(&failure, trace))?;
+    let _sync_guard = state
+        .command_locks
+        .lock_for("tuya-cloud-sync")
+        .lock_owned()
+        .await;
+    if options.force {
+        state.cloud_policy.clear_exhausted_guard(state).await;
+    }
     let deadline_secs = env_secs("CORE_TUYA_CLOUD_SYNC_DEADLINE_SECONDS", 30, 5, 120);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
-    let (client, uid, _region) = match crate::runtime::adapters::tuya_cloud_client(state).await {
+    let handle = match state.cloud_policy.client(state).await {
         Ok(value) => value,
         Err(error) => {
-            let failure = crate::tuya_cloud::TuyaCloudError::Region;
             {
                 let db = state.db.lock().await;
                 if sync_still_current(&db, initial.revision) {
@@ -202,7 +235,6 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
                     );
                 }
             }
-            let _ = failure;
             return Err(problem_typed(
                 StatusCode::BAD_REQUEST,
                 "Tuya Cloud not configured",
@@ -214,6 +246,8 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
             ));
         }
     };
+    let client = std::sync::Arc::clone(&handle.client);
+    let uid = handle.uid.clone();
     let inventory_read_started = now_iso();
     let devices = match tokio::time::timeout_at(
         deadline,
@@ -223,6 +257,11 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
     {
         Ok(Ok(devices)) => devices,
         Ok(Err(error)) => {
+            state
+                .cloud_policy
+                .note_tuya_error(state, &handle, &error)
+                .await;
+            crate::runtime::tuya_cloud_policy::flush_usage(state).await;
             return Err(fail_sync(
                 state,
                 trace,
@@ -233,6 +272,7 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
             .await);
         }
         Err(_) => {
+            crate::runtime::tuya_cloud_policy::flush_usage(state).await;
             {
                 let db = state.db.lock().await;
                 if sync_still_current(&db, initial.revision) {
@@ -261,18 +301,19 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
         devices
             .iter()
             .map(|device| {
-                let fresh = crate::registry::cloud_specification_fresh(
-                    &db,
-                    &device.id,
-                    &device.product_id,
-                    ttl,
-                )
-                .unwrap_or(false);
+                let fresh = !options.refresh_specifications
+                    && crate::registry::cloud_specification_fresh(
+                        &db,
+                        &device.id,
+                        &device.product_id,
+                        ttl,
+                    )
+                    .unwrap_or(false);
                 (device.id.clone(), fresh)
             })
             .collect()
     };
-    let client = Arc::new(client);
+    let client = Arc::clone(&client);
     let fetches: BTreeMap<String, SpecFetch> =
         futures_util::stream::iter(devices.iter().cloned().map(|device| {
             let client = Arc::clone(&client);
@@ -307,6 +348,7 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
         .await
         .into_iter()
         .collect();
+    crate::runtime::tuya_cloud_policy::flush_usage(state).await;
 
     let now = now_iso();
     let mut events_to_emit = Vec::new();
@@ -546,5 +588,6 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
         },
     )
     .await;
+    crate::runtime::tuya_cloud_policy::flush_usage(state).await;
     Ok(diagnostics)
 }

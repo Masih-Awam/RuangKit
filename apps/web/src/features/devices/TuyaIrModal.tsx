@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   TuyaIrCode,
   TuyaIrCommandResponse,
+  TuyaIrImportMode,
+  TuyaIrImportSummary,
+  TuyaIrLibraryDocument,
   TuyaIrOperation,
   TuyaIrRemote,
 } from '@ruangkit/contracts';
@@ -13,12 +16,15 @@ import {
   createTuyaIrRemoteRequest,
   deleteTuyaIrCodeRequest,
   deleteTuyaIrRemoteRequest,
+  exportTuyaIrLibraryRequest,
   getTuyaIrCommandRequest,
   getTuyaIrOperationRequest,
+  importTuyaIrLibraryRequest,
   learnTuyaIrRequest,
   listTuyaIrCodesRequest,
   listTuyaIrOperationsRequest,
   listTuyaIrRemotesRequest,
+  previewTuyaIrImportRequest,
   remediateTuyaIrOperationRequest,
   renameTuyaIrCodeRequest,
   renameTuyaIrRemoteRequest,
@@ -69,6 +75,16 @@ function validIrTarget(device: TuyaIrDeviceRef, coreId: string): boolean {
   );
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + chunk)));
+  }
+  return btoa(binary);
+}
+
 export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device, onClose }) => {
   const supported = validIrTarget(device, coreId) && Boolean(token);
   const [remotes, setRemotes] = useState<TuyaIrRemote[]>([]);
@@ -80,6 +96,14 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [playbackPending, setPlaybackPending] = useState(false);
   const [unresolvedPlayback, setUnresolvedPlayback] = useState<{ codeId: string; requestId: string; commandId?: string } | null>(null);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [exportingLibrary, setExportingLibrary] = useState(false);
+  const [importingLibrary, setImportingLibrary] = useState(false);
+  const [importMode, setImportMode] = useState<TuyaIrImportMode>('reject');
+  const [importFileName, setImportFileName] = useState('');
+  const [importBase64, setImportBase64] = useState<string | null>(null);
+  const [importPreview, setImportPreview] = useState<TuyaIrImportSummary | null>(null);
+  const [importFileError, setImportFileError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +119,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [renameCodeId, setRenameCodeId] = useState('');
   const [renameCodeName, setRenameCodeName] = useState('');
   const codeReadSeq = useRef(0);
+  const importReadSeq = useRef(0);
   const playbackSeq = useRef(0);
   const playbackTimerRef = useRef<number | undefined>(undefined);
   const playbackIdentityRef = useRef<{ codeId: string; requestId: string } | null>(null);
@@ -104,6 +129,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     mounted.current = true;
     return () => {
       mounted.current = false;
+      importReadSeq.current += 1;
       playbackSeq.current += 1;
       if (playbackTimerRef.current !== undefined) {
         window.clearTimeout(playbackTimerRef.current);
@@ -121,7 +147,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const offline = device.online === false;
   const writesBlocked =
     busy || activeOperation || cleanupPending || !supported || codesLoading ||
-    playbackPending || offline || loadError !== null;
+    playbackPending || importingLibrary || offline || loadError !== null;
 
   const run = useCallback(async (action: () => Promise<void>) => {
     if (mounted.current) setError(null);
@@ -440,6 +466,74 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     setError(null);
   };
 
+  const exportLibrary = (selection?: { remotes?: string[]; commands?: string[] }) => run(async () => {
+    if (!token || !supported || exportingLibrary) return;
+    setExportingLibrary(true);
+    try {
+      const document: TuyaIrLibraryDocument = await exportTuyaIrLibraryRequest(token, coreId, device.id, selection);
+      if (!mounted.current) return;
+      const blob = new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      try {
+        const anchor = window.document.createElement('a');
+        anchor.href = url;
+        anchor.download = 'ruangkit-ir-library.ruangkit-ir.json';
+        anchor.click();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      setImportNotice('IR library exported to a local file; raw codes were not logged or stored in browser state.');
+    } finally {
+      if (mounted.current) setExportingLibrary(false);
+    }
+  });
+
+  const selectImportFile = async (file: File | undefined) => {
+    if (!file || !token || !supported) return;
+    const seq = ++importReadSeq.current;
+    setImportFileName(file.name);
+    setImportPreview(null);
+    setImportNotice(null);
+    setImportFileError(null);
+    setImportBase64(null);
+    if (file.size > 256 * 1024) {
+      setImportFileError('IR library file exceeds the bounded 256 KiB limit.');
+      return;
+    }
+    try {
+      const encoded = arrayBufferToBase64(await file.arrayBuffer());
+      if (!mounted.current || seq !== importReadSeq.current) return;
+      const preview = await previewTuyaIrImportRequest(token, coreId, device.id, encoded, importMode);
+      if (!mounted.current || seq !== importReadSeq.current) return;
+      setImportBase64(encoded);
+      setImportPreview(preview);
+    } catch (err) {
+      if (mounted.current && seq === importReadSeq.current) {
+        setImportFileError(errorText(err));
+      }
+    }
+  };
+
+  const confirmImport = () => run(async () => {
+    if (!token || !supported || !importBase64 || importingLibrary) return;
+    setImportingLibrary(true);
+    try {
+      const summary = await importTuyaIrLibraryRequest(token, coreId, device.id, importBase64, importMode);
+      if (!mounted.current) return;
+      setImportPreview(summary);
+      setImportBase64(null);
+      setImportNotice(
+        `Import complete (${summary.mode}): ${summary.createdRemotes} remotes created, ` +
+        `${summary.createdCommands} commands created, ${summary.updatedCommands} updated, ${summary.skippedCommands} skipped.`
+      );
+      const currentRemoteId = selectedRemoteId;
+      await loadRemotes();
+      if (currentRemoteId) await loadCodesFor(currentRemoteId);
+    } finally {
+      if (mounted.current) setImportingLibrary(false);
+    }
+  });
+
   const startLearn = () => run(async () => {
     if (!token || writesBlocked || !learnRemote.trim() || !learnCommand.trim()) return;
     const started = await learnTuyaIrLearn(token, coreId, {
@@ -571,6 +665,75 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
               )}
             </div>
           )}
+        </section>
+
+        <section aria-label="IR library backup" className="space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#6C796F]">Backup &amp; restore library</h3>
+          <div className="flex flex-wrap gap-2 items-center">
+            <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary()} className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">
+              {exportingLibrary ? 'Exporting library…' : 'Export library'}
+            </button>
+            {selectedRemote && (
+              <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary({ remotes: [selectedRemote.name] })} className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">
+                Export {selectedRemote.name}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            <label className="text-xs flex items-center gap-2">
+              <span>Import file</span>
+              <input
+                aria-label="Import IR library file"
+                type="file"
+                accept=".json,.ruangkit-ir.json,application/json"
+                disabled={busy || importingLibrary}
+                onChange={(event) => { void selectImportFile(event.target.files?.[0]); }}
+                className="text-xs"
+              />
+            </label>
+            <label className="text-xs flex items-center gap-2">
+              <span>Conflict policy</span>
+              <select
+                aria-label="Import conflict policy"
+                value={importMode}
+                onChange={(event) => setImportMode(event.target.value as TuyaIrImportMode)}
+                className="rounded-xl border px-2 py-1 text-xs"
+              >
+                <option value="reject">Reject conflicts</option>
+                <option value="skip">Skip existing</option>
+                <option value="overwrite">Overwrite existing</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={busy || importingLibrary || !importBase64 || (importMode === 'reject' && Boolean(importPreview?.conflictCount))}
+              onClick={() => void confirmImport()}
+              className="px-3 py-1 rounded-full bg-[#A3E635] text-xs font-semibold"
+            >
+              {importingLibrary ? 'Importing…' : 'Confirm import'}
+            </button>
+          </div>
+          {importFileName && <div className="text-[11px] text-[#6C796F]">Selected file: {importFileName}</div>}
+          {importPreview && (
+            <div aria-label="IR import preview" className="text-xs rounded-xl bg-[#F4F7F4] p-2 space-y-1">
+              <div>
+                {importPreview.dryRun ? 'Preview' : 'Import summary'} ({importMode}): {importPreview.createdRemotes} new remotes,
+                {' '}{importPreview.createdCommands} new commands, {importPreview.updatedCommands} overwrite, {importPreview.skippedCommands} skip,
+                {' '}{importPreview.conflictCount} conflicts. No IR transmission or vendor request.
+              </div>
+              {importPreview.conflicts.length > 0 && (
+                <ul className="list-disc pl-4">
+                  {importPreview.conflicts.map((conflict, index) => (
+                    <li key={`${conflict.remote}-${conflict.command ?? 'remote'}-${index}`}>
+                      {conflict.kind}: {conflict.remote}{conflict.command ? ` / ${conflict.command}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {importFileError && <div role="alert" className="text-xs rounded-xl bg-[#FDECEA] text-[#8A1C12] p-2">{importFileError}</div>}
+          {importNotice && <div className="text-xs text-[#435246] dark:text-[#C5D1C8]">{importNotice}</div>}
         </section>
 
         <section aria-label="IR learning" className="space-y-2">

@@ -22,9 +22,11 @@ mod openapi;
 mod state;
 mod tuya;
 mod tuya_cloud;
+mod tuya_cloud_manual;
 mod tuya_cloud_sync;
 mod tuya_ir;
 mod tuya_ir_helpers;
+mod tuya_ir_transfer;
 mod tuya_local;
 mod tuya_local_auth;
 mod tuya_local_status;
@@ -39,8 +41,8 @@ use state::{admin_console, admin_db, get_logs, get_state};
 use tuya::{discover, discover_named};
 use tuya_cloud::{
     cloud_devices, cloud_diagnostics, cloud_status, tuya_cloud_command, tuya_cloud_configure,
-    tuya_cloud_sync,
 };
+use tuya_cloud_manual::{cloud_refresh_device, cloud_sync_action, cloud_usage, cloud_verify};
 use tuya_ir::{
     cancel as ir_cancel, create_code as ir_create_code, create_remote as ir_create_remote,
     delete_code as ir_delete_code, delete_remote as ir_delete_remote,
@@ -48,6 +50,9 @@ use tuya_ir::{
     list_codes as ir_list_codes, list_operations as ir_list_operations,
     list_remotes as ir_list_remotes, remediate_operation_handler as ir_remediate,
     rename_code as ir_rename_code, rename_remote as ir_rename_remote, send_code as ir_send_code,
+};
+use tuya_ir_transfer::{
+    export as ir_export, import as ir_import, import_preview as ir_import_preview,
 };
 use tuya_local::{connect, disconnect, tuya_dps};
 use tuya_local_status::{local_diagnostics, local_status};
@@ -74,8 +79,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/mqtt/publish", post(mqtt_publish))
         .route("/api/v1/cloud-mqtt/configure", post(cloud_configure))
         .route("/api/v1/tuya/cloud/configure", post(tuya_cloud_configure))
-        .route("/api/v1/tuya/cloud/sync", post(tuya_cloud_sync))
+        .route("/api/v1/tuya/cloud/sync", post(cloud_sync_action))
         .route("/api/v1/tuya/cloud/command", post(tuya_cloud_command))
+        .route("/api/v1/tuya/cloud/verify", post(cloud_verify))
+        .route("/api/v1/tuya/cloud/usage", get(cloud_usage))
+        .route(
+            "/api/v1/tuya/cloud/devices/:id/refresh",
+            post(cloud_refresh_device),
+        )
         .route("/api/v1/tuya/cloud/status", get(cloud_status))
         .route("/api/v1/tuya/cloud/devices", get(cloud_devices))
         .route("/api/v1/tuya/cloud/diagnostics", get(cloud_diagnostics))
@@ -118,6 +129,12 @@ pub fn router(state: AppState) -> Router {
             patch(ir_rename_code).delete(ir_delete_code),
         )
         .route("/api/v1/tuya/local/ir/codes/:id/send", post(ir_send_code))
+        .route("/api/v1/tuya/local/ir/export", post(ir_export))
+        .route("/api/v1/tuya/local/ir/import", post(ir_import))
+        .route(
+            "/api/v1/tuya/local/ir/import/preview",
+            post(ir_import_preview),
+        )
         .route("/api/v1/zigbee/configure", post(configure))
         .route("/api/v1/zigbee/permit-join", post(permit_join))
         .route("/api/v1/zigbee/command", post(zigbee_command))

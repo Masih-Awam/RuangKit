@@ -513,10 +513,10 @@ impl CommandDispatcher for AppState {
                         }
                         revision
                     };
-                    let (client, _, _) =
-                        adapters::tuya_cloud_client(self).await.map_err(|message| {
-                            DispatchFailure::not_sent("TUYA_CLOUD_UNAVAILABLE", "config", message)
-                        })?;
+                    let handle = self.cloud_policy.client(self).await.map_err(|message| {
+                        DispatchFailure::not_sent("TUYA_CLOUD_UNAVAILABLE", "config", message)
+                    })?;
+                    let client = std::sync::Arc::clone(&handle.client);
                     let commands = vec![crate::tuya_cloud::TuyaCloudCommand {
                         code: code.to_owned(),
                         value: device_value,
@@ -567,6 +567,12 @@ impl CommandDispatcher for AppState {
                             }
                         }
                     }
+                    if let Err(error) = &result {
+                        self.cloud_policy
+                            .note_tuya_error(self, &handle, error)
+                            .await;
+                    }
+                    crate::runtime::tuya_cloud_policy::flush_usage(self).await;
                     result.map_err(cloud_failure)?;
                     Ok(DispatchReceipt {
                         generation: None,
@@ -715,55 +721,10 @@ impl CommandDispatcher for AppState {
                     .await;
                 let _ = (device_id, binding);
             } else if binding.adapter == crate::registry::ADAPTER_TUYA_CLOUD {
-                let config_guard = lock_cloud_config(self).await;
-                let revision_before = {
-                    let db = self.db.lock().await;
-                    let current = crate::registry::cloud_config_revision(&db).ok().flatten();
-                    let expected =
-                        crate::registry::command_dispatch_config_revision(&db, command_id)
-                            .ok()
-                            .flatten();
-                    let Some(expected) = expected else {
-                        return;
-                    };
-                    if current != Some(expected) {
-                        return;
-                    }
-                    current
-                };
-                let Ok((client, _, _)) = adapters::tuya_cloud_client(self).await else {
-                    return;
-                };
-                drop(config_guard);
-                let read_started = now_iso();
-                let Ok(status) = client.fetch_status(&binding.native_id).await else {
-                    return;
-                };
-                let mut events = Vec::new();
-                {
-                    let db = self.db.lock().await;
-                    if crate::registry::cloud_config_revision(&db).ok().flatten() != revision_before
-                    {
-                        return;
-                    }
-                    if let Ok((_outcome, list)) =
-                        crate::runtime::tuya_observation::observe_cloud_status_locked(
-                            &db,
-                            &self.core_id,
-                            &binding.native_id,
-                            &status,
-                            None,
-                            &read_started,
-                            "confirm_query",
-                            revision_before,
-                        )
-                    {
-                        events = list;
-                    }
-                }
-                for event in events {
-                    let _ = self.events.send(event);
-                }
+                // Manual-only Cloud policy (#18): command dispatch never issues a
+                // hidden post-command status fetch. Only an explicit manual
+                // device refresh can provide fresh Cloud observation evidence.
+                let _ = (command_id, device_id, binding);
             }
         })
     }

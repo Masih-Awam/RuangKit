@@ -46,45 +46,39 @@ fn test_cloud_base() -> Option<String> {
         .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
 }
 
-pub(crate) async fn tuya_cloud_client(
-    state: &AppState,
-) -> Result<(crate::tuya_cloud::TuyaCloudClient, String, String), String> {
-    let row = {
-        let db = state.db.lock().await;
-        db.query_row(
-            "SELECT region,client_id,client_secret,uid FROM tuya_cloud_config WHERE id='default'",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .map_err(|_| "Tuya Cloud credentials are not configured".to_owned())?
-    };
-    let secret = state
-        .secrets
-        .decrypt(&row.2)
-        .map_err(|_| "Tuya Cloud credential cannot be decrypted".to_owned())?;
+pub(crate) fn build_cloud_client(
+    region: &str,
+    client_id: String,
+    secret: SecretString,
+    hooks: std::sync::Arc<crate::tuya_cloud::CloudRequestHooks>,
+) -> Result<std::sync::Arc<crate::tuya_cloud::TuyaCloudClient>, String> {
     #[cfg(test)]
     let loopback = test_cloud_base();
     #[cfg(not(test))]
     let loopback: Option<String> = None;
     let client = match loopback {
-        Some(base_url) => crate::tuya_cloud::TuyaCloudClient::with_loopback_base_url(
-            row.1,
-            SecretString::new(secret.into()),
-            base_url,
-        ),
-        None => {
-            crate::tuya_cloud::TuyaCloudClient::new(&row.0, row.1, SecretString::new(secret.into()))
+        Some(base_url) => {
+            crate::tuya_cloud::TuyaCloudClient::with_loopback_base_url(client_id, secret, base_url)
         }
+        None => crate::tuya_cloud::TuyaCloudClient::new(region, client_id, secret),
     }
-    .map_err(|_| "Tuya Cloud region or credentials are invalid".to_owned())?;
-    Ok((client, row.3, row.0))
+    .map_err(|_| "Tuya Cloud region or credentials are invalid".to_owned())?
+    .with_hooks(hooks);
+    Ok(std::sync::Arc::new(client))
+}
+
+pub(crate) async fn tuya_cloud_client(
+    state: &AppState,
+) -> Result<
+    (
+        std::sync::Arc<crate::tuya_cloud::TuyaCloudClient>,
+        String,
+        String,
+    ),
+    String,
+> {
+    let handle = state.cloud_policy.client(state).await?;
+    Ok((handle.client, handle.uid, handle.region))
 }
 
 #[derive(Clone, Debug)]

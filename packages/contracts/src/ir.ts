@@ -133,3 +133,65 @@ export interface CoreCommandViewContract extends TuyaCommandViewErrorMetadata {
   idempotentReplay?: boolean;
   principal?: string;
 }
+
+export const IR_LIBRARY_FORMAT = 'ruangkit-ir-library' as const;
+export const IR_LIBRARY_SCHEMA_VERSION = 1 as const;
+
+export interface TuyaIrLibraryCommand {
+  commandName: string;
+  profile: string;
+  encodingFormat: string;
+  rawCode: string;
+  head?: string;
+}
+
+export interface TuyaIrLibraryRemote {
+  name: string;
+  commands: TuyaIrLibraryCommand[];
+}
+
+export interface TuyaIrLibraryDocument {
+  format: typeof IR_LIBRARY_FORMAT;
+  schemaVersion: typeof IR_LIBRARY_SCHEMA_VERSION;
+  exportedAt: string;
+  remotes: TuyaIrLibraryRemote[];
+}
+
+export type TuyaIrImportMode = 'reject' | 'skip' | 'overwrite';
+
+export interface TuyaIrImportConflict {
+  remote: string;
+  command?: string | null;
+  kind: string;
+}
+
+export interface TuyaIrImportSummary {
+  ok: boolean;
+  dryRun: boolean;
+  mode: TuyaIrImportMode;
+  deviceId: string;
+  createdRemotes: number;
+  reusedRemotes: number;
+  createdCommands: number;
+  updatedCommands: number;
+  skippedCommands: number;
+  conflictCount: number;
+  conflicts: TuyaIrImportConflict[];
+  rawIncluded: boolean;
+  transmitted: boolean;
+}
+
+export interface CoreCommandSubmission {
+  id?: string;
+  requestId?: string;
+  capability?: string;
+  value?: unknown;
+  status?: string;
+  error?: string | null;
+  errorCode?: string | null;
+  errorStage?: string | null;
+  errorKind?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+

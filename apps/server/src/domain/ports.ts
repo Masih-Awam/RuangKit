@@ -80,6 +80,9 @@ export interface TuyaCloudConfig {
   clientId?: string;
   clientSecret?: string;
   uid?: string;
+  enabled?: boolean;
+  localDailyBudget?: number;
+  refreshCooldownSeconds?: number;
 }
 
 export interface TuyaCloudStatusItem {
@@ -99,6 +102,7 @@ export interface TuyaCloudDeviceSnapshot {
   hasLocalKey?: boolean;
   localKey?: string;
   status: TuyaCloudStatusItem[];
+  updatedAtIso?: string;
 }
 
 export interface TuyaCloudEvent {
@@ -164,6 +168,7 @@ export interface CoreTuyaLocalSnapshot {
   version: TuyaLocalVersion;
   online: boolean;
   dps: Record<string, unknown>;
+  lastSuccessAt?: string | null;
 }
 
 export interface TuyaLocalConnectResult {
@@ -186,7 +191,7 @@ export interface CoreStateSnapshot {
   tuyaCloudStatus?: Pick<
     TuyaConnectionState,
     'cloudStatus' | 'region' | 'pulsarStatus' | 'clientIdSet' | 'lastSyncIso' | 'error'
-  >;
+  > & Partial<Pick<TuyaConnectionState, 'requestUsage' | 'lastRefreshAt' | 'lastSuccessfulRefreshAt' | 'lastRefreshErrorCode' | 'retryAfterUntil' | 'exhaustedCode'>>;
   tuyaCloudDevices?: TuyaCloudDeviceSnapshot[];
   tuyaLocalOnline: number;
   discoveredLan: TuyaDiscoveredLanDevice[];
@@ -267,7 +272,19 @@ export interface IRuangKitCoreClient {
     capabilityId: string,
     value: unknown,
     traceparent: string
-  ): Promise<void>;
+  ): Promise<import('@ruangkit/contracts').CoreCommandSubmission>;
+  refreshTuyaCloudDevice(
+    canonicalDeviceId: string,
+    options: { force?: boolean },
+    traceparent: string
+  ): Promise<unknown>;
+  verifyTuyaCloud(options: { force?: boolean }, traceparent: string): Promise<unknown>;
+  tuyaCloudRequest<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown,
+    traceparent: string
+  ): Promise<{ status: number; data: T }>;
   discoverTuyaLan(traceparent: string): Promise<TuyaDiscoveredLanDevice[]>;
   connectTuyaLocal(
     config: TuyaLocalDeviceConfig,
