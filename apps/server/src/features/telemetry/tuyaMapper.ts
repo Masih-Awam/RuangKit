@@ -203,8 +203,13 @@ export function upsertTuyaCloudDevices(
 
   const devices = [...state.devices];
 
+  const removedKeys = new Set(state.removedDeviceKeys || []);
   for (const snap of snapshots) {
     if (!snap || typeof snap !== 'object' || typeof snap.id !== 'string' || !snap.id.trim()) {
+      continue;
+    }
+    const cloudKey = `${coreId}:tuya_cloud:${snap.id}`;
+    if (removedKeys.has(cloudKey)) {
       continue;
     }
     const parsed = extractMetricsFromCloudStatus(snap.status);
@@ -396,6 +401,12 @@ export function applyTuyaLocalDataToState(
     };
   }
   const coreId = event.coreId;
+  if (coreId) {
+    const localKey = `${coreId}:tuya_local:${event.deviceId}`;
+    if ((state.removedDeviceKeys || []).includes(localKey)) {
+      return { nextState: state, eventLog: { id: `tuya-loc-${crypto.randomUUID()}`, coreId, topic: `tuya/local/${event.deviceId}`, deviceId: `tuya-${event.deviceId}`, summary: 'Removed device ignored.', metrics: {}, traceparent, timestamp: ts } };
+    }
+  }
   const idx = state.devices.findIndex(
     (d) => d.coreId === coreId &&
       d.tuyaDeviceId === event.deviceId &&

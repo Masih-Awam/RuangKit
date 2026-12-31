@@ -6,6 +6,8 @@ export function toggleWorkspaceDeviceFavorite(state: AppState, deviceId: string)
 }
 
 export function removeWorkspaceDevice(state: AppState, deviceId: string): AppState {
+  const target = state.devices.find((d) => d.id === deviceId);
+  const removedKey = target ? `${target.coreId || ''}:${target.protocol}:${target.tuyaDeviceId || target.mqttTopic || target.commandTopic || target.id}` : '';
   return {
     ...state,
     devices: state.devices.filter((device) => device.id !== deviceId),
@@ -13,6 +15,9 @@ export function removeWorkspaceDevice(state: AppState, deviceId: string): AppSta
     automations: state.automations.map((rule) =>
       rule.action?.targetId === deviceId ? { ...rule, enabled: false } : rule
     ),
+    removedDeviceKeys: removedKey
+      ? Array.from(new Set([...(state.removedDeviceKeys || []), removedKey]))
+      : state.removedDeviceKeys,
   };
 }
 

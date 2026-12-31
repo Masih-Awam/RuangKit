@@ -466,6 +466,7 @@ export interface AppState {
   homes: HomeSpace[];
   rooms: Room[];
   devices: Device[];
+  removedDeviceKeys?: string[];
   deviceGroups: DeviceGroup[];
   microcontrollers: Microcontroller[];
   widgets: DashboardWidget[];
