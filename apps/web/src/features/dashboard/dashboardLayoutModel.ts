@@ -1,16 +1,41 @@
 import { moveElement, verticalCompactor, type LayoutItem } from 'react-grid-layout';
 import defaultHeroImageUrl from '../../assets/images/living_room_cam_1797130440409.jpg';
+import {
+  buildEntityLabels,
+  buildKnownDynamicIds,
+  dynamicCardMinSpec,
+  isBuiltinCardId,
+  isDynamicCardId,
+  isValidCardId,
+  makeDeviceCardId,
+  makeSceneCardId,
+  makeWidgetCardId,
+  parseDynamicCardId,
+  type BuiltinDashboardCardId,
+  type DashboardCardLabels,
+  type DashboardCardId,
+  type DashboardEntities,
+  type DynamicCardKind,
+  type DynamicDashboardCardId,
+} from './dashboardDynamicIds.ts';
 
-export type DashboardCardId =
-  | 'hero'
-  | 'power_load'
-  | 'power_consumption'
-  | 'indoor_climate'
-  | 'air_moisture'
-  | 'active_nodes'
-  | 'grid_voltage'
-  | 'telemetry_trend'
-  | 'air_co2';
+export {
+  buildEntityLabels,
+  buildKnownDynamicIds,
+  isBuiltinCardId,
+  isDynamicCardId,
+  isValidCardId,
+  makeDeviceCardId,
+  makeSceneCardId,
+  makeWidgetCardId,
+  parseDynamicCardId,
+  type BuiltinDashboardCardId,
+  type DashboardCardLabels,
+  type DashboardCardId,
+  type DashboardEntities,
+  type DynamicCardKind,
+  type DynamicDashboardCardId,
+};
 
 export type DashboardBreakpoint = 'lg' | 'md' | 'sm';
 
@@ -90,22 +115,27 @@ export const DASHBOARD_CARDS: readonly DashboardCardMeta[] = [
 
 export const DASHBOARD_BREAKPOINT_KEYS: readonly DashboardBreakpoint[] = ['lg', 'md', 'sm'];
 
-const CARD_BY_ID = new Map<DashboardCardId, DashboardCardMeta>(
-  DASHBOARD_CARDS.map((card) => [card.id, card])
+const CARD_BY_ID = new Map<BuiltinDashboardCardId, DashboardCardMeta>(
+  DASHBOARD_CARDS.map((card) => [card.id as BuiltinDashboardCardId, card])
 );
-const ALL_CARD_IDS = new Set<string>(DASHBOARD_CARDS.map((card) => card.id));
 export const DEFAULT_VISIBLE_CARDS: DashboardCardId[] = DASHBOARD_CARDS.map((card) => card.id);
 
 type DefaultGeometry = Omit<DashboardLayoutItem, 'i'>;
 
 function defaultLayoutFor(
-  breakpoint: DashboardBreakpoint,
-  geometry: Record<DashboardCardId, DefaultGeometry>
+  _breakpoint: DashboardBreakpoint,
+  geometry: Record<BuiltinDashboardCardId, DefaultGeometry>
 ): DashboardLayout {
-  return DASHBOARD_CARDS.map((card) => ({ i: card.id, ...geometry[card.id] }));
+  return DASHBOARD_CARDS.map((card) => ({
+    i: card.id,
+    ...geometry[card.id as BuiltinDashboardCardId],
+  }));
 }
 
-const DEFAULT_GEOMETRY: Record<DashboardBreakpoint, Record<DashboardCardId, DefaultGeometry>> = {
+const DEFAULT_GEOMETRY: Record<
+  DashboardBreakpoint,
+  Record<BuiltinDashboardCardId, DefaultGeometry>
+> = {
   lg: {
     hero: { x: 0, y: 0, w: 8, h: 10 },
     power_load: { x: 8, y: 0, w: 4, h: 5 },
@@ -185,14 +215,28 @@ export function colsForBreakpoint(breakpoint: DashboardBreakpoint): number {
   return DASHBOARD_BREAKPOINTS[breakpoint].cols;
 }
 
-export function getCardMeta(cardId: DashboardCardId): DashboardCardMeta {
-  const meta = CARD_BY_ID.get(cardId);
-  if (!meta) throw new Error(`Unknown dashboard card: ${cardId}`);
-  return meta;
+export function getCardMeta(
+  cardId: DashboardCardId,
+  labels?: DashboardCardLabels
+): DashboardCardMeta {
+  if (isBuiltinCardId(cardId)) {
+    const meta = CARD_BY_ID.get(cardId);
+    if (!meta) throw new Error(`Unknown dashboard card: ${cardId}`);
+    return meta;
+  }
+  const parsed = parseDynamicCardId(cardId);
+  if (!parsed) throw new Error(`Unknown dashboard card: ${cardId}`);
+  const spec = dynamicCardMinSpec(parsed.kind);
+  return {
+    id: cardId,
+    label: labels?.[cardId] || spec.defaultLabel,
+    minW: spec.minW,
+    minH: spec.minH,
+  };
 }
 
 export function isCardId(cardId: string): cardId is DashboardCardId {
-  return ALL_CARD_IDS.has(cardId);
+  return isValidCardId(cardId);
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -203,17 +247,36 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function defaultItem(cardId: DashboardCardId, breakpoint: DashboardBreakpoint): DashboardLayoutItem {
-  const meta = getCardMeta(cardId);
+function defaultItem(
+  cardId: DashboardCardId,
+  breakpoint: DashboardBreakpoint,
+  fallbackY = 0
+): DashboardLayoutItem {
   const cols = colsForBreakpoint(breakpoint);
-  const fallback = defaultLayoutFor(breakpoint, DEFAULT_GEOMETRY[breakpoint]).find(
-    (item) => item.i === cardId
-  );
-  if (fallback) return fallback;
+  if (isBuiltinCardId(cardId)) {
+    const fallback = defaultLayoutFor(breakpoint, DEFAULT_GEOMETRY[breakpoint]).find(
+      (item) => item.i === cardId
+    );
+    if (fallback) return fallback;
+  }
+  const parsed = parseDynamicCardId(cardId);
+  if (parsed) {
+    const spec = dynamicCardMinSpec(parsed.kind);
+    const w = clamp(spec.defaultW[breakpoint], 1, cols);
+    const h = clamp(spec.defaultH, spec.minH, DASHBOARD_MAX_ROWS);
+    return {
+      i: cardId,
+      x: 0,
+      y: clamp(fallbackY, 0, DASHBOARD_MAX_ROWS - h),
+      w,
+      h,
+    };
+  }
+  const meta = getCardMeta(cardId);
   return {
     i: cardId,
     x: 0,
-    y: 0,
+    y: clamp(fallbackY, 0, DASHBOARD_MAX_ROWS - meta.minH),
     w: clamp(meta.minW[breakpoint], 1, cols),
     h: clamp(meta.minH, 1, DASHBOARD_MAX_ROWS),
   };
@@ -264,6 +327,35 @@ function toRglItem(item: DashboardLayoutItem): LayoutItem {
   return { i: item.i, x: item.x, y: item.y, w: item.w, h: item.h };
 }
 
+export function orderedCardIds(candidates: Iterable<DashboardCardId>): DashboardCardId[] {
+  const seen = new Set<DashboardCardId>();
+  const dynamic: DashboardCardId[] = [];
+  for (const id of candidates) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (!isBuiltinCardId(id)) dynamic.push(id);
+  }
+  const builtins = DASHBOARD_CARDS.filter((card) => seen.has(card.id)).map((card) => card.id);
+  return [...builtins, ...dynamic];
+}
+
+function maxLayoutBottom(layout: DashboardLayout): number {
+  let bottom = 0;
+  for (const item of layout) {
+    const end = item.y + item.h;
+    if (end > bottom) bottom = end;
+  }
+  return bottom;
+}
+
+export function createDynamicLayoutItem(
+  cardId: DashboardCardId,
+  breakpoint: DashboardBreakpoint,
+  existingLayout: DashboardLayout
+): DashboardLayoutItem {
+  return defaultItem(cardId, breakpoint, maxLayoutBottom(existingLayout));
+}
+
 function compactLayout(layout: DashboardLayout, breakpoint: DashboardBreakpoint): DashboardLayout {
   const cols = colsForBreakpoint(breakpoint);
   const clamped = layout.map((item) => ({
@@ -272,15 +364,15 @@ function compactLayout(layout: DashboardLayout, breakpoint: DashboardBreakpoint)
   }));
   const compacted = verticalCompactor.compact(clamped.map(toRglItem), cols);
   const byId = new Map(compacted.map((item) => [item.i, item]));
-  return DASHBOARD_CARDS.flatMap((card) => {
-    const item = byId.get(card.id);
+  return orderedCardIds(layout.map((item) => item.i)).flatMap((cardId) => {
+    const item = byId.get(cardId);
     if (!item) return [];
     return [
       {
-        i: card.id,
+        i: cardId,
         ...clampLayoutItem(
           { x: item.x, y: item.y, w: item.w, h: item.h },
-          card.id,
+          cardId,
           breakpoint
         ),
       },
@@ -292,16 +384,26 @@ function normalizeLayoutItems(raw: unknown, breakpoint: DashboardBreakpoint): Da
   const rawItems = Array.isArray(raw) ? raw : [];
   const seen = new Set<string>();
   const provided = new Map<DashboardCardId, unknown>();
+  const dynamicOrder: DashboardCardId[] = [];
   for (const entry of rawItems) {
     if (!entry || typeof entry !== 'object') continue;
     const id = (entry as { i?: unknown }).i;
     if (typeof id !== 'string' || !isCardId(id) || seen.has(id)) continue;
     seen.add(id);
     provided.set(id, entry);
+    if (!isBuiltinCardId(id)) dynamicOrder.push(id);
   }
-  return DASHBOARD_CARDS.map((card) =>
+  const builtins = DASHBOARD_CARDS.map((card) =>
     normalizeItem(provided.get(card.id), card.id, breakpoint)
   );
+  let nextY = maxLayoutBottom(builtins);
+  const dynamics = dynamicOrder.map((cardId) => {
+    const item = normalizeItem(provided.get(cardId), cardId, breakpoint);
+    if (!provided.get(cardId)) return { ...item, y: clamp(nextY, 0, DASHBOARD_MAX_ROWS - item.h) };
+    nextY = Math.max(nextY, item.y + item.h);
+    return item;
+  });
+  return [...builtins, ...dynamics];
 }
 
 export function settleLayoutsForVisibility(
@@ -311,17 +413,31 @@ export function settleLayoutsForVisibility(
   const visible = new Set(visibleCards);
   const settled = {} as DashboardLayouts;
   for (const breakpoint of DASHBOARD_BREAKPOINT_KEYS) {
-    const visibleItems = layouts[breakpoint].filter((item) => visible.has(item.i));
+    const current = layouts[breakpoint];
+    const allIds = orderedCardIds([
+      ...current.map((item) => item.i),
+      ...visibleCards,
+    ]);
+    const currentById = new Map(current.map((item) => [item.i, item]));
+    const withMissing: DashboardLayout = [...current];
+    for (const cardId of allIds) {
+      if (!currentById.has(cardId) && visible.has(cardId)) {
+        const added = createDynamicLayoutItem(cardId, breakpoint, withMissing);
+        withMissing.push(added);
+        currentById.set(cardId, added);
+      }
+    }
+    const visibleItems = withMissing.filter((item) => visible.has(item.i));
     const compactedVisible = compactLayout(visibleItems, breakpoint);
     const visibleById = new Map(compactedVisible.map((item) => [item.i, item]));
-    settled[breakpoint] = DASHBOARD_CARDS.flatMap((card) => {
-      if (visible.has(card.id)) {
-        const item = visibleById.get(card.id);
+    settled[breakpoint] = allIds.flatMap((cardId) => {
+      if (visible.has(cardId)) {
+        const item = visibleById.get(cardId);
         return item ? [item] : [];
       }
-      const item = layouts[breakpoint].find((entry) => entry.i === card.id);
+      const item = currentById.get(cardId);
       if (!item) return [];
-      return [{ i: card.id, ...clampLayoutItem(item, card.id, breakpoint) }];
+      return [{ i: cardId, ...clampLayoutItem(item, cardId, breakpoint) }];
     });
   }
   return settled;
@@ -349,13 +465,16 @@ export function normalizeVisibleCards(raw: unknown): DashboardCardId[] {
   if (!Array.isArray(raw)) return [...DEFAULT_VISIBLE_CARDS];
   const hasEntries = raw.length > 0;
   const seen = new Set<DashboardCardId>();
+  const dynamicOrder: DashboardCardId[] = [];
   for (const entry of raw) {
     if (typeof entry === 'string' && isCardId(entry) && !seen.has(entry)) {
       seen.add(entry);
+      if (!isBuiltinCardId(entry)) dynamicOrder.push(entry);
     }
   }
   if (hasEntries && seen.size === 0) return [...DEFAULT_VISIBLE_CARDS];
-  return DASHBOARD_CARDS.filter((card) => seen.has(card.id)).map((card) => card.id);
+  const builtins = DASHBOARD_CARDS.filter((card) => seen.has(card.id)).map((card) => card.id);
+  return [...builtins, ...dynamicOrder];
 }
 
 export function isAllowedHeroImageUrl(raw: string): boolean {
@@ -432,8 +551,8 @@ function repackSingleColumn(
     placed.set(item.i, nextItem);
     y = nextItem.y + nextItem.h;
   }
-  return DASHBOARD_CARDS.flatMap((card) => {
-    const item = placed.get(card.id);
+  return orderedCardIds(layout.map((item) => item.i)).flatMap((cardId) => {
+    const item = placed.get(cardId);
     return item ? [item] : [];
   });
 }

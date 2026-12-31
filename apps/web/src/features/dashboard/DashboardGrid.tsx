@@ -18,6 +18,7 @@ import {
   isCardId,
   type DashboardBreakpoint,
   type DashboardCardId,
+  type DashboardCardLabels,
   type DashboardLayout,
   type DashboardLayouts,
 } from './dashboardLayoutModel.ts';
@@ -28,6 +29,7 @@ interface DashboardGridProps {
   visibleCards: readonly DashboardCardId[];
   layouts: DashboardLayouts;
   editing: boolean;
+  cardLabels?: DashboardCardLabels;
   renderCard: (cardId: DashboardCardId, breakpoint: DashboardBreakpoint) => React.ReactNode;
   onLayoutChange: (breakpoint: DashboardBreakpoint, layout: DashboardLayout) => void;
   onHideCard: (cardId: DashboardCardId) => void;
@@ -44,10 +46,11 @@ function toDashboardLayout(layout: Layout): DashboardLayout {
 function toRglLayout(
   layout: DashboardLayout,
   breakpoint: DashboardBreakpoint,
-  cols: number
+  cols: number,
+  cardLabels?: DashboardCardLabels
 ): LayoutItem[] {
   return layout.map((item) => {
-    const meta = getCardMeta(item.i);
+    const meta = getCardMeta(item.i, cardLabels);
     return {
       ...item,
       minW: Math.min(meta.minW[breakpoint], cols),
@@ -62,6 +65,7 @@ export const DashboardGrid: React.FC<DashboardGridProps> = ({
   visibleCards,
   layouts,
   editing,
+  cardLabels,
   renderCard,
   onLayoutChange,
   onHideCard,
@@ -82,9 +86,10 @@ export const DashboardGrid: React.FC<DashboardGridProps> = ({
       toRglLayout(
         layouts[breakpoint].filter((item) => visibleSet.has(item.i)),
         breakpoint,
-        cols
+        cols,
+        cardLabels
       ),
-    [breakpoint, cols, layouts, visibleSet]
+    [breakpoint, cardLabels, cols, layouts, visibleSet]
   );
   useEffect(() => {
     onBreakpointChange?.(breakpoint);
@@ -125,7 +130,7 @@ export const DashboardGrid: React.FC<DashboardGridProps> = ({
           className={`dashboard-grid ${editing ? 'dashboard-grid--editing' : ''}`}
         >
           {visibleCards.map((cardId) => {
-            const meta = getCardMeta(cardId);
+            const meta = getCardMeta(cardId, cardLabels);
 
             return (
               <div key={cardId} data-dashboard-card={cardId} className="dashboard-grid-item h-full min-h-0">

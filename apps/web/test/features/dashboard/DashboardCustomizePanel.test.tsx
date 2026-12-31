@@ -38,7 +38,7 @@ describe('DashboardCustomizePanel', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(DASHBOARD_SAVE_ERROR);
     expect(screen.getByText('Add Card (2 hidden)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Add Widget/i })).toBeNull();
-    expect(screen.getByText(/Add or remove pinned widgets in normal view/i)).toBeInTheDocument();
+    expect(screen.getByText(/Hiding never deletes your widgets, scenes, or devices/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Home Climate Hero' }));
     expect(props.onShowCard).toHaveBeenCalledWith('hero');

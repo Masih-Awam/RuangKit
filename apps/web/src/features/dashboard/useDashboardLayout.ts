@@ -2,24 +2,28 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   clampLayoutItem,
   clonePreferences,
-  createDefaultLayouts,
-  DASHBOARD_CARDS,
   DEFAULT_HERO_IMAGE,
-  DEFAULT_VISIBLE_CARDS,
   isAllowedHeroImageUrl,
   MAX_HERO_IMAGE_BYTES,
   moveCardInLayout,
   normalizeVisibleCards,
+  orderedCardIds,
   resizeCardInLayout,
   settleLayoutsForVisibility,
   type DashboardBreakpoint,
   type DashboardCardId,
+  type DashboardCardLabels,
   type DashboardCardMeta,
+  type DashboardEntities,
   type DashboardLayout,
   type DashboardMoveDirection,
   type DashboardPreferences,
   type DashboardSizeDirection,
 } from './dashboardLayoutModel.ts';
+import {
+  createResetPreferencesWithEntities,
+  reconcilePreferencesWithEntities,
+} from './dashboardReconcile.ts';
 import {
   getLegacyDashboardPreferences,
   importLegacyDashboardPreferences,
@@ -36,7 +40,9 @@ export {
   isAllowedHeroImageUrl,
   type DashboardBreakpoint,
   type DashboardCardId,
+  type DashboardCardLabels,
   type DashboardCardMeta,
+  type DashboardEntities,
   type DashboardLayout,
   type DashboardMoveDirection,
   type DashboardPreferences,
@@ -46,6 +52,7 @@ export {
 export interface UseDashboardLayoutOptions {
   accountId: string;
   homeId: string;
+  entities?: DashboardEntities;
 }
 
 export type SetHeroImageResult = { ok: true } | { ok: false; error: string };
@@ -82,7 +89,7 @@ function preferencesEqual(a: DashboardPreferences, b: DashboardPreferences): boo
   );
 }
 
-export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOptions) {
+export function useDashboardLayout({ accountId, homeId, entities }: UseDashboardLayoutOptions) {
   const scope = useMemo<DashboardScope>(
     () => ({ accountId, homeId: homeId || 'default' }),
     [accountId, homeId]
@@ -106,16 +113,23 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
     setSaveError(null);
   }, [scope, scopeKey]);
 
-  const preferences = draft ?? committed;
+  const rawPreferences = draft ?? committed;
+  const reconciled = useMemo(
+    () => reconcilePreferencesWithEntities(rawPreferences, entities),
+    [rawPreferences, entities]
+  );
+  const reconciledCommitted = useMemo(
+    () => reconcilePreferencesWithEntities(committed, entities).preferences,
+    [committed, entities]
+  );
+  const preferences = reconciled.preferences;
   const isEditing = draft !== null;
   const visibleSet = useMemo(() => new Set(preferences.visibleCards), [preferences.visibleCards]);
-  const hiddenCards = useMemo(
-    () => DASHBOARD_CARDS.filter((card) => !visibleSet.has(card.id)),
-    [visibleSet]
-  );
+  const hiddenCards = reconciled.hiddenCards;
+  const cardLabels = reconciled.entityLabels;
   const isDirty = useMemo(
-    () => (draft ? !preferencesEqual(draft, committed) : false),
-    [committed, draft]
+    () => (draft ? !preferencesEqual(preferences, reconciledCommitted) : false),
+    [draft, preferences, reconciledCommitted]
   );
 
   const isVisible = useCallback(
@@ -126,8 +140,8 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
   const beginEdit = useCallback(() => {
     setSaveError(null);
     setPendingLegacyImport(false);
-    setDraft((prev) => prev ?? clonePreferences(committed));
-  }, [committed]);
+    setDraft((prev) => prev ?? clonePreferences(reconciledCommitted));
+  }, [reconciledCommitted]);
 
   const cancelEdit = useCallback(() => {
     setDraft(null);
@@ -139,7 +153,8 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
   const saveEdit = useCallback((): SaveDashboardResult => {
     if (!draft) return { ok: true };
     setSaveError(null);
-    const result = saveDashboardPreferences(scope, draft, undefined, {
+    const toSave = reconcilePreferencesWithEntities(draft, entities).preferences;
+    const result = saveDashboardPreferences(scope, toSave, undefined, {
       consumeLegacy: pendingLegacyImport,
     });
     if (!result.ok) {
@@ -151,7 +166,7 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
     setPendingLegacyImport(false);
     setLegacyImportAvailable(false);
     return { ok: true };
-  }, [draft, pendingLegacyImport, scope]);
+  }, [draft, entities, pendingLegacyImport, scope]);
 
   const updateDraft = useCallback(
     (updater: (current: DashboardPreferences) => DashboardPreferences) => {
@@ -220,26 +235,25 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
   );
 
   const resetLayout = useCallback(() => {
-    updateDraft((prev) => ({
-      ...prev,
-      visibleCards: [...DEFAULT_VISIBLE_CARDS],
-      layouts: createDefaultLayouts(),
-      heroImage: prev.heroImage,
-    }));
+    updateDraft((prev) => createResetPreferencesWithEntities(prev.heroImage, entities));
     setSaveError(null);
-  }, [updateDraft]);
+  }, [entities, updateDraft]);
 
   const updateLayout = useCallback(
     (breakpoint: DashboardBreakpoint, layout: DashboardLayout) => {
       updateDraft((prev) => {
         const current = prev.layouts[breakpoint];
         const provided = new Map(layout.map((item) => [item.i, item]));
-        const next = DASHBOARD_CARDS.flatMap((card) => {
-          const raw = provided.get(card.id);
+        const allIds = orderedCardIds([
+          ...current.map((item) => item.i),
+          ...layout.map((item) => item.i),
+        ]);
+        const next = allIds.flatMap((cardId) => {
+          const raw = provided.get(cardId);
           if (raw) {
-            return [{ i: card.id, ...clampLayoutItem(raw, card.id, breakpoint) }];
+            return [{ i: cardId, ...clampLayoutItem(raw, cardId, breakpoint) }];
           }
-          const existing = current.find((item) => item.i === card.id);
+          const existing = current.find((item) => item.i === cardId);
           return existing ? [existing] : [];
         });
         if (layoutsEqual(current, next)) return prev;
@@ -253,16 +267,18 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
     (cardId: DashboardCardId, direction: DashboardMoveDirection, breakpoint: DashboardBreakpoint) => {
       updateDraft((prev) => {
         const visible = new Set(prev.visibleCards);
-        const visibleLayout = prev.layouts[breakpoint].filter((item) => visible.has(item.i));
+        const current = prev.layouts[breakpoint];
+        const visibleLayout = current.filter((item) => visible.has(item.i));
         const moved = moveCardInLayout(visibleLayout, cardId, direction, breakpoint);
         if (layoutsEqual(moved, visibleLayout)) return prev;
         const movedById = new Map(moved.map((item) => [item.i, item]));
-        const next = DASHBOARD_CARDS.flatMap((card) => {
-          if (visible.has(card.id)) {
-            const item = movedById.get(card.id);
+        const allIds = orderedCardIds(current.map((item) => item.i));
+        const next = allIds.flatMap((id) => {
+          if (visible.has(id)) {
+            const item = movedById.get(id);
             return item ? [item] : [];
           }
-          const existing = prev.layouts[breakpoint].find((item) => item.i === card.id);
+          const existing = current.find((item) => item.i === id);
           return existing ? [existing] : [];
         });
         return { ...prev, layouts: { ...prev.layouts, [breakpoint]: next } };
@@ -275,16 +291,18 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
     (cardId: DashboardCardId, direction: DashboardSizeDirection, breakpoint: DashboardBreakpoint) => {
       updateDraft((prev) => {
         const visible = new Set(prev.visibleCards);
-        const visibleLayout = prev.layouts[breakpoint].filter((item) => visible.has(item.i));
+        const current = prev.layouts[breakpoint];
+        const visibleLayout = current.filter((item) => visible.has(item.i));
         const resized = resizeCardInLayout(visibleLayout, cardId, direction, breakpoint);
         if (layoutsEqual(resized, visibleLayout)) return prev;
         const resizedById = new Map(resized.map((item) => [item.i, item]));
-        const next = DASHBOARD_CARDS.flatMap((card) => {
-          if (visible.has(card.id)) {
-            const item = resizedById.get(card.id);
+        const allIds = orderedCardIds(current.map((item) => item.i));
+        const next = allIds.flatMap((id) => {
+          if (visible.has(id)) {
+            const item = resizedById.get(id);
             return item ? [item] : [];
           }
-          const existing = prev.layouts[breakpoint].find((item) => item.i === card.id);
+          const existing = current.find((item) => item.i === id);
           return existing ? [existing] : [];
         });
         return { ...prev, layouts: { ...prev.layouts, [breakpoint]: next } };
@@ -326,6 +344,7 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
     dismissLegacyImport,
     visibleCards: preferences.visibleCards,
     hiddenCards,
+    cardLabels,
     layouts: preferences.layouts,
     heroImage: preferences.heroImage,
     isCustomHeroImage: preferences.heroImage !== DEFAULT_HERO_IMAGE,

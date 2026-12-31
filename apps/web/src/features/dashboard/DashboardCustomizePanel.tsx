@@ -351,7 +351,7 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
             Add Card ({hiddenCards.length} hidden)
           </span>
           <span className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
-            Add or remove pinned widgets in normal view.
+            Hiding never deletes your widgets, scenes, or devices.
           </span>
         </div>
         {hiddenCards.length === 0 ? (
