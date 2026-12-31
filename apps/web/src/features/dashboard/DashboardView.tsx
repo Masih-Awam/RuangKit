@@ -41,6 +41,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const wasCustomizeModeRef = useRef(false);
   const [selectedCardId, setSelectedCardId] = useState<DashboardCardId | null>(null);
   const [breakpoint, setBreakpoint] = useState<DashboardBreakpoint>('lg');
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const scopeKey = `${accountId}\u0000${state.activeHomeId}`;
   const previousScopeKeyRef = useRef(scopeKey);
 
@@ -82,8 +83,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       heroImage: layout.heroImage,
     });
 
+  const showQuickStart =
+    !editing && !onboardingDismissed && state.cores.length === 0 && state.devices.length === 0;
+
   return (
     <div className="space-y-4 sm:space-y-5 pb-24 md:pb-6 rk-animate-in">
+      {showQuickStart && (
+        <section
+          aria-label="Getting started"
+          className="rk-card p-4 sm:p-5 border border-[#559129]/20 dark:border-[#8CE63C]/20 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-1 min-w-0">
+            <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
+              Welcome to RuangKit
+            </h2>
+            <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+              1. Connect a Core or Cloud Broker · 2. Add or sync devices · 3. Customize your dashboard.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenMqttConnect}
+              className="px-3.5 py-1.5 rounded-full bg-[#A3E635] text-[#14260D] text-xs font-semibold"
+            >
+              Connect Broker
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('hardware')}
+              className="px-3.5 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+            >
+              Hardware Hub
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnboardingDismissed(true)}
+              className="px-2.5 py-1.5 rounded-full text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white text-xs font-medium"
+            >
+              Dismiss
+            </button>
+          </div>
+        </section>
+      )}
+
       {editing ? (
         <DashboardCustomizePanel
           hiddenCards={layout.hiddenCards}

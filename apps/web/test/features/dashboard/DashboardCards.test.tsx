@@ -124,4 +124,14 @@ describe('DashboardCards', () => {
     fireEvent.error(img);
     expect(img).toHaveAttribute('src', DEFAULT_HERO_IMAGE);
   });
+
+  it('distinguishes empty energy series from measured telemetry', () => {
+    const emptyEnergyState = createMockAppState({ energySeries: [] });
+    const view1 = renderCard('power_consumption', { state: emptyEnergyState });
+    expect(screen.getByText(/Waiting for data/)).toBeInTheDocument();
+    view1.unmount();
+
+    renderCard('telemetry_trend', { state: emptyEnergyState });
+    expect(screen.getByText(/Waiting for data/)).toBeInTheDocument();
+  });
 });

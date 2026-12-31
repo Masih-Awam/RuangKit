@@ -252,6 +252,7 @@ const PowerConsumptionCard: React.FC<DashboardCardProps> = ({
         <strong className="font-semibold text-[#142217] dark:text-[#EEF4EF]">
           {m.activeDevicesCount}
         </strong>
+        {state.energySeries.length === 0 ? ' · Waiting for data' : ''}
       </div>
     </div>
 
@@ -396,6 +397,7 @@ const TelemetryTrendCard: React.FC<DashboardCardProps> = ({ state, model: m, int
         </span>
         <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">
           W latest · {state.mqttEvents.length} packets
+          {state.energySeries.length === 0 ? ' · Waiting for data' : ''}
         </span>
       </div>
     </div>
