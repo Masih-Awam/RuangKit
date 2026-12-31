@@ -160,20 +160,20 @@ const HeroSettingsForm: React.FC<{
   return (
     <>
       <div className="flex-auto min-h-0 overflow-y-auto px-5 py-4 space-y-3">
-        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-3">
+        <div className="rounded-2xl bg-surface-subtle p-3.5 space-y-3">
           <div className="flex items-center gap-3 min-w-0">
             {imageDraft && (
               <img
                 src={imageDraft}
                 alt="Hero photo preview"
-                className="w-16 h-12 rounded-xl object-cover shrink-0 border border-[#DDE3DE] dark:border-[#2C3831]"
+                className="w-16 h-12 rounded-xl object-cover shrink-0 border border-border-strong"
               />
             )}
             <div className="min-w-0">
-              <span className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
+              <span className="block text-xs font-semibold text-ink">
                 Hero Background Image
               </span>
-              <span className="block text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+              <span className="block text-[11px] text-ink-muted">
                 Drop or upload JPG, PNG, or WebP (max 2 MB)
               </span>
             </div>
@@ -200,7 +200,7 @@ const HeroSettingsForm: React.FC<{
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#161E1A] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold rk-pill-shadow"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface text-ink text-xs font-semibold rk-pill-shadow"
             >
               <ImagePlus className="w-3.5 h-3.5" />
               Upload Photo
@@ -209,7 +209,7 @@ const HeroSettingsForm: React.FC<{
               <button
                 type="button"
                 onClick={handleResetPhoto}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] text-xs font-semibold"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink-muted text-xs font-semibold"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset Photo
@@ -218,7 +218,7 @@ const HeroSettingsForm: React.FC<{
           </div>
 
           <details className="group">
-            <summary className="cursor-pointer text-[11px] font-medium text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] select-none">
+            <summary className="cursor-pointer text-[11px] font-medium text-ink-muted hover:text-ink select-none">
               Use image URL instead
             </summary>
             <form onSubmit={handleApplyUrl} className="mt-2 flex flex-wrap items-center gap-2">
@@ -231,12 +231,12 @@ const HeroSettingsForm: React.FC<{
                 }}
                 placeholder="Paste image URL (/... or https://...)"
                 aria-label="Custom hero image URL"
-                className="min-w-0 flex-1 rounded-full bg-white dark:bg-[#161E1A] px-3.5 py-1.5 text-xs text-[#142217] dark:text-[#EEF4EF] border border-[#DDE3DE] dark:border-[#2C3831] focus:outline-none focus:ring-2 focus:ring-[#559129]/40"
+                className="min-w-0 flex-1 rounded-full bg-surface px-3.5 py-1.5 text-xs text-ink border border-border-strong focus:outline-none focus:ring-2 focus:ring-focus"
               />
               <button
                 type="submit"
                 disabled={!urlDraft.trim()}
-                className="px-3.5 py-1.5 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-xs font-semibold disabled:opacity-40"
+                className="px-3.5 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-40"
               >
                 Use URL
               </button>
@@ -244,25 +244,25 @@ const HeroSettingsForm: React.FC<{
           </details>
 
           {isReading && (
-            <p role="status" className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B]">
+            <p role="status" className="text-[11px] font-medium text-ink-muted">
               Reading the selected image…
             </p>
           )}
           {error && (
-            <p role="alert" className="text-[11px] font-medium text-[#C94127] dark:text-[#FCA5A5]">
+            <p role="alert" className="text-[11px] font-medium text-error">
               {error}
             </p>
           )}
-          <p className="text-[10px] text-[#6C796F] dark:text-[#98A69B]">
+          <p className="text-[10px] text-ink-muted">
             Photo changes stay in the layout draft until Save. Cancel discards them.
           </p>
         </div>
       </div>
-      <div className="px-5 py-3.5 border-t border-[#E3EAE4] dark:border-[#2A362F] flex items-center justify-end gap-2 shrink-0">
+      <div className="px-5 py-3.5 border-t border-border flex items-center justify-end gap-2 shrink-0">
         <button
           type="button"
           onClick={onClose}
-          className="px-4 py-2 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] text-xs font-semibold"
+          className="px-4 py-2 rounded-full bg-secondary hover:bg-secondary-hover text-ink-muted text-xs font-semibold"
         >
           Cancel
         </button>
@@ -270,7 +270,7 @@ const HeroSettingsForm: React.FC<{
           type="button"
           onClick={handleApplyPhoto}
           disabled={isReading}
-          className="px-4 py-2 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+          className="px-4 py-2 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
         >
           Apply Photo
         </button>
@@ -328,13 +328,13 @@ const WidgetSettingsForm: React.FC<{
   return (
     <form onSubmit={handleSaveWidget} data-no-drag className="contents">
       <div className="flex-auto min-h-0 overflow-y-auto px-5 py-4 space-y-3">
-        <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] px-3.5 py-2.5 text-[11px] font-medium text-[#8E5400] dark:text-[#FCD34D]">
+        <div className="rounded-2xl bg-warning-bg px-3.5 py-2.5 text-[11px] font-medium text-warning">
           Saves immediately to server. Layout Cancel does not undo widget updates.
         </div>
         <div>
           <label
             htmlFor="widget-settings-title"
-            className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+            className="block text-xs font-semibold text-ink mb-1"
           >
             Widget title
           </label>
@@ -345,13 +345,13 @@ const WidgetSettingsForm: React.FC<{
             onChange={(event) => setTitleDraft(event.target.value)}
             aria-label="Widget title"
             placeholder="Widget title"
-            className="w-full min-w-0 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-xs text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD] dark:border-[#2A362F]"
+            className="w-full min-w-0 rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-xs text-ink border border-border-strong"
           />
         </div>
         <div>
           <label
             htmlFor="widget-settings-accent"
-            className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+            className="block text-xs font-semibold text-ink mb-1"
           >
             Accent
           </label>
@@ -360,7 +360,7 @@ const WidgetSettingsForm: React.FC<{
             value={accentDraft}
             onChange={(event) => setAccentDraft(event.target.value as WidgetAccent)}
             aria-label="Widget accent"
-            className="w-full min-w-0 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-xs text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD] dark:border-[#2A362F]"
+            className="w-full min-w-0 rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-xs text-ink border border-border-strong"
           >
             {WIDGET_ACCENTS.map((accent) => (
               <option key={accent} value={accent}>
@@ -374,7 +374,7 @@ const WidgetSettingsForm: React.FC<{
             <div>
               <label
                 htmlFor="widget-settings-min"
-                className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                className="block text-xs font-semibold text-ink mb-1"
               >
                 Min
               </label>
@@ -386,13 +386,13 @@ const WidgetSettingsForm: React.FC<{
                 onChange={(event) => setMinDraft(event.target.value)}
                 aria-label="Widget min"
                 placeholder="Min"
-                className="w-full min-w-0 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-xs text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD] dark:border-[#2A362F]"
+                className="w-full min-w-0 rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-xs text-ink border border-border-strong"
               />
             </div>
             <div>
               <label
                 htmlFor="widget-settings-max"
-                className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                className="block text-xs font-semibold text-ink mb-1"
               >
                 Max
               </label>
@@ -404,28 +404,28 @@ const WidgetSettingsForm: React.FC<{
                 onChange={(event) => setMaxDraft(event.target.value)}
                 aria-label="Widget max"
                 placeholder="Max"
-                className="w-full min-w-0 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-xs text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD] dark:border-[#2A362F]"
+                className="w-full min-w-0 rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-xs text-ink border border-border-strong"
               />
             </div>
           </div>
         )}
         {formError && (
-          <p role="alert" className="text-[11px] font-medium text-[#C94127] dark:text-[#FCA5A5]">
+          <p role="alert" className="text-[11px] font-medium text-error">
             {formError}
           </p>
         )}
       </div>
-      <div className="px-5 py-3.5 border-t border-[#E3EAE4] dark:border-[#2A362F] flex items-center justify-end gap-2 shrink-0">
+      <div className="px-5 py-3.5 border-t border-border flex items-center justify-end gap-2 shrink-0">
         <button
           type="button"
           onClick={onClose}
-          className="px-4 py-2 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] text-xs font-semibold"
+          className="px-4 py-2 rounded-full bg-secondary hover:bg-secondary-hover text-ink-muted text-xs font-semibold"
         >
           Cancel
         </button>
         <button
           type="submit"
-          className="px-4 py-2 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-xs font-semibold"
+          className="px-4 py-2 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold"
         >
           Save widget
         </button>
@@ -465,7 +465,7 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`${heading} settings`}
@@ -473,19 +473,19 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
     >
       <div
         data-no-drag
-        className="bg-white dark:bg-[#161E1A] rounded-[24px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] flex flex-col overflow-hidden border border-[#E3EAE4] dark:border-[#2A362F]"
+        className="bg-surface rounded-[24px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] flex flex-col overflow-hidden border border-border"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-5 pt-5 pb-3.5 border-b border-[#E3EAE4] dark:border-[#2A362F] shrink-0">
+        <div className="flex items-center justify-between gap-3 px-5 pt-5 pb-3.5 border-b border-border shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-full bg-success-bg text-success flex items-center justify-center shrink-0">
               <Settings className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+              <h2 className="text-base font-semibold text-ink truncate">
                 {heading}
               </h2>
-              <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B] truncate">
+              <p className="text-[11px] text-ink-muted truncate">
                 {isHero ? 'Background photo' : 'Widget settings'}
               </p>
             </div>
@@ -494,7 +494,7 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
             type="button"
             onClick={onClose}
             aria-label="Close card settings"
-            className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

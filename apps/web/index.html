@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RuangKit — Smart Home Platform</title>
+    <script>
+      try {
+        if (localStorage.getItem('ruangkit_theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch {}
+    </script>
     <meta
       name="description"
       content="Control lights, climate, rooms, automations, and home energy in one calm smart home space."
@@ -22,7 +29,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#F3F4F8] text-[#1A1C20] antialiased selection:bg-[#5B86FF]/20 selection:text-[#1A1C20]">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

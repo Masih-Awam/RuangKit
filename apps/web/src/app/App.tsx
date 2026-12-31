@@ -26,7 +26,7 @@ const QuickSearchModal = lazy(() => import('../features/overlays/QuickOverlays.t
 
 function ViewFallback() {
   return (
-    <div role="status" className="rounded-2xl bg-white dark:bg-[#161E1A] px-4 py-6 text-sm text-[#556358] dark:text-[#A8B8AC]">
+    <div role="status" className="rounded-2xl bg-surface px-4 py-6 text-sm text-ink-muted">
       Loading…
     </div>
   );
@@ -268,10 +268,10 @@ export default function App() {
   const activeCore = selectActiveCore(state, editingCoreId);
 
   return (
-    <div className="min-h-dvh bg-[#EFF4F0] dark:bg-[#0E1310] text-[#142217] dark:text-[#EEF4EF] overflow-x-clip transition-colors">
+    <div className="flex min-h-dvh flex-col bg-canvas text-ink overflow-x-clip transition-colors">
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-4">
+      <div className="mx-auto flex min-h-0 w-full max-w-[1440px] flex-1 flex-col px-3 pt-3 pb-4 sm:px-6 sm:pt-5">
         <TopBar
           cores={state.cores}
           activeCoreId={state.activeCoreId}
@@ -281,7 +281,6 @@ export default function App() {
           rooms={state.rooms}
           selectedRoomId={selectedRoomId}
           onSelectRoom={setSelectedRoomId}
-          onOpenProvision={openProvision}
           onOpenSearch={openSearch}
           onOpenRoomManager={openRoomManager}
           wsStatus={wsStatus}
@@ -303,15 +302,15 @@ export default function App() {
           onChangeTheme={setTheme}
         />
 
-        <div className="flex gap-4 md:gap-5 items-start">
+        <div className="flex min-h-0 flex-1 items-stretch gap-4 md:gap-5">
           <SidebarRail
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
             profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
           />
 
-          <div className="flex-1 min-w-0 flex flex-col">
-            <main className="flex-1 min-w-0">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <main className="flex min-h-0 min-w-0 flex-1 flex-col">
               <Suspense fallback={<ViewFallback />}>
               {activeTab === 'dashboard' && (
                 <DashboardView
@@ -341,6 +340,7 @@ export default function App() {
                   onToggleGroup={actions.toggleGroup}
                   onRefreshCloudDevice={actions.refreshCloudDevice}
                   onSyncCloud={actions.syncCloud}
+                  onOpenProvision={openProvision}
                   token={token}
                 />
               )}

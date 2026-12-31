@@ -31,8 +31,8 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
         e.stopPropagation();
         onChange();
       }}
-      className={`relative inline-flex shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#559129] ${trackClasses} ${
-        checked ? 'bg-[#559129] dark:bg-[#66AA35]' : 'bg-[#DDE3DE] dark:bg-[#2C3831]'
+      className={`relative inline-flex shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-focus ${trackClasses} ${
+        checked ? 'bg-accent' : 'bg-bar-muted'
       } ${disabled ? 'opacity-45 cursor-not-allowed' : ''}`}
     >
       <span
@@ -40,7 +40,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
           transform: `translateX(${translateX}px)`,
           transition: 'transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)',
         }}
-        className={`block rounded-full bg-white shadow-sm ${thumbSize}`}
+        className={`block rounded-full border border-border-strong bg-surface shadow-sm ${thumbSize}`}
       />
     </button>
   );
@@ -75,6 +75,7 @@ export const RuangKitLogo: React.FC<{ size?: number }> = ({ size = 28 }) => {
   );
 };
 
+// Fixed illustration palette for logo/avatar artwork; intentionally independent of UI theme tokens.
 const AVATAR_PALETTES: Record<
   HouseholdMember['avatarVariant'],
   { bg: string; hair: string; skin: string; shirt: string; initials: string }

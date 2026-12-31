@@ -220,13 +220,42 @@ describe('DashboardView', () => {
 
     expect(container.querySelectorAll('[data-dashboard-card]')).toHaveLength(0);
     expect(screen.getByText('No cards yet')).toBeInTheDocument();
+    expect(screen.getByText('Use Add Card to build your dashboard.')).toBeInTheDocument();
+    const emptyState = screen.getByTestId('dashboard-empty-state');
+    expect(emptyState.className).toContain('flex-1');
+    expect(emptyState.className).toContain('items-center');
+    expect(emptyState.className).toContain('justify-center');
+    expect(emptyState.querySelector('svg')).not.toBeNull();
     expect(screen.queryByRole('region', { name: 'Quick devices' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Toggle Ceiling Lamp' })).toBeNull();
     expect(screen.queryByText(/Connect Cloud Broker or Core node/i)).toBeNull();
     expect(screen.queryByText('Editing dashboard')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Layout actions' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add Card' })).toBeNull();
-    expect(screen.getByText(/Use Add Card in the navbar/i)).toBeInTheDocument();
+  });
+
+  it('shows room-filter empty state without mutating saved layout and keeps edit mode intact', () => {
+    const handlers = createHandlers();
+    const state = richState();
+    const preferences = createDefaultPreferences();
+    const widgetCard = makeWidgetCardId('w1');
+    preferences.visibleCards = [widgetCard];
+    preferences.layouts = settleLayoutsForVisibility(preferences.layouts, [widgetCard]);
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+
+    const { rerender } = render(
+      <Harness state={state} handlers={handlers} selectedRoomId="room-2" />
+    );
+    expect(document.querySelectorAll('[data-dashboard-card]')).toHaveLength(0);
+    expect(screen.getByText('No cards in this room')).toBeInTheDocument();
+    expect(screen.getByText('No cards match this room.')).toBeInTheDocument();
+    expect(screen.queryByText('Use Add Card to build your dashboard.')).toBeNull();
+    expect(screen.getByTestId('dashboard-empty-state').querySelector('svg')).not.toBeNull();
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(JSON.stringify(preferences));
+
+    rerender(<Harness state={state} handlers={handlers} selectedRoomId="room-2" initialEdit />);
+    expect(document.querySelector('[data-dashboard-card="widget:w1"]')).not.toBeNull();
+    expect(screen.queryByText('No cards in this room')).toBeNull();
   });
 
   it('preserves an existing saved layout and keeps view-mode card actions interactive', () => {

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LayoutGrid } from 'lucide-react';
 import { DashboardCardSettingsModal } from './DashboardCardSettingsModal.tsx';
 import {
   DashboardDeviceCard,
@@ -107,19 +108,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   return (
-    <div className="space-y-3 sm:space-y-4 pb-24 md:pb-6 rk-animate-in">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 pb-24 sm:gap-4 md:pb-6 rk-animate-in">
       {layout.saveError && (
         <p
           role="alert"
-          className="rounded-2xl bg-[#FDE8E4] dark:bg-[#3B1B16] px-3.5 py-2.5 text-xs font-medium text-[#C94127] dark:text-[#FCA5A5]"
+          className="rounded-2xl bg-error-bg px-3.5 py-2.5 text-xs font-medium text-error"
         >
           {layout.saveError}
         </p>
       )}
 
       {editing && layout.legacyImportAvailable && (
-        <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[11px] font-medium text-[#8E5400] dark:text-[#FCD34D]">
+        <div className="rounded-2xl bg-warning-bg border border-warning-border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[11px] font-medium text-warning">
             Legacy card layout found. Import card visibility for this account? Any legacy hero
             photo is left untouched.
           </p>
@@ -127,14 +128,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={layout.dismissLegacyImport}
-              className="px-2.5 py-1 rounded-full bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#A8B8AC] text-[11px] font-semibold rk-pill-shadow"
+              className="px-2.5 py-1 rounded-full bg-surface text-ink-muted text-[11px] font-semibold rk-pill-shadow"
             >
               Not now
             </button>
             <button
               type="button"
               onClick={layout.importLegacyPreferences}
-              className="px-2.5 py-1 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-[11px] font-semibold"
+              className="px-2.5 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[11px] font-semibold"
             >
               Import legacy settings
             </button>
@@ -157,14 +158,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           onResizeCard={layout.resizeCard}
         />
       ) : (
-        <div className="py-10 sm:py-12 text-center space-y-1">
-          <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
+        <div
+          data-testid="dashboard-empty-state"
+          className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-10 text-center"
+        >
+          <div
+            aria-hidden="true"
+            className="flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-subtle text-ink-muted"
+          >
+            <LayoutGrid className="h-5 w-5" />
+          </div>
+          <h2 className="text-sm font-semibold text-ink">
             {layout.visibleCards.length > 0 ? 'No cards in this room' : 'No cards yet'}
           </h2>
-          <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+          <p className="max-w-xs text-xs text-ink-muted">
             {layout.visibleCards.length > 0
               ? 'No cards match this room.'
-              : 'Use Add Card in the navbar to start building your dashboard.'}
+              : 'Use Add Card to build your dashboard.'}
           </p>
         </div>
       )}

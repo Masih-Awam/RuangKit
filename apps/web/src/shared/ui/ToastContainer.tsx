@@ -27,18 +27,18 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
         const isSuccess = t.tone === 'success';
         const isWarn = t.tone === 'warning';
         const ringClass = isError
-          ? 'border-[#F7C6C2] bg-[#FFF8F7] text-[#B42318] dark:border-[#6E2A25] dark:bg-[#291716] dark:text-[#FCA5A5]'
+          ? 'border-error-border bg-error-bg text-error'
           : isSuccess
-          ? 'border-[#CBE8BA] bg-[#F5FBF1] text-[#2F6616] dark:border-[#2E4F20] dark:bg-[#172614] dark:text-[#A3E635]'
+          ? 'border-success-border bg-success-bg text-success'
           : isWarn
-          ? 'border-[#FDE1B2] bg-[#FFFBF2] text-[#9A5B00] dark:border-[#5C4417] dark:bg-[#261E11] dark:text-[#FCD34D]'
-          : 'border-[#DCE5DD] bg-white text-[#142217] dark:border-[#2A362F] dark:bg-[#161E1A] dark:text-[#EEF4EF]';
+          ? 'border-warning-border bg-warning-bg text-warning'
+          : 'border-info-border bg-info-bg text-info';
 
         return (
           <div
             key={t.id}
             role={isError ? 'alert' : 'status'}
-            className={`pointer-events-auto rounded-2xl border shadow-[0_12px_32px_rgba(16,28,18,0.14)] px-3.5 py-3 flex items-start gap-2.5 transition-all ${ringClass}`}
+            className={`pointer-events-auto rounded-2xl border shadow-toast px-3.5 py-3 flex items-start gap-2.5 transition-all ${ringClass}`}
           >
             <span className="mt-0.5 shrink-0">
               {isError || isWarn ? (
@@ -46,7 +46,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
               ) : isSuccess ? (
                 <CheckCircle2 className="w-4 h-4" />
               ) : (
-                <Info className="w-4 h-4 text-[#559129] dark:text-[#8CE63C]" />
+                <Info className="w-4 h-4 text-info" />
               )}
             </span>
 
@@ -58,7 +58,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
                 </div>
               )}
               {t.traceId && (
-                <div className="mt-1 inline-block px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10 text-[10px] font-mono">
+                <div className="mt-1 inline-block px-2 py-0.5 rounded-full bg-ink/5 dark:bg-ink/10 text-[10px] font-mono">
                   Trace: {t.traceId}
                 </div>
               )}
@@ -68,7 +68,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
               type="button"
               onClick={() => onDismiss(t.id)}
               aria-label="Dismiss notification"
-              className="w-6 h-6 rounded-full hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center shrink-0"
+              className="w-6 h-6 rounded-full hover:bg-ink/10 flex items-center justify-center shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>

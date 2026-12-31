@@ -288,7 +288,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Connect Cloud MQTT Broker"
@@ -297,19 +297,19 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-[#E3EAE4] dark:border-[#2A362F]"
+        className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-full bg-success-bg text-success flex items-center justify-center shrink-0">
               <Cloud className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+              <h2 className="text-base font-semibold text-ink truncate">
                 Cloud Broker
               </h2>
-              <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B] font-mono truncate">
+              <p className="text-[11px] text-ink-muted font-mono truncate">
                 {cloudMqtt?.status || 'unconfigured'} · RuangKit Cloud ↔ Core
               </p>
             </div>
@@ -318,7 +318,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-secondary text-ink flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -326,11 +326,11 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
 
         <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3">
           <div>
-            <label htmlFor="mqtt-url" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+            <label htmlFor="mqtt-url" className="block text-xs font-semibold text-ink mb-1">
               Cloud Broker URL
             </label>
             <div className="relative">
-              <Server className="w-4 h-4 text-[#6C796F] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <Server className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 id="mqtt-url"
                 type="text"
@@ -338,8 +338,8 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                 value={cloudUrl}
                 onChange={(e) => setCloudUrl(e.target.value)}
                 placeholder="mqtts://broker.yourdomain.com:8883"
-                className={`w-full pl-10 pr-3 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border text-xs font-mono text-[#142217] dark:text-[#EEF4EF] ${
-                  error ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                className={`w-full pl-10 pr-3 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
+                  error ? 'border-error' : 'border-border-strong'
                 }`}
               />
             </div>
@@ -356,19 +356,19 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                   onClick={() => {
                     if (!cloudUrl.trim()) setCloudUrl(preset.value);
                   }}
-                  className="px-2 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[10px] font-mono text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white"
+                  className="px-2 py-0.5 rounded-full bg-secondary text-[10px] font-mono text-ink-muted hover:text-ink"
                 >
                   {preset.label}
                 </button>
               ))}
             </div>
             {error && (
-              <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+              <p role="alert" className="mt-1 text-[11px] text-error font-medium">
                 {error}
               </p>
             )}
             {brokerValidation?.valid && !brokerValidation.secure && (
-              <p role="note" className="mt-1 text-[11px] text-[#B45309] font-medium">
+              <p role="note" className="mt-1 text-[11px] text-warning font-medium">
                 Cleartext MQTT/WebSocket is not encrypted. Use mqtts:// or wss:// when possible.
               </p>
             )}
@@ -376,11 +376,11 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label htmlFor="mqtt-user" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+              <label htmlFor="mqtt-user" className="block text-xs font-semibold text-ink mb-1">
                 Username
               </label>
               <div className="relative">
-                <User className="w-3.5 h-3.5 text-[#6C796F] absolute left-3 top-1/2 -translate-y-1/2" />
+                <User className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   id="mqtt-user"
                   type="text"
@@ -388,17 +388,17 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                   value={cloudUser}
                   onChange={(e) => setCloudUser(e.target.value)}
                   placeholder="username"
-                  className="w-full pl-9 pr-3 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] disabled:opacity-45"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink disabled:opacity-45"
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="mqtt-pass" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+              <label htmlFor="mqtt-pass" className="block text-xs font-semibold text-ink mb-1">
                 Password
               </label>
               <div className="relative">
-                <Lock className="w-3.5 h-3.5 text-[#6C796F] absolute left-3 top-1/2 -translate-y-1/2" />
+                <Lock className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   id="mqtt-pass"
                   type={showPass ? 'text' : 'password'}
@@ -406,7 +406,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                   value={cloudPass}
                   onChange={(e) => setCloudPass(e.target.value)}
                   placeholder="••••••"
-                  className="w-full pl-9 pr-9 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] disabled:opacity-45"
+                  className="w-full pl-9 pr-9 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink disabled:opacity-45"
                 />
                 <button
                   type="button"
@@ -414,7 +414,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                   onClick={() => setShowPass((prev) => !prev)}
                   aria-label={showPass ? 'Hide password' : 'Show password'}
                   aria-pressed={showPass}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[#6C796F] hover:text-[#142217] dark:hover:text-white transition-colors disabled:opacity-40"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-ink-muted hover:text-ink transition-colors disabled:opacity-40"
                 >
                   {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -422,31 +422,31 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3 space-y-2">
+          <div className="rounded-2xl bg-surface-subtle p-3 space-y-2">
             {cloudMqtt?.usernameSet && (
               <>
-                <p className="text-[11px] text-[#556358] dark:text-[#98A69B]">
+                <p className="text-[11px] text-ink-muted">
                   Leave blank on the same broker host to keep saved credentials. Changing broker
                   hosts never copies saved credentials automatically.
                 </p>
-                <label className="flex items-center gap-2 text-[11px] font-medium text-[#C94127] dark:text-[#FCA5A5] cursor-pointer">
+                <label className="flex items-center gap-2 text-[11px] font-medium text-error cursor-pointer">
                   <input
                     type="checkbox"
                     checked={clearCredentials}
                     onChange={(e) => setClearCredentials(e.target.checked)}
-                    className="accent-[#D9482B] shrink-0"
+                    className="accent-error shrink-0"
                   />
                   <span>Clear saved credentials</span>
                 </label>
               </>
             )}
             <details>
-              <summary className="cursor-pointer text-[11px] font-semibold text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] select-none">
+              <summary className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink select-none">
                 Advanced settings
               </summary>
               <div className="mt-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="cloud-group" className="text-[11px] font-semibold text-[#556358] dark:text-[#98A69B]">
+                  <label htmlFor="cloud-group" className="text-[11px] font-semibold text-ink-muted">
                     $share Group
                   </label>
                   <input
@@ -454,26 +454,26 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                     type="text"
                     value={clientGroup}
                     onChange={(e) => setClientGroup(e.target.value)}
-                    className="w-full sm:w-36 px-2.5 py-1 rounded-xl bg-white dark:bg-[#161E1A] border border-[#DCE5DD] dark:border-[#2A362F] text-[11px] font-mono text-[#142217] dark:text-[#EEF4EF]"
+                    className="w-full sm:w-36 px-2.5 py-1 rounded-xl bg-surface border border-border-strong text-[11px] font-mono text-ink"
                   />
                 </div>
-                <label className="flex items-center justify-between gap-2 text-[11px] text-[#556358] dark:text-[#98A69B] cursor-pointer">
+                <label className="flex items-center justify-between gap-2 text-[11px] text-ink-muted cursor-pointer">
                   <span>MQTT 5.0 Shared Subscription</span>
                   <input
                     type="checkbox"
                     checked={useSharedSub}
                     onChange={(e) => setUseSharedSub(e.target.checked)}
-                    className="accent-[#559129] shrink-0"
+                    className="accent-accent shrink-0"
                   />
                 </label>
               </div>
             </details>
             {cloudMqtt && cloudMqtt.connectedCoreKeys.length > 0 && (
-              <div className="text-[10px] font-mono text-[#559129] dark:text-[#8CE63C]">
+              <div className="text-[10px] font-mono text-accent">
                 Online Cores: {cloudMqtt.connectedCoreKeys.length}
               </div>
             )}
-            <p className="text-[10px] text-[#6C796F] dark:text-[#98A69B]">
+            <p className="text-[10px] text-ink-muted">
               Saving updates broker settings; connection status reflects live broker state.
             </p>
           </div>
@@ -481,7 +481,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
           {submitState.kind === 'pending' && (
             <p
               role="status"
-              className="rounded-xl bg-[#EFF4F0] dark:bg-[#232F28] px-3 py-2 text-xs text-[#142217] dark:text-[#EEF4EF] font-medium"
+              className="rounded-xl bg-secondary px-3 py-2 text-xs text-ink font-medium"
             >
               Saving broker settings… Waiting for server response.
             </p>
@@ -491,10 +491,10 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
               role={submitState.tone === 'error' ? 'alert' : 'status'}
               className={`rounded-xl px-3 py-2 text-xs font-medium break-words ${
                 submitState.tone === 'error'
-                  ? 'bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5]'
+                  ? 'bg-error-bg text-error'
                   : submitState.tone === 'warning'
-                    ? 'bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D]'
-                    : 'bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635]'
+                    ? 'bg-warning-bg text-warning'
+                    : 'bg-success-bg text-success'
               }`}
             >
               {submitState.message}
@@ -502,17 +502,17 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
           )}
 
           {!error && submitState.kind === 'idle' && cloudMqtt?.error && (
-            <p role="alert" className="text-xs text-[#D9482B] break-words">
+            <p role="alert" className="text-xs text-error break-words">
               {cloudMqtt.error}
             </p>
           )}
         </div>
 
-        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A] flex items-center gap-2">
+        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-border bg-surface flex items-center gap-2">
           <button
             type="submit"
             disabled={submitState.kind === 'pending'}
-            className="flex-1 py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors disabled:opacity-50"
+            className="flex-1 py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold transition-colors disabled:opacity-50"
           >
             {submitState.kind === 'pending' ? 'Saving…' : 'Save Cloud Broker'}
           </button>
@@ -520,7 +520,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
             <button
               type="button"
               onClick={retryLastPayload}
-              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+              className="px-4 py-2.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
             >
               Retry
             </button>
@@ -529,7 +529,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+              className="px-4 py-2.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
             >
               Done
             </button>

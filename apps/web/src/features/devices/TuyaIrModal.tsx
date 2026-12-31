@@ -145,6 +145,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const activeOperation = Boolean(operation && !isTuyaIrTerminalState(operation.state));
   const cleanupPending = operation ? tuyaIrCleanupPending(operation) : false;
   const offline = device.online === false;
+  const inputClass =
+    'rounded-xl border border-border-strong bg-surface-subtle px-2 py-1 text-xs text-ink placeholder:text-ink-subtle focus:outline-none focus:ring-2 focus:ring-focus disabled:opacity-50';
   const writesBlocked =
     busy || activeOperation || cleanupPending || !supported || codesLoading ||
     playbackPending || importingLibrary || offline || loadError !== null;
@@ -562,90 +564,90 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
   if (!supported) {
     return (
-      <div role="dialog" aria-label="Tuya Local IR" className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-        <div className="rk-card w-full max-w-xl p-5 space-y-3 bg-white dark:bg-[#161E1A]">
-          <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF]">Tuya Local IR — {device.name}</h2>
-          <div role="alert" className="text-xs rounded-xl bg-[#FDECEA] text-[#8A1C12] p-3">
+      <div role="dialog" aria-label="Tuya Local IR" className="fixed inset-0 z-50 bg-overlay flex items-center justify-center p-4">
+        <div className="rk-card w-full max-w-xl p-5 space-y-3 bg-surface">
+          <h2 className="text-base font-semibold text-ink">Tuya Local IR — {device.name}</h2>
+          <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">
             Local IR unavailable: this device needs a synchronized canonical Core device ID, the exact verified Local IR profile
             ({TUYA_IR_PROFILE_WIFI_SYSTEM}), an explicit Local adapter source and Core owner session. No IR request was sent.
           </div>
-          <button type="button" onClick={onClose} className="px-3 py-1 rounded-full bg-[#EFF4F0] text-xs font-semibold">Close</button>
+          <button type="button" onClick={onClose} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs font-semibold">Close</button>
         </div>
       </div>
     );
   }
 
   return (
-    <div role="dialog" aria-label="Tuya Local IR" className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-      <div className="rk-card w-full max-w-2xl max-h-[90vh] overflow-auto p-5 space-y-4 bg-white dark:bg-[#161E1A]">
+    <div role="dialog" aria-label="Tuya Local IR" className="fixed inset-0 z-50 bg-overlay flex items-center justify-center p-4">
+      <div className="rk-card w-full max-w-2xl max-h-[90vh] overflow-auto p-5 space-y-4 bg-surface">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF]">Tuya Local IR — {device.name}</h2>
-            <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+            <h2 className="text-base font-semibold text-ink">Tuya Local IR — {device.name}</h2>
+            <p className="text-xs text-ink-muted">
               Local IR library ({TUYA_IR_PROFILE_WIFI_SYSTEM}); independent from Tuya Cloud credentials, inventory and commands.
               Closing this window does not cancel an active learn operation owned by Core.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="text-xs font-semibold px-2 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28]">Close</button>
+          <button type="button" onClick={onClose} className="text-xs font-semibold px-2 py-1 rounded-full bg-secondary">Close</button>
         </div>
 
-        {offline && <div role="alert" className="text-xs rounded-xl bg-[#FFF4E5] p-3">Device is offline; IR writes are disabled. Cleanup remediation remains available when the session recovers.</div>}
-        {loadError && <div role="alert" className="text-xs rounded-xl bg-[#FFF4E5] p-3">IR library refresh failed: {loadError}</div>}
-        {error && <div role="alert" className="text-xs rounded-xl bg-[#FDECEA] text-[#8A1C12] p-3">{error}</div>}
-        {pollError && <div role="alert" className="text-xs rounded-xl bg-[#FFF4E5] p-3">Operation status refresh failed: {pollError}. Retrying…</div>}
+        {offline && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Device is offline; IR writes are disabled. Cleanup remediation remains available when the session recovers.</div>}
+        {loadError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">IR library refresh failed: {loadError}</div>}
+        {error && <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">{error}</div>}
+        {pollError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Operation status refresh failed: {pollError}. Retrying…</div>}
 
         <section aria-label="IR remotes" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#6C796F]">Remotes</h3>
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Remotes</h3>
           <div className="flex flex-wrap gap-2">
-            <input aria-label="New remote name" value={newRemoteName} maxLength={64} onChange={(e) => setNewRemoteName(e.target.value)} placeholder="Remote name" className="rounded-xl border px-2 py-1 text-xs" />
-            <button type="button" disabled={writesBlocked || !newRemoteName.trim()} onClick={() => void addRemote()} className="px-3 py-1 rounded-full bg-[#A3E635] text-xs font-semibold">Create remote</button>
+            <input aria-label="New remote name" value={newRemoteName} maxLength={64} onChange={(e) => setNewRemoteName(e.target.value)} placeholder="Remote name" className={inputClass} />
+            <button type="button" disabled={writesBlocked || !newRemoteName.trim()} onClick={() => void addRemote()} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold">Create remote</button>
           </div>
           <div className="flex flex-wrap gap-2">
             {remotes.map((remote) => (
-              <button key={remote.id} type="button" onClick={() => setSelectedRemoteId(remote.id)} className={`px-3 py-1 rounded-full text-xs ${remote.id === selectedRemoteId ? 'bg-[#559129] text-white' : 'bg-[#EFF4F0] dark:bg-[#232F28]'}`}>
+              <button key={remote.id} type="button" onClick={() => setSelectedRemoteId(remote.id)} className={`px-3 py-1 rounded-full text-xs ${remote.id === selectedRemoteId ? 'border border-selected-border bg-selected text-ink' : 'bg-secondary text-ink'}`}>
                 {remote.name}
               </button>
             ))}
-            {remotes.length === 0 && <span className="text-xs text-[#6C796F]">No IR remotes yet.</span>}
+            {remotes.length === 0 && <span className="text-xs text-ink-muted">No IR remotes yet.</span>}
           </div>
           {selectedRemote && (
             <div className="flex flex-wrap items-center gap-2">
-              <input aria-label="Rename remote" value={renameRemoteName} maxLength={64} onChange={(e) => setRenameRemoteName(e.target.value)} placeholder={selectedRemote.name} className="rounded-xl border px-2 py-1 text-xs" />
-              <button type="button" disabled={writesBlocked || !renameRemoteName.trim()} onClick={() => void renameRemote()} className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">Rename remote</button>
-              <button type="button" disabled={writesBlocked} onClick={() => void removeRemote(selectedRemote.id, selectedRemote.name)} className="px-3 py-1 rounded-full bg-[#FDECEA] text-[#8A1C12] text-xs">Delete remote</button>
+              <input aria-label="Rename remote" value={renameRemoteName} maxLength={64} onChange={(e) => setRenameRemoteName(e.target.value)} placeholder={selectedRemote.name} className={inputClass} />
+              <button type="button" disabled={writesBlocked || !renameRemoteName.trim()} onClick={() => void renameRemote()} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Rename remote</button>
+              <button type="button" disabled={writesBlocked} onClick={() => void removeRemote(selectedRemote.id, selectedRemote.name)} className="px-3 py-1 rounded-full bg-error-bg text-error text-xs">Delete remote</button>
             </div>
           )}
         </section>
 
         <section aria-label="IR codes" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#6C796F]">Saved codes {selectedRemote ? `— ${selectedRemote.name}` : ''}</h3>
-          {codesLoading && <div role="status" className="text-xs text-[#6C796F]">Loading codes…</div>}
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Saved codes {selectedRemote ? `— ${selectedRemote.name}` : ''}</h3>
+          {codesLoading && <div role="status" className="text-xs text-ink-muted">Loading codes…</div>}
           {selectedRemote && !codesLoading && codes.map((code) => (
-            <div key={code.id} className="rounded-xl border p-2 flex flex-wrap items-center gap-2">
+            <div key={code.id} className="rounded-xl border border-border p-2 flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold">{code.commandName}</span>
-              <span className="text-[10px] font-mono text-[#6C796F]">{code.encodingFormat}</span>
-              <button type="button" disabled={writesBlocked || playbackPending} onClick={() => void playCode(code.id)} className="px-3 py-1 rounded-full bg-[#142217] text-white text-xs">Press {code.commandName}</button>
+              <span className="text-[10px] font-mono text-ink-muted">{code.encodingFormat}</span>
+              <button type="button" disabled={writesBlocked || playbackPending} onClick={() => void playCode(code.id)} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs">Press {code.commandName}</button>
               {renameCodeId === code.id ? (
                 <>
-                  <input aria-label="Rename code" value={renameCodeName} maxLength={64} onChange={(e) => setRenameCodeName(e.target.value)} className="rounded-xl border px-2 py-1 text-xs" />
-                  <button type="button" disabled={writesBlocked || !renameCodeName.trim()} onClick={() => void renameCode(code.id)} className="px-2 py-1 rounded-full bg-[#EFF4F0] text-xs">Save name</button>
+                  <input aria-label="Rename code" value={renameCodeName} maxLength={64} onChange={(e) => setRenameCodeName(e.target.value)} className={inputClass} />
+                  <button type="button" disabled={writesBlocked || !renameCodeName.trim()} onClick={() => void renameCode(code.id)} className="px-2 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Save name</button>
                 </>
               ) : (
-                <button type="button" disabled={writesBlocked} onClick={() => { setRenameCodeId(code.id); setRenameCodeName(code.commandName); }} className="px-2 py-1 rounded-full bg-[#EFF4F0] text-xs">Rename code</button>
+                <button type="button" disabled={writesBlocked} onClick={() => { setRenameCodeId(code.id); setRenameCodeName(code.commandName); }} className="px-2 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Rename code</button>
               )}
-              <button type="button" disabled={writesBlocked} onClick={() => void removeCode(code.id, code.commandName)} className="px-2 py-1 rounded-full bg-[#FDECEA] text-[#8A1C12] text-xs">Delete code</button>
+              <button type="button" disabled={writesBlocked} onClick={() => void removeCode(code.id, code.commandName)} className="px-2 py-1 rounded-full bg-error-bg text-error text-xs">Delete code</button>
             </div>
           ))}
           {selectedRemote && (
             <div className="flex flex-wrap gap-2">
-              <input aria-label="Command name" value={newCodeName} maxLength={64} onChange={(e) => setNewCodeName(e.target.value)} placeholder="Command name" className="rounded-xl border px-2 py-1 text-xs" />
-              <input aria-label="Raw learned code" value={newRawCode} onChange={(e) => setNewRawCode(e.target.value)} placeholder="Learned report/base64" className="rounded-xl border px-2 py-1 text-xs" />
-              <label className="text-xs flex items-center gap-1"><input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />Overwrite</label>
-              <button type="button" disabled={writesBlocked || !newCodeName.trim() || !newRawCode.trim()} onClick={() => void addCode()} className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">Add code</button>
+              <input aria-label="Command name" value={newCodeName} maxLength={64} onChange={(e) => setNewCodeName(e.target.value)} placeholder="Command name" className={inputClass} />
+              <input aria-label="Raw learned code" value={newRawCode} onChange={(e) => setNewRawCode(e.target.value)} placeholder="Learned report/base64" className={inputClass} />
+              <label className="text-xs flex items-center gap-1 text-ink"><input type="checkbox" className="accent-accent" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />Overwrite</label>
+              <button type="button" disabled={writesBlocked || !newCodeName.trim() || !newRawCode.trim()} onClick={() => void addCode()} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Add code</button>
             </div>
           )}
           {(lastCommand || unresolvedPlayback) && (
-            <div role="status" className="text-xs rounded-xl bg-[#F4F7F4] p-2 flex flex-wrap items-center gap-2">
+            <div role="status" className="text-xs rounded-xl bg-surface-subtle p-2 flex flex-wrap items-center gap-2">
               <span>
                 {lastCommand ? `Command ${lastCommand.id}: ${lastCommand.status}` : 'Playback outcome unknown'}
                 {lastCommand?.errorCode ? ` · ${lastCommand.errorCode} (${lastCommand.errorKind ?? 'error'})` : ''}
@@ -654,12 +656,12 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
                 {unresolvedPlayback ? ' · outcome unknown; Refresh status to reconcile (no automatic resend)' : ''}
               </span>
               {lastCommand && (
-                <button type="button" disabled={busy || refreshingStatus} onClick={() => void refreshPlaybackStatus()} className="px-2 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">
+                <button type="button" disabled={busy || refreshingStatus} onClick={() => void refreshPlaybackStatus()} className="px-2 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">
                   {refreshingStatus ? 'Refreshing status…' : 'Refresh status'}
                 </button>
               )}
               {unresolvedPlayback && (
-                <button type="button" disabled={busy} onClick={acknowledgeUnknownPlayback} className="px-2 py-1 rounded-full bg-[#FFF4E5] text-xs">
+                <button type="button" disabled={busy} onClick={acknowledgeUnknownPlayback} className="px-2 py-1 rounded-full bg-warning-bg text-warning text-xs">
                   Acknowledge unknown outcome
                 </button>
               )}
@@ -668,13 +670,13 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         </section>
 
         <section aria-label="IR library backup" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#6C796F]">Backup &amp; restore library</h3>
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Backup &amp; restore library</h3>
           <div className="flex flex-wrap gap-2 items-center">
-            <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary()} className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">
+            <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary()} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">
               {exportingLibrary ? 'Exporting library…' : 'Export library'}
             </button>
             {selectedRemote && (
-              <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary({ remotes: [selectedRemote.name] })} className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">
+              <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary({ remotes: [selectedRemote.name] })} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">
                 Export {selectedRemote.name}
               </button>
             )}
@@ -697,7 +699,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
                 aria-label="Import conflict policy"
                 value={importMode}
                 onChange={(event) => setImportMode(event.target.value as TuyaIrImportMode)}
-                className="rounded-xl border px-2 py-1 text-xs"
+                className={inputClass}
               >
                 <option value="reject">Reject conflicts</option>
                 <option value="skip">Skip existing</option>
@@ -708,14 +710,14 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
               type="button"
               disabled={busy || importingLibrary || !importBase64 || (importMode === 'reject' && Boolean(importPreview?.conflictCount))}
               onClick={() => void confirmImport()}
-              className="px-3 py-1 rounded-full bg-[#A3E635] text-xs font-semibold"
+              className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold"
             >
               {importingLibrary ? 'Importing…' : 'Confirm import'}
             </button>
           </div>
-          {importFileName && <div className="text-[11px] text-[#6C796F]">Selected file: {importFileName}</div>}
+          {importFileName && <div className="text-[11px] text-ink-muted">Selected file: {importFileName}</div>}
           {importPreview && (
-            <div aria-label="IR import preview" className="text-xs rounded-xl bg-[#F4F7F4] p-2 space-y-1">
+            <div aria-label="IR import preview" className="text-xs rounded-xl bg-surface-subtle p-2 space-y-1">
               <div>
                 {importPreview.dryRun ? 'Preview' : 'Import summary'} ({importMode}): {importPreview.createdRemotes} new remotes,
                 {' '}{importPreview.createdCommands} new commands, {importPreview.updatedCommands} overwrite, {importPreview.skippedCommands} skip,
@@ -732,24 +734,24 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
               )}
             </div>
           )}
-          {importFileError && <div role="alert" className="text-xs rounded-xl bg-[#FDECEA] text-[#8A1C12] p-2">{importFileError}</div>}
-          {importNotice && <div className="text-xs text-[#435246] dark:text-[#C5D1C8]">{importNotice}</div>}
+          {importFileError && <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-2">{importFileError}</div>}
+          {importNotice && <div className="text-xs text-ink-muted">{importNotice}</div>}
         </section>
 
         <section aria-label="IR learning" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-[#6C796F]">Learn a command</h3>
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Learn a command</h3>
           <div className="flex flex-wrap gap-2">
-            <input aria-label="Learn remote" value={learnRemote} maxLength={64} onChange={(e) => setLearnRemote(e.target.value)} placeholder="Remote" className="rounded-xl border px-2 py-1 text-xs" />
-            <input aria-label="Learn command" value={learnCommand} maxLength={64} onChange={(e) => setLearnCommand(e.target.value)} placeholder="Command" className="rounded-xl border px-2 py-1 text-xs" />
-            <input aria-label="Learn timeout seconds" type="number" min={5} max={120} value={learnTimeout} onChange={(e) => setLearnTimeout(Number(e.target.value))} className="w-16 rounded-xl border px-2 py-1 text-xs" />
-            <button type="button" disabled={writesBlocked || !learnRemote.trim() || !learnCommand.trim()} onClick={() => void startLearn()} className="px-3 py-1 rounded-full bg-[#A3E635] text-xs font-semibold">Start learn</button>
+            <input aria-label="Learn remote" value={learnRemote} maxLength={64} onChange={(e) => setLearnRemote(e.target.value)} placeholder="Remote" className={inputClass} />
+            <input aria-label="Learn command" value={learnCommand} maxLength={64} onChange={(e) => setLearnCommand(e.target.value)} placeholder="Command" className={inputClass} />
+            <input aria-label="Learn timeout seconds" type="number" min={5} max={120} value={learnTimeout} onChange={(e) => setLearnTimeout(Number(e.target.value))} className={`w-16 ${inputClass}`} />
+            <button type="button" disabled={writesBlocked || !learnRemote.trim() || !learnCommand.trim()} onClick={() => void startLearn()} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold">Start learn</button>
           </div>
           {operation && (
-            <div role="status" className="rounded-xl border p-2 text-xs space-y-1">
+            <div role="status" className="rounded-xl border border-border p-2 text-xs space-y-1">
               <div>Operation {operation.id}: <strong>{operation.state}</strong>{operation.errorCode ? ` · ${operation.errorCode}` : ''}</div>
               {operation.cleanupRequired && <div>Cleanup required for {operation.remoteName}.</div>}
-              {activeOperation && <button type="button" disabled={busy} onClick={() => void cancelLearn()} className="px-3 py-1 rounded-full bg-[#FDECEA] text-[#8A1C12]">Cancel learn</button>}
-              {cleanupPending && <button type="button" disabled={busy} onClick={() => void remediate()} className="px-3 py-1 rounded-full bg-[#FFF4E5]">Retry cleanup</button>}
+              {activeOperation && <button type="button" disabled={busy} onClick={() => void cancelLearn()} className="px-3 py-1 rounded-full bg-error-bg text-error">Cancel learn</button>}
+              {cleanupPending && <button type="button" disabled={busy} onClick={() => void remediate()} className="px-3 py-1 rounded-full bg-warning-bg text-warning">Retry cleanup</button>}
             </div>
           )}
         </section>

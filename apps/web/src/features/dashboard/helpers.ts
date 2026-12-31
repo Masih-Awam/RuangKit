@@ -49,11 +49,12 @@ export function getDeviceSummary(device: Device): string {
 export function getAccentStyle(accent: DashboardWidget['accent']) {
   switch (accent) {
     case 'amber':
-      return 'bg-[#FEF3C7] text-[#B45309] dark:bg-[#3A2D12] dark:text-[#FCD34D]';
+      return 'bg-warning-bg text-warning';
     case 'emerald':
-      return 'bg-[#E5F4DE] text-[#457A20] dark:bg-[#1E3317] dark:text-[#A3E635]';
+      return 'bg-success-bg text-success';
     case 'coral':
-      return 'bg-[#FDE8E4] text-[#C94127] dark:bg-[#3B1B16] dark:text-[#FCA5A5]';
+      return 'bg-error-bg text-error';
+    // Purple/sage are widget category accent colors (paired with WidgetBuilder ACCENT_DOTS), not UI surface colors.
     case 'purple':
       return 'bg-[#EFEAFC] text-[#6D47D9] dark:bg-[#2A2042] dark:text-[#C4B5FD]';
     default:

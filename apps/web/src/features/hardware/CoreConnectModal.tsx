@@ -366,7 +366,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={mode === 'add' ? 'Add RuangKitCore' : 'Configure RuangKitCore'}
@@ -375,26 +375,26 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-[#E3EAE4] dark:border-[#2A362F]"
+        className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-full bg-success-bg text-success flex items-center justify-center shrink-0">
               <Server className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+              <h2 className="text-base font-semibold text-ink truncate">
                 {mode === 'add' ? 'Add Core' : coreNode?.name || 'RuangKitCore'}
               </h2>
               {mode === 'edit' && coreNode ? (
-                <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B] font-mono truncate">
+                <p className="text-[11px] text-ink-muted font-mono truncate">
                   {modeLabel} · {coreNode.status}
                   {coreNode.latencyMs ? ` · ${coreNode.latencyMs}ms` : ''}
                   {coreNode.version ? ` · v${coreNode.version}` : ''}
                 </p>
               ) : (
-                <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B] truncate">
+                <p className="text-[11px] text-ink-muted truncate">
                   Direct Core management · Auto-generated token
                 </p>
               )}
@@ -404,7 +404,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -412,7 +412,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
 
         <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3">
           <div>
-            <label htmlFor="core-name" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+            <label htmlFor="core-name" className="block text-xs font-semibold text-ink mb-1">
               Name
             </label>
             <input
@@ -422,12 +422,12 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Villa Core"
-              className={`w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border text-xs text-[#142217] dark:text-[#EEF4EF] ${
-                fieldErrors.name ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+              className={`w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border text-xs text-ink ${
+                fieldErrors.name ? 'border-error' : 'border-border-strong'
               }`}
             />
             {fieldErrors.name && (
-              <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+              <p role="alert" className="mt-1 text-[11px] text-error font-medium">
                 {fieldErrors.name}
               </p>
             )}
@@ -455,8 +455,8 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                       }}
                       className={`px-2 py-1.5 rounded-full text-[11px] font-semibold transition-colors ${
                         active
-                          ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
-                          : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B]'
+                          ? 'bg-selected text-ink ring-1 ring-selected-border'
+                          : 'bg-secondary text-ink-muted hover:text-ink'
                       }`}
                     >
                       {option.label}
@@ -464,7 +464,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                   );
                 })}
               </div>
-              <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+              <p className="text-[11px] text-ink-muted">
                 {derivedAddTransport === 'cloud-mqtt'
                   ? 'Requires a Core Key and a configured Cloud Broker.'
                   : derivedAddTransport === 'hybrid'
@@ -475,7 +475,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
           )}
 
           <div>
-            <label htmlFor="core-key" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+            <label htmlFor="core-key" className="block text-xs font-semibold text-ink mb-1">
               Core Key (optional)
             </label>
             <input
@@ -484,12 +484,12 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
               value={coreKey}
               onChange={(e) => setCoreKey(e.target.value)}
               placeholder="core-..."
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs font-mono text-[#142217] dark:text-[#EEF4EF]"
+              className="w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs font-mono text-ink"
             />
           </div>
 
           <div>
-            <label htmlFor="core-url" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+            <label htmlFor="core-url" className="block text-xs font-semibold text-ink mb-1">
               Domain URL
             </label>
             <input
@@ -499,24 +499,24 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://core.yourdomain.com"
-              className={`w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border text-xs font-mono text-[#142217] dark:text-[#EEF4EF] ${
-                fieldErrors.url ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+              className={`w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
+                fieldErrors.url ? 'border-error' : 'border-border-strong'
               }`}
             />
             {fieldErrors.url && (
-              <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+              <p role="alert" className="mt-1 text-[11px] text-error font-medium">
                 {fieldErrors.url}
               </p>
             )}
             {coreUrlValidation?.valid && !coreUrlValidation.secure && (
-              <p role="note" className="mt-1 text-[11px] text-[#B45309] font-medium">
+              <p role="note" className="mt-1 text-[11px] text-warning font-medium">
                 HTTP is unencrypted. Use HTTPS when available; local Core connections may use HTTP.
               </p>
             )}
           </div>
 
           <div>
-            <label htmlFor="core-token" className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1">
+            <label htmlFor="core-token" className="block text-xs font-semibold text-ink mb-1">
               Bearer Token
             </label>
             <div className="relative">
@@ -531,8 +531,8 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                     ? '•••••• (keep existing)'
                     : 'rkc_... (auto-generated on Core install)'
                 }
-                className={`w-full pl-3.5 pr-10 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border text-xs font-mono text-[#142217] dark:text-[#EEF4EF] ${
-                  fieldErrors.token ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                className={`w-full pl-3.5 pr-10 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
+                  fieldErrors.token ? 'border-error' : 'border-border-strong'
                 }`}
               />
               <button
@@ -540,26 +540,26 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                 onClick={() => setShowToken((prev) => !prev)}
                 aria-label={showToken ? 'Hide token' : 'Show token'}
                 aria-pressed={showToken}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[#6C796F] hover:text-[#142217] dark:hover:text-white transition-colors"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-ink-muted hover:text-ink transition-colors"
               >
                 {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               </button>
             </div>
-            <p className="mt-1.5 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+            <p className="mt-1.5 text-[11px] text-ink-muted">
               Auto-generated on Core setup. Check with{' '}
-              <code className="font-mono text-[#142217] dark:text-[#EEF4EF]">
+              <code className="font-mono text-ink">
                 ruangkit-core env get --reveal CORE_AUTH_TOKEN
               </code>
             </p>
             {fieldErrors.token && (
-              <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+              <p role="alert" className="mt-1 text-[11px] text-error font-medium">
                 {fieldErrors.token}
               </p>
             )}
           </div>
 
           {mode === 'edit' && coreNode && (
-            <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-[11px] font-mono text-[#556358] dark:text-[#98A69B]">
+            <div className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-[11px] font-mono text-ink-muted">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2">
                 <span>Local: {coreNode.mqttStatus.status === 'connected' ? 'on' : 'off'}</span>
                 <span className="sm:text-center">Tuya: {coreNode.tuyaStatus.localDevicesOnline}</span>
@@ -571,7 +571,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
           {submitState.kind === 'pending' && (
             <p
               role="status"
-              className="rounded-xl bg-[#EFF4F0] dark:bg-[#232F28] px-3 py-2 text-xs text-[#142217] dark:text-[#EEF4EF] font-medium"
+              className="rounded-xl bg-secondary px-3 py-2 text-xs text-ink font-medium"
             >
               Saving Core settings… Waiting for server response.
             </p>
@@ -581,10 +581,10 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
               role={submitState.tone === 'error' ? 'alert' : 'status'}
               className={`rounded-xl px-3 py-2 text-xs font-medium break-words ${
                 submitState.tone === 'error'
-                  ? 'bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5]'
+                  ? 'bg-error-bg text-error'
                   : submitState.tone === 'warning'
-                    ? 'bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D]'
-                    : 'bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635]'
+                    ? 'bg-warning-bg text-warning'
+                    : 'bg-success-bg text-success'
               }`}
             >
               {submitState.message}
@@ -592,18 +592,18 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
           )}
 
           {mode === 'edit' && submitState.kind === 'idle' && coreNode?.error && (
-            <p role="alert" className="text-xs text-[#D9482B] break-words">
+            <p role="alert" className="text-xs text-error break-words">
               {coreNode.error}
             </p>
           )}
         </div>
 
-        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A] flex flex-wrap items-center gap-2">
+        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-border bg-surface flex flex-wrap items-center gap-2">
           {mode === 'edit' && coreNode?.status === 'connected' && (
             <button
               type="button"
               onClick={() => onSync(coreNode.id)}
-              className="px-3.5 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold inline-flex items-center gap-1.5"
+              className="px-3.5 py-2.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" /> Sync
             </button>
@@ -617,7 +617,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                 onClose();
               }}
               aria-label="Remove Core"
-              className="p-2.5 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5]"
+              className="p-2.5 rounded-full bg-error-bg text-error"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -625,7 +625,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
           <button
             type="submit"
             disabled={submitState.kind === 'pending'}
-            className="flex-1 min-w-[120px] py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors disabled:opacity-50"
+            className="flex-1 min-w-[120px] py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold transition-colors disabled:opacity-50"
           >
             {submitState.kind === 'pending'
               ? 'Saving…'
@@ -637,7 +637,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
             <button
               type="button"
               onClick={retryLastRequest}
-              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+              className="px-4 py-2.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
             >
               Retry
             </button>
@@ -646,7 +646,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+              className="px-4 py-2.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
             >
               Done
             </button>

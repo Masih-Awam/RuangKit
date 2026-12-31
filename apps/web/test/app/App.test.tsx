@@ -81,7 +81,6 @@ vi.mock('../../src/features/auth/AuthView.tsx', () => ({
 vi.mock('../../src/app/TopBar.tsx', () => ({
   TopBar: (props: {
     onOpenAddCore: () => void;
-    onOpenProvision: () => void;
     onOpenSearch: () => void;
     onOpenRoomManager: () => void;
     onOpenMqttConnect: () => void;
@@ -98,7 +97,6 @@ vi.mock('../../src/app/TopBar.tsx', () => ({
   }) => (
     <div data-testid="top-bar">
       <button onClick={props.onOpenAddCore}>TopAddCore</button>
-      <button onClick={props.onOpenProvision}>TopProvision</button>
       <button onClick={props.onOpenSearch}>TopSearch</button>
       <button onClick={props.onOpenRoomManager}>TopRoomMgr</button>
       <button onClick={props.onOpenMqttConnect}>TopMqtt</button>
@@ -149,8 +147,10 @@ vi.mock('../../src/features/dashboard/DashboardView.tsx', () => ({
 }));
 
 vi.mock('../../src/features/devices/DevicesView.tsx', () => ({
-  DevicesView: (props: { selectedRoomId: string }) => (
-    <div data-testid="devices-view" data-selected-room={props.selectedRoomId} />
+  DevicesView: (props: { selectedRoomId: string; onOpenProvision: () => void }) => (
+    <div data-testid="devices-view" data-selected-room={props.selectedRoomId}>
+      <button onClick={props.onOpenProvision}>DevicesAddDevice</button>
+    </div>
   ),
 }));
 
@@ -318,6 +318,13 @@ describe('src/App', () => {
     expect(screen.queryByText(/RuangKitCore offline/i)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Connect Core' })).toBeNull();
 
+    // Theme canvas shell and flexible main region own the empty-state centering area.
+    const appRoot = document.querySelector('.bg-canvas');
+    expect(appRoot?.className).toContain('min-h-dvh');
+    expect(appRoot?.className).toContain('flex-col');
+    expect(document.querySelector('main')?.className).toContain('flex-1');
+    expect(document.querySelector('main')?.className).toContain('flex-col');
+
     // Dashboard navbar actions, add-card modal and draft toggle
     expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
     fireEvent.click(await screen.findByText('TopAddCard'));
@@ -338,8 +345,6 @@ describe('src/App', () => {
     fireEvent.click(await screen.findByText('ThemeDark'));
     fireEvent.click(await screen.findByText('TopAddCore'));
     fireEvent.click(await screen.findByText('CloseCoreModal'));
-    fireEvent.click(await screen.findByText('TopProvision'));
-    fireEvent.click(await screen.findByText('CloseProvision'));
     fireEvent.click(await screen.findByText('TopSearch'));
     fireEvent.click(await screen.findByText('SearchToggle'));
     expect(mockStoreState.actions.toggleDevice).toHaveBeenCalledWith('dev-1', 'Search');
@@ -354,6 +359,10 @@ describe('src/App', () => {
     // Switch through all tabs
     fireEvent.click(await screen.findByText('TabDevices'));
     expect(await screen.findByTestId('devices-view')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('DevicesAddDevice'));
+    expect(await screen.findByText('CloseProvision')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('CloseProvision'));
+    expect(screen.queryByText('CloseProvision')).toBeNull();
 
     fireEvent.click(await screen.findByText('TabAuto'));
     expect(await screen.findByTestId('automations-view')).toBeInTheDocument();
@@ -393,7 +402,8 @@ describe('src/App', () => {
 
     fireEvent.click(await screen.findByText('TopNotify'));
     fireEvent.click(await screen.findByText('TopSearch'));
-    fireEvent.click(await screen.findByText('TopProvision'));
+    fireEvent.click(await screen.findByText('TabDevices'));
+    fireEvent.click(await screen.findByText('DevicesAddDevice'));
     fireEvent.click(await screen.findByText('TopRoomMgr'));
     fireEvent.click(await screen.findByText('TopMqtt'));
     fireEvent.click(await screen.findByText('TopAddCore'));

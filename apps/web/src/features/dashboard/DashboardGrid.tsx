@@ -157,7 +157,7 @@ export const DashboardGrid: React.FC<DashboardGridProps> = ({
             const canShrink = editing && !canDrag && canResizeCardInLayout(visibleLayout, cardId, 'smaller', breakpoint);
             const canGrow = editing && !canDrag && canResizeCardInLayout(visibleLayout, cardId, 'larger', breakpoint);
             const mobileControlClass =
-              'w-6 h-6 rounded-full bg-white/95 dark:bg-[#161E1A]/95 border border-[#DDE3DE] dark:border-[#2C3831] rk-pill-shadow flex items-center justify-center text-[#556358] dark:text-[#A8B8AC] disabled:opacity-35 disabled:cursor-not-allowed';
+              'w-6 h-6 rounded-full bg-surface/95 border border-border-strong rk-pill-shadow flex items-center justify-center text-ink-muted disabled:opacity-35 disabled:cursor-not-allowed';
 
             return (
               <div key={cardId} data-dashboard-card={cardId} className="dashboard-grid-item h-full min-h-0">
@@ -232,7 +232,7 @@ export const DashboardGrid: React.FC<DashboardGridProps> = ({
                           onClick={() => onOpenCardSettings?.(cardId)}
                           aria-label={`${meta.label} settings`}
                           title={`${meta.label} settings`}
-                          className={`absolute top-2.5 ${canDrag ? 'right-[4.15rem]' : 'right-9'} z-30 w-6 h-6 rounded-full bg-white/95 dark:bg-[#161E1A]/95 border border-[#DDE3DE] dark:border-[#2C3831] rk-pill-shadow flex items-center justify-center text-[#556358] dark:text-[#A8B8AC] hover:text-[#142217] dark:hover:text-white transition-colors`}
+                          className={`absolute top-2.5 ${canDrag ? 'right-[4.15rem]' : 'right-9'} z-30 w-6 h-6 rounded-full bg-surface/95 border border-border-strong rk-pill-shadow flex items-center justify-center text-ink-muted hover:text-ink transition-colors`}
                         >
                           <Settings className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
@@ -240,7 +240,7 @@ export const DashboardGrid: React.FC<DashboardGridProps> = ({
 
                       {canDrag && (
                         <div
-                          className="dashboard-drag-handle absolute top-2.5 right-9 z-30 w-6 h-6 rounded-full bg-white/95 dark:bg-[#161E1A]/95 border border-[#DDE3DE] dark:border-[#2C3831] rk-pill-shadow flex items-center justify-center text-[#556358] dark:text-[#A8B8AC] cursor-grab active:cursor-grabbing touch-none"
+                          className="dashboard-drag-handle absolute top-2.5 right-9 z-30 w-6 h-6 rounded-full bg-surface/95 border border-border-strong rk-pill-shadow flex items-center justify-center text-ink-muted cursor-grab active:cursor-grabbing touch-none"
                           title={`Drag ${meta.label} to move`}
                         >
                           <GripVertical className="w-3.5 h-3.5" aria-hidden="true" />
@@ -252,7 +252,7 @@ export const DashboardGrid: React.FC<DashboardGridProps> = ({
                         onClick={() => onHideCard(cardId)}
                         aria-label={`Remove ${meta.label} card`}
                         title={`Remove ${meta.label}`}
-                        className="absolute top-2.5 right-2.5 z-30 w-6 h-6 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] hover:bg-[#FAD2CB] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center shrink-0 transition-colors border border-white/70 dark:border-white/10"
+                        className="absolute top-2.5 right-2.5 z-30 w-6 h-6 rounded-full bg-error-bg hover:bg-error-solid hover:text-on-error text-error flex items-center justify-center shrink-0 transition-colors border border-surface/70 dark:border-ink/10"
                       >
                         <X className="w-3 h-3" aria-hidden="true" />
                       </button>

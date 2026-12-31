@@ -11,6 +11,7 @@ describe('src/components/views/DevicesView', () => {
     const onToggleFavorite = vi.fn();
     const onDeleteDevice = vi.fn();
     const onToggleGroup = vi.fn();
+    const onOpenProvision = vi.fn();
 
     const state = createMockAppState({
       devices: [
@@ -142,12 +143,22 @@ describe('src/components/views/DevicesView', () => {
         onToggleFavorite={onToggleFavorite}
         onDeleteDevice={onDeleteDevice}
         onToggleGroup={onToggleGroup}
+        onOpenProvision={onOpenProvision}
         token="test-token"
       />
     );
 
     expect(screen.getByText('Main Meter')).toBeInTheDocument();
     expect(screen.getByText(/Unassigned/)).toBeInTheDocument();
+
+    // One primary Add Device action lives in the Devices header beside Sync Tuya Cloud.
+    const addDeviceButtons = screen.getAllByRole('button', { name: 'Add Device' });
+    expect(addDeviceButtons).toHaveLength(1);
+    expect(addDeviceButtons[0].className).toContain('bg-primary');
+    expect(addDeviceButtons[0].className).toContain('text-on-primary');
+    expect(screen.getByRole('heading', { name: 'Devices' }).parentElement).toContainElement(addDeviceButtons[0]);
+    fireEvent.click(addDeviceButtons[0]);
+    expect(onOpenProvision).toHaveBeenCalledTimes(1);
 
     expect(screen.queryByRole('button', { name: 'Rooms' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
@@ -218,6 +229,7 @@ describe('src/components/views/DevicesView', () => {
         onToggleFavorite={onToggleFavorite}
         onDeleteDevice={onDeleteDevice}
         onToggleGroup={onToggleGroup}
+        onOpenProvision={onOpenProvision}
         token="test-token"
       />
     );
@@ -233,6 +245,7 @@ describe('src/components/views/DevicesView', () => {
         onToggleFavorite={onToggleFavorite}
         onDeleteDevice={onDeleteDevice}
         onToggleGroup={onToggleGroup}
+        onOpenProvision={onOpenProvision}
         token="test-token"
       />
     );
@@ -298,6 +311,7 @@ describe('DevicesView manual Cloud refresh controls', () => {
         onToggleGroup={() => {}}
         onRefreshCloudDevice={onRefreshCloudDevice}
         onSyncCloud={onSyncCloud}
+        onOpenProvision={() => {}}
         token="jwt-token"
       />
     );
@@ -333,6 +347,7 @@ describe('DevicesView manual Cloud refresh controls', () => {
         onToggleGroup={() => {}}
         onRefreshCloudDevice={onRefreshCloudDevice}
         onSyncCloud={onSyncCloud}
+        onOpenProvision={() => {}}
         token="jwt-token"
       />
     );

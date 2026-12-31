@@ -3,6 +3,7 @@ import {
   Cpu,
   Gauge,
   Lightbulb,
+  Plus,
   Power,
   Star,
   Thermometer,
@@ -24,6 +25,7 @@ interface DevicesViewProps {
   onToggleGroup: (groupId: string) => void;
   onRefreshCloudDevice?: (deviceId: string, force?: boolean) => void;
   onSyncCloud?: () => void;
+  onOpenProvision: () => void;
   token?: string | null;
 }
 
@@ -74,6 +76,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onToggleGroup,
   onRefreshCloudDevice,
   onSyncCloud,
+  onOpenProvision,
   token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
@@ -139,25 +142,36 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
+        <h1 className="text-[22px] font-semibold text-ink tracking-[-0.015em]">
           Devices
         </h1>
-        {token && onSyncCloud && (
+        <div className="flex flex-wrap items-center gap-2">
+          {token && onSyncCloud && (
+            <button
+              type="button"
+              onClick={triggerCloudSync}
+              disabled={cloudSyncing || cloudGuardBlocked}
+              aria-label="Sync Tuya Cloud"
+              title={cloudGuardBlocked ? 'Cloud manual request guard active; retry after the indicated time or reconfigure Core' : 'Explicit manual Tuya Cloud inventory sync (vendor API request). No automatic polling.'}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface text-xs font-semibold text-ink border border-border rk-pill-shadow disabled:opacity-50"
+            >
+              {cloudSyncing ? 'Syncing Cloud…' : 'Sync Tuya Cloud'}
+            </button>
+          )}
           <button
             type="button"
-            onClick={triggerCloudSync}
-            disabled={cloudSyncing || cloudGuardBlocked}
-            aria-label="Sync Tuya Cloud"
-            title={cloudGuardBlocked ? 'Cloud manual request guard active; retry after the indicated time or reconfigure Core' : 'Explicit manual Tuya Cloud inventory sync (vendor API request). No automatic polling.'}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] rk-pill-shadow disabled:opacity-50"
+            onClick={onOpenProvision}
+            aria-label="Add Device"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold shadow-primary transition-colors"
           >
-            {cloudSyncing ? 'Syncing Cloud…' : 'Sync Tuya Cloud'}
+            <Plus className="w-3.5 h-3.5" />
+            Add Device
           </button>
-        )}
+        </div>
       </div>
 
       {cloudUsage && (
-        <div aria-label="Cloud request usage" className="text-[11px] rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-2 text-[#435246] dark:text-[#C5D1C8] flex flex-wrap gap-x-4 gap-y-1">
+        <div aria-label="Cloud request usage" className="text-[11px] rounded-2xl bg-surface-subtle px-3 py-2 text-ink-muted flex flex-wrap gap-x-4 gap-y-1">
           <span>Local estimate (not official Tuya quota)</span>
           <span>Today requests: {cloudUsage.today?.attempts ?? 0}</span>
           <span>Failures: {cloudUsage.today?.failures ?? 0}</span>
@@ -177,8 +191,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             onClick={() => setCategory(c.id)}
             className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
               category === c.id
-                ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
-                : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white rk-pill-shadow'
+                ? 'border border-selected-border bg-selected text-ink'
+                : 'border border-border bg-surface text-ink-muted hover:bg-surface-subtle hover:text-ink rk-pill-shadow'
             }`}
           >
             {c.label}
@@ -196,10 +210,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             return (
               <div key={group.id} className="rk-card p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                  <div className="text-sm font-semibold text-ink truncate">
                     {group.name}
                   </div>
-                  <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+                  <div className="text-xs text-ink-muted">
                     {group.deviceIds.length} nodes
                   </div>
                 </div>
@@ -217,7 +231,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
 
       {/* Devices Grid */}
       {filtered.length === 0 ? (
-        <div className="rk-card p-10 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
+        <div className="rk-card p-10 text-center text-xs text-ink-muted">
           No live devices yet.
         </div>
       ) : (
@@ -249,17 +263,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     <div
                       className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
                         device.isOn
-                          ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
-                          : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#6C796F] dark:text-[#98A69B]'
+                          ? 'bg-success-bg text-success'
+                          : 'bg-secondary text-ink-muted'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                      <div className="text-sm font-semibold text-ink truncate">
                         {device.name}
                       </div>
-                      <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B] truncate">
+                      <div className="text-[11px] text-ink-muted truncate">
                         {roomName} · {device.protocol.replace('_', ' ').toUpperCase()}
                       </div>
                     </div>
@@ -274,16 +288,16 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   )}
                 </div>
 
-                <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-xs text-[#435246] dark:text-[#C5D1C8] font-mono truncate">
+                <div className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-muted font-mono truncate">
                   {formatMetrics(device)}
                 </div>
 
                 {isTuya && device.tuyaMode === 'cloud' && (
-                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#6C796F] dark:text-[#98A69B]">
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-muted">
                     <span>Observed {device.lastSeen || 'never'}</span>
-                    {cloudStale && <span className="px-1.5 py-0.5 rounded-full bg-[#FFF4E5] text-[#8E5400]">Stale cache</span>}
+                    {cloudStale && <span className="px-1.5 py-0.5 rounded-full bg-warning-bg text-warning">Stale cache</span>}
                     {device.tuyaCommand && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28]">
+                      <span className="px-1.5 py-0.5 rounded-full bg-secondary">
                         Command {device.tuyaCommand.status}{device.tuyaCommand.pending ? ' (pending)' : ''} → {String(device.tuyaCommand.desiredValue)}
                       </span>
                     )}
@@ -299,14 +313,14 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     title={cloudGuardBlocked || cloudCooldown
                       ? 'Manual Cloud refresh cooldown/budget/rate guard active'
                       : 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'}
-                    className="self-start px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[10px] font-semibold text-[#435246] dark:text-[#C5D1C8] disabled:opacity-50"
+                    className="self-start px-2.5 py-1 rounded-full bg-secondary text-[10px] font-semibold text-ink-muted disabled:opacity-50"
                   >
                     {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
                   </button>
                 )}
 
                 {isControllable && typeof device.level === 'number' && (
-                  <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                  <label className="flex items-center gap-2 text-[11px] text-ink-muted">
                     <span className="shrink-0">Level</span>
                     <input
                       type="range"
@@ -315,20 +329,20 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       value={Math.max(0, Math.min(100, device.level))}
                       aria-label={`${device.name} level`}
                       onChange={(event) => onSetDeviceLevel(device.id, Number(event.target.value))}
-                      className="min-w-0 flex-1 accent-[#559129]"
+                      className="min-w-0 flex-1 accent-accent"
                     />
                     <span className="w-8 text-right tabular-nums">{device.level}%</span>
                   </label>
                 )}
 
-                <div className="flex items-center justify-between text-[11px] text-[#6C796F] dark:text-[#98A69B] gap-2">
+                <div className="flex items-center justify-between text-[11px] text-ink-muted gap-2">
                   <span className="min-w-0 flex-1 truncate font-mono">
                     {device.mqttTopic || device.tuyaLocalIp || device.tuyaDeviceId || 'local'}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     {isTuya && (
                       <span
-                        className="px-2 py-0.5 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] text-[10px] font-semibold"
+                        className="px-2 py-0.5 rounded-full bg-success-bg text-success text-[10px] font-semibold"
                         title="Tuya Local and Tuya Cloud are independent integrations with independent IDs and credentials"
                       >
                         {device.tuyaMode === 'local' ? 'Local' : 'Cloud'}
@@ -358,8 +372,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                           aria-label={irCapable ? `Manage Local IR for ${device.name}` : `Local IR unavailable for ${device.name}`}
                           className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                             irCapable
-                              ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#435246] dark:text-[#C5D1C8]'
-                              : 'bg-[#F4F4F4] dark:bg-[#202722] text-[#9AA79D] cursor-not-allowed'
+                              ? 'bg-secondary text-ink-muted'
+                              : 'bg-disabled text-disabled-ink cursor-not-allowed'
                           }`}
                           title={irCapable ? 'Local IR learning and saved codes (independent from Tuya Cloud)' : unavailableReason}
                         >
@@ -372,7 +386,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       onClick={() => onToggleFavorite(device.id)}
                       aria-label={`Star ${device.name}`}
                       className={`w-7 h-7 rounded-full flex items-center justify-center ${
-                        device.isFavorite ? 'text-[#EAB308]' : 'text-[#9AA79D] dark:text-[#66756A]'
+                        device.isFavorite ? 'text-warning' : 'text-ink-subtle'
                       }`}
                     >
                       <Star className="w-3.5 h-3.5" />
@@ -385,7 +399,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                         }
                       }}
                       aria-label={`Remove ${device.name}`}
-                      className="w-7 h-7 rounded-full text-[#9AA79D] dark:text-[#66756A] hover:text-[#D9482B] flex items-center justify-center"
+                      className="w-7 h-7 rounded-full text-ink-subtle hover:text-error flex items-center justify-center"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
