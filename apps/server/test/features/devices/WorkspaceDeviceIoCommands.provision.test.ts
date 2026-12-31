@@ -1,0 +1,66 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { setupWorkspace } from '../../helpers/workspaceUseCases.ts';
+
+describe('server/devices/WorkspaceDeviceIoCommands - stable provision identity and observed metrics', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps one ID and user metadata across repeated import and rename, and separates configured wattage from observation', async () => {
+    const ctx = setupWorkspace();
+    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const roomId = base.rooms[0]?.id ?? '';
+    const first = await ctx.uc.executeCommand('u1', 'device:provision', {
+      name: 'Desk Lamp', roomId, protocol: 'mqtt',
+      mqttTopic: 'home/desk/data', commandTopic: 'home/desk/set', wattage: 18,
+    });
+    const created = first.devices.find((d) => d.mqttTopic === 'home/desk/data')!;
+    expect(created.online).toBe(false);
+    expect(created.lastSeen).toBe('');
+    expect(created.wattage).toBeUndefined();
+    expect(created.signalStrength).toBeUndefined();
+    expect(created.configuredWattage).toBe(18);
+
+    await ctx.uc.executeCommand('u1', 'device:update', { deviceId: created.id, name: 'My Desk Lamp', roomId });
+    await ctx.uc.executeCommand('u1', 'device:favorite', { deviceId: created.id });
+    const starred = ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === created.id)!;
+    expect(starred.isFavorite).toBe(false);
+
+    const again = await ctx.uc.executeCommand('u1', 'device:provision', {
+      name: 'Different Name', roomId, protocol: 'mqtt',
+      mqttTopic: 'home/desk/data', commandTopic: 'home/desk/set',
+    });
+    expect(again.devices.filter((d) => d.mqttTopic === 'home/desk/data')).toHaveLength(1);
+    expect(again.devices.find((d) => d.id === created.id)).toMatchObject({
+      name: 'My Desk Lamp', isFavorite: false, roomId, configuredWattage: 18,
+    });
+
+    // Incompatible config on the same binding is rejected rather than silently duplicated.
+    await expect(ctx.uc.executeCommand('u1', 'device:provision', {
+      name: 'Conflict Lamp', roomId, protocol: 'mqtt',
+      mqttTopic: 'home/desk/data', commandTopic: 'home/desk/other-set',
+    })).rejects.toThrow(/incompatible configuration/);
+    ctx.db.close();
+  });
+
+  it('rejects invalid protocol, category, room and reserved topics; does not invent writable mapping for name-only sensor', async () => {
+    const ctx = setupWorkspace();
+    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const roomId = 'room-test-1';
+    ctx.wsRepo.set('u1', {
+      ...base,
+      rooms: [{ id: roomId, homeId: 'home-main', name: 'Living', floor: 'F1', targetTemp: 24, icon: 'sofa', mapX: 10, mapY: 10 }],
+    });
+    await expect(ctx.uc.executeCommand('u1', 'device:provision', { name: 'Bad Proto', protocol: 'invalid', roomId })).rejects.toThrow(/Invalid protocol/);
+    await expect(ctx.uc.executeCommand('u1', 'device:provision', { name: 'Bad Cat', category: 'invalid', roomId })).rejects.toThrow(/Invalid device category/);
+    await expect(ctx.uc.executeCommand('u1', 'device:provision', { name: 'Bad Room', roomId: 'room-nonexistent' })).rejects.toThrow(/Invalid room/);
+    await expect(ctx.uc.executeCommand('u1', 'device:provision', { name: 'Bad Topic', roomId, mqttTopic: 'home/#' })).rejects.toThrow(/Invalid MQTT topic/);
+    await expect(ctx.uc.executeCommand('u1', 'device:provision', { name: 'Tuya Guess', protocol: 'tuya_local', roomId })).rejects.toThrow(/Unsupported provisioning route/);
+
+    const sensor = await ctx.uc.executeCommand('u1', 'device:provision', {
+      name: 'Room Sensor', roomId, category: 'sensors', protocol: 'mqtt', mqttTopic: 'home/sensor/data',
+    });
+    const device = sensor.devices.find((d) => d.name === 'Room Sensor')!;
+    expect(device.commandMapping).toBeUndefined();
+    await expect(ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: device.id })).rejects.toThrow(/does not support remote switching/);
+    ctx.db.close();
+  });
+});
