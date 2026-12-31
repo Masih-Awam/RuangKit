@@ -60,7 +60,7 @@ A real Home Assistant runtime integration script is provided:
 It requires podman (or Docker with `RUANGKIT_CONTAINER_RUNTIME=docker`) and
 pinned image references via `RUANGKIT_MOSQUITTO_IMAGE` and
 `RUANGKIT_HOMEASSISTANT_IMAGE`. It starts Mosquitto with authentication/ACLs,
-Home Assistant (pinned 2026.12.4 image), configures the HA MQTT integration via
+Home Assistant (pinned 2026.12.4 image) and Mosquitto 2.1.4 (containers run as isolated uid 1883 with writable config directories because Mosquitto 2.1 no longer recursively chowns bind-mounts), configures the HA MQTT integration via
 config flow, and verifies:
 
 - discovery of a JSON light entity from Core retained discovery,

@@ -186,7 +186,7 @@ break legacy flows.
 
 ## 8. Known limitations & future work
 
-- Real Mosquitto 2.0.22 and Home Assistant 2026.12.4 container runtime tests
+- Real Mosquitto 2.1.4 and Home Assistant 2026.12.4 container runtime tests
   pass locally and in GitHub Actions (`scripts/mosquitto-runtime-test.mjs`,
   `scripts/home-assistant-runtime-test.mjs`). Cold Docker Core image build and
   persistent-volume runtime validation pass locally with podman (see
@@ -200,7 +200,8 @@ break legacy flows.
   export for Zigbee requires disabling/disambiguating Z2M discovery manually.
 - Tuya devices without explicit capability profiles expose metadata only
   (unknown DPS are diagnostics, never guessed).
-- `cargo audit` reports 2 unmaintained-warning crates (no vulnerabilities).
+- `cargo audit` reports 0 vulnerabilities and 0 unmaintained warnings; `chrono` was replaced by `time` and `rustls-pemfile` removed from vendored `rumqttc`.
+- The latest upstream Home Assistant runtime-test image (2026.12.4, manual integration test only, not deployed by Compose) currently has upstream OS/Python/Go advisory findings reported separately in [stack-modernization.md](stack-modernization.md); repository-built runtime images scan clean.
 - Old-broker cleanup on broker URL change is documented manual; pending
   cleanup queue retries on the configured broker (no credentials reused on a
   new endpoint).

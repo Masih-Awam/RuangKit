@@ -20,7 +20,9 @@ managed database service. See
 The repository is an npm workspace (`apps/web`, `apps/server`,
 `packages/contracts`) plus the Cargo workspace in `ruangkit-core/`. See
 [docs/modular-architecture.md](docs/modular-architecture.md) for ownership,
-allowed dependency edges and affected-task planning.
+allowed dependency edges and affected-task planning, and
+[docs/stack-modernization.md](docs/stack-modernization.md) for current stack
+versions, migrations and audit evidence.
 
 ```bash
 npm ci
