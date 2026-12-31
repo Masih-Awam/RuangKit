@@ -245,6 +245,20 @@ describe('src/store/useRuangKitStore', () => {
         category: 'lighting',
         protocol: 'mqtt',
       });
+      result.current.actions.discoverTuyaLocal('c1');
+      result.current.actions.connectTuyaLocal({
+        coreId: 'c1',
+        deviceId: 'd1',
+        localKey: 'k',
+        version: '3.4',
+      });
+      result.current.actions.configureTuyaCloud({
+        coreId: 'c1',
+        region: 'sg',
+        clientId: 'id',
+        clientSecret: 'sec',
+      });
+      result.current.actions.syncCloud('c1');
       result.current.actions.toggleGroup('g1');
       result.current.actions.addDeviceGroup({ name: 'G', roomId: 'r1', deviceIds: [], icon: 'cpu' });
       result.current.actions.deleteDeviceGroup('g1');

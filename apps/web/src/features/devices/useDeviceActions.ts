@@ -3,11 +3,13 @@ import type {
   DeviceCategory,
   DeviceGroup,
   IntegrationProtocol,
+  TuyaLocalVersion,
+  TuyaRegion,
   WsClientAction,
 } from '@ruangkit/contracts';
 
 export function useDeviceActions(
-  send: (action: WsClientAction, data?: Record<string, unknown>) => void
+  send: (action: WsClientAction, data?: Record<string, unknown>) => string | undefined
 ) {
   return {
     toggleDevice: useCallback(
@@ -42,7 +44,36 @@ export function useDeviceActions(
       (deviceId: string, force = false) => send('tuya:cloud:refresh', { deviceId, force }),
       [send]
     ),
-    syncCloud: useCallback(() => send('tuya:cloud:sync', {}), [send]),
+    syncCloud: useCallback(
+      (coreId?: string) => send('tuya:cloud:sync', coreId ? { coreId } : {}),
+      [send]
+    ),
+    configureTuyaCloud: useCallback(
+      (payload: {
+        coreId?: string;
+        region: TuyaRegion;
+        clientId: string;
+        clientSecret: string;
+        uid?: string;
+      }) => send('tuya:cloud:configure', payload),
+      [send]
+    ),
+    discoverTuyaLocal: useCallback(
+      (coreId?: string) => send('tuya:local:discover', coreId ? { coreId } : {}),
+      [send]
+    ),
+    connectTuyaLocal: useCallback(
+      (payload: {
+        coreId?: string;
+        deviceId: string;
+        localKey?: string;
+        ip?: string;
+        version: TuyaLocalVersion;
+        name?: string;
+        importCloudKey?: boolean;
+      }) => send('tuya:local:connect', payload),
+      [send]
+    ),
     addDeviceGroup: useCallback(
       (group: Omit<DeviceGroup, 'id'>) => send('group:add', group),
       [send]
