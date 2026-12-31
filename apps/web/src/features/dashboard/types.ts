@@ -1,13 +1,13 @@
 import type { AppState, DashboardWidget } from '@ruangkit/contracts';
 import type { NavTab } from '../../shared/navigation.ts';
+import type { DashboardLayoutController } from './useDashboardLayout.ts';
 
 export interface DashboardViewProps {
   state: AppState;
-  accountId: string;
   selectedRoomId: string | 'all';
   customizeMode: boolean;
-  onToggleCustomize: () => void;
-  onOpenAddWidget: () => void;
+  layout: DashboardLayoutController;
+  onOpenAddCard: () => void;
   onUpdateWidget?: (
     widgetId: string,
     patch: Partial<Omit<DashboardWidget, 'id' | 'mcuId' | 'virtualPin' | 'type'>>

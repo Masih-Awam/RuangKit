@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { createMockAppState, createMockCoreNode, mockUser } from '../fixtures/mockAppState.ts';
 import type { AppState, AuthUser } from '@ruangkit/contracts';
 import type { NavTab } from '../../src/shared/navigation.ts';
@@ -89,6 +89,12 @@ vi.mock('../../src/app/TopBar.tsx', () => ({
     onSelectTab: (tab: NavTab) => void;
     onSelectRoom: (roomId: string | 'all') => void;
     onChangeTheme: (t: 'light' | 'dark') => void;
+    dashboardEditing?: boolean;
+    onOpenAddCard?: () => void;
+    onStartDashboardEdit?: () => void;
+    onDoneDashboardEdit?: () => void;
+    onCancelDashboardEdit?: () => void;
+    onResetDashboard?: () => void;
   }) => (
     <div data-testid="top-bar">
       <button onClick={props.onOpenAddCore}>TopAddCore</button>
@@ -106,6 +112,16 @@ vi.mock('../../src/app/TopBar.tsx', () => ({
       <button onClick={() => props.onSelectTab('dashboard')}>TabDash</button>
       <button onClick={() => props.onSelectRoom('room-1')}>SelectRoomOne</button>
       <button onClick={() => props.onChangeTheme('dark')}>ThemeDark</button>
+      <button onClick={props.onOpenAddCard}>TopAddCard</button>
+      <button onClick={props.onStartDashboardEdit}>TopStartEdit</button>
+      {props.dashboardEditing && (
+        <>
+          <span data-testid="dashboard-editing" />
+          <button onClick={props.onResetDashboard}>TopReset</button>
+          <button onClick={props.onCancelDashboardEdit}>TopCancelEdit</button>
+          <button onClick={props.onDoneDashboardEdit}>TopDoneEdit</button>
+        </>
+      )}
     </div>
   ),
 }));
@@ -119,13 +135,14 @@ vi.mock('../../src/app/SidebarRail.tsx', () => ({
 vi.mock('../../src/features/dashboard/DashboardView.tsx', () => ({
   DashboardView: (props: {
     customizeMode: boolean;
-    onToggleCustomize: () => void;
-    onOpenAddWidget: () => void;
+    layout: { visibleCards: string[] };
     onAdjustThermostat: (d: number) => void;
   }) => (
-    <div data-testid="dashboard-view" data-custom={String(props.customizeMode)}>
-      <button onClick={props.onToggleCustomize}>DashCustomize</button>
-      <button onClick={props.onOpenAddWidget}>DashWidget</button>
+    <div
+      data-testid="dashboard-view"
+      data-custom={String(props.customizeMode)}
+      data-cards={String(props.layout.visibleCards.length)}
+    >
       <button onClick={() => props.onAdjustThermostat(1)}>DashTherm</button>
     </div>
   ),
@@ -189,8 +206,45 @@ vi.mock('../../src/features/devices/ProvisionModal.tsx', () => ({
 }));
 
 vi.mock('../../src/features/presentation/WidgetBuilderModal.tsx', () => ({
-  WidgetBuilderModal: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
-    open ? <button onClick={onClose}>CloseWidget</button> : null,
+  WidgetBuilderModal: ({
+    open,
+    onClose,
+    onAddCard,
+    onAddWidget,
+  }: {
+    open: boolean;
+    onClose: () => void;
+    onAddCard?: (cardId: string) => void;
+    onAddWidget?: (widget: Record<string, unknown>) => void;
+  }) =>
+    open ? (
+      <div>
+        <button onClick={onClose}>CloseWidget</button>
+        <button
+          onClick={() => {
+            onAddCard?.('hero');
+            onClose();
+          }}
+        >
+          AddHeroCard
+        </button>
+        <button
+          onClick={() => {
+            onAddWidget?.({
+              title: 'New Sensor',
+              type: 'value',
+              mcuId: 'mcu-1',
+              virtualPin: 'V2',
+              roomId: 'all',
+              accent: 'blue',
+            });
+            onClose();
+          }}
+        >
+          AddNewWidget
+        </button>
+      </div>
+    ) : null,
 }));
 
 vi.mock('../../src/features/presentation/RoomManagerModal.tsx', () => ({
@@ -278,11 +332,16 @@ describe('src/App', () => {
     expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-mode', 'edit');
     fireEvent.click(await screen.findByText('CloseCoreModal'));
 
-    // Dashboard controls + modals + customize toggle
-    fireEvent.click(await screen.findByText('DashCustomize'));
-    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-custom', 'true');
-    fireEvent.click(await screen.findByText('DashWidget'));
-    fireEvent.click(await screen.findByText('CloseWidget'));
+    // Dashboard navbar actions, add-card modal and draft toggle
+    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
+    fireEvent.click(await screen.findByText('TopAddCard'));
+    fireEvent.click(await screen.findByText('AddHeroCard'));
+    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '1');
+    expect(screen.getByTestId('dashboard-view')).toHaveAttribute('data-custom', 'true');
+    expect(screen.getByTestId('dashboard-editing')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('TopCancelEdit'));
+    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
+    expect(screen.queryByTestId('dashboard-editing')).toBeNull();
     fireEvent.click(await screen.findByText('DashTherm'));
     expect(mockStoreState.actions.adjustThermostat).toHaveBeenCalledWith(1, false);
 
@@ -411,5 +470,73 @@ describe('src/App', () => {
     rerender(<App />);
     fireEvent.click(await screen.findByText('ProfCore'));
     expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-core-id', 'core-2');
+  });
+
+  it('adds cards through the unified catalog, saves drafts, and confirms reset to zero cards', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    mockStoreState.user = mockUser;
+    mockStoreState.state = createMockAppState();
+    const { unmount } = render(<App />);
+    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
+
+    fireEvent.click(await screen.findByText('TopAddCard'));
+    fireEvent.click(await screen.findByText('AddHeroCard'));
+    expect(screen.getByTestId('dashboard-view')).toHaveAttribute('data-cards', '1');
+    fireEvent.click(await screen.findByText('TopDoneEdit'));
+    expect(screen.queryByTestId('dashboard-editing')).toBeNull();
+    const saved = JSON.parse(
+      window.localStorage.getItem('ruangkit.dashboard.layout.v2:user-1:home-1')!
+    );
+    expect(saved.visibleCards).toEqual(['hero']);
+    unmount();
+
+    const second = render(<App />);
+    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '1');
+    fireEvent.click(await screen.findByText('TopStartEdit'));
+    fireEvent.click(await screen.findByText('TopReset'));
+    expect(screen.getByTestId('dashboard-view')).toHaveAttribute('data-cards', '1');
+    confirm.mockReturnValue(true);
+    fireEvent.click(await screen.findByText('TopReset'));
+    expect(screen.getByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
+    fireEvent.click(await screen.findByText('TopDoneEdit'));
+    expect(screen.queryByTestId('dashboard-editing')).toBeNull();
+    const reset = JSON.parse(
+      window.localStorage.getItem('ruangkit.dashboard.layout.v2:user-1:home-1')!
+    );
+    expect(reset.visibleCards).toEqual([]);
+    expect(mockStoreState.state.devices.length).toBeGreaterThan(0);
+    second.unmount();
+  });
+
+  it('does not auto-add existing server widgets but explicitly adds newly created widgets to the draft', async () => {
+    mockStoreState.user = mockUser;
+    const baseState = createMockAppState();
+    mockStoreState.state = baseState;
+    const { rerender } = render(<App />);
+    expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
+
+    fireEvent.click(await screen.findByText('TopAddCard'));
+    fireEvent.click(await screen.findByText('AddNewWidget'));
+    expect(mockStoreState.actions.addWidget).toHaveBeenCalled();
+    const created = {
+      id: 'wgt-new',
+      title: 'New Sensor',
+      type: 'value' as const,
+      mcuId: 'mcu-1',
+      virtualPin: 'V2',
+      roomId: 'all',
+      accent: 'blue' as const,
+    };
+    mockStoreState.state = { ...baseState, widgets: [...baseState.widgets, created] };
+    rerender(<App />);
+    await waitFor(() =>
+      expect(screen.getByTestId('dashboard-view')).toHaveAttribute('data-cards', '1')
+    );
+    expect(screen.getByTestId('dashboard-editing')).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('TopDoneEdit'));
+    const saved = JSON.parse(
+      window.localStorage.getItem('ruangkit.dashboard.layout.v2:user-1:home-1')!
+    );
+    expect(saved.visibleCards).toEqual(['widget:wgt-new']);
   });
 });

@@ -1,10 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NavTab } from '../shared/navigation.ts';
 import { useRuangKitStore } from './useRuangKitStore.ts';
 import { selectActiveCore, selectUnreadNotificationCount } from '../shared/session/selectors.ts';
 import { SidebarRail } from './SidebarRail.tsx';
 import { TopBar } from './TopBar.tsx';
 import { ToastContainer } from '../shared/ui/ToastContainer.tsx';
+import { useDashboardLayout } from '../features/dashboard/useDashboardLayout.ts';
+import { makeWidgetCardId, type DashboardCardId } from '../features/dashboard/dashboardLayoutModel.ts';
+import type { DashboardWidget } from '@ruangkit/contracts';
 const AuthView = lazy(() => import('../features/auth/AuthView.tsx').then((m) => ({ default: m.AuthView })));
 const DashboardView = lazy(() => import('../features/dashboard/DashboardView.tsx').then((m) => ({ default: m.DashboardView })));
 const DevicesView = lazy(() => import('../features/devices/DevicesView.tsx').then((m) => ({ default: m.DevicesView })));
@@ -47,6 +50,21 @@ export default function App() {
     actions,
   } = useRuangKitStore();
 
+  const dashboardEntities = useMemo(
+    () => ({
+      widgets: state?.widgets ?? [],
+      scenes: state?.scenes ?? [],
+      devices: state?.devices ?? [],
+    }),
+    [state?.widgets, state?.scenes, state?.devices]
+  );
+  const dashboardLayout = useDashboardLayout({
+    accountId: user?.id ?? '',
+    homeId: state?.activeHomeId ?? '',
+    entities: dashboardEntities,
+  });
+  const pendingWidgetBaselineRef = useRef<Set<string> | null>(null);
+
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     let saved: string | null = null;
     try { saved = window.localStorage.getItem(THEME_STORAGE_KEY); } catch { /* storage may be disabled */ }
@@ -75,6 +93,36 @@ export default function App() {
   const [coreModalOpen, setCoreModalOpen] = useState(false);
   const [coreModalMode, setCoreModalMode] = useState<'add' | 'edit'>('edit');
   const [editingCoreId, setEditingCoreId] = useState<string | undefined>(undefined);
+
+  const scopeKey = `${user?.id ?? ''}\u0000${state?.activeHomeId ?? ''}`;
+  const previousScopeKeyRef = useRef(scopeKey);
+  useEffect(() => {
+    if (previousScopeKeyRef.current === scopeKey) return;
+    previousScopeKeyRef.current = scopeKey;
+    setCustomizeMode(false);
+    setWidgetBuilderOpen(false);
+  }, [scopeKey]);
+
+  useEffect(() => {
+    const baseline = pendingWidgetBaselineRef.current;
+    if (!baseline || !state) return;
+    const created = state.widgets.find((widget) => !baseline.has(widget.id));
+    if (!created) return;
+    pendingWidgetBaselineRef.current = null;
+    dashboardLayout.beginEdit();
+    dashboardLayout.showCard(makeWidgetCardId(created.id));
+    setCustomizeMode(true);
+  }, [state?.widgets, dashboardLayout.beginEdit, dashboardLayout.showCard]);
+
+  useEffect(() => {
+    if (
+      pendingWidgetBaselineRef.current &&
+      commandResult?.action === 'widget:add' &&
+      !commandResult.ok
+    ) {
+      pendingWidgetBaselineRef.current = null;
+    }
+  }, [commandResult]);
 
   const closeProvision = useCallback(() => setProvisionOpen(false), []);
   const closeWidgetBuilder = useCallback(() => setWidgetBuilderOpen(false), []);
@@ -130,13 +178,55 @@ export default function App() {
     setCoreModalOpen(true);
   }, [openAddCoreModal, state]);
 
-  const handleToggleCustomize = useCallback(() => {
-    setCustomizeMode((c) => !c);
-  }, []);
+  const handleStartDashboardEdit = useCallback(() => {
+    dashboardLayout.beginEdit();
+    setCustomizeMode(true);
+  }, [dashboardLayout.beginEdit]);
+
+  const handleDoneDashboardEdit = useCallback(() => {
+    const result = dashboardLayout.saveEdit();
+    if (result.ok) {
+      setCustomizeMode(false);
+    } else {
+      notifyFormError('Dashboard not saved', result.error);
+    }
+  }, [dashboardLayout.saveEdit, notifyFormError]);
+
+  const handleCancelDashboardEdit = useCallback(() => {
+    dashboardLayout.cancelEdit();
+    setCustomizeMode(false);
+  }, [dashboardLayout.cancelEdit]);
+
+  const handleResetDashboard = useCallback(() => {
+    if (
+      !window.confirm(
+        'Clear all cards from this dashboard? Devices, scenes, and widgets stay in your account.'
+      )
+    ) {
+      return;
+    }
+    dashboardLayout.resetLayout();
+  }, [dashboardLayout.resetLayout]);
+
+  const handleAddCardFromCatalog = useCallback(
+    (cardId: string) => {
+      dashboardLayout.beginEdit();
+      dashboardLayout.showCard(cardId as DashboardCardId);
+      setCustomizeMode(true);
+    },
+    [dashboardLayout.beginEdit, dashboardLayout.showCard]
+  );
+
+  const handleAddWidget = useCallback(
+    (widget: Omit<DashboardWidget, 'id'>) => {
+      pendingWidgetBaselineRef.current = new Set((state?.widgets ?? []).map((item) => item.id));
+      actions.addWidget(widget);
+    },
+    [actions.addWidget, state?.widgets]
+  );
 
   const handleSelectTab = useCallback((tab: NavTab) => {
     setActiveTab(tab);
-    if (tab !== 'dashboard') setCustomizeMode(false);
   }, []);
 
   const handleLogout = useCallback(() => {
@@ -198,6 +288,13 @@ export default function App() {
           onOpenNotifications={openNotifications}
           onSelectTab={handleSelectTab}
           activeTab={activeTab}
+          dashboardEditing={customizeMode}
+          dashboardDirty={dashboardLayout.isDirty}
+          onOpenAddCard={openWidgetBuilder}
+          onStartDashboardEdit={handleStartDashboardEdit}
+          onDoneDashboardEdit={handleDoneDashboardEdit}
+          onCancelDashboardEdit={handleCancelDashboardEdit}
+          onResetDashboard={handleResetDashboard}
           profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
           theme={theme}
           onChangeTheme={setTheme}
@@ -245,11 +342,10 @@ export default function App() {
               {activeTab === 'dashboard' && (
                 <DashboardView
                   state={state}
-                  accountId={user.id}
                   selectedRoomId={selectedRoomId}
                   customizeMode={customizeMode}
-                  onToggleCustomize={handleToggleCustomize}
-                  onOpenAddWidget={openWidgetBuilder}
+                  layout={dashboardLayout}
+                  onOpenAddCard={openWidgetBuilder}
                   onUpdateWidget={actions.updateWidget}
                   onRemoveWidget={actions.removeWidget}
                   onToggleDevice={actions.toggleDevice}
@@ -359,9 +455,11 @@ export default function App() {
           open={widgetBuilderOpen}
           state={state}
           onClose={closeWidgetBuilder}
-          onAddWidget={actions.addWidget}
+          onAddWidget={handleAddWidget}
           onNotifyError={notifyFormError}
           onNavigate={handleSelectTab}
+          availableCards={dashboardLayout.hiddenCards}
+          onAddCard={handleAddCardFromCatalog}
         />
         </Suspense>
       )}

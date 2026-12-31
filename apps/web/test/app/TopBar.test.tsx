@@ -17,6 +17,11 @@ describe('src/components/TopBar', () => {
     const onOpenNotifications = vi.fn();
     const onSelectTab = vi.fn();
     const onChangeTheme = vi.fn();
+    const onOpenAddCard = vi.fn();
+    const onStartDashboardEdit = vi.fn();
+    const onDoneDashboardEdit = vi.fn();
+    const onCancelDashboardEdit = vi.fn();
+    const onResetDashboard = vi.fn();
 
     const rooms = createMockAppState().rooms;
     const core1 = createMockCoreNode({ id: 'c1', name: 'Alpha', status: 'connected', urlDisplay: 'https://alpha' });
@@ -50,6 +55,13 @@ describe('src/components/TopBar', () => {
         onOpenNotifications={onOpenNotifications}
         onSelectTab={onSelectTab}
         activeTab="dashboard"
+        dashboardEditing={false}
+        dashboardDirty
+        onOpenAddCard={onOpenAddCard}
+        onStartDashboardEdit={onStartDashboardEdit}
+        onDoneDashboardEdit={onDoneDashboardEdit}
+        onCancelDashboardEdit={onCancelDashboardEdit}
+        onResetDashboard={onResetDashboard}
         profileAvatar="raka"
         theme="light"
         onChangeTheme={onChangeTheme}
@@ -117,6 +129,13 @@ describe('src/components/TopBar', () => {
     expect(onOpenNotifications).toHaveBeenCalledTimes(1);
     expect(screen.getByText('3')).toBeInTheDocument();
 
+    // Dashboard actions live in the existing navbar.
+    fireEvent.click(screen.getByRole('button', { name: 'Add Card' }));
+    expect(onOpenAddCard).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Dashboard' }));
+    expect(onStartDashboardEdit).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Reset Dashboard' })).toBeNull();
+
     fireEvent.click(screen.getByRole('button', { name: 'Dark mode' }));
     fireEvent.click(screen.getByRole('button', { name: 'Light mode' }));
     expect(onChangeTheme).toHaveBeenCalledWith('dark');
@@ -156,6 +175,7 @@ describe('src/components/TopBar', () => {
       />
     );
     expect(screen.getByRole('button', { name: 'Room selector (All Rooms)' })).toBeInTheDocument();
+    expect(screen.queryByTestId('topbar-dashboard-actions')).toBeNull();
 
     rerender(
       <TopBar
@@ -193,5 +213,51 @@ describe('src/components/TopBar', () => {
     const noCoreBtn = screen.getByRole('button', { name: 'Core selector (No Core)' });
     fireEvent.click(noCoreBtn);
     expect(screen.getByText('No Cores added yet.')).toBeInTheDocument();
+  });
+
+  it('shows direct edit, reset, cancel, and done actions in the navbar while editing dashboard', () => {
+    const onDoneDashboardEdit = vi.fn();
+    const onCancelDashboardEdit = vi.fn();
+    const onResetDashboard = vi.fn();
+    const onOpenAddCard = vi.fn();
+    render(
+      <TopBar
+        cores={[]}
+        activeCoreId="none"
+        onSelectCore={vi.fn()}
+        onOpenAddCore={vi.fn()}
+        rooms={[]}
+        selectedRoomId="all"
+        onSelectRoom={vi.fn()}
+        onOpenProvision={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenRoomManager={vi.fn()}
+        wsStatus="open"
+        onOpenMqttConnect={vi.fn()}
+        unreadNotifications={0}
+        onOpenNotifications={vi.fn()}
+        onSelectTab={vi.fn()}
+        activeTab="dashboard"
+        dashboardEditing
+        dashboardDirty
+        onOpenAddCard={onOpenAddCard}
+        onStartDashboardEdit={vi.fn()}
+        onDoneDashboardEdit={onDoneDashboardEdit}
+        onCancelDashboardEdit={onCancelDashboardEdit}
+        onResetDashboard={onResetDashboard}
+        profileAvatar="raka"
+        theme="light"
+        onChangeTheme={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('button', { name: 'Edit Dashboard' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Card' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Dashboard' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel dashboard edits' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done editing dashboard' }));
+    expect(onOpenAddCard).toHaveBeenCalledTimes(1);
+    expect(onResetDashboard).toHaveBeenCalledTimes(1);
+    expect(onCancelDashboardEdit).toHaveBeenCalledTimes(1);
+    expect(onDoneDashboardEdit).toHaveBeenCalledTimes(1);
   });
 });

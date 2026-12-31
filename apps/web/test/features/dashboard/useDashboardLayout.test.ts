@@ -35,12 +35,14 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     expect(isAllowedHeroImageUrl('')).toBe(false);
   });
 
-  it('starts in view mode with default cards and ignores mutations outside edit mode', () => {
+  it('starts fresh scopes with zero cards and ignores mutations outside edit mode', () => {
     const { result } = renderHook(() => useDashboardLayout(scopeA));
     expect(result.current.isEditing).toBe(false);
     expect(result.current.isDirty).toBe(false);
-    expect(result.current.visibleCards).toEqual(DASHBOARD_CARDS.map((card) => card.id));
-    expect(result.current.hiddenCards).toEqual([]);
+    expect(result.current.visibleCards).toEqual([]);
+    expect(result.current.hiddenCards.map((card) => card.id)).toEqual(
+      DASHBOARD_CARDS.map((card) => card.id)
+    );
     expect(result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
     expect(result.current.isCustomHeroImage).toBe(false);
 
@@ -50,7 +52,7 @@ describe('useDashboardLayout view and draft lifecycle', () => {
       result.current.resetLayout();
       result.current.updateLayout('lg', []);
     });
-    expect(result.current.visibleCards).toHaveLength(9);
+    expect(result.current.visibleCards).toHaveLength(0);
     expect(result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
     expect(result.current.isDirty).toBe(false);
     expect(result.current.saveEdit()).toEqual({ ok: true });
@@ -66,6 +68,9 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     expect(result.current.isDirty).toBe(false);
 
     setItemSpy.mockClear();
+    act(() => {
+      for (const card of DASHBOARD_CARDS) result.current.showCard(card.id);
+    });
     act(() => {
       result.current.hideCard('air_co2');
       result.current.hideCard('power_load');
@@ -131,7 +136,6 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     act(() => {
       result.current.setHeroImage('https://example.com/discarded.jpg');
       result.current.showCard('hero');
-      result.current.resetLayout();
       result.current.moveCard('air_co2', 'up', 'lg');
     });
     expect(result.current.heroImage).toBe('https://example.com/discarded.jpg');
@@ -149,18 +153,21 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     act(() => result.current.beginEdit());
     act(() => {
       result.current.setHeroImage('https://example.com/keep-me.jpg');
-      result.current.hideCard('telemetry_trend');
+      result.current.showCard('telemetry_trend');
+      result.current.showCard('hero');
+    });
+    act(() => {
       result.current.resizeCard('hero', 'larger', 'lg');
     });
     act(() => result.current.resetLayout());
-    expect(result.current.visibleCards).toEqual(DASHBOARD_CARDS.map((card) => card.id));
+    expect(result.current.visibleCards).toEqual([]);
     expect(result.current.layouts).toEqual(createDefaultLayouts());
     expect(result.current.heroImage).toBe('https://example.com/keep-me.jpg');
     expect(window.localStorage.getItem(dashboardPreferencesStorageKey(scopeA))).toBeNull();
 
     // Reset restores committed layout on Cancel, because nothing was saved.
     act(() => result.current.cancelEdit());
-    expect(result.current.isVisible('telemetry_trend')).toBe(true);
+    expect(result.current.isVisible('telemetry_trend')).toBe(false);
     expect(result.current.layouts).toEqual(createDefaultLayouts());
     expect(result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
 
@@ -175,7 +182,7 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     act(() => result.current.beginEdit());
     act(() => {
       result.current.setHeroImage('https://example.com/draft.jpg');
-      result.current.hideCard('grid_voltage');
+      result.current.showCard('grid_voltage');
     });
 
     const setItemSpy = vi
@@ -191,7 +198,7 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     expect(result.current.saveError).toBe(DASHBOARD_SAVE_ERROR);
     expect(result.current.isEditing).toBe(true);
     expect(result.current.heroImage).toBe('https://example.com/draft.jpg');
-    expect(result.current.isVisible('grid_voltage')).toBe(false);
+    expect(result.current.isVisible('grid_voltage')).toBe(true);
 
     setItemSpy.mockRestore();
     let success: ReturnType<typeof result.current.saveEdit> = { ok: false, error: '' };
@@ -202,12 +209,13 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     expect(result.current.saveError).toBeNull();
     expect(result.current.isEditing).toBe(false);
     expect(result.current.heroImage).toBe('https://example.com/draft.jpg');
-    expect(result.current.isVisible('grid_voltage')).toBe(false);
+    expect(result.current.isVisible('grid_voltage')).toBe(true);
   });
 
   it('preserves hidden-card geometry during layout updates and restores it on Show', () => {
     const { result } = renderHook(() => useDashboardLayout(scopeA));
     act(() => result.current.beginEdit());
+    act(() => result.current.showCard('air_co2'));
     const initialAir = result.current.layouts.lg.find((item) => item.i === 'air_co2')!;
     act(() => result.current.hideCard('air_co2'));
     const visibleLayout = result.current.layouts.lg.filter((item) =>
@@ -225,6 +233,9 @@ describe('useDashboardLayout view and draft lifecycle', () => {
   it('keeps edited layouts for different breakpoints independent', () => {
     const { result } = renderHook(() => useDashboardLayout(scopeA));
     act(() => result.current.beginEdit());
+    act(() => {
+      for (const card of DASHBOARD_CARDS) result.current.showCard(card.id);
+    });
     act(() => {
       result.current.moveCard('hero', 'right', 'lg');
       result.current.resizeCard('indoor_climate', 'larger', 'md');
@@ -273,7 +284,7 @@ describe('useDashboardLayout view and draft lifecycle', () => {
     rerender(scopeB);
     expect(result.current.isEditing).toBe(false);
     expect(result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
-    expect(result.current.isVisible('hero')).toBe(true);
+    expect(result.current.isVisible('hero')).toBe(false);
 
     rerender(scopeA);
     expect(result.current.heroImage).toBe('https://example.com/account-a.jpg');
@@ -296,7 +307,7 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
       'https://example.com/legacy.jpg'
     );
     const first = renderHook(() => useDashboardLayout(scopeA));
-    expect(first.result.current.visibleCards).toHaveLength(9);
+    expect(first.result.current.visibleCards).toHaveLength(0);
     expect(first.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
     expect(first.result.current.legacyImportAvailable).toBe(true);
     expect(window.localStorage.getItem(LEGACY_CARDS_STORAGE_KEY)).not.toBeNull();
@@ -322,7 +333,7 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
 
     // Cancel discards the imported draft and leaves no durable side effects.
     act(() => first.result.current.cancelEdit());
-    expect(first.result.current.visibleCards).toHaveLength(9);
+    expect(first.result.current.visibleCards).toHaveLength(0);
     expect(first.result.current.heroImage).toBe(DEFAULT_HERO_IMAGE);
     expect(first.result.current.legacyImportAvailable).toBe(true);
     expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
@@ -423,7 +434,7 @@ describe('useDashboardLayout legacy opt-in import through the hook', () => {
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({ ok: false });
     expect(hook.result.current.legacyImportAvailable).toBe(true);
-    expect(hook.result.current.visibleCards).toHaveLength(9);
+    expect(hook.result.current.visibleCards).toHaveLength(0);
     expect(window.localStorage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
     expect(LEGACY_IMPORT_ERROR).toBeTruthy();
   });
