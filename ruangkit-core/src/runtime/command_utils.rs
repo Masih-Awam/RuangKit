@@ -6,16 +6,35 @@ use rk_application::DispatchFailure;
 use rk_domain::{CanonicalEvent, CommandView};
 use serde_json::json;
 use serde_json::Value;
-pub(crate) fn dispatch_deadline(expires_at: &str) -> tokio::time::Instant {
+pub(crate) fn dispatch_deadline(expires_at: &str) -> Result<tokio::time::Instant, DispatchFailure> {
     let now = tokio::time::Instant::now();
-    let remaining = chrono::DateTime::parse_from_rfc3339(expires_at)
-        .ok()
+    if expires_at.trim().is_empty() {
+        return Ok(now + std::time::Duration::from_secs(5));
+    }
+    let expiry = chrono::DateTime::parse_from_rfc3339(expires_at)
         .map(|time| time.with_timezone(&chrono::Utc))
-        .and_then(|expiry| (expiry - chrono::Utc::now()).to_std().ok())
-        .unwrap_or_else(|| std::time::Duration::from_secs(5));
-    now + remaining
-        .min(std::time::Duration::from_secs(5))
-        .max(std::time::Duration::from_millis(1))
+        .map_err(|_| {
+            DispatchFailure::not_sent(
+                "TUYA_INVALID_DEADLINE",
+                "expiry",
+                "Command execution deadline is not valid RFC 3339",
+            )
+        })?;
+    let remaining = (expiry - chrono::Utc::now()).to_std().map_err(|_| {
+        DispatchFailure::not_sent(
+            "TUYA_COMMAND_EXPIRED",
+            "expiry",
+            "Command execution deadline elapsed before adapter admission",
+        )
+    })?;
+    if remaining.is_zero() {
+        return Err(DispatchFailure::not_sent(
+            "TUYA_COMMAND_EXPIRED",
+            "expiry",
+            "Command execution deadline elapsed before adapter admission",
+        ));
+    }
+    Ok(now + remaining.min(std::time::Duration::from_secs(5)))
 }
 
 pub(crate) fn local_failure(error: crate::tuya_local_error::TuyaLocalError) -> DispatchFailure {

@@ -231,8 +231,13 @@ export class WorkspaceUseCases {
       case 'device:delete': {
         const deviceId = String(data.deviceId ?? '');
         const target = state.devices.find((d) => d.id === deviceId);
-        if (target?.tuyaDeviceId && target.tuyaMode === 'local') {
-          const core = this.runtime.getOwnedCoreClient(userId, target.coreId || state.activeCoreId);
+        if (
+          target?.tuyaDeviceId &&
+          target.coreId &&
+          (target.tuyaSource ?? target.tuyaMode) === 'local' &&
+          target.protocol === 'tuya_local'
+        ) {
+          const core = this.runtime.getOwnedCoreClient(userId, target.coreId);
           await core?.disconnectTuyaLocal(target.tuyaDeviceId, traceparent).catch(() => {});
         }
         state = removeWorkspaceDevice(state, deviceId);

@@ -155,12 +155,14 @@ pub(crate) fn canonical_for_native(
     registry::device_id_for_binding(db, adapter, native_id, "")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn observe_local_dps_locked(
     db: &Connection,
     core_id: &str,
     native_id: &str,
     dps: &Map<String, Value>,
     generation: Option<u64>,
+    event_sequence: Option<u64>,
     source: &str,
     observed_at: &str,
 ) -> Result<Vec<CanonicalEvent>, String> {
@@ -195,6 +197,8 @@ pub(crate) fn observe_local_dps_locked(
         native_id: native_id.to_owned(),
         generation,
         source: source.to_owned(),
+        event_sequence,
+        observation_revision: None,
     };
     // Stale/future-generation evidence must not touch the raw cache either.
     if !registry::observation_evidence_fresh(db, &canonical_id, observed_at, Some(&evidence))? {
@@ -303,11 +307,14 @@ pub(crate) fn observe_local_availability_locked(
             native_id: native_id.to_owned(),
             generation,
             source: source.to_owned(),
+            event_sequence: None,
+            observation_revision: None,
         }),
     )?;
     Ok(outcome.events)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn observe_cloud_status_locked(
     db: &Connection,
     core_id: &str,
@@ -316,6 +323,7 @@ pub(crate) fn observe_cloud_status_locked(
     availability: Option<Availability>,
     observed_at: &str,
     source: &str,
+    observation_revision: Option<i64>,
 ) -> Result<(ObservationOutcome, Vec<CanonicalEvent>), String> {
     let Some(canonical_id) = canonical_for_native(db, registry::ADAPTER_TUYA_CLOUD, native_id)?
     else {
@@ -335,6 +343,8 @@ pub(crate) fn observe_cloud_status_locked(
         native_id: native_id.to_owned(),
         generation: None,
         source: source.to_owned(),
+        event_sequence: None,
+        observation_revision,
     };
     if !registry::observation_evidence_fresh(db, &canonical_id, observed_at, Some(&evidence))? {
         return Ok((

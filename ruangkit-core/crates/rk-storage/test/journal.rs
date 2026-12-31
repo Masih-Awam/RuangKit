@@ -34,6 +34,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         Some(42),
         None,
         None,
+        None,
     )
     .unwrap()
     .unwrap();
@@ -58,6 +59,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         None,
         None,
         None,
+        None,
     )
     .unwrap()
     .unwrap();
@@ -67,6 +69,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         &command.id,
         CommandStatus::Timeout,
         Some("late"),
+        None,
         None,
         None,
         None,
@@ -98,6 +101,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         Some("TUYA_AUTH_FAILED"),
         Some("validate"),
         Some("rejected"),
+        None,
         None,
         None,
         None,
@@ -205,6 +209,8 @@ fn interrupted_commands_recover_as_unknown_without_replay_and_epoch_reset_is_sco
             native_id: "native-1".into(),
             generation: Some(1),
             source: "unsolicited_status".into(),
+            event_sequence: None,
+            observation_revision: None,
         }),
     )
     .unwrap();
@@ -241,6 +247,7 @@ fn active_expired_commands_are_not_pruned_and_fresh_evidence_confirmation_is_gen
         Some(5),
         Some("2019-12-31T23:59:59.000Z"),
         None,
+        Some(10),
     )
     .unwrap()
     .unwrap();
@@ -252,7 +259,7 @@ fn active_expired_commands_are_not_pruned_and_fresh_evidence_confirmation_is_gen
     assert_eq!(not_confirmed.status, CommandStatus::Dispatched);
     // Wrong generation evidence cannot confirm.
     db.execute(
-        "INSERT INTO device_capability_observations(device_id,capability_key,value_json,observed_at,adapter,generation) VALUES('d_0123456789abcdef01234567','power','true','2020-01-01T00:00:01.000Z','tuya_local',4)",
+        "INSERT INTO device_capability_observations(device_id,capability_key,value_json,observed_at,adapter,generation,event_sequence,observation_revision) VALUES('d_0123456789abcdef01234567','power','true','2020-01-01T00:00:01.000Z','tuya_local',4,11,0)",
         [],
     )
     .unwrap();
@@ -262,7 +269,17 @@ fn active_expired_commands_are_not_pruned_and_fresh_evidence_confirmation_is_gen
     assert_eq!(not_confirmed.status, CommandStatus::Dispatched);
     // Matching generation and post-send evidence confirms exactly once.
     db.execute(
-        "UPDATE device_capability_observations SET generation=5 WHERE device_id='d_0123456789abcdef01234567' AND capability_key='power'",
+        "UPDATE device_capability_observations SET generation=5, event_sequence=10 WHERE device_id='d_0123456789abcdef01234567' AND capability_key='power'",
+        [],
+    )
+    .unwrap();
+    // Equal-to-boundary sequence is pre-send and must not confirm.
+    let pre_send = confirm_command_from_fresh_state(&db, "c", &command.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pre_send.status, CommandStatus::Dispatched);
+    db.execute(
+        "UPDATE device_capability_observations SET event_sequence=11 WHERE device_id='d_0123456789abcdef01234567' AND capability_key='power'",
         [],
     )
     .unwrap();
@@ -294,6 +311,7 @@ fn active_expired_commands_are_not_pruned_and_fresh_evidence_confirmation_is_gen
         Some(5),
         Some("2019-12-31T23:59:59.000Z"),
         None,
+        Some(10),
     )
     .unwrap();
     let second_after = confirm_command_from_fresh_state(&db, "c", &second.id)
@@ -313,6 +331,7 @@ fn active_expired_commands_are_not_pruned_and_fresh_evidence_confirmation_is_gen
         &command.id,
         CommandStatus::Timeout,
         Some("late"),
+        None,
         None,
         None,
         None,

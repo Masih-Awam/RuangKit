@@ -438,6 +438,7 @@ pub(crate) async fn sync_inner(state: &AppState, trace: &str) -> Result<Vec<Valu
                     availability,
                     &inventory_read_started,
                     "cloud_sync",
+                    Some(initial.revision),
                 )
                 .map_err(|error| CommitError::storage("observe", error))?;
                 events_to_emit.extend(events);

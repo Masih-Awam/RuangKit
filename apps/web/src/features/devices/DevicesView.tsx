@@ -81,7 +81,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
-  const [irDevice, setIrDevice] = useState<Device | null>(null);
+  const [irDeviceId, setIrDeviceId] = useState<string | null>(null);
+  const irDevice = irDeviceId ? state.devices.find((device) => device.id === irDeviceId) ?? null : null;
 
   const filtered = state.devices.filter((d) => {
     if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
@@ -290,7 +291,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                           type="button"
                           disabled={!irCapable}
                           onClick={() => {
-                            if (irCapable) setIrDevice(device);
+                            if (irCapable) setIrDeviceId(device.id);
                           }}
                           aria-label={irCapable ? `Manage Local IR for ${device.name}` : `Local IR unavailable for ${device.name}`}
                           className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
@@ -343,8 +344,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             coreId: irDevice.tuyaCanonicalCoreId,
             tuyaMode: irDevice.tuyaMode,
             irProfile: irDevice.tuyaIrProfile,
+            online: irDevice.online,
           }}
-          onClose={() => setIrDevice(null)}
+          onClose={() => setIrDeviceId(null)}
         />
       )}
     </div>

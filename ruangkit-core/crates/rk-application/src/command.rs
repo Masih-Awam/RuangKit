@@ -164,6 +164,7 @@ pub trait CommandRepository: Send + Sync {
         dispatch_generation: Option<u64>,
         sent_at: Option<&'a str>,
         dispatch_config_revision: Option<i64>,
+        dispatch_boundary_sequence: Option<u64>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>>;
     fn get_command<'a>(
         &'a self,
@@ -490,6 +491,7 @@ impl CommandService {
                             receipt.generation,
                             receipt.sent_at.as_deref(),
                             receipt.config_revision,
+                            receipt.boundary_sequence,
                         )
                         .await
                     {
@@ -511,6 +513,7 @@ impl CommandService {
                         receipt.generation,
                         receipt.sent_at.as_deref(),
                         receipt.config_revision,
+                        receipt.boundary_sequence,
                     )
                     .await
                 {
@@ -547,6 +550,7 @@ impl CommandService {
                         Some(&failure.code),
                         Some(&failure.stage),
                         Some(failure.kind_str()),
+                        None,
                         None,
                         None,
                         None,
@@ -593,6 +597,7 @@ impl CommandService {
                 None,
                 None,
                 None,
+                None,
             )
             .await
         {
@@ -620,6 +625,7 @@ impl CommandService {
                         &command_id,
                         CommandStatus::Timeout,
                         Some("Device confirmation was not observed before the command timeout"),
+                        None,
                         None,
                         None,
                         None,

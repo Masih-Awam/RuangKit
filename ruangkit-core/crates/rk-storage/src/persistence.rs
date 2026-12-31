@@ -173,6 +173,7 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         ),
         ("command_journal", "dispatch_config_revision", "INTEGER"),
         ("command_journal", "execution_expires_at", "TEXT"),
+        ("command_journal", "dispatch_boundary_sequence", "INTEGER"),
         ("devices", "availability_at", "TEXT"),
         ("devices", "observation_adapter", "TEXT NOT NULL DEFAULT ''"),
         ("devices", "observation_generation", "INTEGER"),
@@ -187,7 +188,7 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             }
         }
     }
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS device_capability_observations(device_id TEXT NOT NULL, capability_key TEXT NOT NULL, value_json TEXT NOT NULL, observed_at TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT '', generation INTEGER, PRIMARY KEY(device_id, capability_key))")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS device_capability_observations(device_id TEXT NOT NULL, capability_key TEXT NOT NULL, value_json TEXT NOT NULL, observed_at TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT '', generation INTEGER, event_sequence INTEGER, observation_revision INTEGER, PRIMARY KEY(device_id, capability_key))")?;
     tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_tuya_ir_operations_request ON tuya_ir_operations(request_id) WHERE request_id!=''")?;
     if legacy_local_enabled_added {
         // Conservative migration: only rows that were online at the old
@@ -355,6 +356,7 @@ CREATE TABLE IF NOT EXISTS command_journal(
   dispatch_generation INTEGER,
   dispatch_config_revision INTEGER,
   execution_expires_at TEXT,
+  dispatch_boundary_sequence INTEGER,
   UNIQUE(principal, request_id)
 );
 CREATE TABLE IF NOT EXISTS device_capability_observations(
@@ -364,6 +366,8 @@ CREATE TABLE IF NOT EXISTS device_capability_observations(
   observed_at TEXT NOT NULL,
   adapter TEXT NOT NULL DEFAULT '',
   generation INTEGER,
+  event_sequence INTEGER,
+  observation_revision INTEGER,
   PRIMARY KEY(device_id, capability_key)
 );
 CREATE INDEX IF NOT EXISTS idx_command_device ON command_journal(device_id, updated_at DESC);

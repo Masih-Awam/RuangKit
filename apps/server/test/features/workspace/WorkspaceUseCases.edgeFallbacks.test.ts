@@ -421,8 +421,8 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     // Trigger toggle & level & pin defaults on bare devices + failed disconnectTuyaLocal
     await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-zb-noname' });
     await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-mqtt-bare' });
-    await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tc-nodefault' });
-    await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tl-nodefault' });
+    await expect(s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tc-nodefault' })).rejects.toThrow(/Tuya (Local |Cloud )?control requires|Ambiguous Tuya/);
+    await expect(s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tl-nodefault' })).rejects.toThrow(/Tuya (Local |Cloud )?control requires|Ambiguous Tuya/);
     await s2.uc.executeCommand('u1', 'device:level', { deviceId: 'dev-zb-noname', level: 50 });
     await s2.uc.executeCommand('u1', 'device:level', { deviceId: 'dev-mqtt-bare', level: 50 });
     await s2.uc.executeCommand('u1', 'device:delete', { deviceId: 'dev-tl-nodefault' });

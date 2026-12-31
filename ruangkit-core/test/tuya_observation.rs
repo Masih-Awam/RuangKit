@@ -88,10 +88,29 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
     db.execute("INSERT INTO capability_mappings(device_id,endpoint,capability_id,adapter,mapping_json) VALUES('d_loc','','power','tuya_local','{\"dp\":1}')", []).unwrap();
     db.execute("INSERT INTO tuya_local_devices(device_id,local_key,ip,version,enabled,online,dps_json,updated_at,ir_profile) VALUES('native-1','enc','192.168.1.2','3.3',1,1,'{}',?1,'')", [ts(0)]).unwrap();
     let first = serde_json::json!({"1": true}).as_object().unwrap().clone();
-    observe_local_dps_locked(&db, &core_id, "native-1", &first, Some(10), "test", &ts(1)).unwrap();
+    observe_local_dps_locked(
+        &db,
+        &core_id,
+        "native-1",
+        &first,
+        Some(10),
+        None,
+        "test",
+        &ts(1),
+    )
+    .unwrap();
     let old = serde_json::json!({"1": false}).as_object().unwrap().clone();
-    let events =
-        observe_local_dps_locked(&db, &core_id, "native-1", &old, Some(9), "test", &ts(2)).unwrap();
+    let events = observe_local_dps_locked(
+        &db,
+        &core_id,
+        "native-1",
+        &old,
+        Some(9),
+        None,
+        "test",
+        &ts(2),
+    )
+    .unwrap();
     assert!(events.is_empty());
     let raw: String = db
         .query_row(
@@ -107,8 +126,17 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
     assert!(!raw.contains("false"));
     // Restart epoch reset makes the first new Local generation acceptable.
     registry::reset_local_observation_epoch(&db).unwrap();
-    let fresh =
-        observe_local_dps_locked(&db, &core_id, "native-1", &old, Some(1), "test", &ts(3)).unwrap();
+    let fresh = observe_local_dps_locked(
+        &db,
+        &core_id,
+        "native-1",
+        &old,
+        Some(1),
+        None,
+        "test",
+        &ts(3),
+    )
+    .unwrap();
     assert!(!fresh.is_empty());
     // Cloud partial snapshot merges cache without losing keys absent from the delta.
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_cloud','Cloud','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
@@ -134,6 +162,7 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
         Some(Availability::Online),
         &ts(1),
         "test",
+        None,
     )
     .unwrap();
     let partial = vec![TuyaCloudStatusItem {
@@ -148,6 +177,7 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
         Some(Availability::Online),
         &ts(2),
         "test",
+        None,
     )
     .unwrap();
     let status_json: String = db
@@ -169,6 +199,8 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
         native_id: "cloud-1".into(),
         generation: None,
         source: "test".into(),
+        event_sequence: None,
+        observation_revision: None,
     };
 }
 
@@ -286,6 +318,7 @@ fn cached_power_and_unrelated_delta_do_not_confirm_but_matching_delta_confirms_o
         "native-c",
         &power,
         Some(1),
+        Some(1),
         "test",
         &ts(-1000),
     )
@@ -313,16 +346,37 @@ fn cached_power_and_unrelated_delta_do_not_confirm_but_matching_delta_confirms_o
         Some(1),
         Some(&ts(-100)),
         None,
+        Some(0),
     )
     .unwrap();
     // Unrelated temperature delta after dispatch must not confirm cached power.
-    observe_local_dps_locked(&db, &core_id, "native-c", &temp, Some(1), "test", &ts(10)).unwrap();
+    observe_local_dps_locked(
+        &db,
+        &core_id,
+        "native-c",
+        &temp,
+        Some(1),
+        Some(2),
+        "test",
+        &ts(10),
+    )
+    .unwrap();
     let still = registry::confirm_command_from_fresh_state(&db, &core_id, &command.id)
         .unwrap()
         .unwrap();
     assert_eq!(still.status, crate::domain::CommandStatus::Dispatched);
     // Actual post-send power delta confirms exactly once.
-    observe_local_dps_locked(&db, &core_id, "native-c", &power, Some(1), "test", &ts(20)).unwrap();
+    observe_local_dps_locked(
+        &db,
+        &core_id,
+        "native-c",
+        &power,
+        Some(1),
+        Some(3),
+        "test",
+        &ts(20),
+    )
+    .unwrap();
     let confirmed = registry::confirm_command_from_fresh_state(&db, &core_id, &command.id)
         .unwrap()
         .unwrap();
@@ -351,6 +405,7 @@ fn cached_power_and_unrelated_delta_do_not_confirm_but_matching_delta_confirms_o
         Some(1),
         Some(&ts(15)),
         None,
+        Some(0),
     )
     .unwrap();
     let second_after = registry::confirm_command_from_fresh_state(&db, &core_id, &second.id)
@@ -402,6 +457,7 @@ fn cloud_observation_confirmation_requires_matching_config_revision() {
         None,
         Some(&ts(-50)),
         Some(1),
+        None,
     )
     .unwrap();
     db.execute(
@@ -432,6 +488,7 @@ fn cloud_observation_confirmation_requires_matching_config_revision() {
         None,
         Some(&ts(-10)),
         Some(2),
+        None,
     )
     .unwrap();
     let status = vec![TuyaCloudStatusItem {
@@ -446,6 +503,7 @@ fn cloud_observation_confirmation_requires_matching_config_revision() {
         Some(Availability::Online),
         &ts(10),
         "cloud_sync",
+        Some(2),
     )
     .unwrap();
     let old_after = registry::get_command(&db, &old_cmd.id).unwrap().unwrap();

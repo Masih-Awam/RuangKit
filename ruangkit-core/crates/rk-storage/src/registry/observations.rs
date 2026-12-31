@@ -22,6 +22,8 @@ pub struct ObservationEvidence {
     pub native_id: String,
     pub generation: Option<u64>,
     pub source: String,
+    pub event_sequence: Option<u64>,
+    pub observation_revision: Option<i64>,
 }
 
 fn parse_iso(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -255,14 +257,16 @@ pub fn observe_state_with_evidence(
     .map_err(|error| error.to_string())?;
     for (key, value) in &observed_values {
         db.execute(
-            "INSERT INTO device_capability_observations(device_id,capability_key,value_json,observed_at,adapter,generation) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(device_id,capability_key) DO UPDATE SET value_json=excluded.value_json,observed_at=excluded.observed_at,adapter=excluded.adapter,generation=excluded.generation",
+            "INSERT INTO device_capability_observations(device_id,capability_key,value_json,observed_at,adapter,generation,event_sequence,observation_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(device_id,capability_key) DO UPDATE SET value_json=excluded.value_json,observed_at=excluded.observed_at,adapter=excluded.adapter,generation=excluded.generation,event_sequence=excluded.event_sequence,observation_revision=excluded.observation_revision",
             params![
                 device_id,
                 key,
                 value.to_string(),
                 observed_at,
                 evidence.map(|item| item.adapter.as_str()).unwrap_or(""),
-                generation
+                generation,
+                evidence.and_then(|item| item.event_sequence.map(|v| v as i64)),
+                evidence.and_then(|item| item.observation_revision)
             ],
         )
         .map_err(|error| error.to_string())?;
@@ -407,7 +411,7 @@ fn confirm_matching_commands(
     }
     let mut statement = db
         .prepare(
-            "SELECT id,capability,endpoint,value_json,request_id,principal,COALESCE(dispatched_at,updated_at),dispatch_generation,created_at,dispatch_config_revision FROM command_journal WHERE device_id=?1 AND status='dispatched' ORDER BY created_at ASC,id ASC",
+            "SELECT id,capability,endpoint,value_json,request_id,principal,COALESCE(dispatched_at,updated_at),dispatch_generation,created_at,dispatch_config_revision,dispatch_boundary_sequence FROM command_journal WHERE device_id=?1 AND status='dispatched' ORDER BY created_at ASC,id ASC",
         )
         .map_err(|error| error.to_string())?;
     let pending = statement
@@ -423,6 +427,7 @@ fn confirm_matching_commands(
                 row.get::<_, Option<i64>>(7)?,
                 row.get::<_, String>(8)?,
                 row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
             ))
         })
         .map_err(|error| error.to_string())?
@@ -442,6 +447,7 @@ fn confirm_matching_commands(
         dispatch_generation,
         created_at,
         dispatch_config_revision,
+        dispatch_boundary_sequence,
     ) in pending
     {
         if let Some(dispatched_at) = dispatched_at.as_deref() {
@@ -451,8 +457,10 @@ fn confirm_matching_commands(
         }
         let evidence_adapter = evidence.map(|item| item.adapter.as_str()).unwrap_or("");
         if evidence_adapter == ADAPTER_TUYA_CLOUD {
-            let current_revision = cloud_config_revision(db)?;
-            if dispatch_config_revision.is_none() || dispatch_config_revision != current_revision {
+            let Some(dispatch_revision) = dispatch_config_revision else {
+                continue;
+            };
+            if evidence.and_then(|item| item.observation_revision) != Some(dispatch_revision) {
                 continue;
             }
         }
@@ -461,6 +469,15 @@ fn confirm_matching_commands(
                 continue;
             };
             if dispatch_generation.map(|value| value.max(0) as u64) != Some(observed) {
+                continue;
+            }
+            let Some(boundary) = dispatch_boundary_sequence else {
+                continue;
+            };
+            let Some(sequence) = evidence.and_then(|item| item.event_sequence) else {
+                continue;
+            };
+            if sequence as i64 <= boundary {
                 continue;
             }
         } else if let (Some(dispatch_generation), Some(observed)) = (
@@ -527,6 +544,16 @@ fn confirm_matching_commands(
 /// observation (for example a device push that arrived before the control ACK).
 /// Requires both dispatch and verification evidence to carry matching
 /// generation and post-send timestamps; otherwise leaves status unchanged.
+type CommandReceiptRow = (Option<String>, Option<i64>, Option<i64>, Option<i64>);
+type CapabilityEvidenceRow = (
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
 pub fn confirm_command_from_fresh_state(
     db: &Connection,
     _core_id: &str,
@@ -538,30 +565,44 @@ pub fn confirm_command_from_fresh_state(
     if command.status != CommandStatus::Dispatched {
         return Ok(Some(command));
     }
-    let receipt: Option<(Option<String>, Option<i64>, Option<i64>)> = db
+    let receipt: Option<CommandReceiptRow> = db
         .query_row(
-            "SELECT dispatched_at,dispatch_generation,dispatch_config_revision FROM command_journal WHERE id=?1",
+            "SELECT dispatched_at,dispatch_generation,dispatch_config_revision,dispatch_boundary_sequence FROM command_journal WHERE id=?1",
             [command_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((Some(dispatched_at), dispatch_generation, dispatch_config_revision)) = receipt else {
+    let Some((
+        Some(dispatched_at),
+        dispatch_generation,
+        dispatch_config_revision,
+        dispatch_boundary_sequence,
+    )) = receipt
+    else {
         return Ok(Some(command));
     };
     let key = state_key(
         command.endpoint.as_deref().unwrap_or(""),
         &command.capability,
     );
-    let evidence: Option<(String, String, String, Option<i64>)> = db
+    let evidence: Option<CapabilityEvidenceRow> = db
         .query_row(
-            "SELECT value_json,observed_at,adapter,generation FROM device_capability_observations WHERE device_id=?1 AND capability_key=?2",
+            "SELECT value_json,observed_at,adapter,generation,event_sequence,observation_revision FROM device_capability_observations WHERE device_id=?1 AND capability_key=?2",
             params![command.device_id, key],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((value_json, observed_at, adapter, observed_generation)) = evidence else {
+    let Some((
+        value_json,
+        observed_at,
+        adapter,
+        observed_generation,
+        event_sequence,
+        observation_revision,
+    )) = evidence
+    else {
         return Ok(Some(command));
     };
     if parse_iso(&observed_at) < parse_iso(&dispatched_at) {
@@ -572,12 +613,22 @@ pub fn confirm_command_from_fresh_state(
             return Ok(Some(command));
         }
     }
-    if adapter == ADAPTER_TUYA_LOCAL && dispatch_generation.is_none() {
-        return Ok(Some(command));
+    if adapter == ADAPTER_TUYA_LOCAL {
+        let Some(boundary) = dispatch_boundary_sequence else {
+            return Ok(Some(command));
+        };
+        let Some(sequence) = event_sequence else {
+            return Ok(Some(command));
+        };
+        if sequence <= boundary || dispatch_generation.is_none() {
+            return Ok(Some(command));
+        }
     }
     if adapter == ADAPTER_TUYA_CLOUD {
-        let current_revision = cloud_config_revision(db)?;
-        if dispatch_config_revision.is_none() || dispatch_config_revision != current_revision {
+        let Some(dispatch_revision) = dispatch_config_revision else {
+            return Ok(Some(command));
+        };
+        if observation_revision != Some(dispatch_revision) {
             return Ok(Some(command));
         }
     }

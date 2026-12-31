@@ -617,6 +617,7 @@ async fn bridge_tuya_session(
                         &native_id,
                         &dps,
                         Some(event.generation),
+                        Some(event.sequence),
                         source,
                         &event.timestamp,
                     ) {
