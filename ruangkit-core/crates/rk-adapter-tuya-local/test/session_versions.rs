@@ -242,3 +242,146 @@ async fn v34_and_v35_actor_handshake_readiness_coalesced_frames_and_fenced_write
         let _ = server.await;
     }
 }
+
+#[tokio::test]
+async fn v34_and_v35_heartbeat_timeout_reconnects_with_new_generation_and_liveness() {
+    for version in [TuyaProtocolVersion::V34, TuyaProtocolVersion::V35] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let key = *b"0123456789abcdef";
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let mut decoder = TuyaFrameDecoder::default();
+            let mut buf = BytesMut::new();
+            let key1 = serve_handshake(&mut first, &mut decoder, &mut buf, version, &key).await;
+            let raw = read_packet(&mut first, &mut decoder, &mut buf).await;
+            let query = decode_frame(version, &raw, &key1, false).unwrap();
+            let seq = if version == TuyaProtocolVersion::V35 {
+                701
+            } else {
+                query.sequence
+            };
+            first
+                .write_all(&query_frame(version, &key1, seq, json!({"1": true})))
+                .await
+                .unwrap();
+            let raw = read_packet(&mut first, &mut decoder, &mut buf).await;
+            let heartbeat = decode_frame(version, &raw, &key1, false).unwrap();
+            assert_eq!(heartbeat.command, 0x09);
+            // Keep the first connection open without acknowledging the
+            // heartbeat so the actor hits its heartbeat deadline and reconnects.
+            let (mut second, _) = listener.accept().await.unwrap();
+            let mut decoder2 = TuyaFrameDecoder::default();
+            let mut buf2 = BytesMut::new();
+            let key2 = serve_handshake(&mut second, &mut decoder2, &mut buf2, version, &key).await;
+            let raw = read_packet(&mut second, &mut decoder2, &mut buf2).await;
+            let query = decode_frame(version, &raw, &key2, false).unwrap();
+            let seq = if version == TuyaProtocolVersion::V35 {
+                702
+            } else {
+                query.sequence
+            };
+            second
+                .write_all(&query_frame(version, &key2, seq, json!({"1": true})))
+                .await
+                .unwrap();
+            let raw = read_packet(&mut second, &mut decoder2, &mut buf2).await;
+            let heartbeat = decode_frame(version, &raw, &key2, false).unwrap();
+            assert_eq!(heartbeat.command, 0x09);
+            let heartbeat_seq = if version == TuyaProtocolVersion::V35 {
+                801
+            } else {
+                heartbeat.sequence
+            };
+            second
+                .write_all(
+                    &encode_frame(version, heartbeat_seq, 0x09, &[], &key2, Some(0)).unwrap(),
+                )
+                .await
+                .unwrap();
+            let raw = read_packet(&mut second, &mut decoder2, &mut buf2).await;
+            let follow_up = decode_frame(version, &raw, &key2, false).unwrap();
+            assert_eq!(follow_up.command, 0x10);
+            let response_seq = if version == TuyaProtocolVersion::V35 {
+                703
+            } else {
+                follow_up.sequence
+            };
+            second
+                .write_all(&query_frame(
+                    version,
+                    &key2,
+                    response_seq,
+                    json!({"1": true}),
+                ))
+                .await
+                .unwrap();
+            drop(first);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let mut config = SessionConfig::new("device-heartbeat", "127.0.0.1", key, version);
+        config.port = port;
+        config.allow_loopback_test = true;
+        config.request_timeout = Duration::from_millis(250);
+        config.heartbeat_interval = Duration::from_millis(60);
+        config.reconcile_interval = Duration::from_secs(30);
+        config.backoff_base = Duration::from_millis(20);
+        config.backoff_max = Duration::from_millis(40);
+        let handle = LocalSession::spawn(config).unwrap();
+        let mut events = handle.subscribe();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let first_generation = loop {
+            let status = handle.status();
+            if status.state == SessionState::Ready {
+                break status.generation;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "initial session not ready: {status:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let mut saw_heartbeat_timeout = false;
+        let mut saw_reconnected_liveness = false;
+        while tokio::time::Instant::now() < deadline {
+            let status = handle.status();
+            if saw_heartbeat_timeout
+                && saw_reconnected_liveness
+                && status.state == SessionState::Ready
+                && status.generation > first_generation
+            {
+                break;
+            }
+            let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv()).await else {
+                break;
+            };
+            match event.kind {
+                SessionEventKind::State(state)
+                    if state.last_error_code.as_deref() == Some("TUYA_HEARTBEAT_TIMEOUT") =>
+                {
+                    assert_eq!(state.generation, first_generation);
+                    saw_heartbeat_timeout = true;
+                }
+                SessionEventKind::Liveness if event.generation > first_generation => {
+                    saw_reconnected_liveness = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_heartbeat_timeout, "expected heartbeat timeout state");
+        assert!(
+            saw_reconnected_liveness,
+            "expected liveness on reconnected generation"
+        );
+        let status = handle.status();
+        assert_eq!(status.state, SessionState::Ready);
+        assert!(status.generation > first_generation);
+        let query = tokio::time::timeout(Duration::from_secs(2), handle.query_dps())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(query, json!({"1": true}));
+        handle.shutdown().await;
+        let _ = server.await;
+    }
+}

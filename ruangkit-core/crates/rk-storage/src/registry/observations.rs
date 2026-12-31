@@ -41,31 +41,42 @@ pub fn observation_evidence_fresh(
 ) -> Result<bool, String> {
     let row = db
         .query_row(
-            "SELECT observed_at,observation_generation FROM devices WHERE id=?1",
+            "SELECT observed_at,observation_generation,observation_event_sequence FROM devices WHERE id=?1",
             [device_id],
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
                 ))
             },
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((stored_at, stored_generation)) = row else {
+    let Some((stored_at, stored_generation, stored_sequence)) = row else {
         return Ok(false);
     };
     if let Some(evidence) = evidence {
         if let Some(stored_at) = stored_at.as_deref().and_then(parse_iso) {
             if let Some(incoming_at) = parse_iso(observed_at) {
-                if incoming_at < stored_at {
+                let duplicate_cloud =
+                    evidence.adapter == ADAPTER_TUYA_CLOUD && incoming_at <= stored_at;
+                if incoming_at < stored_at || duplicate_cloud {
                     return Ok(false);
                 }
             }
         }
         if let Some(incoming_generation) = evidence.generation {
-            if stored_generation.is_some_and(|stored| (incoming_generation as i64) < stored) {
+            let incoming_generation = incoming_generation as i64;
+            if stored_generation.is_some_and(|stored| incoming_generation < stored) {
                 return Ok(false);
+            }
+            if let Some(incoming_sequence) = evidence.event_sequence {
+                if stored_generation == Some(incoming_generation)
+                    && stored_sequence.is_some_and(|stored| incoming_sequence as i64 <= stored)
+                {
+                    return Ok(false);
+                }
             }
         }
     }
@@ -102,7 +113,7 @@ pub fn observe_state_with_evidence(
 ) -> Result<ObservationOutcome, String> {
     let row = db
         .query_row(
-            "SELECT availability,revision,state_json,observed_at,removed,observation_adapter,observation_generation,availability_at FROM devices WHERE id=?1",
+            "SELECT availability,revision,state_json,observed_at,removed,observation_adapter,observation_generation,availability_at,observation_event_sequence FROM devices WHERE id=?1",
             [device_id],
             |row| {
                 Ok((
@@ -114,6 +125,7 @@ pub fn observe_state_with_evidence(
                     row.get::<_, String>(5)?,
                     row.get::<_, Option<i64>>(6)?,
                     row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
                 ))
             },
         )
@@ -128,6 +140,7 @@ pub fn observe_state_with_evidence(
         _stored_adapter,
         stored_generation,
         stored_availability_at,
+        stored_sequence,
     )) = row
     else {
         return Err("Unknown device".into());
@@ -144,7 +157,9 @@ pub fn observe_state_with_evidence(
     if let Some(evidence) = evidence {
         if let Some(stored_at) = stored_observed_at.as_deref().and_then(parse_iso) {
             if let Some(incoming_at) = parse_iso(observed_at) {
-                if incoming_at < stored_at {
+                let duplicate_cloud =
+                    evidence.adapter == ADAPTER_TUYA_CLOUD && incoming_at <= stored_at;
+                if incoming_at < stored_at || duplicate_cloud {
                     return Ok(ObservationOutcome {
                         changed: false,
                         revision: revision.max(0) as u64,
@@ -155,13 +170,26 @@ pub fn observe_state_with_evidence(
             }
         }
         if let Some(incoming_generation) = evidence.generation {
-            if stored_generation.is_some_and(|stored| (incoming_generation as i64) < stored) {
+            let incoming_generation = incoming_generation as i64;
+            if stored_generation.is_some_and(|stored| incoming_generation < stored) {
                 return Ok(ObservationOutcome {
                     changed: false,
                     revision: revision.max(0) as u64,
                     events: Vec::new(),
                     confirmed_commands: Vec::new(),
                 });
+            }
+            if let Some(incoming_sequence) = evidence.event_sequence {
+                if stored_generation == Some(incoming_generation)
+                    && stored_sequence.is_some_and(|stored| incoming_sequence as i64 <= stored)
+                {
+                    return Ok(ObservationOutcome {
+                        changed: false,
+                        revision: revision.max(0) as u64,
+                        events: Vec::new(),
+                        confirmed_commands: Vec::new(),
+                    });
+                }
             }
         }
         if availability.is_some() {
@@ -240,8 +268,9 @@ pub fn observe_state_with_evidence(
     let state_text = Value::Object(state.clone()).to_string();
     let adapter_label = evidence.map(|item| format!("{}:{}", item.adapter, item.native_id));
     let generation = evidence.and_then(|item| item.generation.map(|value| value as i64));
+    let event_sequence = evidence.and_then(|item| item.event_sequence.map(|value| value as i64));
     db.execute(
-        "UPDATE devices SET availability=?2, revision=?3, state_json=?4, observed_at=CASE WHEN ?6=1 THEN ?5 ELSE observed_at END, availability_at=CASE WHEN ?9=1 THEN ?5 ELSE availability_at END, observation_adapter=CASE WHEN ?7 IS NOT NULL THEN ?7 ELSE observation_adapter END, observation_generation=COALESCE(?8, observation_generation), updated_at=updated_at WHERE id=?1",
+        "UPDATE devices SET availability=?2, revision=?3, state_json=?4, observed_at=CASE WHEN ?6=1 THEN ?5 ELSE observed_at END, availability_at=CASE WHEN ?9=1 THEN ?5 ELSE availability_at END, observation_adapter=CASE WHEN ?7 IS NOT NULL THEN ?7 ELSE observation_adapter END, observation_generation=COALESCE(?8, observation_generation), observation_event_sequence=CASE WHEN ?8 IS NULL THEN observation_event_sequence WHEN ?10 IS NOT NULL THEN ?10 WHEN observation_generation IS NULL OR observation_generation != ?8 THEN NULL ELSE observation_event_sequence END, updated_at=updated_at WHERE id=?1",
         params![
             device_id,
             new_availability,
@@ -251,7 +280,8 @@ pub fn observe_state_with_evidence(
             processed_data as i64,
             adapter_label,
             generation,
-            availability.is_some() as i64
+            availability.is_some() as i64,
+            event_sequence
         ],
     )
     .map_err(|error| error.to_string())?;
@@ -460,7 +490,10 @@ fn confirm_matching_commands(
             let Some(dispatch_revision) = dispatch_config_revision else {
                 continue;
             };
-            if evidence.and_then(|item| item.observation_revision) != Some(dispatch_revision) {
+            let current_revision = cloud_config_revision(db).ok().flatten();
+            if current_revision != Some(dispatch_revision)
+                || evidence.and_then(|item| item.observation_revision) != Some(dispatch_revision)
+            {
                 continue;
             }
         }
@@ -628,7 +661,10 @@ pub fn confirm_command_from_fresh_state(
         let Some(dispatch_revision) = dispatch_config_revision else {
             return Ok(Some(command));
         };
-        if observation_revision != Some(dispatch_revision) {
+        let current_revision = cloud_config_revision(db).ok().flatten();
+        if current_revision != Some(dispatch_revision)
+            || observation_revision != Some(dispatch_revision)
+        {
             return Ok(Some(command));
         }
     }

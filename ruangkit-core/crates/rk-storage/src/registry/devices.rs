@@ -502,6 +502,66 @@ pub fn capability_for(
         .map(|(_, capability)| capability))
 }
 
+/// Canonical capabilities that have an explicit mapping for one adapter.
+/// Telemetry/projection layers must treat this as the only source of writable
+/// control metadata; an observed value or legacy DP column never creates one.
+pub fn mapped_capabilities(
+    db: &Connection,
+    device_id: &str,
+    adapter: &str,
+) -> Result<Vec<Value>, String> {
+    let mut statement = db
+        .prepare(
+            "SELECT d.endpoint,d.capability_id,d.kind,d.access,d.value_type,d.device_class,d.display_name,d.unit,d.min,d.max,d.step,d.enum_json,d.fields_json FROM device_capabilities d JOIN capability_mappings m ON m.device_id=d.device_id AND m.endpoint=d.endpoint AND m.capability_id=d.capability_id AND m.adapter=?2 WHERE d.device_id=?1 ORDER BY d.endpoint,d.capability_id",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(params![device_id, adapter], |row| {
+            let mut value = Map::new();
+            value.insert("id".into(), json!(row.get::<_, String>(1)?));
+            value.insert("endpoint".into(), json!(row.get::<_, String>(0)?));
+            value.insert("kind".into(), json!(row.get::<_, String>(2)?));
+            value.insert("access".into(), json!(row.get::<_, String>(3)?));
+            value.insert("valueType".into(), json!(row.get::<_, String>(4)?));
+            if let Some(device_class) = row.get::<_, Option<String>>(5)? {
+                value.insert("deviceClass".into(), json!(device_class));
+            }
+            if let Some(display_name) = row.get::<_, Option<String>>(6)? {
+                value.insert("displayName".into(), json!(display_name));
+            }
+            if let Some(unit) = row.get::<_, Option<String>>(7)? {
+                value.insert("unit".into(), json!(unit));
+            }
+            if let Some(min) = row.get::<_, Option<f64>>(8)? {
+                value.insert("min".into(), json!(min));
+            }
+            if let Some(max) = row.get::<_, Option<f64>>(9)? {
+                value.insert("max".into(), json!(max));
+            }
+            if let Some(step) = row.get::<_, Option<f64>>(10)? {
+                value.insert("step".into(), json!(step));
+            }
+            let enum_values = row
+                .get::<_, Option<String>>(11)?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| value.as_array().cloned());
+            if let Some(enum_values) = enum_values {
+                value.insert("enum".into(), json!(enum_values));
+            }
+            let fields = row
+                .get::<_, Option<String>>(12)?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| value.as_array().cloned());
+            if let Some(fields) = fields {
+                value.insert("fields".into(), json!(fields));
+            }
+            Ok(Value::Object(value))
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Observations
 // ---------------------------------------------------------------------------

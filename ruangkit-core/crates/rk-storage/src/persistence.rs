@@ -177,6 +177,7 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         ("devices", "availability_at", "TEXT"),
         ("devices", "observation_adapter", "TEXT NOT NULL DEFAULT ''"),
         ("devices", "observation_generation", "INTEGER"),
+        ("devices", "observation_event_sequence", "INTEGER"),
     ] {
         if !column_exists(&tx, table, column)? {
             tx.execute(
@@ -290,6 +291,9 @@ CREATE TABLE IF NOT EXISTS devices(
   state_json TEXT NOT NULL DEFAULT '{}',
   observed_at TEXT,
   availability_at TEXT,
+  observation_adapter TEXT NOT NULL DEFAULT '',
+  observation_generation INTEGER,
+  observation_event_sequence INTEGER,
   removed INTEGER NOT NULL DEFAULT 0,
   ha_export INTEGER,
   created_at TEXT NOT NULL,

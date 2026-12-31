@@ -233,7 +233,7 @@ async fn connect_inner(state: &AppState, body: &Value, trace: &str) -> Result<Va
     let product_id = body.get("productId").and_then(Value::as_str).unwrap_or("");
     let firmware = body.get("firmware").and_then(Value::as_str).unwrap_or("");
     let profile_id = body.get("profileId").and_then(Value::as_str).unwrap_or("");
-    let dp_index = body.get("dpIndex").and_then(Value::as_i64).unwrap_or(1);
+    let dp_index = body.get("dpIndex").and_then(Value::as_i64).unwrap_or(0);
     let dp_code = body.get("dpCode").and_then(Value::as_str).unwrap_or("");
     let canonical_id = {
         let db = state.db.lock().await;
@@ -346,10 +346,18 @@ async fn connect_inner(state: &AppState, body: &Value, trace: &str) -> Result<Va
         let _ = sender.try_send(format!("tuya_local:::{}:", device_id), packet);
     }
     crate::api::util::resync_registry_and_emit(state).await;
+    let capabilities = if let Some(canonical) = canonical_id.as_deref() {
+        let db = state.db.lock().await;
+        crate::registry::mapped_capabilities(&db, canonical, crate::registry::ADAPTER_TUYA_LOCAL)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "ok": true,
         "deviceId": device_id,
         "canonicalDeviceId": canonical_id,
+        "capabilities": capabilities,
         "adapter": "tuya_local",
         "version": resolved_version,
         "dps": visible_dps,

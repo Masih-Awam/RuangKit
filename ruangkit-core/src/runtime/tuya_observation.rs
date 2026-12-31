@@ -336,6 +336,12 @@ pub(crate) fn observe_cloud_status_locked(
     {
         return Err("Cloud device is removed or rebound".into());
     }
+    let Some(active_revision) = registry::cloud_config_revision(db)? else {
+        return Err("Tuya Cloud observation revision is missing".into());
+    };
+    if observation_revision != Some(active_revision) {
+        return Err("Tuya Cloud observation revision is stale or missing".into());
+    }
     let ir_context = cloud_ir_context_locked(db, &canonical_id);
     let filtered = filter_cloud_status_with_context(status, ir_context);
     let evidence = ObservationEvidence {

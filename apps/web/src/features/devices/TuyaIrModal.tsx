@@ -78,6 +78,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [operation, setOperation] = useState<TuyaIrOperation | null>(null);
   const [lastCommand, setLastCommand] = useState<TuyaIrCommandResponse | null>(null);
   const [playbackPending, setPlaybackPending] = useState(false);
+  const [unresolvedPlayback, setUnresolvedPlayback] = useState<{ codeId: string; requestId: string; commandId?: string } | null>(null);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +97,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const codeReadSeq = useRef(0);
   const playbackSeq = useRef(0);
   const playbackTimerRef = useRef<number | undefined>(undefined);
+  const playbackIdentityRef = useRef<{ codeId: string; requestId: string } | null>(null);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -121,14 +124,14 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     playbackPending || offline || loadError !== null;
 
   const run = useCallback(async (action: () => Promise<void>) => {
-    setError(null);
+    if (mounted.current) setError(null);
     setBusy(true);
     try {
       await action();
     } catch (err) {
-      setError(errorText(err));
+      if (mounted.current) setError(errorText(err));
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }, []);
 
@@ -305,7 +308,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     await loadCodesFor(selectedRemoteId);
   });
 
-  const pollPlayback = useCallback(async (commandId: string, seq: number) => {
+  const pollPlayback = useCallback(async (commandId: string, codeId: string, requestId: string, seq: number) => {
     if (!token) return;
     let attempts = 0;
     let failures = 0;
@@ -319,6 +322,15 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         failures = 0;
         if (['confirmed', 'failed', 'timeout', 'unknown'].includes(command.status)) {
           setPlaybackPending(false);
+          if (command.status === 'unknown') {
+            setUnresolvedPlayback({ codeId, requestId: command.requestId ?? requestId, commandId: command.id });
+          } else {
+            setUnresolvedPlayback((current) =>
+              current && (current.commandId === command.id || (current.codeId === codeId && current.requestId === requestId))
+                ? null
+                : current
+            );
+          }
           return;
         }
       } catch {
@@ -326,7 +338,10 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
       }
       if (attempts >= 6 || failures >= 3) {
         setPlaybackPending(false);
-        setError('Playback status polling stopped or journal refresh failed; state is unknown. Refresh before any new press; no automatic resend was attempted.');
+        setUnresolvedPlayback((current) =>
+          current?.commandId === commandId ? current : { codeId, requestId, commandId }
+        );
+        setError('Playback status polling stopped or journal refresh failed; state is unknown. Use Refresh status before any new press; no automatic resend was attempted.');
         return;
       }
       playbackTimerRef.current = window.setTimeout(() => { void tick(); }, 400);
@@ -336,7 +351,14 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
   const playCode = (codeId: string) => run(async () => {
     if (!token || writesBlocked || playbackPending) return;
+    const existing = unresolvedPlayback?.codeId === codeId ? unresolvedPlayback : null;
+    if (unresolvedPlayback && !existing) {
+      setError('Resolve or explicitly acknowledge the unknown playback outcome before pressing another code; no request was sent.');
+      return;
+    }
+    const requestId = existing?.requestId ?? makeRequestId('ir');
     const seq = ++playbackSeq.current;
+    playbackIdentityRef.current = { codeId, requestId };
     if (playbackTimerRef.current !== undefined) {
       window.clearTimeout(playbackTimerRef.current);
       playbackTimerRef.current = undefined;
@@ -344,19 +366,79 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     setPlaybackPending(true);
     let result;
     try {
-      result = await sendTuyaIrCodeRequest(token, coreId, codeId, makeRequestId('ir'));
+      result = await sendTuyaIrCodeRequest(token, coreId, codeId, requestId);
     } catch (err) {
-      if (mounted.current && seq === playbackSeq.current) setPlaybackPending(false);
-      throw err;
+      if (!mounted.current || seq !== playbackSeq.current) return;
+      setPlaybackPending(false);
+      const definiteRejection =
+        err instanceof ApiProblemError &&
+        err.problem.status >= 400 &&
+        err.problem.status < 500;
+      if (definiteRejection) {
+        if (!existing) setUnresolvedPlayback(null);
+        setError(existing
+          ? `Playback rejected: ${errorText(err)}. The previous request outcome remains unknown; use Refresh status or acknowledge before a new press.`
+          : `Playback rejected: ${errorText(err)}`);
+        return;
+      }
+      setUnresolvedPlayback({ codeId, requestId });
+      setError(
+        `Playback outcome unknown — Core may have accepted the request; this is not a definite rejection. Use Refresh status when a command ID is known, or press again to resolve the same request identity; no automatic resend occurred. (${errorText(err)})`
+      );
+      return;
     }
     if (!mounted.current || seq !== playbackSeq.current) return;
     setLastCommand(result);
     if (['confirmed', 'failed', 'timeout', 'unknown'].includes(result.status)) {
       setPlaybackPending(false);
+      if (result.status === 'unknown') {
+        setUnresolvedPlayback({ codeId, requestId: result.requestId ?? requestId, commandId: result.id });
+      } else {
+        setUnresolvedPlayback((current) =>
+          current && (current.commandId === result.id || (current.codeId === codeId && current.requestId === requestId))
+            ? null
+            : current
+        );
+      }
       return;
     }
-    void pollPlayback(result.id, seq);
+    void pollPlayback(result.id, codeId, requestId, seq);
   });
+
+  const refreshPlaybackStatus = () => run(async () => {
+    if (!token || !lastCommand) return;
+    setRefreshingStatus(true);
+    try {
+      const command = await getTuyaIrCommandRequest(token, coreId, lastCommand.id);
+      if (!mounted.current) return;
+      setLastCommand(command);
+      if (['confirmed', 'failed', 'timeout', 'unknown'].includes(command.status)) {
+        setPlaybackPending(false);
+        if (command.status === 'unknown') {
+          const identity = playbackIdentityRef.current;
+          setUnresolvedPlayback((current) => ({
+            codeId: current?.codeId ?? identity?.codeId ?? '',
+            requestId: current?.requestId ?? identity?.requestId ?? command.requestId ?? '',
+            commandId: command.id,
+          }));
+        } else {
+          setUnresolvedPlayback((current) =>
+            current && (current.commandId === command.id || current.requestId === command.requestId)
+              ? null
+              : current
+          );
+        }
+      }
+    } finally {
+      if (mounted.current) setRefreshingStatus(false);
+    }
+  });
+
+  const acknowledgeUnknownPlayback = () => {
+    if (!mounted.current) return;
+    setUnresolvedPlayback(null);
+    setError(null);
+  };
 
   const startLearn = () => run(async () => {
     if (!token || writesBlocked || !learnRemote.trim() || !learnCommand.trim()) return;
@@ -468,12 +550,25 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
               <button type="button" disabled={writesBlocked || !newCodeName.trim() || !newRawCode.trim()} onClick={() => void addCode()} className="px-3 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">Add code</button>
             </div>
           )}
-          {lastCommand && (
-            <div role="status" className="text-xs rounded-xl bg-[#F4F7F4] p-2">
-              Command {lastCommand.id}: {lastCommand.status}
-              {lastCommand.errorCode ? ` · ${lastCommand.errorCode} (${lastCommand.errorKind ?? 'error'})` : ''}
-              {lastCommand.idempotentReplay ? ' · replay' : ''}
-              {playbackPending ? ' · awaiting protocol result (no automatic resend)' : ''}
+          {(lastCommand || unresolvedPlayback) && (
+            <div role="status" className="text-xs rounded-xl bg-[#F4F7F4] p-2 flex flex-wrap items-center gap-2">
+              <span>
+                {lastCommand ? `Command ${lastCommand.id}: ${lastCommand.status}` : 'Playback outcome unknown'}
+                {lastCommand?.errorCode ? ` · ${lastCommand.errorCode} (${lastCommand.errorKind ?? 'error'})` : ''}
+                {lastCommand?.idempotentReplay ? ' · replay' : ''}
+                {playbackPending ? ' · awaiting protocol result (no automatic resend)' : ''}
+                {unresolvedPlayback ? ' · outcome unknown; Refresh status to reconcile (no automatic resend)' : ''}
+              </span>
+              {lastCommand && (
+                <button type="button" disabled={busy || refreshingStatus} onClick={() => void refreshPlaybackStatus()} className="px-2 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs">
+                  {refreshingStatus ? 'Refreshing status…' : 'Refresh status'}
+                </button>
+              )}
+              {unresolvedPlayback && (
+                <button type="button" disabled={busy} onClick={acknowledgeUnknownPlayback} className="px-2 py-1 rounded-full bg-[#FFF4E5] text-xs">
+                  Acknowledge unknown outcome
+                </button>
+              )}
             </div>
           )}
         </section>

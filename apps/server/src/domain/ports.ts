@@ -13,6 +13,7 @@ import type {
   TuyaConnectionState,
   TuyaDiscoveredLanDevice,
   TuyaLocalVersion,
+  TuyaMappedCapability,
   TuyaRegion,
 } from '@ruangkit/contracts';
 import type { ProblemDetail } from '@ruangkit/contracts';
@@ -88,6 +89,8 @@ export interface TuyaCloudStatusItem {
 
 export interface TuyaCloudDeviceSnapshot {
   id: string;
+  canonicalDeviceId?: string;
+  capabilities?: TuyaMappedCapability[];
   name: string;
   category: string;
   productName?: string;
@@ -153,12 +156,12 @@ export interface CoreZigbeeDeviceEvent {
 export interface CoreTuyaLocalSnapshot {
   deviceId: string;
   canonicalDeviceId?: string;
+  capabilities?: TuyaMappedCapability[];
   irProfile?: string;
+  mappingStatus?: string;
   name?: string;
   ip?: string;
   version: TuyaLocalVersion;
-  dpIndex?: number;
-  dpCode?: string;
   online: boolean;
   dps: Record<string, unknown>;
 }
@@ -166,6 +169,7 @@ export interface CoreTuyaLocalSnapshot {
 export interface TuyaLocalConnectResult {
   deviceId: string;
   canonicalDeviceId?: string;
+  capabilities?: TuyaMappedCapability[];
   dps: Record<string, unknown>;
   version?: string;
   connectionState?: string;
@@ -256,6 +260,12 @@ export interface IRuangKitCoreClient {
   sendTuyaCloudCommands(
     deviceId: string,
     commands: Array<{ code: string; value: unknown }>,
+    traceparent: string
+  ): Promise<void>;
+  sendDeviceCommand(
+    canonicalDeviceId: string,
+    capabilityId: string,
+    value: unknown,
     traceparent: string
   ): Promise<void>;
   discoverTuyaLan(traceparent: string): Promise<TuyaDiscoveredLanDevice[]>;

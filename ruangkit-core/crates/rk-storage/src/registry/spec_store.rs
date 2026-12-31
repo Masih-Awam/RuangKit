@@ -129,6 +129,26 @@ pub fn cloud_specification_fresh(
     Ok(age.num_seconds() >= 0 && age.num_seconds() <= ttl_seconds.max(0))
 }
 
+/// Fence all Cloud pending work and observation evidence when the active
+/// Cloud account configuration changes. Must run inside the caller's
+/// configuration transaction so the new revision, command invalidation and
+/// evidence clearing become visible atomically.
+pub fn invalidate_cloud_config_change(db: &Connection) -> Result<usize, String> {
+    let now = now_iso();
+    let invalidated = db
+        .execute(
+            "UPDATE command_journal SET status='unknown', error='Tuya Cloud configuration changed before outcome was known; no replay attempted', error_code='TUYA_CLOUD_CONFIG_CHANGED', error_stage='config_revision', error_kind='unknown_outcome', updated_at=?1 WHERE status IN ('accepted','dispatched') AND device_id IN (SELECT device_id FROM device_bindings WHERE adapter='tuya_cloud')",
+            [&now],
+        )
+        .map_err(|error| error.to_string())?;
+    db.execute(
+        "DELETE FROM device_capability_observations WHERE adapter='tuya_cloud' OR device_id IN (SELECT device_id FROM device_bindings WHERE adapter='tuya_cloud')",
+        [],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(invalidated)
+}
+
 pub fn update_cloud_command_result(
     db: &Connection,
     status: &str,

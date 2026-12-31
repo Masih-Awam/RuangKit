@@ -86,6 +86,11 @@ pub(crate) async fn tuya_cloud_configure(
         }
     };
     let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true) as i64;
+    let _config_guard = state
+        .command_locks
+        .lock_for("tuya-cloud-config")
+        .lock_owned()
+        .await;
     let db = state.db.lock().await;
     let previous: Option<(String, String, String, String)> = db
         .query_row(
@@ -105,20 +110,7 @@ pub(crate) async fn tuya_cloud_configure(
         }
         None => true,
     };
-    if db
-        .execute(
-            "INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default',?1,?2,?3,?4,?5,'configured',1,?6) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,enabled=excluded.enabled,last_sync_status=CASE WHEN tuya_cloud_config.last_sync_status='ready' THEN 'ready' ELSE 'configured' END,last_error_code=NULL,last_error_message=NULL,config_revision=COALESCE(tuya_cloud_config.config_revision,0)+1,updated_at=excluded.updated_at",
-            rusqlite::params![
-                region,
-                client_id,
-                encrypted_secret,
-                body.get("uid").and_then(Value::as_str).unwrap_or(""),
-                enabled,
-                now_iso()
-            ],
-        )
-        .is_err()
-    {
+    if db.execute_batch("SAVEPOINT tuya_cloud_configure").is_err() {
         return problem_typed(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Persistence failed",
@@ -129,17 +121,66 @@ pub(crate) async fn tuya_cloud_configure(
             false,
         );
     }
-    if account_changed {
-        let _ = db.execute(
-            "UPDATE tuya_cloud_devices SET online=0,status_json='[]' WHERE 1=1",
-            [],
-        );
-        let _ = db.execute("UPDATE tuya_cloud_specifications SET stale=1 WHERE 1=1", []);
-        let _ = db.execute(
-            "UPDATE tuya_cloud_config SET last_sync_at=NULL,last_sync_status='configured',last_error_code=NULL,last_error_message=NULL,last_command_at=NULL,last_command_status='',last_command_error_code=NULL WHERE id='default'",
-            [],
+    let persist = (|| -> Result<(), String> {
+        db.execute(
+            "INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default',?1,?2,?3,?4,?5,'configured',1,?6) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,enabled=excluded.enabled,last_sync_status=CASE WHEN tuya_cloud_config.last_sync_status='ready' THEN 'ready' ELSE 'configured' END,last_error_code=NULL,last_error_message=NULL,config_revision=COALESCE(tuya_cloud_config.config_revision,0)+1,updated_at=excluded.updated_at",
+            rusqlite::params![
+                region,
+                client_id,
+                encrypted_secret,
+                body.get("uid").and_then(Value::as_str).unwrap_or(""),
+                enabled,
+                now_iso()
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        if account_changed {
+            db.execute(
+                "UPDATE tuya_cloud_devices SET online=0,status_json='[]' WHERE 1=1",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            db.execute("UPDATE tuya_cloud_specifications SET stale=1 WHERE 1=1", [])
+                .map_err(|error| error.to_string())?;
+            db.execute(
+                "UPDATE tuya_cloud_config SET last_sync_at=NULL,last_sync_status='configured',last_error_code=NULL,last_error_message=NULL,last_command_at=NULL,last_command_status='',last_command_error_code=NULL WHERE id='default'",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        crate::registry::invalidate_cloud_config_change(&db)?;
+        Ok(())
+    })();
+    if let Err(error) = persist {
+        let _ = db.execute_batch("ROLLBACK TO tuya_cloud_configure; RELEASE tuya_cloud_configure");
+        drop(db);
+        drop(_config_guard);
+        return problem_typed(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Persistence failed",
+            &format!("Could not persist Tuya Cloud configuration: {error}"),
+            &traceparent,
+            "TUYA_STORAGE_ERROR",
+            "configure",
+            false,
         );
     }
+    if db.execute_batch("RELEASE tuya_cloud_configure").is_err() {
+        let _ = db.execute_batch("ROLLBACK TO tuya_cloud_configure; RELEASE tuya_cloud_configure");
+        drop(db);
+        drop(_config_guard);
+        return problem_typed(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Persistence failed",
+            "Could not persist Tuya Cloud configuration",
+            &traceparent,
+            "TUYA_STORAGE_ERROR",
+            "configure",
+            false,
+        );
+    }
+    drop(db);
+    drop(_config_guard);
     Json(json!({
         "ok": true,
         "devices": [],
@@ -203,53 +244,78 @@ async fn cloud_sync_result(state: &AppState, trace: &str) -> Result<Value, Respo
     }))
 }
 
-fn query_cloud_devices(db: &rusqlite::Connection) -> Result<Vec<Value>, Response> {
-    let mut statement = db
-        .prepare("SELECT id,name,category,product_name,online,status_json,updated_at,local_key FROM tuya_cloud_devices ORDER BY name,id LIMIT 1000")
-        .map_err(|_| problem_typed(StatusCode::INTERNAL_SERVER_ERROR, "Database error", "Could not read Tuya Cloud inventory", "", "TUYA_STORAGE_ERROR", "query", true))?;
-    let rows = statement
-        .query_map([], |row| {
-            let status: String = row.get(5)?;
-            let items =
-                serde_json::from_str::<Vec<crate::tuya_cloud::TuyaCloudStatusItem>>(&status)
-                    .unwrap_or_default();
-            let status_value = serde_json::to_value(
-                crate::runtime::tuya_observation::filter_cloud_status(&items),
-            )
-            .unwrap_or_else(|_| json!([]));
-            Ok(json!({
-                "id": row.get::<_, String>(0)?,
-                "name": row.get::<_, String>(1)?,
-                "category": row.get::<_, String>(2)?,
-                "productName": row.get::<_, String>(3)?,
-                "online": row.get::<_, i64>(4)? != 0,
-                "status": status_value,
-                "updatedAtIso": row.get::<_, String>(6)?,
-                "hasLocalKey": !row.get::<_, String>(7)?.is_empty(),
-            }))
-        })
-        .map_err(|_| {
-            problem_typed(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Database error",
-                "Could not query Tuya Cloud inventory",
-                "",
-                "TUYA_STORAGE_ERROR",
-                "query",
-                true,
-            )
-        })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| {
+pub(crate) fn query_cloud_devices(db: &rusqlite::Connection) -> Result<Vec<Value>, Response> {
+    let storage_error = || {
         problem_typed(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Database error",
-            "Could not decode Tuya Cloud inventory",
+            "Could not read Tuya Cloud inventory",
             "",
             "TUYA_STORAGE_ERROR",
             "query",
             true,
         )
-    })
+    };
+    let mut statement = db
+        .prepare("SELECT id,name,category,product_name,online,status_json,updated_at,local_key FROM tuya_cloud_devices ORDER BY name,id LIMIT 1000")
+        .map_err(|_| storage_error())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+            ))
+        })
+        .map_err(|_| storage_error())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| storage_error())?;
+    let mut devices = Vec::with_capacity(rows.len());
+    for (id, name, category, product_name, online, status, updated_at, local_key) in rows {
+        let items = serde_json::from_str::<Vec<crate::tuya_cloud::TuyaCloudStatusItem>>(&status)
+            .unwrap_or_default();
+        let status_value = serde_json::to_value(
+            crate::runtime::tuya_observation::filter_cloud_status(&items),
+        )
+        .unwrap_or_else(|_| json!([]));
+        let canonical = crate::registry::device_id_for_binding(
+            db,
+            crate::registry::ADAPTER_TUYA_CLOUD,
+            &id,
+            "",
+        )
+        .ok()
+        .flatten();
+        let capabilities = canonical
+            .as_deref()
+            .map(|canonical_id| {
+                crate::registry::mapped_capabilities(
+                    db,
+                    canonical_id,
+                    crate::registry::ADAPTER_TUYA_CLOUD,
+                )
+                .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        devices.push(json!({
+            "id": id,
+            "canonicalDeviceId": canonical,
+            "name": name,
+            "category": category,
+            "productName": product_name,
+            "online": online != 0,
+            "status": status_value,
+            "updatedAtIso": updated_at,
+            "hasLocalKey": !local_key.is_empty(),
+            "capabilities": capabilities,
+        }));
+    }
+    Ok(devices)
 }
 
 use super::tuya_cloud_sync::sync_inner;
@@ -354,6 +420,11 @@ pub(crate) async fn tuya_cloud_command(
             );
         }
     };
+    let config_guard = state
+        .command_locks
+        .lock_for("tuya-cloud-config")
+        .lock_owned()
+        .await;
     let revision = {
         let db = state.db.lock().await;
         let enabled: i64 = db
@@ -435,6 +506,21 @@ pub(crate) async fn tuya_cloud_command(
                 .into_response()
         }
     };
+    {
+        let db = state.db.lock().await;
+        if crate::registry::cloud_config_revision(&db).ok().flatten() != revision {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Tuya Cloud configuration changed",
+                "Tuya Cloud configuration changed before command transmission",
+                &traceparent,
+                "TUYA_CLOUD_CONFIG_CHANGED",
+                "validate",
+                false,
+            );
+        }
+    }
+    drop(config_guard);
     match client.send_commands(device_id, &commands).await {
         Ok(()) => {
             {

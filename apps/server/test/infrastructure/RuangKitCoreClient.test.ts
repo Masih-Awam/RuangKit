@@ -600,3 +600,34 @@ describe('RuangKitCoreClient Tuya IR proxy transport', () => {
     });
   });
 });
+
+describe('RuangKitCoreClient canonical device commands', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('posts capability/value commands with a generated request id to the canonical endpoint', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+      zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'cmd_0123456789abcdef0123456789abcdef',
+      status: 'accepted',
+    }), { status: 202, headers: { 'content-type': 'application/json' } }));
+    await client.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true, 'tp');
+    const [url, init] = fetchSpy.mock.calls.at(-1)!;
+    expect(String(url)).toContain('/api/v1/devices/d_0123456789abcdef01234567/command');
+    expect(init?.method).toBe('POST');
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body.capability).toBe('power');
+    expect(body.value).toBe(true);
+    expect(body.requestId).toMatch(/^devcmd_[0-9a-f]{32}$/);
+    const unconfigured = new RuangKitCoreClient();
+    await expect(unconfigured.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true)).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+  });
+});
+

@@ -48,6 +48,7 @@ import type {
   TuyaRegion,
 } from '@ruangkit/contracts';
 
+import { sendTuyaSwitchControl } from '../devices/tuyaCanonicalControl.ts';
 import {
   makeLog,
   getRoomName,
@@ -619,59 +620,14 @@ export class WorkspaceRuntimeUseCases {
     nextOn: boolean,
     traceparent: string
   ): Promise<void> {
-    const source = dev.tuyaSource ?? dev.tuyaMode;
-    if (dev.tuyaDeviceId && source === 'local') {
-      if (
-        dev.protocol !== 'tuya_local' ||
-        dev.coreId !== core.id ||
-        dev.tuyaIrCapable ||
-        dev.tuyaIrProfile === 'wifi_system_dp201_202_v1' ||
-        !Number.isInteger(dev.tuyaLocalDpIndex) ||
-        (dev.tuyaLocalDpIndex ?? 0) < 1
-      ) {
-        throw new AppError(
-          409,
-          'Ambiguous Tuya Local device',
-          'Tuya Local control requires a synchronized non-IR device with explicit DP metadata.',
-          'tuya-control-ambiguous'
-        );
-      }
-      await core.setTuyaLocalDps(
-        dev.tuyaDeviceId,
-        dev.tuyaLocalDpIndex!,
-        nextOn,
-        traceparent
-      );
-      return;
-    }
-    if (dev.tuyaDeviceId && source === 'cloud') {
-      if (dev.protocol !== 'tuya_cloud' || dev.coreId !== core.id || !dev.tuyaDpCode) {
-        throw new AppError(
-          409,
-          'Ambiguous Tuya Cloud device',
-          'Tuya Cloud control requires a synchronized Cloud device with explicit capability code metadata.',
-          'tuya-control-ambiguous'
-        );
-      }
-      await core.sendTuyaCloudCommands(
-        dev.tuyaDeviceId,
-        [{ code: dev.tuyaDpCode, value: nextOn }],
-        traceparent
-      );
-      return;
-    }
-    if (
-      dev.tuyaDeviceId ||
+    const isTuyaCandidate =
+      Boolean(dev.tuyaDeviceId) ||
       dev.tuyaMode !== undefined ||
       dev.protocol === 'tuya_local' ||
-      dev.protocol === 'tuya_cloud'
-    ) {
-      throw new AppError(
-        409,
-        'Ambiguous Tuya device',
-        'Tuya control requires an explicit synchronized Local or Cloud source; refusing to guess an adapter or DP.',
-        'tuya-control-ambiguous'
-      );
+      dev.protocol === 'tuya_cloud';
+    if (isTuyaCandidate) {
+      await sendTuyaSwitchControl(core, dev, nextOn, traceparent);
+      return;
     }
     if (dev.protocol === 'zigbee2mqtt') {
       await core.sendZigbeeCommand(

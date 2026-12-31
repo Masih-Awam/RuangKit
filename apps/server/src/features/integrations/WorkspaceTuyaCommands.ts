@@ -69,8 +69,10 @@ export async function connectWorkspaceTuyaLocal(
   const localKey = typeof data.localKey === 'string' ? data.localKey.trim() : '';
   const ip = typeof data.ip === 'string' ? data.ip.trim() : undefined;
   const version = (typeof data.version === 'string' ? data.version : '3.3') as TuyaLocalVersion;
-  const dpIndex = Number(data.dpIndex) || 1;
-  const dpCode = typeof data.dpCode === 'string' ? data.dpCode.trim() : 'switch_1';
+  const dpIndex = Number.isInteger(Number(data.dpIndex)) && Number(data.dpIndex) >= 1
+    ? Number(data.dpIndex)
+    : undefined;
+  const dpCode = typeof data.dpCode === 'string' && data.dpCode.trim() ? data.dpCode.trim() : undefined;
   const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
   const roomId = typeof data.roomId === 'string' ? data.roomId : state.rooms[0]?.id;
   const category = (data.category as DeviceCategory) || 'switches';
@@ -81,16 +83,18 @@ export async function connectWorkspaceTuyaLocal(
   const productId = typeof data.productId === 'string' && data.productId.trim() ? data.productId.trim() : undefined;
   const firmware = typeof data.firmware === 'string' && data.firmware.trim() ? data.firmware.trim() : undefined;
   const profileId = typeof data.profileId === 'string' && data.profileId.trim() ? data.profileId.trim() : undefined;
-  const connected = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, dpIndex, dpCode, importCloudKey, irProfile, productKey, productId, firmware, profileId }, traceparent);
+  const connected = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, ...(dpIndex !== undefined ? { dpIndex } : {}), ...(dpCode ? { dpCode } : {}), importCloudKey, irProfile, productKey, productId, firmware, profileId }, traceparent);
   const dps = connected.dps;
+  const capabilities = connected.capabilities;
   const applied = applyTuyaLocalDataToState(
     state,
     { coreId: core.id, deviceId, dps, online: true, receivedAtIso: nowIso() },
     {
-      name, roomId, category, ip, version, dpIndex, dpCode,
+      name, roomId, category, ip, version,
       ...(connected.canonicalDeviceId ? { canonicalDeviceId: connected.canonicalDeviceId } : {}),
       canonicalCoreId: core.id,
       ...(irProfile ? { irProfile } : {}),
+      capabilities: capabilities ?? [],
     },
     traceparent
   );

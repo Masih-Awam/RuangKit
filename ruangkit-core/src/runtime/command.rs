@@ -466,6 +466,7 @@ impl CommandDispatcher for AppState {
                     }
                 }
                 crate::registry::ADAPTER_TUYA_CLOUD => {
+                    let config_guard = lock_cloud_config(self).await;
                     let code = binding
                         .mapping
                         .get("code")
@@ -520,7 +521,7 @@ impl CommandDispatcher for AppState {
                         code: code.to_owned(),
                         value: device_value,
                     }];
-                    // Recheck config revision immediately before network send.
+                    // Recheck config revision immediately before admission/send.
                     {
                         let db = self.db.lock().await;
                         if crate::registry::cloud_config_revision(&db).ok().flatten() != revision {
@@ -531,6 +532,7 @@ impl CommandDispatcher for AppState {
                             ));
                         }
                     }
+                    drop(config_guard);
                     let deadline = dispatch_deadline(expires_at)?;
                     let result = match tokio::time::timeout_at(
                         deadline,
@@ -614,12 +616,13 @@ impl CommandDispatcher for AppState {
                     }
                     let mut payload = Map::new();
                     payload.insert(property.to_owned(), device_value);
-                    let _deadline = dispatch_deadline(expires_at)?;
-                    adapters::publish_configured_mqtt(
+                    let deadline = dispatch_deadline(expires_at)?;
+                    adapters::publish_configured_mqtt_until(
                         self,
                         true,
                         &format!("{base}/{friendly}/set"),
                         Value::Object(payload),
+                        Some(deadline),
                     )
                     .await
                     .map_err(|error| publish_failure(&error))?;
@@ -645,7 +648,7 @@ impl CommandDispatcher for AppState {
                     crate::registry::validate_device_topic(topic).map_err(|error| {
                         DispatchFailure::not_sent("MQTT_INVALID_TOPIC", "validate_topic", error)
                     })?;
-                    let _deadline = dispatch_deadline(expires_at)?;
+                    let deadline = dispatch_deadline(expires_at)?;
                     let payload_text = if let Some(template) = binding
                         .mapping
                         .get("payloadTemplate")
@@ -661,11 +664,12 @@ impl CommandDispatcher for AppState {
                         object.insert(capability.id.clone(), device_value);
                         Value::Object(object).to_string()
                     };
-                    adapters::publish_configured_mqtt(
+                    adapters::publish_configured_mqtt_until(
                         self,
                         false,
                         topic,
                         Value::String(payload_text),
+                        Some(deadline),
                     )
                     .await
                     .map_err(|error| publish_failure(&error))?;
@@ -711,6 +715,7 @@ impl CommandDispatcher for AppState {
                     .await;
                 let _ = (device_id, binding);
             } else if binding.adapter == crate::registry::ADAPTER_TUYA_CLOUD {
+                let config_guard = lock_cloud_config(self).await;
                 let revision_before = {
                     let db = self.db.lock().await;
                     let current = crate::registry::cloud_config_revision(&db).ok().flatten();
@@ -718,16 +723,18 @@ impl CommandDispatcher for AppState {
                         crate::registry::command_dispatch_config_revision(&db, command_id)
                             .ok()
                             .flatten();
-                    if let Some(expected) = expected {
-                        if current != Some(expected) {
-                            return;
-                        }
+                    let Some(expected) = expected else {
+                        return;
+                    };
+                    if current != Some(expected) {
+                        return;
                     }
                     current
                 };
                 let Ok((client, _, _)) = adapters::tuya_cloud_client(self).await else {
                     return;
                 };
+                drop(config_guard);
                 let read_started = now_iso();
                 let Ok(status) = client.fetch_status(&binding.native_id).await else {
                     return;
