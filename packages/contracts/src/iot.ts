@@ -503,3 +503,70 @@ export interface AppState {
     twoFactorEnabled: boolean;
   };
 }
+
+
+export type DeviceRemovalIdentity = Pick<Device, 'id' | 'coreId' | 'protocol' | 'tuyaMode' | 'tuyaDeviceId' | 'mqttTopic' | 'commandTopic' | 'ieeeAddress'>;
+
+export function deviceRemovalKey(input: any = {}): string {
+  const coreId = typeof input.coreId === 'string' ? input.coreId : '';
+  const protocol = typeof input.protocol === 'string' ? input.protocol : '';
+  const mode = typeof input.tuyaMode === 'string' ? input.tuyaMode : '';
+  const nativeId =
+    typeof input.tuyaDeviceId === 'string' ? input.tuyaDeviceId :
+    typeof input.ieeeAddress === 'string' ? input.ieeeAddress :
+    typeof input.mqttTopic === 'string' ? input.mqttTopic :
+    typeof input.commandTopic === 'string' ? input.commandTopic :
+    typeof input.id === 'string' ? input.id : '';
+  return [coreId, protocol, mode, nativeId].join('\u001f');
+}
+
+export const removedDeviceKey = deviceRemovalKey;
+export const deviceTombstoneKey = deviceRemovalKey;
+
+function hasWritableCapability(device: Device, ids: readonly string[]): boolean {
+  const candidates = [device.capabilities, device.tuyaCapabilities];
+  const arrays = candidates.filter((value): value is TuyaMappedCapability[] => Array.isArray(value));
+  if (arrays.length > 0) {
+    return arrays.some((caps) =>
+      caps.some((cap) => ids.includes(cap.id) && (cap.access === 'read_write' || cap.access === 'write_only'))
+    );
+  }
+  return false;
+}
+
+function legacyPowerSupported(device: Device): boolean {
+  if (device.tuyaDeviceId || device.tuyaMode || device.protocol === 'tuya_local' || device.protocol === 'tuya_cloud') {
+    // Legacy/unknown Tuya requires canonical resolver at runtime; UI must not claim from category alone.
+    return false;
+  }
+  return Boolean(device.commandTopic) || device.protocol === 'zigbee2mqtt' || device.category === 'switches' || device.category === 'lighting';
+}
+
+function legacyLevelSupported(device: Device): boolean {
+  if (device.tuyaDeviceId || device.tuyaMode || device.protocol === 'tuya_local' || device.protocol === 'tuya_cloud') {
+    return false;
+  }
+  return Boolean(device.commandTopic) || device.protocol === 'zigbee2mqtt' || device.category === 'lighting' || device.category === 'blinds';
+}
+
+export function deviceSupportsPower(device: Device): boolean {
+  if (hasWritableCapability(device, ['power', 'switch'])) return true;
+  const capsProvided = Array.isArray(device.capabilities) || Array.isArray(device.tuyaCapabilities);
+  if (capsProvided) return false;
+  return legacyPowerSupported(device);
+}
+
+export function deviceSupportsLevel(device: Device): boolean {
+  if (hasWritableCapability(device, ['brightness', 'level'])) return true;
+  const capsProvided = Array.isArray(device.capabilities) || Array.isArray(device.tuyaCapabilities);
+  if (capsProvided) return false;
+  return legacyLevelSupported(device);
+}
+
+export const supportsDevicePower = deviceSupportsPower;
+export const supportsPowerControl = deviceSupportsPower;
+export const isPowerControllable = deviceSupportsPower;
+export const deviceSupportsLevelControl = deviceSupportsLevel;
+export const supportsDeviceLevel = deviceSupportsLevel;
+export const supportsLevelControl = deviceSupportsLevel;
+export const isLevelControllable = deviceSupportsLevel;

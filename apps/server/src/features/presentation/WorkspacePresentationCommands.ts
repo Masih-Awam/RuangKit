@@ -2,6 +2,7 @@ import { validationError } from '../../domain/errors.ts';
 import { AppError } from '../../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
+import { deviceSupportsPower } from '@ruangkit/contracts';
 import type { AppState } from '@ruangkit/contracts';
 import { applyTuyaCommandSubmission, type TuyaControlOutcome } from '../../domain/tuyaCanonicalControl.ts';
 
@@ -109,11 +110,16 @@ export async function runWorkspaceScene(
     if (action.targetType !== 'device') continue;
     const device = state.devices.find((item) => item.id === action.targetId);
     if (!device || typeof action.value !== 'boolean') continue;
+    if (!deviceSupportsPower(device)) continue;
     const core = requireCoreClient(userId, device.coreId || state.activeCoreId);
-    const outcome = await dispatchDeviceSwitch(core, device, action.value, traceparent);
-    state = outcome
-      ? applyTuyaCommandSubmission(state, device.id, 'switch', action.value, outcome)
-      : applyDevicePower(state, device, action.value, 'Scene', traceparent);
+    try {
+      const outcome = await dispatchDeviceSwitch(core, device, action.value, traceparent);
+      state = outcome
+        ? applyTuyaCommandSubmission(state, device.id, 'switch', action.value, outcome)
+        : applyDevicePower(state, device, action.value, 'Scene', traceparent);
+    } catch {
+      // Skip invalid/partial scene targets.
+    }
   }
   return { ...state, scenes: state.scenes.map((item) => item.id === sceneId ? { ...item, lastTriggered: nowIso() } : item) };
 }

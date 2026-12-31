@@ -11,7 +11,7 @@ import {
   Trash2,
   Wind,
 } from 'lucide-react';
-import { AppState, Device, DeviceCategory } from '@ruangkit/contracts';
+import { AppState, Device, DeviceCategory, deviceSupportsPower, deviceSupportsLevel } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
 import { LazyChunkError, ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
@@ -29,6 +29,7 @@ interface DevicesViewProps {
   onSetDeviceLevel: (deviceId: string, level: number) => void;
   onToggleFavorite: (deviceId: string) => void;
   onDeleteDevice: (deviceId: string) => void;
+  onEditDevice?: (deviceId: string, name?: string, roomId?: string) => void;
   onToggleGroup: (groupId: string) => void;
   onRefreshCloudDevice?: (deviceId: string, force?: boolean) => void;
   onSyncCloud?: () => void;
@@ -82,6 +83,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onSetDeviceLevel,
   onToggleFavorite,
   onDeleteDevice,
+  onEditDevice,
   onToggleGroup,
   onRefreshCloudDevice,
   onSyncCloud,
@@ -91,11 +93,15 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
   const [query, setQuery] = useState('');
   const [irDeviceId, setIrDeviceId] = useState<string | null>(null);
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editRoomId, setEditRoomId] = useState('');
   const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, boolean>>({});
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const lastRefreshSeen = useRef<string | null | undefined>(undefined);
   const lastSyncSeen = useRef<string | undefined>(undefined);
   const irDevice = irDeviceId ? state.devices.find((device) => device.id === irDeviceId) ?? null : null;
+  const editingDevice = editingDeviceId ? state.devices.find((device) => device.id === editingDeviceId) ?? null : null;
   const cloudUsage = state.tuyaStatus?.requestUsage;
   const retryBlocked = Boolean(
     cloudUsage?.retryAfterUntil && Number.isFinite(Date.parse(cloudUsage.retryAfterUntil)) &&
@@ -298,24 +304,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           {visibleDevices.map((device) => {
             const Icon = getIcon(device.category);
             const roomName = roomNameById.get(device.roomId) ?? 'Unassigned';
-            const capsProvided = Array.isArray(device.capabilities);
-            const caps = capsProvided
-              ? (device.capabilities as NonNullable<typeof device.capabilities>)
-              : (Array.isArray(device.tuyaCapabilities) ? device.tuyaCapabilities : undefined);
-            const hasWritablePowerCap = Array.isArray(caps) && caps.some((cap) => (cap.id === 'power' || cap.id === 'switch') && (cap.access === 'read_write' || cap.access === 'write_only'));
-            const hasWritableTuyaControl = Boolean(
-              device.tuyaDeviceId &&
-              Array.isArray(device.tuyaCapabilities) &&
-              device.tuyaCapabilities.some((cap) => (cap.id === 'power' || cap.id === 'switch') && (cap.access === 'read_write' || cap.access === 'write_only'))
-            );
-            const isControllable =
-              capsProvided
-                ? hasWritablePowerCap
-                : (device.category === 'switches' ||
-                    device.category === 'lighting' ||
-                    Boolean(device.commandTopic) ||
-                    device.protocol === 'zigbee2mqtt' ||
-                    hasWritableTuyaControl);
+            const isControllable = deviceSupportsPower(device);
             const isTuya = Boolean(device.tuyaDeviceId);
             const cloudCanRefresh = Boolean(
               isTuya &&
@@ -391,7 +380,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   </button>
                 )}
 
-                {isControllable && (capsProvided ? (Array.isArray(caps) && caps.some((cap) => (cap.id === 'brightness' || cap.id === 'level') && (cap.access === 'read_write' || cap.access === 'write_only'))) : true) && typeof device.level === 'number' && (
+                {deviceSupportsLevel(device) && typeof device.level === 'number' && (
                   <label className="flex items-center gap-2 text-[11px] text-ink-muted">
                     <span className="shrink-0">Level</span>
                     <input
@@ -463,6 +452,20 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     >
                       <Star className="w-3.5 h-3.5" />
                     </button>
+                    {onEditDevice && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDeviceId(device.id);
+                          setEditName(device.name);
+                          setEditRoomId(device.roomId);
+                        }}
+                        aria-label={`Edit ${device.name}`}
+                        className="w-7 h-7 rounded-full text-ink-subtle hover:text-ink flex items-center justify-center"
+                      >
+                        Edit
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -480,6 +483,52 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+      {editingDevice && (
+        <div role="dialog" aria-label="Edit device" className="rk-card p-4 space-y-3">
+          <h2 className="text-sm font-semibold text-ink">Edit {editingDevice.name}</h2>
+          <label className="block text-xs text-ink-muted">
+            Name
+            <input
+              aria-label="Device name"
+              value={editName}
+              onChange={(event) => setEditName(event.target.value)}
+              className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
+            />
+          </label>
+          <label className="block text-xs text-ink-muted">
+            Room
+            <select
+              aria-label="Device room"
+              value={editRoomId}
+              onChange={(event) => setEditRoomId(event.target.value)}
+              className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
+            >
+              {state.rooms.map((room) => (
+                <option key={room.id} value={room.id}>{room.name}</option>
+              ))}
+            </select>
+          </label>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingDeviceId(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onEditDevice?.(editingDevice.id, editName.trim(), editRoomId);
+                setEditingDeviceId(null);
+              }}
+            >
+              Save
+            </button>
+          </div>
         </div>
       )}
       <Pagination
