@@ -55,10 +55,12 @@ describe('src/components/modals/CoreConnectModal', () => {
     expect(onNotifyError).toHaveBeenCalledWith('Invalid Core form', 'Core name min 2 characters.');
     expect(screen.getByText('Core name min 2 characters.')).toBeInTheDocument();
 
+    // Hidden Core Key does not affect the default Direct HTTP(S) transport.
+    expect(screen.queryByLabelText('Core Key')).toBeNull();
+
     // Missing token when url set
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Villa Core' } });
     fireEvent.change(screen.getByLabelText('Domain URL'), { target: { value: 'https://core.local' } });
-    fireEvent.change(screen.getByLabelText('Core Key (optional)'), { target: { value: 'rkc-custom-01' } });
     fireEvent.submit(screen.getByRole('button', { name: 'Add Core' }).closest('form')!);
     expect(screen.getByText('Bearer token required for Core Domain URL.')).toBeInTheDocument();
 
@@ -72,13 +74,14 @@ describe('src/components/modals/CoreConnectModal', () => {
     fireEvent.change(tokenInput, { target: { value: 'rkc_123' } });
     fireEvent.submit(screen.getByRole('button', { name: 'Add Core' }).closest('form')!);
 
-    expect(onAdd).toHaveBeenCalledWith({
+    const payload = onAdd.mock.calls[0][0];
+    expect(payload).toEqual({
       name: 'Villa Core',
-      transportMode: 'hybrid',
+      transportMode: 'http',
       url: 'https://core.local',
       token: 'rkc_123',
-      coreKey: 'rkc-custom-01',
     });
+    expect(payload).not.toHaveProperty('coreKey');
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('status')).toHaveTextContent(/Saving Core settings/i);
   });
@@ -122,17 +125,18 @@ describe('src/components/modals/CoreConnectModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /Sync/i }));
     expect(onSync).toHaveBeenCalledWith('c1');
 
-    // Submit with existing tokenSet & cleared name (falls back to undefined)
+    // Submit with existing tokenSet & cleared name: blank token is omitted to preserve the saved secret.
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: '' } });
     fireEvent.submit(screen.getByRole('button', { name: 'Save Core' }).closest('form')!);
-    expect(onConfigure).toHaveBeenCalledWith({
+    const hybridPayload = onConfigure.mock.calls[0][0];
+    expect(hybridPayload).toEqual({
       coreId: 'c1',
       name: undefined,
       transportMode: 'hybrid',
       url: 'https://core.local:8787',
-      token: undefined,
       coreKey: 'rkc-home-01',
     });
+    expect(hybridPayload).not.toHaveProperty('token');
 
     // Cloud-mqtt mode without url/latency/version/mqtt connected
     const coreCloud = createMockCoreNode({

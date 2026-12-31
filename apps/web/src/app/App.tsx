@@ -244,6 +244,10 @@ export default function App() {
   const openNotifications = useCallback(() => setNotificationsOpen(true), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openMqttModal = useCallback(() => setMqttModalOpen(true), []);
+  const openMqttFromCoreModal = useCallback(() => {
+    closeCoreModal();
+    openMqttModal();
+  }, [closeCoreModal, openMqttModal]);
   const toggleSearchDevice = useCallback((id: string) => actions.toggleDevice(id, 'Search'), [actions.toggleDevice]);
 
   if (!user || !state) {
@@ -476,6 +480,8 @@ export default function App() {
           mode={coreModalMode}
           coreNode={activeCore}
           cores={state.cores}
+          cloudMqtt={state.cloudMqtt}
+          onOpenMqttConnect={openMqttFromCoreModal}
           activityLogs={state.activityLogs}
           commandResult={commandResult}
           wsStatus={wsStatus}

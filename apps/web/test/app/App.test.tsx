@@ -247,9 +247,29 @@ vi.mock('../../src/features/hardware/MqttConnectModal.tsx', () => ({
 }));
 
 vi.mock('../../src/features/hardware/CoreConnectModal.tsx', () => ({
-  CoreConnectModal: ({ open, mode, onClose, coreNode }: { open: boolean; mode: string; onClose: () => void; coreNode?: { id: string } }) =>
+  CoreConnectModal: ({
+    open,
+    mode,
+    onClose,
+    coreNode,
+    cloudMqtt,
+    onOpenMqttConnect,
+  }: {
+    open: boolean;
+    mode: string;
+    onClose: () => void;
+    coreNode?: { id: string };
+    cloudMqtt?: { status: string };
+    onOpenMqttConnect?: () => void;
+  }) =>
     open ? (
-      <div data-testid="core-modal" data-mode={mode} data-core-id={coreNode?.id ?? ''}>
+      <div
+        data-testid="core-modal"
+        data-mode={mode}
+        data-core-id={coreNode?.id ?? ''}
+        data-broker-status={cloudMqtt?.status ?? ''}
+      >
+        <button onClick={() => onOpenMqttConnect?.()}>CoreConfigureBroker</button>
         <button onClick={onClose}>CloseCoreModal</button>
       </div>
     ) : null,
@@ -525,4 +545,22 @@ describe('src/App', () => {
     );
     expect(saved.visibleCards).toEqual(['widget:wgt-new']);
   });
+  it('wires the Core Cloud Broker prerequisite action to the existing MQTT modal', async () => {
+    mockStoreState.user = mockUser;
+    mockStoreState.state = createMockAppState();
+    render(<App />);
+    expect(await screen.findByTestId('dashboard-view')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByText('TopAddCore'));
+    expect(await screen.findByTestId('core-modal')).toHaveAttribute(
+      'data-broker-status',
+      'connected'
+    );
+    fireEvent.click(screen.getByText('CoreConfigureBroker'));
+    expect(screen.queryByTestId('core-modal')).toBeNull();
+    expect(await screen.findByText('CloseMqtt')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('CloseMqtt'));
+    expect(screen.queryByText('CloseMqtt')).toBeNull();
+  });
+
 });
