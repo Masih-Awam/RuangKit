@@ -42,7 +42,7 @@ export function applyTuyaCommandSubmission(
   state: AppState,
   deviceId: string,
   kind: 'switch' | 'level',
-  desiredValue: boolean | number,
+  desiredValue: boolean | number | string,
   outcome: TuyaControlOutcome | null,
 ): AppState {
   const command = normalizeSubmission(outcome?.command);

@@ -38,7 +38,7 @@ export interface TuyaCommandStatus {
   requestId?: string;
   capability: string;
   kind: 'switch' | 'level';
-  desiredValue: boolean | number;
+  desiredValue: boolean | number | string;
   status: string;
   pending: boolean;
   submittedAt: string;
@@ -231,11 +231,41 @@ export interface DashboardWidget {
   max?: number;
 }
 
+/** Ordered, independently typed action shared by rules and scenes. */
 export interface SceneAction {
-  targetType: 'device' | 'virtualPin';
+  targetType: 'device' | 'virtualPin' | 'ir';
   targetId: string;
   virtualPin?: string;
+  /** Exact verified Core capability ID, or legacy 'power'/'level' contract. */
+  capabilityId?: string;
+  /** Exact verified endpoint / native binding (distinct gangs may share capabilityId). */
+  endpoint?: string;
+  remoteId?: string;
+  codeId?: string;
   value: boolean | number | string;
+}
+
+export interface AutomationAction {
+  type: 'device' | 'virtualPin' | 'scene' | 'ir';
+  targetId: string;
+  targetLabel: string;
+  pin?: string;
+  capabilityId?: string;
+  endpoint?: string;
+  remoteId?: string;
+  codeId?: string;
+  remoteLabel?: string;
+  codeLabel?: string;
+  value: boolean | number | string;
+}
+
+export interface AutomationSchedule {
+  /** Local wall-clock HH:mm in timeZone. */
+  time: string;
+  /** Weekday numbers 0 (Sunday) .. 6 (Saturday). */
+  days: number[];
+  /** Explicit IANA timezone identifier, never inferred from server host. */
+  timeZone: string;
 }
 
 export interface Scene {
@@ -245,6 +275,7 @@ export interface Scene {
   icon: 'sun' | 'film' | 'briefcase' | 'shield' | 'moon';
   actions: SceneAction[];
   lastTriggered?: string;
+  disabledReason?: string;
 }
 
 export interface AutomationRule {
@@ -256,19 +287,27 @@ export interface AutomationRule {
     type: 'virtualPin' | 'device' | 'schedule';
     sourceId: string;
     sourceLabel: string;
+    property?: string;
+    endpoint?: string;
     pin?: string;
-    operator?: '>' | '<' | '==' | 'is';
+    operator?: '>' | '<' | '==' | 'is' | 'is_not';
     threshold: string | number | boolean;
+    schedule?: AutomationSchedule;
   };
-  action: {
-    type: 'device' | 'virtualPin' | 'scene';
-    targetId: string;
-    targetLabel: string;
-    pin?: string;
-    value: boolean | number | string;
-  };
+  action: AutomationAction;
+  /** Backwards-compatible ordered action list; legacy single-action rules normalize to [action]. */
+  actions?: AutomationAction[];
   lastRun?: string;
+  lastAttempt?: string;
+  lastResult?: CommandOutcome;
+  /** Persisted first-observation baseline / re-arm state for crossing semantics. */
+  conditionMet?: boolean;
+  /** At-most-once local schedule slot marker (YYYY-MM-DDTHH:mm in the rule timezone). */
+  lastScheduleSlot?: string;
+  disabledReason?: string;
 }
+
+export type CommandOutcome = 'submitted' | 'skipped' | 'failed' | 'unknown' | 'partial';
 
 export interface MqttConnectionState {
   status: 'connected' | 'connecting' | 'needs_credentials' | 'disconnected' | 'error';
@@ -496,7 +535,7 @@ export interface RemovedDeviceBinding {
 }
 
 export interface CommandFeedbackSummary {
-  action: 'device:toggle' | 'device:level' | 'group:toggle' | 'scene:run' | 'automation:test';
+  action: 'device:toggle' | 'device:level' | 'group:toggle' | 'scene:run' | 'automation:test' | 'automation:auto';
   submitted: number;
   skipped: number;
   failed: number;

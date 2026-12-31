@@ -21,7 +21,8 @@ export async function sendCanonicalDeviceCommand(
   canonicalDeviceId: string,
   capabilityId: string,
   value: unknown,
-  traceparent: string
+  traceparent: string,
+  endpoint?: string
 ): Promise<CoreCommandSubmission> {
   requireHttp(httpAvailable, 'Canonical device commands require direct Core HTTP transport.');
   const requestId = `devcmd_${crypto.randomUUID().replace(/-/g, '')}`;
@@ -29,7 +30,10 @@ export async function sendCanonicalDeviceCommand(
     'POST',
     `/api/v1/devices/${encodeURIComponent(canonicalDeviceId)}/command`,
     traceparent,
-    { requestId, capability: capabilityId, value },
+    {
+      requestId, capability: capabilityId, value,
+      ...(endpoint ? { endpoint } : {}),
+    },
     15_000
   );
   const command = data && typeof data === 'object' && !Array.isArray(data)

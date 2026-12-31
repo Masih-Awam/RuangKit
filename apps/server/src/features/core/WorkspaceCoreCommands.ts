@@ -5,6 +5,7 @@ import type { IRuangKitCoreClient, ICoreRegistry } from '../../domain/ports.ts';
 import type { AppState } from '@ruangkit/contracts';
 import { isValidCoreKey } from '../../infrastructure/envConfig.ts';
 import { createInitialAppState } from '../../domain/workspaceFactory.ts';
+import { normalizeRuleActions } from '../../domain/automationCatalog.ts';
 
 async function saveWorkspaceCore(
   state: AppState,
@@ -91,14 +92,28 @@ export function removeWorkspaceCore(
   if (!ownsCore(userId, coreId) || !registry.removeCore(coreId)) throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
   const defaultId = registry.listNodesForOwner?.(userId)[0]?.id ?? '';
   const devices = state.devices.filter((device) => device.coreId !== coreId);
+  const microcontrollers = state.microcontrollers.filter((mcu) => mcu.coreId !== coreId);
   const keptDeviceIds = new Set(devices.map((device) => device.id));
+  const keptMcuIds = new Set(microcontrollers.map((mcu) => mcu.id));
+  const invalidRule = (rule: AppState['automations'][number]): boolean =>
+    (rule.trigger.sourceId !== '' && !keptDeviceIds.has(rule.trigger.sourceId) && !keptMcuIds.has(rule.trigger.sourceId)) ||
+    normalizeRuleActions(rule).some((action) =>
+      action.type !== 'scene' && !keptDeviceIds.has(action.targetId) && !keptMcuIds.has(action.targetId)
+    );
   return {
     ...state,
     activeCoreId: state.activeCoreId === coreId ? defaultId : state.activeCoreId,
     devices,
     deviceGroups: state.deviceGroups.map((group) => ({ ...group, deviceIds: group.deviceIds.filter((id) => keptDeviceIds.has(id)) })),
-    microcontrollers: state.microcontrollers.filter((mcu) => mcu.coreId !== coreId),
+    microcontrollers,
     coreLogs: state.coreLogs.filter((entry) => entry.coreId !== coreId),
+    automations: state.automations.map((rule) =>
+      invalidRule(rule) ? { ...rule, enabled: false, disabledReason: 'A device or node on this Core was removed.' } : rule
+    ),
+    scenes: state.scenes.map((scene) => ({
+      ...scene,
+      actions: scene.actions.filter((action) => keptDeviceIds.has(action.targetId) || keptMcuIds.has(action.targetId)),
+    })),
   };
 }
 

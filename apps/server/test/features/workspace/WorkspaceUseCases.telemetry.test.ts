@@ -34,7 +34,10 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
     const core = makeMockCoreClient();
     const { uc, wsRepo, db } = setupWorkspace([core]);
     const state = uc.getOrCreateWorkspace('u1');
-    const target = { ...state.devices[0]!, id: 'target-device', coreId: 'core-1', protocol: 'mqtt' as const, isOn: false };
+    const target = {
+      ...state.devices[0]!, id: 'target-device', coreId: 'core-1', protocol: 'mqtt' as const,
+      isOn: false, commandTopic: 'target/set', commandMapping: { power: 'state' },
+    };
     const mcu = {
       id: 'core-1-mcu-shelly', name: 'Source', boardModel: 'Gateway MQTT', roomId: 'all',
       firmware: '1', ipAddress: 'mqtt', macAddress: 'source', authToken: 'tls', online: true,
@@ -45,8 +48,8 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
     } as AppState['microcontrollers'][number];
     const rule = {
       id: 'source-rule', name: 'Source only', enabled: true,
-      trigger: { type: 'virtualPin', sourceId: 'mcu-shelly', sourceLabel: mcu.name, pin: 'W', operator: '>', threshold: 1 },
-      action: { type: 'device', targetId: target.id, targetLabel: target.name, value: true },
+      trigger: { type: 'virtualPin', sourceId: mcu.id, sourceLabel: mcu.name, pin: 'W', property: 'W', operator: '>', threshold: 1 },
+      action: { type: 'device', targetId: target.id, targetLabel: target.name, capabilityId: 'power', value: true },
     } as AppState['automations'][number];
     wsRepo.set('u1', { ...state, devices: [target], microcontrollers: [mcu], automations: [rule] });
 
@@ -57,9 +60,16 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
     expect(wsRepo.get('u1')?.automations[0].lastRun).toBeUndefined();
 
     wsRepo.set('u1', { ...wsRepo.get('u1')!, microcontrollers: [mcu], devices: [target] });
+    // First fresh observation establishes baseline (0 <= 1) without actuation.
     await uc.handleIncomingMqttPacket('core-1', {
       coreId: 'core-1', topic: 'gw/expected/shelly/data',
-      payloadText: JSON.stringify({ total_act_power: 50 }), receivedAtIso: '2026-01-01T00:00:01Z',
+      payloadText: JSON.stringify({ total_act_power: 0 }), receivedAtIso: '2026-01-01T00:00:01Z',
+    });
+    expect(wsRepo.get('u1')?.automations[0].lastRun).toBeUndefined();
+    // Crossing 0 -> 50 fires once; repeated true beyond cooldown must not re-fire.
+    await uc.handleIncomingMqttPacket('core-1', {
+      coreId: 'core-1', topic: 'gw/expected/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 50 }), receivedAtIso: '2026-01-01T00:00:02Z',
     });
     const firstRun = wsRepo.get('u1')?.automations[0].lastRun;
     expect(firstRun).toBeTruthy();

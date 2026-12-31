@@ -274,7 +274,10 @@ export async function startServer() {
     console.log(`RuangKit gateway listening on http://0.0.0.0:${env.port} (WS /ws, DB ${env.dbPath})`);
   });
 
+  workspaceUseCases.startScheduler();
+
   const shutdown = () => {
+    workspaceUseCases.stopScheduler();
     cloudMqttClient.close();
     webSocketGateway.close();
     coreRegistry.closeAll();
