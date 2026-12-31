@@ -10,7 +10,7 @@ import {
 } from '../../../src/features/dashboard/DashboardDynamicCards.tsx';
 
 describe('DashboardDynamicCards', () => {
-  it('edits widget metadata immediately via onUpdateWidget with inline validation', () => {
+  it('opens the widget settings modal through a compact edit action instead of inline form', () => {
     const state = createMockAppState();
     const widget: DashboardWidget = {
       id: 'w-slider',
@@ -23,7 +23,7 @@ describe('DashboardDynamicCards', () => {
       min: 0,
       max: 100,
     };
-    const onUpdateWidget = vi.fn();
+    const onEditWidget = vi.fn();
     render(
       <DashboardWidgetCard
         widget={widget}
@@ -31,34 +31,13 @@ describe('DashboardDynamicCards', () => {
         interactive
         onUpdateVirtualPin={vi.fn()}
         onRemoveWidget={vi.fn()}
-        onUpdateWidget={onUpdateWidget}
+        onEditWidget={onEditWidget}
       />
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit Dimmer Slider' }));
-    expect(screen.getByText('Saves immediately to server')).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText('Widget title'), { target: { value: '   ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save widget' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('Title is required.');
-    expect(onUpdateWidget).not.toHaveBeenCalled();
-
-    fireEvent.change(screen.getByLabelText('Widget title'), { target: { value: 'Fan Speed' } });
-    fireEvent.change(screen.getByLabelText('Widget min'), { target: { value: '80' } });
-    fireEvent.change(screen.getByLabelText('Widget max'), { target: { value: '20' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save widget' }));
-    expect(screen.getByRole('alert')).toHaveTextContent(/Max must be greater than Min/i);
-    expect(onUpdateWidget).not.toHaveBeenCalled();
-
-    fireEvent.change(screen.getByLabelText('Widget min'), { target: { value: '10' } });
-    fireEvent.change(screen.getByLabelText('Widget max'), { target: { value: '90' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save widget' }));
-    expect(onUpdateWidget).toHaveBeenCalledWith('w-slider', {
-      title: 'Fan Speed',
-      accent: 'emerald',
-      min: 10,
-      max: 90,
-    });
+    expect(onEditWidget).toHaveBeenCalledWith('w-slider');
+    expect(screen.queryByLabelText('Widget title')).toBeNull();
   });
 
   it('disables widget commands and hides edit/delete buttons when not interactive', () => {
@@ -80,7 +59,7 @@ describe('DashboardDynamicCards', () => {
         interactive={false}
         onUpdateVirtualPin={onUpdateVirtualPin}
         onRemoveWidget={vi.fn()}
-        onUpdateWidget={vi.fn()}
+        onEditWidget={vi.fn()}
       />
     );
 

@@ -14,9 +14,21 @@ interface RenderOptions {
   editing?: boolean;
   cards?: DashboardCardId[];
   width?: number;
+  onOpenCardSettings?: (cardId: DashboardCardId) => void;
+  isCardConfigurable?: (cardId: DashboardCardId) => boolean;
+  onMoveCard?: (cardId: DashboardCardId, direction: 'up' | 'down' | 'left' | 'right', breakpoint: DashboardBreakpoint) => void;
+  onResizeCard?: (cardId: DashboardCardId, direction: 'smaller' | 'larger', breakpoint: DashboardBreakpoint) => void;
 }
 
-function renderGrid({ editing = false, cards = visibleCards, width }: RenderOptions = {}) {
+function renderGrid({
+  editing = false,
+  cards = visibleCards,
+  width,
+  onOpenCardSettings,
+  isCardConfigurable,
+  onMoveCard,
+  onResizeCard,
+}: RenderOptions = {}) {
   let clientWidthDescriptor: PropertyDescriptor | undefined;
   if (width !== undefined) {
     clientWidthDescriptor = Object.getOwnPropertyDescriptor(
@@ -47,6 +59,10 @@ function renderGrid({ editing = false, cards = visibleCards, width }: RenderOpti
       onLayoutChange={onLayoutChange}
       onHideCard={onHideCard}
       onBreakpointChange={onBreakpointChange}
+      onOpenCardSettings={onOpenCardSettings}
+      isCardConfigurable={isCardConfigurable}
+      onMoveCard={onMoveCard}
+      onResizeCard={onResizeCard}
     />
   );
   return {
@@ -159,6 +175,45 @@ describe('DashboardGrid', () => {
       expect(grid.container.querySelectorAll('.dashboard-drag-handle')).toHaveLength(3);
       expect(grid.container.querySelectorAll('.react-resizable-handle')).toHaveLength(3);
       expect(grid.onBreakpointChange).toHaveBeenCalledWith('md');
+    } finally {
+      grid.restore();
+    }
+  });
+
+  it('shows card settings only for configurable cards in edit mode', () => {
+    const onOpenCardSettings = vi.fn();
+    const grid = renderGrid({
+      editing: true,
+      onOpenCardSettings,
+      isCardConfigurable: (cardId) => cardId === 'hero',
+    });
+    try {
+      expect(screen.getByRole('button', { name: 'Home Climate Hero settings' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Air CO₂ settings' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Home Climate Hero settings' }));
+      expect(onOpenCardSettings).toHaveBeenCalledWith('hero');
+    } finally {
+      grid.restore();
+    }
+  });
+
+  it('provides compact mobile layout actions when drag handles are disabled', () => {
+    const onMoveCard = vi.fn();
+    const onResizeCard = vi.fn();
+    const grid = renderGrid({
+      editing: true,
+      width: 390,
+      onMoveCard,
+      onResizeCard,
+    });
+    try {
+      expect(grid.container.querySelectorAll('.dashboard-drag-handle')).toHaveLength(0);
+      expect(screen.getByRole('button', { name: 'Move Home Climate Hero up' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Move Home Climate Hero down' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Move Home Climate Hero down' }));
+      expect(onMoveCard).toHaveBeenCalledWith('hero', 'down', 'sm');
+      fireEvent.click(screen.getByRole('button', { name: 'Increase Home Climate Hero size' }));
+      expect(onResizeCard).toHaveBeenCalledWith('hero', 'larger', 'sm');
     } finally {
       grid.restore();
     }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Cpu,
   Gauge,
@@ -8,14 +8,12 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import {
-  WIDGET_ACCENTS,
-  type AppState,
-  type DashboardWidget,
-  type Device,
-  type Scene,
-  type VirtualPin,
-  type WidgetAccent,
+import type {
+  AppState,
+  DashboardWidget,
+  Device,
+  Scene,
+  VirtualPin,
 } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import {
@@ -36,7 +34,7 @@ interface DashboardWidgetCardProps {
   interactive: boolean;
   onUpdateVirtualPin: (mcuId: string, pin: string, value: string | number | boolean) => void;
   onRemoveWidget: (widgetId: string) => void;
-  onUpdateWidget?: (widgetId: string, patch: UpdateWidgetPatch) => void;
+  onEditWidget?: (widgetId: string) => void;
 }
 
 export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
@@ -45,15 +43,8 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
   interactive,
   onUpdateVirtualPin,
   onRemoveWidget,
-  onUpdateWidget,
+  onEditWidget,
 }) => {
-  const [editingWidget, setEditingWidget] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(widget.title);
-  const [accentDraft, setAccentDraft] = useState<WidgetAccent>(widget.accent);
-  const [minDraft, setMinDraft] = useState(widget.min !== undefined ? String(widget.min) : '');
-  const [maxDraft, setMaxDraft] = useState(widget.max !== undefined ? String(widget.max) : '');
-  const [formError, setFormError] = useState<string | null>(null);
-
   const mcu = state.microcontrollers.find((item) => item.id === widget.mcuId);
   const pin: VirtualPin | undefined = mcu?.pins.find((item) => item.pin === widget.virtualPin);
   const val = pin?.value;
@@ -101,44 +92,6 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
       (widget.type === 'toggle' || widget.type === 'slider' || widget.type === 'button') &&
       !(canToggle || canSlide || canPush)
   );
-  const showRangeFields = widget.type === 'slider' || widget.type === 'gauge';
-
-  const openEditor = () => {
-    setTitleDraft(widget.title);
-    setAccentDraft(widget.accent);
-    setMinDraft(widget.min !== undefined ? String(widget.min) : '');
-    setMaxDraft(widget.max !== undefined ? String(widget.max) : '');
-    setFormError(null);
-    setEditingWidget(true);
-  };
-
-  const handleSaveWidget = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!onUpdateWidget) return;
-    const trimmedTitle = titleDraft.trim();
-    if (!trimmedTitle) {
-      setFormError('Title is required.');
-      return;
-    }
-    const patch: UpdateWidgetPatch = {
-      title: trimmedTitle,
-      accent: accentDraft,
-    };
-    if (showRangeFields && (minDraft.trim() !== '' || maxDraft.trim() !== '')) {
-      const nextMin = minDraft.trim() !== '' ? Number(minDraft) : widget.min ?? pin?.min ?? 0;
-      const nextMax = maxDraft.trim() !== '' ? Number(maxDraft) : widget.max ?? pin?.max ?? 100;
-      if (!Number.isFinite(nextMin) || !Number.isFinite(nextMax) || nextMax <= nextMin) {
-        setFormError('Max must be greater than Min using finite numbers.');
-        return;
-      }
-      patch.min = nextMin;
-      patch.max = nextMax;
-    }
-    setFormError(null);
-    onUpdateWidget(widget.id, patch);
-    setEditingWidget(false);
-  };
-
   return (
     <div className="rk-card h-full w-full p-4 flex flex-col justify-between gap-2.5 overflow-hidden">
       <div className="flex items-center justify-between gap-2.5 min-w-0">
@@ -182,7 +135,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!editingWidget && canToggle && mcu && pin && (
+          {canToggle && mcu && pin && (
             <ToggleSwitch
               checked={Boolean(val)}
               disabled={!interactive || !mcu.online}
@@ -193,7 +146,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
               size="sm"
             />
           )}
-          {!editingWidget && canPush && mcu && pin && (
+          {canPush && mcu && pin && (
             <button
               type="button"
               onClick={() => {
@@ -208,10 +161,10 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
               Activate
             </button>
           )}
-          {interactive && onUpdateWidget && !editingWidget && (
+          {interactive && onEditWidget && (
             <button
               type="button"
-              onClick={openEditor}
+              onClick={() => onEditWidget(widget.id)}
               aria-label={`Edit ${widget.title}`}
               title={`Edit ${widget.title}`}
               className="w-7 h-7 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white flex items-center justify-center"
@@ -219,7 +172,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
               <Pencil className="w-3 h-3" />
             </button>
           )}
-          {interactive && !editingWidget && (
+          {interactive && (
             <button
               type="button"
               onClick={() => {
@@ -241,123 +194,43 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
         </div>
       </div>
 
-      {editingWidget && interactive ? (
-        <form
-          onSubmit={handleSaveWidget}
-          data-no-drag
-          className="space-y-1.5 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] p-2.5 overflow-y-auto"
+      {canSlide && mcu && pin && (
+        <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+          <span className="tabular-nums">{numericMin}</span>
+          <input
+            type="range"
+            min={numericMin}
+            max={numericMax}
+            step={pin.dataType === 'integer' ? 1 : 'any'}
+            value={numericValue}
+            disabled={!interactive || !mcu.online}
+            aria-label={`${widget.title} level`}
+            onChange={(event) => {
+              if (interactive && mcu.online) {
+                onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value));
+              }
+            }}
+            className="min-w-0 flex-1 accent-[#559129] disabled:opacity-50"
+          />
+          <span className="tabular-nums">
+            {numericMax} {widget.unit ?? pin?.unit ?? ''}
+          </span>
+        </label>
+      )}
+      {widget.type === 'gauge' && pin && (
+        <div
+          role="meter"
+          aria-label={widget.title}
+          aria-valuemin={numericMin}
+          aria-valuemax={numericMax}
+          aria-valuenow={numericValue}
+          className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] font-semibold text-[#556358] dark:text-[#98A69B]">
-              Saves immediately to server
-            </span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            <input
-              type="text"
-              value={titleDraft}
-              onChange={(event) => setTitleDraft(event.target.value)}
-              aria-label="Widget title"
-              placeholder="Widget title"
-              className="min-w-0 rounded-lg bg-white dark:bg-[#161E1A] px-2 py-1 text-[11px] text-[#142217] dark:text-[#EEF4EF] border border-[#DDE3DE] dark:border-[#2C3831]"
-            />
-            <select
-              value={accentDraft}
-              onChange={(event) => setAccentDraft(event.target.value as WidgetAccent)}
-              aria-label="Widget accent"
-              className="min-w-0 rounded-lg bg-white dark:bg-[#161E1A] px-2 py-1 text-[11px] text-[#142217] dark:text-[#EEF4EF] border border-[#DDE3DE] dark:border-[#2C3831]"
-            >
-              {WIDGET_ACCENTS.map((accent) => (
-                <option key={accent} value={accent}>
-                  {accent}
-                </option>
-              ))}
-            </select>
-          </div>
-          {showRangeFields && (
-            <div className="grid grid-cols-2 gap-1.5">
-              <input
-                type="number"
-                step="any"
-                value={minDraft}
-                onChange={(event) => setMinDraft(event.target.value)}
-                aria-label="Widget min"
-                placeholder="Min"
-                className="min-w-0 rounded-lg bg-white dark:bg-[#161E1A] px-2 py-1 text-[11px] text-[#142217] dark:text-[#EEF4EF] border border-[#DDE3DE] dark:border-[#2C3831]"
-              />
-              <input
-                type="number"
-                step="any"
-                value={maxDraft}
-                onChange={(event) => setMaxDraft(event.target.value)}
-                aria-label="Widget max"
-                placeholder="Max"
-                className="min-w-0 rounded-lg bg-white dark:bg-[#161E1A] px-2 py-1 text-[11px] text-[#142217] dark:text-[#EEF4EF] border border-[#DDE3DE] dark:border-[#2C3831]"
-              />
-            </div>
-          )}
-          {formError && (
-            <p role="alert" className="text-[10px] font-medium text-[#C94127] dark:text-[#FCA5A5]">
-              {formError}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={() => setEditingWidget(false)}
-              className="px-2.5 py-1 rounded-full bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#98A69B] text-[10px] font-semibold"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-2.5 py-1 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[10px] font-semibold"
-            >
-              Save widget
-            </button>
-          </div>
-        </form>
-      ) : (
-        <>
-          {canSlide && mcu && pin && (
-            <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
-              <span className="tabular-nums">{numericMin}</span>
-              <input
-                type="range"
-                min={numericMin}
-                max={numericMax}
-                step={pin.dataType === 'integer' ? 1 : 'any'}
-                value={numericValue}
-                disabled={!interactive || !mcu.online}
-                aria-label={`${widget.title} level`}
-                onChange={(event) => {
-                  if (interactive && mcu.online) {
-                    onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value));
-                  }
-                }}
-                className="min-w-0 flex-1 accent-[#559129] disabled:opacity-50"
-              />
-              <span className="tabular-nums">
-                {numericMax} {widget.unit ?? pin?.unit ?? ''}
-              </span>
-            </label>
-          )}
-          {widget.type === 'gauge' && pin && (
-            <div
-              role="meter"
-              aria-label={widget.title}
-              aria-valuemin={numericMin}
-              aria-valuemax={numericMax}
-              aria-valuenow={numericValue}
-              className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
-            >
-              <div
-                className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C]"
-                style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }}
-              />
-            </div>
-          )}
-        </>
+          <div
+            className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C]"
+            style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }}
+          />
+        </div>
       )}
     </div>
   );

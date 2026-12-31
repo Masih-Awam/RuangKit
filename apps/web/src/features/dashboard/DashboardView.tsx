@@ -1,13 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  LayoutGrid,
-  Pencil,
-  Plus,
-  SlidersHorizontal,
-} from 'lucide-react';
+import { LayoutGrid, Pencil } from 'lucide-react';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
-import { DashboardCardLayoutControls } from './DashboardCardLayoutControls.tsx';
-import { DashboardCustomizePanel } from './DashboardCustomizePanel.tsx';
+import { DashboardCatalogModal } from './DashboardCatalogModal.tsx';
+import { DashboardCardSettingsModal } from './DashboardCardSettingsModal.tsx';
+import { DashboardEditToolbar } from './DashboardEditToolbar.tsx';
 import {
   DashboardDeviceCard,
   DashboardSceneCard,
@@ -21,16 +17,18 @@ import type { DashboardViewProps } from './types.ts';
 import { useDashboardLayout } from './useDashboardLayout.ts';
 import {
   parseDynamicCardId,
-  type DashboardBreakpoint,
   type DashboardCardId,
 } from './dashboardLayoutModel.ts';
+
+function isConfigurableCard(cardId: DashboardCardId): boolean {
+  if (cardId === 'hero') return true;
+  return parseDynamicCardId(cardId)?.kind === 'widget';
+}
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   state,
   accountId,
   selectedRoomId,
-  onSelectRoom,
-  onOpenRoomManager,
   customizeMode,
   onToggleCustomize,
   onOpenAddWidget,
@@ -41,8 +39,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onToggleThermostat,
   onUpdateVirtualPin,
   onRunScene,
-  onOpenMqttConnect,
-  onSyncCore,
   onNavigate,
 }) => {
   const m = buildDashboardModel(state, selectedRoomId);
@@ -77,15 +73,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .filter((device) => !visiblePinnedDeviceIds.has(device.id))
     .slice(0, 4);
   const wasCustomizeModeRef = useRef(false);
-  const [selectedCardId, setSelectedCardId] = useState<DashboardCardId | null>(null);
-  const [breakpoint, setBreakpoint] = useState<DashboardBreakpoint>('lg');
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [settingsCardId, setSettingsCardId] = useState<DashboardCardId | null>(null);
   const scopeKey = `${accountId}\u0000${state.activeHomeId}`;
   const previousScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {
     if (previousScopeKeyRef.current === scopeKey) return;
     previousScopeKeyRef.current = scopeKey;
+    setCatalogOpen(false);
+    setSettingsCardId(null);
     if (wasCustomizeModeRef.current) onToggleCustomize();
   }, [scopeKey, onToggleCustomize]);
 
@@ -93,19 +90,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const wasEditing = wasCustomizeModeRef.current;
     wasCustomizeModeRef.current = customizeMode;
     if (customizeMode && !wasEditing) {
-      setSelectedCardId(null);
+      setCatalogOpen(false);
+      setSettingsCardId(null);
       layout.beginEdit();
     } else if (!customizeMode && wasEditing) {
+      setCatalogOpen(false);
+      setSettingsCardId(null);
       layout.cancelEdit();
     }
   }, [customizeMode, layout.beginEdit, layout.cancelEdit]);
 
   const handleSave = () => {
     const result = layout.saveEdit();
-    if (result.ok) onToggleCustomize();
+    if (result.ok) {
+      setCatalogOpen(false);
+      setSettingsCardId(null);
+      onToggleCustomize();
+    }
   };
 
   const handleCancel = () => {
+    setCatalogOpen(false);
+    setSettingsCardId(null);
     layout.cancelEdit();
     onToggleCustomize();
   };
@@ -122,7 +128,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             state={state}
             interactive={!editing}
             onUpdateVirtualPin={onUpdateVirtualPin}
-            onUpdateWidget={onUpdateWidget}
+            onEditWidget={() => setSettingsCardId(cardId)}
             onRemoveWidget={onRemoveWidget}
           />
         );
@@ -159,102 +165,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   };
 
-  const showQuickStart =
-    !editing && !onboardingDismissed && state.cores.length === 0 && state.devices.length === 0;
-
   return (
-    <div className="space-y-4 sm:space-y-5 pb-24 md:pb-6 rk-animate-in">
-      {showQuickStart && (
-        <section
-          aria-label="Getting started"
-          className="rk-card p-4 sm:p-5 border border-[#559129]/20 dark:border-[#8CE63C]/20 flex flex-wrap items-center justify-between gap-3"
-        >
-          <div className="space-y-1 min-w-0">
-            <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
-              Welcome to RuangKit
-            </h2>
-            <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
-              1. Connect a Core or Cloud Broker · 2. Add or sync devices · 3. Customize your dashboard.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenMqttConnect}
-              className="px-3.5 py-1.5 rounded-full bg-[#A3E635] text-[#14260D] text-xs font-semibold"
-            >
-              Connect Broker
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('hardware')}
-              className="px-3.5 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
-            >
-              Hardware Hub
-            </button>
-            <button
-              type="button"
-              onClick={() => setOnboardingDismissed(true)}
-              className="px-2.5 py-1.5 rounded-full text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white text-xs font-medium"
-            >
-              Dismiss
-            </button>
-          </div>
-        </section>
-      )}
-
-      {editing ? (
-        <DashboardCustomizePanel
-          hiddenCards={layout.hiddenCards}
-          onShowCard={layout.showCard}
-          onResetLayout={layout.resetLayout}
-          onSave={handleSave}
-          onCancel={handleCancel}
-          isDirty={layout.isDirty}
-          saveError={layout.saveError}
-          heroImage={layout.heroImage}
-          isCustomHeroImage={layout.isCustomHeroImage}
-          onSetHeroImage={layout.setHeroImage}
-          onResetHeroImage={layout.resetHeroImage}
-          legacyImportAvailable={layout.legacyImportAvailable}
-          onImportLegacy={layout.importLegacyPreferences}
-          onDismissLegacy={layout.dismissLegacyImport}
-          layoutControls={
-            <DashboardCardLayoutControls
-              visibleCards={layout.visibleCards}
-              selectedCardId={selectedCardId}
-              onSelectCard={setSelectedCardId}
-              breakpoint={breakpoint}
-              layout={layout.layouts[breakpoint]}
-              cardLabels={layout.cardLabels}
-              onMoveCard={layout.moveCard}
-              onResizeCard={layout.resizeCard}
-            />
-          }
-        />
-      ) : (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onOpenAddWidget}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-xs font-semibold transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Pin Control
-          </button>
-          {layout.visibleCards.length > 0 && (
-            <button
-              type="button"
-              onClick={onToggleCustomize}
-              aria-pressed={false}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white text-xs font-semibold rk-pill-shadow transition-colors"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              Edit Dashboard
-            </button>
-          )}
-        </div>
-      )}
+    <div className="space-y-3 sm:space-y-4 pb-24 md:pb-6 rk-animate-in">
+      <DashboardEditToolbar
+        editing={editing}
+        visibleCount={layout.visibleCards.length}
+        hiddenCount={layout.hiddenCards.length}
+        isDirty={layout.isDirty}
+        saveError={layout.saveError}
+        legacyImportAvailable={layout.legacyImportAvailable}
+        onImportLegacy={layout.importLegacyPreferences}
+        onDismissLegacy={layout.dismissLegacyImport}
+        onStartEdit={onToggleCustomize}
+        onOpenAddWidget={onOpenAddWidget}
+        onOpenCatalog={() => setCatalogOpen(true)}
+        onSave={handleSave}
+        onCancel={handleCancel}
+        onResetLayout={layout.resetLayout}
+      />
 
       {gridCards.length > 0 ? (
         <DashboardGrid
@@ -265,7 +193,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           renderCard={renderCard}
           onLayoutChange={layout.updateLayout}
           onHideCard={layout.hideCard}
-          onBreakpointChange={setBreakpoint}
+          onOpenCardSettings={setSettingsCardId}
+          isCardConfigurable={isConfigurableCard}
+          onMoveCard={layout.moveCard}
+          onResizeCard={layout.resizeCard}
         />
       ) : (
         <div className="rk-card p-6 sm:p-8 text-center space-y-3">
@@ -279,12 +210,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
               {layout.visibleCards.length > 0
                 ? 'No dashboard cards are visible for this room. Switch to All Rooms or edit the dashboard.'
-                : 'All cards are hidden. Add a card from the edit panel or reset the layout to restore the defaults.'}
+                : 'All cards are hidden. Add a card from the toolbar or reset the layout to restore the defaults.'}
             </p>
           </div>
           {editing ? (
             <p className="text-xs font-medium text-[#142217] dark:text-[#EEF4EF]">
-              Choose a card under “Add Card” above, or press Reset Layout.
+              Use Add Card in the toolbar, or Reset Layout from Layout actions.
             </p>
           ) : (
             <button
@@ -299,97 +230,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* Room Filter Bar + Quick Devices & Scenes */}
-      <section aria-label="Room controls" className="space-y-3 pt-1">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 max-w-full">
-            <button
-              type="button"
-              onClick={() => onSelectRoom('all')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                selectedRoomId === 'all'
-                  ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
-                  : 'bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#98A69B] rk-pill-shadow'
-              }`}
-            >
-              All Rooms
-            </button>
-            {state.rooms.map((room) => (
-              <button
-                key={room.id}
-                type="button"
-                onClick={() => onSelectRoom(room.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  selectedRoomId === room.id
-                    ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
-                    : 'bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#98A69B] rk-pill-shadow'
-                }`}
-              >
-                {room.name}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={onOpenRoomManager}
-              aria-label="Manage rooms"
-              title="Rooms & Groups"
-              className="w-8 h-8 rounded-full bg-white dark:bg-[#161E1A] rk-pill-shadow flex items-center justify-center text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white shrink-0"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (!editing) onNavigate('devices');
-              }}
-              disabled={editing}
-              className="text-xs font-semibold text-[#559129] dark:text-[#8CE63C] hover:underline px-2 disabled:opacity-40 disabled:cursor-default disabled:no-underline"
-            >
-              All Devices ({state.devices.length})
-            </button>
-          </div>
-        </div>
-
-        {/* Live Devices Strip */}
-        {quickDevices.length === 0 ? (
-          m.visibleDevices.length === 0 && (
-          <div className="rk-card p-5 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs text-[#6C796F] dark:text-[#98A69B]">
-              {state.cloudMqtt?.status === 'connected' || state.coreStatus.status === 'connected'
-                ? 'Waiting for RuangKitCore device telemetry...'
-                : 'Connect Cloud Broker or Core node to stream live smart home devices.'}
-            </span>
-            {state.cloudMqtt?.status === 'connected' || state.coreStatus.status === 'connected' ? (
-              state.activeCoreId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!editing) onSyncCore(state.activeCoreId);
-                  }}
-                  disabled={editing}
-                  className="px-4 py-2 rounded-full bg-[#A3E635] text-[#14260D] text-xs font-semibold disabled:opacity-50 disabled:cursor-default"
-                >
-                  Sync Core
-                </button>
-              )
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!editing) onOpenMqttConnect();
-                }}
-                disabled={editing}
-                className="px-4 py-2 rounded-full bg-[#A3E635] text-[#14260D] text-xs font-semibold disabled:opacity-50 disabled:cursor-default"
-              >
-                Cloud Broker
-              </button>
-            )}
-          </div>
-          )
-        ) : (
+      {quickDevices.length > 0 && (
+        <section aria-label="Quick devices" className="pt-1">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {quickDevices.map((device) => {
               const Icon = getDeviceIcon(device);
@@ -438,8 +280,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               );
             })}
           </div>
-        )}
-      </section>
+        </section>
+      )}
+
+      <DashboardCatalogModal
+        open={catalogOpen}
+        hiddenCards={layout.hiddenCards}
+        onShowCard={layout.showCard}
+        onClose={() => setCatalogOpen(false)}
+      />
+
+      <DashboardCardSettingsModal
+        cardId={settingsCardId}
+        state={state}
+        heroImage={layout.heroImage}
+        isCustomHeroImage={layout.isCustomHeroImage}
+        onSetHeroImage={layout.setHeroImage}
+        onResetHeroImage={layout.resetHeroImage}
+        onUpdateWidget={onUpdateWidget}
+        onClose={() => setSettingsCardId(null)}
+      />
     </div>
   );
 };
