@@ -152,9 +152,13 @@ export async function provisionWorkspaceDevice(
   if (typeof rawMapping.min === 'number' && Number.isFinite(rawMapping.min)) commandMapping.min = rawMapping.min;
   if (typeof rawMapping.max === 'number' && Number.isFinite(rawMapping.max)) commandMapping.max = rawMapping.max;
   if (typeof rawMapping.step === 'number' && Number.isFinite(rawMapping.step) && rawMapping.step > 0) commandMapping.step = rawMapping.step;
-  // An explicitly configured command topic is a deliberate power-command contract;
-  // name-derived topic defaults alone never create writable capability.
-  if (explicitCommandTopic && !commandMapping.power) commandMapping.power = 'state';
+  // Only an explicitly selected power contract creates the legacy 'state' mapping;
+  // never infer power from a topic or override explicit level-only/read-only intent.
+  if (data.powerContract === 'state' && commandMapping.power === undefined && commandMapping.level === undefined) {
+    commandMapping.power = 'state';
+  }
+  const legacyCommandKey = typeof data.commandKey === 'string' && data.commandKey.trim()
+    ? data.commandKey.trim() : undefined;
   const configuredWattage = Number(data.wattage);
   const device: Device = {
     id: `dev-${core.id}-${crypto.randomUUID()}`, name, roomId, category, protocol,
@@ -162,6 +166,7 @@ export async function provisionWorkspaceDevice(
     configuredWattage: Number.isFinite(configuredWattage) && configuredWattage > 0 ? configuredWattage : undefined,
     signalStrength: undefined, lastSeen: '',
     mqttTopic, commandTopic,
+    ...(legacyCommandKey ? { commandKey: legacyCommandKey } : {}),
     ...(Object.keys(commandMapping).length > 0 ? { commandMapping } : {}),
     coreId: core.id, coreManaged: true, traceparent,
   };
@@ -184,6 +189,7 @@ export async function provisionWorkspaceDevice(
       roomId: existing.roomId,
       isFavorite: existing.isFavorite,
       category: existing.category,
+      commandKey: existing.commandKey ?? legacyCommandKey,
       commandMapping: existing.commandMapping ?? (Object.keys(commandMapping).length > 0 ? commandMapping : undefined),
       coreManaged: true,
       traceparent,

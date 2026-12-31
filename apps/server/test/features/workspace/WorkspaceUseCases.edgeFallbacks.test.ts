@@ -408,6 +408,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'device:provision', {
       name: 'AutoErrDev',
       commandTopic: 'err/set',
+      powerContract: 'state',
     });
     const autoErrId = s2.uc.getOrCreateWorkspace('u1').devices.find((d) => d.name === 'AutoErrDev')!.id;
     const errAutoRes = await s2.uc.executeCommand('u1', 'automation:add', {

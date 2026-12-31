@@ -581,6 +581,29 @@ async fn appstate_command_repository_persists_typed_outcome_metadata() {
     state.shutdown_workers().await;
 }
 
+#[tokio::test]
+async fn collect_state_projects_verified_zigbee_capabilities_from_exposes() {
+    let state = test_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO zigbee_devices(ieee_address,friendly_name,online,metrics_json,model,exposes_json,updated_at) VALUES('0x00124b0000000001','Lamp',1,'{\"state\":\"ON\",\"brightness\":100}','LampModel','[{\"type\":\"light\",\"features\":[{\"type\":\"binary\",\"name\":\"state\",\"property\":\"state\",\"access\":3},{\"type\":\"numeric\",\"name\":\"brightness\",\"property\":\"brightness\",\"access\":3,\"value_min\":0,\"value_max\":254}]}]','2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let snapshot = super::state::collect_state(&state).await;
+    let devices = snapshot["zigbeeDevices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1);
+    let caps = devices[0]["capabilities"].as_array().unwrap();
+    assert!(caps
+        .iter()
+        .any(|c| c["id"] == "power" && c["access"] == "read_write"));
+    assert!(caps
+        .iter()
+        .any(|c| c["id"] == "brightness" && c["access"] == "read_write"));
+}
+
 #[path = "api/tuya_ir_http.rs"]
 mod tuya_ir_http;
 

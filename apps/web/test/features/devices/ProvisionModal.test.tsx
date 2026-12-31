@@ -462,6 +462,25 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Added Hall Sensor.');
   });
 
+  it('passes explicit power contract and level key without inventing command mapping', () => {
+    const props = baseProps();
+    render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'MQTT' }));
+    fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Dimmer' } });
+    fireEvent.click(screen.getByText(/Advanced MQTT topics/i));
+    fireEvent.change(screen.getByPlaceholderText('Command topic (optional)'), {
+      target: { value: 'home/dim/cmd' },
+    });
+    fireEvent.click(screen.getByLabelText('Enable power switch command'));
+    fireEvent.change(screen.getByLabelText('Level command key'), { target: { value: 'brightness' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add MQTT Device' }));
+    expect(props.onProvision).toHaveBeenCalledWith({
+      name: 'Dimmer', roomId: 'room-1', category: 'switches', protocol: 'mqtt',
+      coreId: 'core-1', commandTopic: 'home/dim/cmd',
+      powerContract: 'state', commandMapping: { level: 'brightness' }, addAsFavorite: true,
+    });
+  });
+
   it('handles acknowledgement timeout without reporting false success', () => {
     vi.useFakeTimers();
     const props = baseProps();

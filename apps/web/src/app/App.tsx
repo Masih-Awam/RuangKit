@@ -82,6 +82,7 @@ export default function App() {
     authActions,
     actions,
   } = useRuangKitStore();
+  const [dismissedFeedbackTrace, setDismissedFeedbackTrace] = useState<string | null>(null);
 
   const dashboardEntities = useMemo(
     () => ({
@@ -356,6 +357,28 @@ export default function App() {
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {state.lastCommandFeedback &&
+                (state.lastCommandFeedback.failed > 0 || state.lastCommandFeedback.skipped > 0) &&
+                dismissedFeedbackTrace !== state.lastCommandFeedback.traceparent && (
+                  <div
+                    role="alert"
+                    aria-label="Command outcome"
+                    className="m-4 mb-0 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-warning-border bg-warning-bg px-4 py-2.5 text-xs text-warning"
+                  >
+                    <span>
+                      {state.lastCommandFeedback.action}: {state.lastCommandFeedback.submitted} submitted,{' '}
+                      {state.lastCommandFeedback.skipped} skipped, {state.lastCommandFeedback.failed} failed.
+                      {' '}{state.lastCommandFeedback.details?.slice(0, 3).join(' · ')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDismissedFeedbackTrace(state.lastCommandFeedback!.traceparent)}
+                      className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
               <ErrorBoundary
                 key={activeTab}
                 fallback={

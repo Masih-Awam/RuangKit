@@ -477,6 +477,22 @@ export interface AuthUser {
   role: (typeof ACCOUNT_ROLES)[number];
 }
 
+/** Non-secret binding snapshot stored with a tombstone to make explicit reimport lossless. */
+export interface RemovedDeviceBinding {
+  coreId: string;
+  protocol: string;
+  mode: string;
+  nativeId: string;
+  mqttTopic?: string;
+  commandTopic?: string;
+  commandKey?: string;
+  commandMapping?: DeviceCommandMapping;
+  capabilities?: TuyaMappedCapability[];
+  name?: string;
+  roomId?: string;
+  category?: DeviceCategory;
+}
+
 export interface CommandFeedbackSummary {
   action: 'device:toggle' | 'device:level' | 'group:toggle' | 'scene:run' | 'automation:test';
   submitted: number;
@@ -492,6 +508,7 @@ export interface AppState {
   rooms: Room[];
   devices: Device[];
   removedDeviceKeys?: string[];
+  removedDeviceBindings?: Record<string, RemovedDeviceBinding>;
   deviceGroups: DeviceGroup[];
   microcontrollers: Microcontroller[];
   widgets: DashboardWidget[];
@@ -573,7 +590,10 @@ export function parseDeviceRemovalKey(key: string): {
       nativeId: parsed[3],
     };
   } catch {
-    return null;
+    // Earlier tombstone format: [coreId, protocol, mode, nativeId].join('\u001f')
+    const legacy = key.split('\u001f');
+    if (legacy.length !== 4) return null;
+    return { coreId: legacy[0], protocol: legacy[1], mode: legacy[2], nativeId: legacy[3] };
   }
 }
 

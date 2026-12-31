@@ -35,6 +35,8 @@ interface ProvisionModalProps {
     coreId?: string;
     mqttTopic?: string;
     commandTopic?: string;
+    commandMapping?: { power?: string; level?: string; levelScale?: number };
+    powerContract?: 'state';
     addAsFavorite?: boolean;
   }) => string | undefined;
   onDiscoverTuyaLocal: (coreId?: string) => string | undefined;
@@ -115,6 +117,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [coreId, setCoreId] = useState(state.activeCoreId);
   const [mqttTopic, setMqttTopic] = useState('');
   const [commandTopic, setCommandTopic] = useState('');
+  const [powerContract, setPowerContract] = useState(false);
+  const [levelCommandKey, setLevelCommandKey] = useState('');
 
   const [localDeviceId, setLocalDeviceId] = useState('');
   const [localKey, setLocalKey] = useState('');
@@ -147,6 +151,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       setCoreId(state.activeCoreId);
       setMqttTopic('');
       setCommandTopic('');
+      setPowerContract(false);
+      setLevelCommandKey('');
       setLocalDeviceId('');
       setLocalKey('');
       setLocalIp('');
@@ -423,6 +429,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       coreId: resolvedCoreId,
       mqttTopic: mqttTopic.trim() || undefined,
       commandTopic: commandTopic.trim() || undefined,
+      ...(powerContract ? { powerContract: 'state' as const } : {}),
+      ...(levelCommandKey.trim() ? { commandMapping: { level: levelCommandKey.trim() } } : {}),
       addAsFavorite: true,
     });
     startPending('device:provision', traceparent, { name: name.trim() });
@@ -693,6 +701,23 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     value={commandTopic}
                     onChange={(e) => setCommandTopic(e.target.value)}
                     placeholder="Command topic (optional)"
+                    className={`${fieldCls} font-mono bg-surface`}
+                  />
+                  <label className="flex items-center gap-2 text-[11px] text-ink-muted">
+                    <input
+                      type="checkbox"
+                      checked={powerContract}
+                      onChange={(e) => setPowerContract(e.target.checked)}
+                      aria-label="Enable power switch command"
+                    />
+                    Enable power switch command (key: state)
+                  </label>
+                  <input
+                    type="text"
+                    value={levelCommandKey}
+                    onChange={(e) => setLevelCommandKey(e.target.value)}
+                    placeholder="Level key (optional, e.g. brightness)"
+                    aria-label="Level command key"
                     className={`${fieldCls} font-mono bg-surface`}
                   />
                 </div>

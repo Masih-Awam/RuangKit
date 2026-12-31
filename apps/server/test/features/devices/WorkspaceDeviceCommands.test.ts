@@ -121,7 +121,15 @@ describe('server/devices/WorkspaceDeviceCommands - edit, removal references, and
           action: { type: 'device', targetId: 'd-2', targetLabel: 'Kept Lamp', value: true },
         },
       ],
-      widgets: [{ id: 'wgt-1', title: 'Power', type: 'value', mcuId: 'mcu-1', virtualPin: 'P1', roomId: 'room-1', accent: 'blue' }],
+      microcontrollers: [{
+        id: 'mcu-1', name: 'PLC', boardModel: 'PLC Node', roomId: 'room-1', firmware: 'MQTT',
+        ipAddress: '10.0.0.2', macAddress: 'PLC', authToken: 'x', online: false,
+        rssi: -50, uptime: 'offline', freeHeapKb: 64, mapX: 10, mapY: 10, pins: [],
+      }],
+      widgets: [
+        { id: 'wgt-1', title: 'Power', type: 'value', mcuId: 'mcu-1', virtualPin: 'P1', roomId: 'room-1', accent: 'blue' },
+        { id: 'wgt-orphan', title: 'Orphan', type: 'value', mcuId: 'mcu-gone', virtualPin: 'P9', roomId: 'room-1', accent: 'blue' },
+      ],
       activityLogs: history,
     });
 
@@ -132,7 +140,7 @@ describe('server/devices/WorkspaceDeviceCommands - edit, removal references, and
     expect(after.scenes[0]?.actions).toEqual([{ targetType: 'device', targetId: 'd-2', value: true }]);
     expect(after.automations.find((a) => a.id === 'auto-action')?.enabled).toBe(false);
     expect(after.automations.find((a) => a.id === 'auto-trigger')?.enabled).toBe(false);
-    expect(after.widgets).toHaveLength(1);
+    expect(after.widgets.map((w) => w.id)).toEqual(['wgt-1']);
     expect(after.activityLogs.some((l) => l.id === 'log-hist')).toBe(true);
     ctx.db.close();
   });

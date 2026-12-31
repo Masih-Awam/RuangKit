@@ -1,6 +1,7 @@
 import { AppError, validationError } from '../../domain/errors.ts';
 import { deviceRemovalKey } from '@ruangkit/contracts';
 import type { AppState, Device } from '@ruangkit/contracts';
+import { captureRemovedBinding } from '../../domain/tombstones.ts';
 
 export function toggleWorkspaceDeviceFavorite(state: AppState, deviceId: string): AppState {
   return { ...state, devices: state.devices.map((device) => device.id === deviceId ? { ...device, isFavorite: !device.isFavorite } : device) };
@@ -25,6 +26,13 @@ export function pruneDeviceReferences(state: AppState, deviceId: string): AppSta
         !(action.targetType === 'device' && action.targetId === deviceId)
       ),
     })),
+    // Widgets reference MCU pins, not device IDs; drop only MCU references that no
+    // longer have any owner (temporary offline devices keep their dashboard layout).
+    widgets: state.widgets.filter((widget) =>
+      !widget.mcuId ||
+      state.microcontrollers.some((mcu) => mcu.id === widget.mcuId) ||
+      state.devices.some((d) => d.id !== deviceId && d.mcuId === widget.mcuId)
+    ),
   };
 }
 
@@ -38,6 +46,12 @@ export function removeWorkspaceDevice(state: AppState, deviceId: string): AppSta
     removedDeviceKeys: removedKey
       ? Array.from(new Set([...(state.removedDeviceKeys || []), removedKey]))
       : state.removedDeviceKeys,
+    ...(removedKey && target ? {
+      removedDeviceBindings: {
+        ...(state.removedDeviceBindings || {}),
+        [removedKey]: captureRemovedBinding(target, removedKey),
+      },
+    } : {}),
   };
 }
 

@@ -153,6 +153,8 @@ export interface CoreZigbeeDeviceEvent {
   friendlyName: string;
   online: boolean;
   metrics: Record<string, number | boolean | string>;
+  /** Verified canonical capabilities derived by Core from Zigbee2MQTT exposes, never from metrics/category. */
+  capabilities?: TuyaMappedCapability[];
   model?: string;
   receivedAtIso: string;
 }

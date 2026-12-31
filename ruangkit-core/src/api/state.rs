@@ -85,10 +85,18 @@ pub(crate) async fn collect_state(state: &AppState) -> Value {
         .filter(|device| device["online"] == true)
         .count();
     let zigbee_devices = db
-        .prepare("SELECT ieee_address,friendly_name,online,metrics_json,model,updated_at FROM zigbee_devices ORDER BY friendly_name LIMIT 1000")
+        .prepare("SELECT ieee_address,friendly_name,online,metrics_json,model,updated_at,exposes_json FROM zigbee_devices ORDER BY friendly_name LIMIT 1000")
         .and_then(|mut stmt| stmt.query_map([], |row| {
             let metrics: String = row.get(3)?;
-            Ok(json!({"ieeeAddress":row.get::<_,String>(0)?,"friendlyName":row.get::<_,String>(1)?,"online":row.get::<_,i64>(2)?!=0,"metrics":serde_json::from_str::<Value>(&metrics).unwrap_or_else(|_| json!({})),"model":row.get::<_,String>(4)?,"receivedAtIso":row.get::<_,String>(5)?}))
+            let exposes: String = row.get(6)?;
+            let derived = rk_adapter_zigbee::derive_zigbee_capabilities(
+                &serde_json::from_str::<Value>(&exposes).unwrap_or_else(|_| json!([])),
+            );
+            let capabilities: Vec<Value> = derived
+                .into_iter()
+                .filter_map(|(_endpoint, capability, _mapping)| serde_json::to_value(capability).ok())
+                .collect();
+            Ok(json!({"ieeeAddress":row.get::<_,String>(0)?,"friendlyName":row.get::<_,String>(1)?,"online":row.get::<_,i64>(2)?!=0,"metrics":serde_json::from_str::<Value>(&metrics).unwrap_or_else(|_| json!({})),"model":row.get::<_,String>(4)?,"receivedAtIso":row.get::<_,String>(5)?,"capabilities":capabilities}))
         }).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()))
         .unwrap_or_default();
     let logs = db

@@ -1,9 +1,10 @@
 import { applyCoreSnapshotToState, upsertTuyaCloudDevices } from '../telemetry/tuyaMapper.ts';
 import { applyTuyaLocalDataToState } from '../telemetry/tuyaMapper.ts';
 import { validationError, AppError } from '../../domain/errors.ts';
-import { nowIso } from '@ruangkit/contracts';
+import { deviceRemovalKey, nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
 import type { ActivityLog, AppState, DeviceCategory, TuyaLocalVersion, TuyaRegion } from '@ruangkit/contracts';
+import { clearRemovedBinding } from '../../domain/tombstones.ts';
 
 export async function syncWorkspaceTuyaCloud(
   state: AppState,
@@ -91,6 +92,14 @@ export async function connectWorkspaceTuyaLocal(
   const roomId = typeof data.roomId === 'string' ? data.roomId : state.rooms[0]?.id;
   const category = (data.category as DeviceCategory) || 'switches';
   if (!deviceId) throw validationError('Tuya Device ID required.', { deviceId: 'Device ID required.' });
+  const localTombstone = deviceRemovalKey({
+    coreId: core.id, protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: deviceId,
+  });
+  const wasTombstoned = (state.removedDeviceKeys || []).includes(localTombstone);
+  const explicitReconnect = data.forceReimport === true;
+  if (wasTombstoned && !explicitReconnect) {
+    throw new AppError(409, 'Conflict', 'This Tuya Local device was removed from the workspace. Confirm explicit reimport to reconnect it.', 'device-removed');
+  }
   const importCloudKey = data.importCloudKey === true;
   const irProfile = typeof data.irProfile === 'string' && data.irProfile.trim() ? data.irProfile.trim() : undefined;
   const productKey = typeof data.productKey === 'string' && data.productKey.trim() ? data.productKey.trim() : undefined;
@@ -98,10 +107,17 @@ export async function connectWorkspaceTuyaLocal(
   const firmware = typeof data.firmware === 'string' && data.firmware.trim() ? data.firmware.trim() : undefined;
   const profileId = typeof data.profileId === 'string' && data.profileId.trim() ? data.profileId.trim() : undefined;
   const connected = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, ...(dpIndex !== undefined ? { dpIndex } : {}), ...(dpCode ? { dpCode } : {}), importCloudKey, irProfile, productKey, productId, firmware, profileId }, traceparent);
+  // Connect succeeded on Core; only now clear the matching tombstone before projection.
+  const candidateState = wasTombstoned && explicitReconnect
+    ? clearRemovedBinding({
+        ...state,
+        removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) => item !== localTombstone),
+      }, localTombstone)
+    : state;
   const dps = connected.dps;
   const capabilities = connected.capabilities;
   const applied = applyTuyaLocalDataToState(
-    state,
+    candidateState,
     { coreId: core.id, deviceId, dps, online: true, receivedAtIso: nowIso() },
     {
       name, roomId, category, ip, version,
@@ -112,6 +128,14 @@ export async function connectWorkspaceTuyaLocal(
     },
     traceparent
   );
+  if (wasTombstoned && explicitReconnect) {
+    const restored = applied.nextState.devices.find((d) =>
+      d.coreId === core.id && d.protocol === 'tuya_local' && d.tuyaDeviceId === deviceId
+    );
+    if (!restored) {
+      throw new AppError(409, 'Conflict', 'Tuya Local reconnect did not restore the expected device.', 'reimport-projection-failed');
+    }
+  }
   return {
     ...applied.nextState,
     activityLogs: [makeLog({

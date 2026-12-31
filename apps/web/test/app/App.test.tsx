@@ -576,4 +576,21 @@ describe('src/App', () => {
     expect(screen.queryByText('CloseMqtt')).toBeNull();
   });
 
+  it('surfaces all-failed and partial group/scene command feedback in the UI with counts and trace', async () => {
+    mockStoreState.user = mockUser;
+    mockStoreState.state = {
+      ...createMockAppState(),
+      lastCommandFeedback: {
+        action: 'group:toggle', submitted: 0, skipped: 1, failed: 2,
+        traceparent: '00-feedback-test', details: ['OK Lamp: publish failed', 'Bad Lamp: core unavailable'],
+      },
+    };
+    render(<App />);
+    const banner = await screen.findByLabelText('Command outcome');
+    expect(banner).toHaveTextContent('group:toggle: 0 submitted, 1 skipped, 2 failed.');
+    expect(banner).toHaveTextContent('OK Lamp: publish failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByLabelText('Command outcome')).toBeNull();
+  });
+
 });
