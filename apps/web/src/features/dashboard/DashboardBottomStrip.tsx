@@ -148,7 +148,18 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                       <WidgetIcon className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{widget.title}</div>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{widget.title}</div>
+                        {(!mcu || !pin) ? (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] text-[9px] font-semibold">
+                            Source unavailable
+                          </span>
+                        ) : !mcu.online ? (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D] text-[9px] font-semibold">
+                            Offline
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
                         {typeof val === 'boolean'
                           ? val ? 'ON' : 'OFF'
@@ -158,15 +169,15 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {widget.type === 'toggle' && mcu && pin && (
-                      <ToggleSwitch checked={Boolean(val)} disabled={editMode} onChange={() => { if (!editMode) onUpdateVirtualPin(mcu.id, pin.pin, !val); }} ariaLabel={widget.title} size="sm" />
+                      <ToggleSwitch checked={Boolean(val)} disabled={editMode || !mcu.online} onChange={() => { if (!editMode && mcu.online) onUpdateVirtualPin(mcu.id, pin.pin, !val); }} ariaLabel={widget.title} size="sm" />
                     )}
                     {widget.type === 'button' && mcu && pin && (
                       <button
                         type="button"
                         onClick={() => {
-                          if (!editMode) onUpdateVirtualPin(mcu.id, pin.pin, getButtonPinValue(widget, pin));
+                          if (!editMode && mcu.online) onUpdateVirtualPin(mcu.id, pin.pin, getButtonPinValue(widget, pin));
                         }}
-                        disabled={editMode}
+                        disabled={editMode || !mcu.online}
                         aria-label={`Activate ${widget.title}`}
                         className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold disabled:opacity-50 disabled:cursor-default"
                       >
@@ -177,7 +188,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          if (window.confirm(`Remove widget ${widget.title}? This action cannot be undone.`)) {
+                          if (window.confirm(`Permanently remove widget ${widget.title}? The underlying hub/device will not be deleted.`)) {
                             onRemoveWidget(widget.id);
                           }
                         }}
@@ -198,10 +209,10 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                       max={numericMax}
                       step={pin.dataType === 'integer' ? 1 : 'any'}
                       value={numericValue}
-                      disabled={editMode}
+                      disabled={editMode || !mcu.online}
                       aria-label={`${widget.title} level`}
                       onChange={(event) => {
-                        if (!editMode) onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value));
+                        if (!editMode && mcu.online) onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value));
                       }}
                       className="min-w-0 flex-1 accent-[#559129] disabled:opacity-50"
                     />

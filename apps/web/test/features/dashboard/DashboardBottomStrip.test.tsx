@@ -55,7 +55,9 @@ describe('DashboardBottomStrip', () => {
     expect(screen.getAllByText('24.5 °C').length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Dimmer' }));
-    expect(confirm).toHaveBeenCalledWith('Remove widget Dimmer? This action cannot be undone.');
+    expect(confirm).toHaveBeenCalledWith(
+      'Permanently remove widget Dimmer? The underlying hub/device will not be deleted.'
+    );
     expect(props.onRemoveWidget).not.toHaveBeenCalled();
 
     confirm.mockReturnValue(true);
@@ -86,7 +88,7 @@ describe('DashboardBottomStrip', () => {
     expect(props.onUpdateVirtualPin).not.toHaveBeenCalled();
   });
 
-  it('shows empty states and handles missing MCU pins and missing button/slider bindings', () => {
+  it('shows empty states, marks missing/offline sources, and disables writes while offline', () => {
     const state = createMockAppState({
       scenes: [],
       widgets: [
@@ -96,13 +98,35 @@ describe('DashboardBottomStrip', () => {
         { id: 'unbound-button', title: 'Unbound Button', type: 'button', mcuId: 'missing-mcu', virtualPin: 'V0', roomId: 'all', accent: 'coral' },
       ],
     });
-    renderStrip({ state, visibleWidgets: state.widgets });
+    const { rerender } = renderStrip({ state, visibleWidgets: state.widgets });
     expect(screen.getByText('No scenes created yet.')).toBeInTheDocument();
     expect(screen.getByText('Missing Pin Stat')).toBeInTheDocument();
+    expect(screen.getAllByText('Source unavailable').length).toBeGreaterThanOrEqual(3);
     expect(screen.getAllByText('--').length).toBeGreaterThan(0);
     expect(screen.queryByRole('slider', { name: 'Unbound Slider level' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Activate Unbound Button' })).toBeNull();
     expect(screen.getByText('Bool Off')).toBeInTheDocument();
+
+    const offlineState = createMockAppState();
+    offlineState.microcontrollers[0].online = false;
+    const onUpdateVirtualPin = vi.fn();
+    rerender(
+      <DashboardBottomStrip
+        state={offlineState}
+        visibleWidgets={offlineState.widgets}
+        editMode={false}
+        onNavigate={vi.fn()}
+        onRunScene={vi.fn()}
+        onOpenAddWidget={vi.fn()}
+        onRemoveWidget={vi.fn()}
+        onUpdateVirtualPin={onUpdateVirtualPin}
+      />
+    );
+    expect(screen.getAllByText('Offline').length).toBeGreaterThan(0);
+    expect(screen.getByRole('switch', { name: 'Living Relay' })).toBeDisabled();
+    expect(screen.getByRole('slider', { name: 'Dimmer level' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Activate Pulse Button' })).toBeDisabled();
+    expect(onUpdateVirtualPin).not.toHaveBeenCalled();
   });
 
   it('renders the no-widget empty state', () => {

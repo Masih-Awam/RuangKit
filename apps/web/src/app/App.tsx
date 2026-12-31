@@ -360,6 +360,7 @@ export default function App() {
           onClose={closeWidgetBuilder}
           onAddWidget={actions.addWidget}
           onNotifyError={notifyFormError}
+          onNavigate={handleSelectTab}
         />
         </Suspense>
       )}
