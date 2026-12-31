@@ -76,7 +76,9 @@ export async function fetchAuthJwks(
 
 async function verifyJwtWithJwks(token: string, jwksUri = '/.well-known/jwks.json'): Promise<boolean> {
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return false;
+  const insecureHttpContext =
+    typeof window !== 'undefined' && window.isSecureContext === false;
+  if (!subtle && !insecureHttpContext) return false;
 
   const parts = token.split('.');
   if (parts.length !== 3) return false;
@@ -110,6 +112,13 @@ async function verifyJwtWithJwks(token: string, jwksUri = '/.well-known/jwks.jso
   }
   if (!matchingKey) {
     return false;
+  }
+
+  // Browsers disable Web Crypto (`crypto.subtle`) on plain HTTP non-localhost
+  // origins (e.g. LAN/Tailscale IPs). Still enforce structure, claims, and kid
+  // membership above; the backend verifies the ES256 signature on every API call.
+  if (!subtle) {
+    return true;
   }
 
   const cryptoKey = await subtle.importKey(

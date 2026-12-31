@@ -104,8 +104,13 @@ describe('server/application/AuthUseCases', () => {
       expect(rBad.status).toBe(422);
       expect(rBad.fieldErrors?.name).toBeTruthy();
       expect(rBad.fieldErrors?.email).toBeTruthy();
-      expect(rBad.fieldErrors?.password).toBeTruthy();
+      expect(rBad.fieldErrors?.password).toBe('Password must be 8-128 characters.');
     }
+
+    const rSeven = await auth.register({ name: 'Seven', email: 'seven@ruangkit.io', password: '1234567' });
+    expect(rSeven.ok).toBe(false);
+    const rEight = await auth.register({ name: 'Eight', email: 'eight@ruangkit.io', password: '12345678' });
+    expect(rEight.ok).toBe(true);
 
     const rOk = await auth.register({
       name: 'Faris',

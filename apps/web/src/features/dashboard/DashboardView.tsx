@@ -2,35 +2,26 @@ import React from 'react';
 import {
   Activity,
   ArrowUpRight,
-  Cpu,
   Droplets,
   Gauge,
   LayoutGrid,
   Lightbulb,
   Minus,
   Plus,
-  Power,
   SlidersHorizontal,
   Sparkles,
   Thermometer,
-  Trash2,
   TrendingUp,
   Wind,
   Zap,
 } from 'lucide-react';
-import { AppState, DashboardWidget, Device, Scene, VirtualPin } from '@ruangkit/contracts';
-import type { NavTab } from '../../shared/navigation.ts';
-import { calculateActiveWatts, calculateEnergySummary } from '../../shared/utils/iotHelpers.ts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
-import {
-  getAccentStyle,
-  getButtonPinValue,
-  getDeviceIcon,
-  getDeviceSummary,
-  getSceneIcon,
-} from './helpers.ts';
+import { DashboardBottomStrip } from './DashboardBottomStrip.tsx';
+import { DashboardCustomizePanel, RemoveCardButton } from './DashboardCustomizePanel.tsx';
+import { getDeviceIcon, getDeviceSummary } from './helpers.ts';
 import { buildDashboardModel } from './model.ts';
 import type { DashboardViewProps } from './types.ts';
+import { useDashboardLayout, type DashboardCardId } from './useDashboardLayout.ts';
 
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -52,18 +43,91 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
 }) => {
   const m = buildDashboardModel(state, selectedRoomId);
+  const layout = useDashboardLayout();
+
+  const showHero = layout.isVisible('hero');
+  const showPowerLoad = layout.isVisible('power_load');
+  const showPowerConsumption = layout.isVisible('power_consumption');
+  const showRow1 = showHero || showPowerLoad || showPowerConsumption;
+
+  const metricTiles: Array<{
+    id: DashboardCardId;
+    title: string;
+    value: string;
+    unit: string;
+    icon: typeof Thermometer;
+    onOpen: () => void;
+  }> = [
+    {
+      id: 'indoor_climate' as const,
+      title: 'Indoor Climate',
+      value: `${m.liveTemp}`,
+      unit: '°C',
+      icon: Thermometer,
+      onOpen: () => onNavigate('hardware'),
+    },
+    {
+      id: 'air_moisture' as const,
+      title: 'Air Moisture',
+      value: `${m.liveHumidity}`,
+      unit: '%',
+      icon: Droplets,
+      onOpen: () => onNavigate('hardware'),
+    },
+    {
+      id: 'active_nodes' as const,
+      title: 'Active Nodes',
+      value: `${m.activeDevicesCount}`,
+      unit: `/${m.visibleDevices.length}`,
+      icon: Lightbulb,
+      onOpen: () => onNavigate('devices'),
+    },
+    {
+      id: 'grid_voltage' as const,
+      title: 'Grid Voltage',
+      value: `${m.liveVolt}`,
+      unit: 'V',
+      icon: Activity,
+      onOpen: () => onNavigate('energy'),
+    },
+  ].filter((tile) => layout.isVisible(tile.id));
+  const showTrend = layout.isVisible('telemetry_trend');
+  const showCo2 = layout.isVisible('air_co2');
+  const showRow2 = metricTiles.length > 0 || showTrend || showCo2;
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-24 md:pb-6 rk-animate-in">
+      {customizeMode && (
+        <DashboardCustomizePanel
+          hiddenCards={layout.hiddenCards}
+          onShowCard={layout.showCard}
+          onResetCards={layout.resetCards}
+          heroImage={layout.heroImage}
+          isCustomHeroImage={layout.isCustomHeroImage}
+          onSetHeroImage={layout.setHeroImage}
+          onResetHeroImage={layout.resetHeroImage}
+          onDone={onToggleCustomize}
+        />
+      )}
+
       {/* Row 1: Hero Architectural Living Room Card + Power & Energy Stack */}
+      {showRow1 && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Hero Card (8 cols) */}
+        {showHero && (
         <section
           aria-label="Home climate overview"
-          className="lg:col-span-8 relative rounded-[24px] overflow-hidden min-h-[330px] sm:min-h-[380px] rk-pill-shadow flex items-center justify-center p-4 sm:p-6 bg-[#DCE6DD] dark:bg-[#19231D]"
+          className={`${showPowerLoad || showPowerConsumption ? 'lg:col-span-8' : 'lg:col-span-12'} relative rounded-[24px] overflow-hidden min-h-[330px] sm:min-h-[380px] rk-pill-shadow flex items-center justify-center p-4 sm:p-6 bg-[#DCE6DD] dark:bg-[#19231D]`}
         >
+          {customizeMode && (
+            <RemoveCardButton
+              label="Home Climate Hero"
+              onRemove={() => layout.hideCard('hero')}
+              className="absolute top-3.5 right-3.5"
+            />
+          )}
           <img
-            src="/src/assets/images/living_room_cam_1797130440409.jpg"
+            src={layout.heroImage}
             alt="RuangKit smart living space"
             className="absolute inset-0 w-full h-full object-cover select-none"
           />
@@ -161,11 +225,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
         </section>
+        )}
 
         {/* Right Stack: Power Flow & Energy Consumption (4 cols) */}
-        <div className="lg:col-span-4 flex flex-col gap-4">
+        {(showPowerLoad || showPowerConsumption) && (
+        <div className={`${showHero ? 'lg:col-span-4' : 'lg:col-span-12'} flex flex-col gap-4`}>
           {/* Card 1: Power Load (Segmented Vertical Pills) */}
-          <section className="rk-card rk-card-hover p-5 flex-1 flex flex-col justify-between">
+          {showPowerLoad && (
+          <section className="rk-card rk-card-hover p-5 flex-1 flex flex-col justify-between relative">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0">
@@ -175,14 +242,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   Power Load
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('energy')}
-                aria-label="Open Energy details"
-                className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
-              >
-                <ArrowUpRight className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {customizeMode && (
+                  <RemoveCardButton label="Power Load" onRemove={() => layout.hideCard('power_load')} />
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('energy')}
+                  aria-label="Open Energy details"
+                  className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-2 flex items-baseline justify-between gap-2">
@@ -211,8 +283,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               })}
             </div>
           </section>
+          )}
 
           {/* Card 2: Energy Consumption (Multi-Column Color Bars) */}
+          {showPowerConsumption && (
           <section className="rk-card rk-card-hover p-5 flex-1 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -223,14 +297,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   Power Consumption
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('energy')}
-                aria-label="View power consumption"
-                className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
-              >
-                <ArrowUpRight className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {customizeMode && (
+                  <RemoveCardButton
+                    label="Power Consumption"
+                    onRemove={() => layout.hideCard('power_consumption')}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('energy')}
+                  aria-label="View power consumption"
+                  className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-2 flex items-baseline justify-between gap-2 flex-wrap">
@@ -275,47 +357,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ))}
             </div>
           </section>
+          )}
         </div>
+        )}
       </div>
+      )}
 
-      {/* Row 2: 2x2 Crisp Metric Cards + Grouped Trend Chart + Air CO2 Curve */}
+      {/* Row 2: Metric Cards + Grouped Trend Chart + Air CO2 Curve */}
+      {showRow2 && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left 2x2 Metric Grid (4 cols) */}
-        <div className="lg:col-span-4 grid grid-cols-2 gap-4">
-          {[
-            {
-              title: 'Indoor Climate',
-              value: `${m.liveTemp}`,
-              unit: '°C',
-              icon: Thermometer,
-              onOpen: () => onNavigate('hardware'),
-            },
-            {
-              title: 'Air Moisture',
-              value: `${m.liveHumidity}`,
-              unit: '%',
-              icon: Droplets,
-              onOpen: () => onNavigate('hardware'),
-            },
-            {
-              title: 'Active Nodes',
-              value: `${m.activeDevicesCount}`,
-              unit: `/${m.visibleDevices.length}`,
-              icon: Lightbulb,
-              onOpen: () => onNavigate('devices'),
-            },
-            {
-              title: 'Grid Voltage',
-              value: `${m.liveVolt}`,
-              unit: 'V',
-              icon: Activity,
-              onOpen: () => onNavigate('energy'),
-            },
-          ].map((tile) => {
+        {metricTiles.length > 0 && (
+        <div className={`${showTrend || showCo2 ? 'lg:col-span-4' : 'lg:col-span-12'} grid grid-cols-2 gap-4`}>
+          {metricTiles.map((tile) => {
             const Icon = tile.icon;
             return (
               <div
-                key={tile.title}
+                key={tile.id}
                 onClick={tile.onOpen}
                 role="button"
                 tabIndex={0}
@@ -325,15 +383,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     tile.onOpen();
                   }
                 }}
-                className="rk-card rk-card-hover p-4 sm:p-5 flex flex-col justify-between min-h-[144px]"
+                className="rk-card rk-card-hover p-4 sm:p-5 flex flex-col justify-between min-h-[144px] relative"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0">
-                    <Icon className="w-4 h-4" />
-                  </span>
-                  <span className="text-xs sm:text-[13px] font-medium text-[#142217] dark:text-[#EEF4EF] truncate">
-                    {tile.title}
-                  </span>
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] flex items-center justify-center shrink-0">
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <span className="text-xs sm:text-[13px] font-medium text-[#142217] dark:text-[#EEF4EF] truncate">
+                      {tile.title}
+                    </span>
+                  </div>
+                  {customizeMode && (
+                    <RemoveCardButton label={tile.title} onRemove={() => layout.hideCard(tile.id)} />
+                  )}
                 </div>
 
                 <div className="flex items-end justify-between gap-2 mt-4">
@@ -351,9 +414,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             );
           })}
         </div>
+        )}
 
         {/* Middle Telemetry Trend Card (5 cols) */}
-        <section className="lg:col-span-5 rk-card rk-card-hover p-5 flex flex-col justify-between min-h-[304px]">
+        {showTrend && (
+        <section className={`${showCo2 && metricTiles.length > 0 ? 'lg:col-span-5' : showCo2 || metricTiles.length > 0 ? 'lg:col-span-8' : 'lg:col-span-12'} rk-card rk-card-hover p-5 flex flex-col justify-between min-h-[304px]`}>
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -364,14 +429,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   Telemetry Trend
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('energy')}
-                aria-label="View telemetry trend"
-                className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
-              >
-                <ArrowUpRight className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {customizeMode && (
+                  <RemoveCardButton
+                    label="Telemetry Trend"
+                    onRemove={() => layout.hideCard('telemetry_trend')}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('energy')}
+                  aria-label="View telemetry trend"
+                  className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-2 flex items-baseline gap-2">
@@ -407,9 +480,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ))}
           </div>
         </section>
+        )}
 
         {/* Right Air CO2 Card (3 cols) */}
-        <section className="lg:col-span-3 rk-card rk-card-hover p-5 flex flex-col justify-between min-h-[304px]">
+        {showCo2 && (
+        <section className={`${showTrend && metricTiles.length > 0 ? 'lg:col-span-3' : showTrend || metricTiles.length > 0 ? 'lg:col-span-4' : 'lg:col-span-12'} rk-card rk-card-hover p-5 flex flex-col justify-between min-h-[304px]`}>
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -418,14 +493,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </span>
                 <span className="text-sm font-medium text-[#142217] dark:text-[#EEF4EF] truncate">Air CO₂</span>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('hardware')}
-                aria-label="Inspect Air Quality sensor"
-                className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
-              >
-                <ArrowUpRight className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {customizeMode && (
+                  <RemoveCardButton label="Air CO₂" onRemove={() => layout.hideCard('air_co2')} />
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('hardware')}
+                  aria-label="Inspect Air Quality sensor"
+                  className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {m.hasLiveCo2 ? (
@@ -461,7 +541,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
         </section>
+        )}
       </div>
+      )}
 
       {/* Room Filter Bar + Quick Devices & Scenes */}
       <section aria-label="Room controls" className="space-y-3 pt-1">
@@ -515,7 +597,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
-              {customizeMode ? 'Done' : 'Edit Pins'}
+              {customizeMode ? 'Done' : 'Customize'}
             </button>
             <button
               type="button"
@@ -606,181 +688,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Bottom Strip: Quick Scenes + Pinned Controls */}
       {(state.scenes.length > 0 || m.visibleWidgets.length > 0 || customizeMode) && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Quick Scenes */}
-          <section className="lg:col-span-4 rk-card p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">Scenes</h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('automations')}
-                className="text-xs font-medium text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white"
-              >
-                Manage
-              </button>
-            </div>
-            {state.scenes.length === 0 ? (
-              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-5 text-center">
-                <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">No scenes created yet.</p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {state.scenes.slice(0, 4).map((scene) => (
-                  <button
-                    key={scene.id}
-                    type="button"
-                    onClick={() => onRunScene(scene.id)}
-                    className="w-full rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${getAccentStyle(
-                          scene.accent
-                        )}`}
-                      >
-                        <span data-scene-icon={scene.icon}>
-                          {React.createElement(getSceneIcon(scene.icon), { className: 'w-4 h-4' })}
-                        </span>
-                      </span>
-                      <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
-                        {scene.name}
-                      </span>
-                    </div>
-                    <span className="text-xs font-semibold text-[#559129] dark:text-[#8CE63C] shrink-0">
-                      Run
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Pinned Virtual Pins */}
-          <section className="lg:col-span-8 rk-card p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
-                Pinned Telemetry
-              </h2>
-              <button
-                type="button"
-                onClick={onOpenAddWidget}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
-              >
-                <Plus className="w-3.5 h-3.5" /> Pin Control
-              </button>
-            </div>
-            {m.visibleWidgets.length === 0 ? (
-              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-6 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
-                No pinned telemetry widgets yet.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {m.visibleWidgets.map((widget) => {
-                  const mcu = state.microcontrollers.find((m) => m.id === widget.mcuId);
-                  const pin = mcu?.pins.find((p) => p.pin === widget.virtualPin);
-                  const val = pin?.value;
-                  const numericMin = widget.min ?? pin?.min ?? 0;
-                  const numericMaxCandidate = widget.max ?? pin?.max ?? 100;
-                  const numericMax = numericMaxCandidate > numericMin ? numericMaxCandidate : numericMin + 1;
-                  const parsedValue = typeof val === 'number'
-                    ? val
-                    : typeof val === 'string' && val.trim() !== ''
-                      ? Number(val)
-                      : Number.NaN;
-                  const numericValue = Number.isFinite(parsedValue)
-                    ? Math.max(numericMin, Math.min(numericMax, parsedValue))
-                    : numericMin;
-                  const widgetIcon = widget.type === 'toggle'
-                    ? Cpu
-                    : widget.type === 'slider'
-                      ? SlidersHorizontal
-                      : widget.type === 'gauge'
-                        ? Gauge
-                        : widget.type === 'button'
-                          ? Power
-                          : Sparkles;
-                  const WidgetIcon = widgetIcon;
-                  return (
-                    <div key={widget.id} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${getAccentStyle(widget.accent)}`}>
-                            <WidgetIcon className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{widget.title}</div>
-                            <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
-                              {typeof val === 'boolean'
-                                ? val ? 'ON' : 'OFF'
-                                : val !== undefined ? `${val} ${widget.unit ?? pin?.unit ?? ''}`.trim() : '--'}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {widget.type === 'toggle' && mcu && pin && (
-                            <ToggleSwitch checked={Boolean(val)} onChange={() => onUpdateVirtualPin(mcu.id, pin.pin, !val)} ariaLabel={widget.title} size="sm" />
-                          )}
-                          {widget.type === 'button' && mcu && pin && (
-                            <button
-                              type="button"
-                              onClick={() => onUpdateVirtualPin(mcu.id, pin.pin, getButtonPinValue(widget, pin))}
-                              aria-label={`Activate ${widget.title}`}
-                              className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold"
-                            >
-                              Activate
-                            </button>
-                          )}
-                          {customizeMode && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (window.confirm(`Remove widget ${widget.title}? This action cannot be undone.`)) {
-                                  onRemoveWidget(widget.id);
-                                }
-                              }}
-                              aria-label={`Remove ${widget.title}`}
-                              className="w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {widget.type === 'slider' && mcu && pin && (
-                        <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
-                          <span className="tabular-nums">{numericMin}</span>
-                          <input
-                            type="range"
-                            min={numericMin}
-                            max={numericMax}
-                            step={pin.dataType === 'integer' ? 1 : 'any'}
-                            value={numericValue}
-                            aria-label={`${widget.title} level`}
-                            onChange={(event) => onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value))}
-                            className="min-w-0 flex-1 accent-[#559129]"
-                          />
-                          <span className="tabular-nums">{numericMax} {widget.unit ?? pin.unit ?? ''}</span>
-                        </label>
-                      )}
-                      {widget.type === 'gauge' && pin && (
-                        <div
-                          role="meter"
-                          aria-label={widget.title}
-                          aria-valuemin={numericMin}
-                          aria-valuemax={numericMax}
-                          aria-valuenow={numericValue}
-                          className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
-                        >
-                          <div className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C]" style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }} />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
+        <DashboardBottomStrip
+          state={state}
+          visibleWidgets={m.visibleWidgets}
+          customizeMode={customizeMode}
+          onNavigate={onNavigate}
+          onRunScene={onRunScene}
+          onOpenAddWidget={onOpenAddWidget}
+          onRemoveWidget={onRemoveWidget}
+          onUpdateVirtualPin={onUpdateVirtualPin}
+        />
       )}
     </div>
   );
