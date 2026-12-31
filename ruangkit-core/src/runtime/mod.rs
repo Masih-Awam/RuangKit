@@ -3,6 +3,7 @@
 
 pub mod adapters;
 pub mod command;
+pub mod command_utils;
 pub mod ir;
 pub mod northbound_host;
 pub mod operations;
