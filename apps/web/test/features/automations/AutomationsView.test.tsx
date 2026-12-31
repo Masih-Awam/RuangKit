@@ -40,10 +40,12 @@ describe('src/components/views/AutomationsView', () => {
       />
     );
 
-    // Scenes strip actions
-    fireEvent.click(screen.getByRole('button', { name: 'Morning' }));
+    // Scenes strip actions: scene name is passive, only explicit Run executes.
+    expect(screen.queryByRole('button', { name: 'Morning' })).toBeNull();
+    fireEvent.click(screen.getByText('Morning'));
+    expect(onRunScene).not.toHaveBeenCalled();
     fireEvent.click(screen.getAllByRole('button', { name: 'Run' })[0]);
-    expect(onRunScene).toHaveBeenCalledTimes(2);
+    expect(onRunScene).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Delete scene Morning' }));
     expect(onDeleteScene).toHaveBeenCalledWith('scn-1');
 

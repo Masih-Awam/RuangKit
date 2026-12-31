@@ -380,16 +380,12 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             {state.scenes.map((scene) => (
               <div key={scene.id} className="rk-card rk-card-hover p-4 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onRunScene(scene.id)}
-                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
-                >
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <Sparkles className="w-4 h-4 text-[#559129] dark:text-[#8CE63C] shrink-0" />
                   <span className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
                     {scene.name}
                   </span>
-                </button>
+                </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
