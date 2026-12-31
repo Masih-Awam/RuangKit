@@ -619,10 +619,14 @@ export function normalizeRemovedDeviceKey(key: string): string {
       : parsed.protocol === 'zigbee2mqtt'
         ? { ieeeAddress: parsed.nativeId }
         : { mqttTopic: parsed.nativeId };
+  // Legacy colon keys omitted Tuya mode; infer it from the adapter protocol without merging Local/Cloud.
+  const mode =
+    parsed.mode ||
+    (parsed.protocol === 'tuya_local' ? 'local' : parsed.protocol === 'tuya_cloud' ? 'cloud' : '');
   return deviceRemovalKey({
     coreId: parsed.coreId,
     protocol: parsed.protocol as IntegrationProtocol,
-    tuyaMode: parsed.mode as 'local' | 'cloud' | undefined,
+    tuyaMode: mode as 'local' | 'cloud' | undefined,
     ...nativeField,
   });
 }

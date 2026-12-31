@@ -11,12 +11,26 @@ import { isTuyaControlDevice, resolveTuyaControlCapability } from './tuyaCanonic
 
 export type PowerCommand =
   | { kind: 'tuya'; capability: TuyaMappedCapability }
-  | { kind: 'zigbee'; target: string }
+  | {
+      kind: 'zigbee';
+      target: string;
+      /** Verified native Z2M property from Core exposes mapping; never invented from capability ID. */
+      property: string;
+      endpoint?: string;
+      onValue?: string;
+      offValue?: string;
+    }
   | { kind: 'mqtt'; topic: string; key: string };
 
 export type LevelCommand =
   | { kind: 'tuya'; capability: TuyaMappedCapability; value: number }
-  | { kind: 'zigbee'; target: string; payload: Record<string, unknown> }
+  | {
+      kind: 'zigbee';
+      target: string;
+      property: string;
+      endpoint?: string;
+      payload: Record<string, unknown>;
+    }
   | { kind: 'mqtt'; topic: string; payload: Record<string, unknown> };
 
 /** Explicitly bound devices must be commanded through their owning Core, never an active Core fallback. */
@@ -67,22 +81,56 @@ function validateCapabilityRange(cap: TuyaMappedCapability, value: number): void
   validateCapabilityEnum(cap, value);
 }
 
-function findLevelCapability(device: Device): TuyaMappedCapability | undefined {
-  return authoritativeCapabilities(device)?.find(
+function writableCapabilities(device: Device, ids: readonly string[]): TuyaMappedCapability[] {
+  return (authoritativeCapabilities(device) ?? []).filter(
     (cap) =>
-      cap.id === 'brightness' ||
-      cap.id === 'level'
+      ids.includes(cap.id) &&
+      (cap.kind === undefined || cap.kind === 'property') &&
+      (cap.access === 'read_write' || cap.access === 'write_only')
   );
 }
 
+/** Selects a single verified writable capability; ambiguous multi-endpoint exposes are rejected. */
+function resolveZigbeeCapability(device: Device, kind: 'power' | 'level'): TuyaMappedCapability {
+  const caps = writableCapabilities(device, kind === 'power' ? ['power'] : ['brightness', 'level']);
+  if (caps.length > 1) {
+    throw new AppError(
+      409,
+      'Conflict',
+      `Ambiguous multi-endpoint Zigbee ${kind} capability; explicit endpoint selection is required.`,
+      'zigbee-endpoint-ambiguous'
+    );
+  }
+  const cap = caps[0];
+  if (!cap) {
+    throw validationError(
+      kind === 'power' ? 'This device does not support remote switching.' : 'This device does not support level control.',
+      { deviceId: 'Device has no verified writable Zigbee capability.' }
+    );
+  }
+  return cap;
+}
+
+function verifiedNativeProperty(cap: TuyaMappedCapability, kind: string): string {
+  const property = typeof cap.mapping?.property === 'string' ? cap.mapping.property.trim() : '';
+  if (!property) {
+    throw new AppError(
+      409,
+      'Conflict',
+      `Zigbee ${kind} capability has no verified native property mapping.`,
+      'zigbee-mapping-missing'
+    );
+  }
+  return property;
+}
+
 /** Resolves the native command range from explicit mapping or Core's verified percent conversion. */
-function nativeLevelRange(device: Device): { min: number; max: number } {
+function nativeLevelRange(cap: TuyaMappedCapability | undefined, device: Device): { min: number; max: number } {
   const mapping = device.commandMapping;
   const scale = mapping?.levelScale;
   if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) {
     return { min: 0, max: scale };
   }
-  const cap = findLevelCapability(device);
   const native = cap?.mapping;
   if (
     native &&
@@ -116,7 +164,14 @@ export function resolvePowerCommand(device: Device): PowerCommand {
     if (!device.ieeeAddress) {
       throw validationError('This device does not support remote switching.', { deviceId: 'Device has no Zigbee IEEE binding.' });
     }
-    return { kind: 'zigbee', target: device.ieeeAddress };
+    const cap = resolveZigbeeCapability(device, 'power');
+    const property = verifiedNativeProperty(cap, 'power');
+    const onValue = typeof cap.mapping?.onValue === 'string' ? cap.mapping.onValue : 'ON';
+    const offValue = typeof cap.mapping?.offValue === 'string' ? cap.mapping.offValue : 'OFF';
+    return {
+      kind: 'zigbee', target: device.ieeeAddress, property,
+      ...(cap.endpoint ? { endpoint: cap.endpoint } : {}), onValue, offValue,
+    };
   }
   const key = device.commandMapping?.power || device.commandKey;
   if (!device.commandTopic || !key) {
@@ -153,15 +208,16 @@ export function resolveLevelCommand(device: Device, rawLevel: unknown): LevelCom
     throw validationError('This device does not support level control.', { level: 'Device has no writable level capability.' });
   }
   const key = device.commandMapping?.level;
-  const cap = findLevelCapability(device);
-  const zigbeeAuthorized = device.protocol === 'zigbee2mqtt' && Boolean(cap && device.ieeeAddress);
+  const zigbeeAuthorized = device.protocol === 'zigbee2mqtt' && Boolean(device.ieeeAddress);
+  const cap = zigbeeAuthorized ? resolveZigbeeCapability(device, 'level') : writableCapabilities(device, ['brightness', 'level'])[0];
   if (!zigbeeAuthorized && (!device.commandTopic || !key)) {
     throw validationError(
       cap ? 'This device has no configured level command path.' : 'This device does not support level control.',
       { level: 'Device has no configured level command path.' }
     );
   }
-  const range = nativeLevelRange(device);
+  const nativeProperty = zigbeeAuthorized ? verifiedNativeProperty(cap, 'level') : undefined;
+  const range = nativeLevelRange(cap, device);
   const native = Math.round(range.min + (level / 100) * (range.max - range.min));
   const mapping = device.commandMapping;
   if (typeof mapping?.min === 'number' && native < mapping.min) {
@@ -185,7 +241,11 @@ export function resolveLevelCommand(device: Device, rawLevel: unknown): LevelCom
     validateCapabilityEnum(cap, level);
   }
   if (zigbeeAuthorized) {
-    return { kind: 'zigbee', target: device.ieeeAddress!, payload: { brightness: native } };
+    return {
+      kind: 'zigbee', target: device.ieeeAddress!, property: nativeProperty!,
+      ...(cap.endpoint ? { endpoint: cap.endpoint } : {}),
+      payload: { [nativeProperty!]: native },
+    };
   }
   return { kind: 'mqtt', topic: device.commandTopic!, payload: { [key!]: native } };
 }
@@ -198,7 +258,8 @@ export async function publishPowerCommand(
   traceparent: string
 ): Promise<void> {
   if (command.kind === 'zigbee') {
-    await core.sendZigbeeCommand(command.target, { state: nextOn ? 'ON' : 'OFF' }, traceparent);
+    const value = nextOn ? (command.onValue ?? 'ON') : (command.offValue ?? 'OFF');
+    await core.sendZigbeeCommand(command.target, { [command.property]: value }, traceparent);
     return;
   }
   await core.publishMqtt(command.topic, { [command.key]: nextOn }, traceparent);

@@ -287,6 +287,32 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
     ctx.db.close();
   });
 
+  it('restores legacy colon Tuya tombstones with inferred mode while keeping Local and Cloud separate', async () => {
+    const core = makeMockCoreClient('core-1');
+    vi.mocked(core.syncState).mockResolvedValue({
+      ...EMPTY_SNAPSHOT,
+      tuyaDevices: [{ deviceId: 'native-tuya', version: '3.3', online: true, dps: { '1': true }, lastSuccessAt: '2026-01-01T00:20:00Z' }],
+      tuyaCloudDevices: [{ id: 'native-tuya', name: 'Cloud', category: 'cz', online: true, status: [{ code: 'switch_1', value: false }], updatedAtIso: '2026-01-01T00:20:00Z' }],
+    });
+    const ctx = setupWorkspace([core]);
+    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const localKey = 'core-1:tuya_local:native-tuya';
+    const cloudKey = 'core-1:tuya_cloud:native-tuya';
+    ctx.wsRepo.set('u1', { ...base, removedDeviceKeys: [localKey, cloudKey] });
+
+    const localRestored = await ctx.uc.executeCommand('u1', 'device:reimport', { key: localKey, forceReimport: true });
+    expect(localRestored.removedDeviceKeys).not.toContain(localKey);
+    expect(localRestored.removedDeviceKeys).toContain(cloudKey);
+    expect(localRestored.devices.find((d) => d.protocol === 'tuya_local' && d.tuyaDeviceId === 'native-tuya')?.tuyaMode).toBe('local');
+    expect(localRestored.devices.some((d) => d.protocol === 'tuya_cloud')).toBe(false);
+
+    const cloudRestored = await ctx.uc.executeCommand('u1', 'device:reimport', { key: cloudKey, forceReimport: true });
+    expect(cloudRestored.removedDeviceKeys).toEqual([]);
+    expect(cloudRestored.devices.find((d) => d.protocol === 'tuya_cloud' && d.tuyaDeviceId === 'native-tuya')?.tuyaMode).toBe('cloud');
+    expect(cloudRestored.devices.filter((d) => d.tuyaDeviceId === 'native-tuya')).toHaveLength(2);
+    ctx.db.close();
+  });
+
   it('rejects non-MQTT restore when cached inventory matches but the mapper fails to project the exact binding', async () => {
     const core = makeMockCoreClient('core-1');
     vi.mocked(core.syncState).mockResolvedValue({

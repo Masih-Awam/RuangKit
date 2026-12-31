@@ -189,7 +189,7 @@ describe('server/application/WorkspaceUseCases - canonical Tuya control', () => 
     wsRepo.set('u1', {
       ...state,
       devices: state.devices.map((d) => d.id === zb.id
-        ? { ...d, capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean' }] }
+        ? { ...d, capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } }] }
         : d),
     });
     await uc.executeCommand('u1', 'device:toggle', { deviceId: zb.id });

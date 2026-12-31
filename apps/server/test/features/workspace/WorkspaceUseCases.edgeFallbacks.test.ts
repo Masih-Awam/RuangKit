@@ -261,8 +261,8 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           commandTopic: 'zigbee2mqtt/ZB Fallback/set',
           ieeeAddress: '0xzbnoname',
           capabilities: [
-            { id: 'power', access: 'read_write', valueType: 'boolean' },
-            { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+            { id: 'power', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } },
+            { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, mapping: { property: 'brightness' } },
           ],
           coreId: '',
         },
