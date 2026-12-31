@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Cloud, Eye, EyeOff, Lock, Server, User, X } from 'lucide-react';
-import type { CloudMqttBrokerState } from '@ruangkit/contracts';
+import type { ActivityLog, CloudMqttBrokerState } from '@ruangkit/contracts';
 import { validateBrokerUrl } from '../../shared/utils/secureUrls.ts';
 
 interface MqttConnectModalProps {
   open: boolean;
   cloudMqtt?: CloudMqttBrokerState;
+  activityLogs?: readonly ActivityLog[];
   onClose: () => void;
   onConfigureCloud: (payload: {
     brokerUrl: string;
@@ -18,9 +19,15 @@ interface MqttConnectModalProps {
   onNotifyError: (title: string, message?: string) => void;
 }
 
+type SubmitFeedback =
+  | { kind: 'idle' }
+  | { kind: 'pending'; prevLogId?: string; prevError?: string; submittedAt: number }
+  | { kind: 'saved'; message: string; tone: 'success' | 'warning' | 'error' };
+
 export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
   open,
   cloudMqtt,
+  activityLogs = [],
   onClose,
   onConfigureCloud,
   onNotifyError,
@@ -33,6 +40,11 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
   const [clientGroup, setClientGroup] = useState('ruangkit-cloud');
   const [useSharedSub, setUseSharedSub] = useState(true);
   const [error, setError] = useState('');
+  const [submitState, setSubmitState] = useState<SubmitFeedback>({ kind: 'idle' });
+
+  const latestBrokerLog = activityLogs.find(
+    (entry) => entry.deviceOrPlace === 'Cloud MQTT Broker'
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -43,7 +55,44 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
     setCloudPass('');
     setClearCredentials(false);
     setShowPass(false);
+    setSubmitState({ kind: 'idle' });
   }, [open, cloudMqtt?.brokerUrl, cloudMqtt?.clientGroup, cloudMqtt?.useSharedSub]);
+
+  useEffect(() => {
+    if (!open || submitState.kind !== 'pending') return;
+    if (cloudMqtt?.error && cloudMqtt.error !== submitState.prevError) {
+      setSubmitState({ kind: 'saved', message: cloudMqtt.error, tone: 'error' });
+      return;
+    }
+    if (latestBrokerLog && latestBrokerLog.id !== submitState.prevLogId) {
+      if (latestBrokerLog.badgeTone === 'red') {
+        setSubmitState({
+          kind: 'saved',
+          message: latestBrokerLog.statusLabel,
+          tone: 'error',
+        });
+      } else if (latestBrokerLog.badgeTone === 'yellow') {
+        setSubmitState({
+          kind: 'saved',
+          message: `${latestBrokerLog.statusLabel}. Broker config saved, but some Cores failed to sync.`,
+          tone: 'warning',
+        });
+      } else if (cloudMqtt?.status === 'connected') {
+        setSubmitState({
+          kind: 'saved',
+          message: 'Broker connected.',
+          tone: 'success',
+        });
+      } else {
+        const liveStatus = cloudMqtt?.status || 'unconfigured';
+        setSubmitState({
+          kind: 'saved',
+          message: `Settings saved (${latestBrokerLog.statusLabel}). Live status: ${liveStatus}.`,
+          tone: 'success',
+        });
+      }
+    }
+  }, [cloudMqtt?.error, cloudMqtt?.status, latestBrokerLog, open, submitState]);
 
   useEffect(() => {
     if (!open) return;
@@ -75,6 +124,12 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
       return;
     }
     setError('');
+    setSubmitState({
+      kind: 'pending',
+      prevLogId: latestBrokerLog?.id,
+      prevError: cloudMqtt?.error,
+      submittedAt: Date.now(),
+    });
     onConfigureCloud({
       brokerUrl: validation.url,
       username: clearCredentials ? undefined : cloudUser.trim() || undefined,
@@ -85,7 +140,6 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
     });
     setCloudPass('');
     setClearCredentials(false);
-    onClose();
   };
 
   const brokerValidation = cloudUrl.trim() ? validateBrokerUrl(cloudUrl) : null;
@@ -282,20 +336,53 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
             </p>
           </div>
 
-          {!error && cloudMqtt?.error && (
+          {submitState.kind === 'pending' && (
+            <p
+              role="status"
+              className="rounded-xl bg-[#EFF4F0] dark:bg-[#232F28] px-3 py-2 text-xs text-[#142217] dark:text-[#EEF4EF] font-medium"
+            >
+              Saving broker settings… Waiting for server response.
+            </p>
+          )}
+          {submitState.kind === 'saved' && (
+            <p
+              role={submitState.tone === 'error' ? 'alert' : 'status'}
+              className={`rounded-xl px-3 py-2 text-xs font-medium break-words ${
+                submitState.tone === 'error'
+                  ? 'bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5]'
+                  : submitState.tone === 'warning'
+                    ? 'bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D]'
+                    : 'bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635]'
+              }`}
+            >
+              {submitState.message}
+            </p>
+          )}
+
+          {!error && submitState.kind === 'idle' && cloudMqtt?.error && (
             <p role="alert" className="text-xs text-[#D9482B] break-words">
               {cloudMqtt.error}
             </p>
           )}
         </div>
 
-        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A]">
+        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A] flex items-center gap-2">
           <button
             type="submit"
-            className="w-full py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors"
+            disabled={submitState.kind === 'pending'}
+            className="flex-1 py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors disabled:opacity-50"
           >
-            Save Cloud Broker
+            {submitState.kind === 'pending' ? 'Saving…' : 'Save Cloud Broker'}
           </button>
+          {submitState.kind === 'saved' && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+            >
+              Done
+            </button>
+          )}
         </div>
       </form>
     </div>

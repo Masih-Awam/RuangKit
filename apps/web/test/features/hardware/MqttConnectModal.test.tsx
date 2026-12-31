@@ -88,7 +88,8 @@ describe('src/components/modals/MqttConnectModal', () => {
       clientGroup: 'grp-1',
       useSharedSub: true,
     });
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).toHaveTextContent(/Saving broker settings/i);
 
     // Submit with blank optional user/pass/group
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: '' } });
@@ -101,6 +102,66 @@ describe('src/components/modals/MqttConnectModal', () => {
       clientGroup: 'ruangkit-cloud',
       useSharedSub: true,
     });
+  });
+
+  it('shows propagation warning when server logs yellow badge after saving broker settings', () => {
+    const onClose = vi.fn();
+    const onConfigureCloud = vi.fn();
+    const { rerender } = render(
+      <MqttConnectModal
+        open
+        cloudMqtt={{
+          status: 'disconnected',
+          brokerUrl: 'mqtts://broker.emqx.io:8883',
+          usernameSet: false,
+          clientGroup: 'ruangkit-cloud',
+          useSharedSub: true,
+          connectedCoreKeys: [],
+          messageCount: 0,
+        }}
+        activityLogs={[]}
+        onClose={onClose}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    fireEvent.submit(screen.getByRole('button', { name: 'Save Cloud Broker' }).closest('form')!);
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server response/i);
+    expect(onClose).not.toHaveBeenCalled();
+
+    rerender(
+      <MqttConnectModal
+        open
+        cloudMqtt={{
+          status: 'disconnected',
+          brokerUrl: 'mqtts://broker.emqx.io:8883',
+          usernameSet: false,
+          clientGroup: 'ruangkit-cloud',
+          useSharedSub: true,
+          connectedCoreKeys: [],
+          messageCount: 0,
+        }}
+        activityLogs={[
+          {
+            id: 'log-warn-1',
+            timestamp: new Date().toISOString(),
+            deviceOrPlace: 'Cloud MQTT Broker',
+            roomName: 'System',
+            source: 'Admin',
+            sourceDetail: 'mqtts://broker.emqx.io:8883',
+            statusLabel: 'Configured (1 Core sync failed)',
+            badgeTone: 'yellow',
+          },
+        ]}
+        onClose={onClose}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/1 Core sync failed/i);
+    expect(screen.getByRole('status')).toHaveTextContent(/some Cores failed to sync/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('warns and requires explicit confirmation before sending credentials over cleartext MQTT', () => {

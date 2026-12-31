@@ -248,6 +248,7 @@ export default function App() {
                   customizeMode={customizeMode}
                   onToggleCustomize={handleToggleCustomize}
                   onOpenAddWidget={openWidgetBuilder}
+                  onUpdateWidget={actions.updateWidget}
                   onRemoveWidget={actions.removeWidget}
                   onToggleDevice={actions.toggleDevice}
                   onAdjustThermostat={(delta) => actions.adjustThermostat(delta, false)}
@@ -385,6 +386,7 @@ export default function App() {
         <MqttConnectModal
           open={mqttModalOpen}
           cloudMqtt={state.cloudMqtt}
+          activityLogs={state.activityLogs}
           onClose={closeMqttModal}
           onConfigureCloud={actions.configureCloudMqtt}
           onNotifyError={notifyFormError}
@@ -398,6 +400,8 @@ export default function App() {
           open={coreModalOpen}
           mode={coreModalMode}
           coreNode={activeCore}
+          cores={state.cores}
+          activityLogs={state.activityLogs}
           canRemove={state.cores.length > 0}
           onClose={closeCoreModal}
           onAdd={actions.addCore}
