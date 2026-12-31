@@ -3,9 +3,7 @@ import {
   Cpu,
   Gauge,
   Lightbulb,
-  Plus,
   Power,
-  SlidersHorizontal,
   Star,
   Thermometer,
   Trash2,
@@ -19,7 +17,6 @@ import { TuyaIrModal } from './TuyaIrModal.tsx';
 interface DevicesViewProps {
   state: AppState;
   selectedRoomId: string | 'all';
-  onSelectRoom: (roomId: string | 'all') => void;
   onToggleDevice: (deviceId: string, source?: string) => void;
   onSetDeviceLevel: (deviceId: string, level: number) => void;
   onToggleFavorite: (deviceId: string) => void;
@@ -27,8 +24,6 @@ interface DevicesViewProps {
   onToggleGroup: (groupId: string) => void;
   onRefreshCloudDevice?: (deviceId: string, force?: boolean) => void;
   onSyncCloud?: () => void;
-  onOpenProvision: () => void;
-  onOpenRoomManager: () => void;
   token?: string | null;
 }
 
@@ -72,7 +67,6 @@ function formatMetrics(device: Device): string {
 export const DevicesView: React.FC<DevicesViewProps> = ({
   state,
   selectedRoomId,
-  onSelectRoom,
   onToggleDevice,
   onSetDeviceLevel,
   onToggleFavorite,
@@ -80,8 +74,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onToggleGroup,
   onRefreshCloudDevice,
   onSyncCloud,
-  onOpenProvision,
-  onOpenRoomManager,
   token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
@@ -150,34 +142,18 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
           Devices
         </h1>
-        <div className="flex items-center gap-2">
-          {token && onSyncCloud && (
-            <button
-              type="button"
-              onClick={triggerCloudSync}
-              disabled={cloudSyncing || cloudGuardBlocked}
-              aria-label="Sync Tuya Cloud"
-              title={cloudGuardBlocked ? 'Cloud manual request guard active; retry after the indicated time or reconfigure Core' : 'Explicit manual Tuya Cloud inventory sync (vendor API request). No automatic polling.'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] rk-pill-shadow disabled:opacity-50"
-            >
-              {cloudSyncing ? 'Syncing Cloud…' : 'Sync Tuya Cloud'}
-            </button>
-          )}
+        {token && onSyncCloud && (
           <button
             type="button"
-            onClick={onOpenRoomManager}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] rk-pill-shadow"
+            onClick={triggerCloudSync}
+            disabled={cloudSyncing || cloudGuardBlocked}
+            aria-label="Sync Tuya Cloud"
+            title={cloudGuardBlocked ? 'Cloud manual request guard active; retry after the indicated time or reconfigure Core' : 'Explicit manual Tuya Cloud inventory sync (vendor API request). No automatic polling.'}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] rk-pill-shadow disabled:opacity-50"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" /> Rooms
+            {cloudSyncing ? 'Syncing Cloud…' : 'Sync Tuya Cloud'}
           </button>
-          <button
-            type="button"
-            onClick={onOpenProvision}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold"
-          >
-            <Plus className="w-3.5 h-3.5" /> Add
-          </button>
-        </div>
+        )}
       </div>
 
       {cloudUsage && (
@@ -192,52 +168,22 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       )}
 
-      {/* Category & Room Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-          {CATEGORIES.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => setCategory(c.id)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
-                category === c.id
-                  ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
-                  : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white rk-pill-shadow'
-              }`}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+      {/* Category Filters */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+        {CATEGORIES.map((c) => (
           <button
+            key={c.id}
             type="button"
-            onClick={() => onSelectRoom('all')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
-              selectedRoomId === 'all'
-                ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
-                : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] rk-pill-shadow'
+            onClick={() => setCategory(c.id)}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
+              category === c.id
+                ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
+                : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white rk-pill-shadow'
             }`}
           >
-            All Rooms
+            {c.label}
           </button>
-          {state.rooms.map((room) => (
-            <button
-              key={room.id}
-              type="button"
-              onClick={() => onSelectRoom(room.id)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
-                selectedRoomId === room.id
-                  ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
-                  : 'bg-white dark:bg-[#161E1A] text-[#6C796F] dark:text-[#98A69B] rk-pill-shadow'
-              }`}
-            >
-              {room.name}
-            </button>
-          ))}
-        </div>
+        ))}
       </div>
 
       {/* Device Groups if any */}

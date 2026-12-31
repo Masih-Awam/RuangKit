@@ -15,13 +15,12 @@ describe('src/components/views/HardwareHubView', () => {
     const base = createMockAppState({ activeCoreId: 'core-1', cores: [core1, core2], coreStatus: { ...createMockAppState().coreStatus, status: 'connected' } });
     const props = (state: ReturnType<typeof createMockAppState>) => ({
       state,
-      onUpdateVirtualPin: vi.fn(), onPublishMqtt: vi.fn(), onConfigureMqtt: vi.fn(), onSelectCore: vi.fn(),
+      onUpdateVirtualPin: vi.fn(), onPublishMqtt: vi.fn(),
       onAddCore: vi.fn(), onConfigureCore: vi.fn(), onSyncCore: vi.fn(), onClearCoreLogs: vi.fn(),
-      onInspectCoreDb: inspect, onRunCoreConsole: vi.fn(), onStartPermitJoin: vi.fn(), onOpenProvision: vi.fn(),
-      onOpenAddWidget: vi.fn(), onNotifyError: vi.fn(),
+      onInspectCoreDb: inspect, onRunCoreConsole: vi.fn(), onStartPermitJoin: vi.fn(),
+      onNotifyError: vi.fn(),
     });
     const { rerender } = render(<HardwareHubView {...props(base)} />);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Core' })[0]);
     fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
     fireEvent.click(screen.getByRole('button', { name: 'DB' }));
     const oldSignal = inspect.mock.calls[0]?.[3];
@@ -48,16 +47,12 @@ describe('src/components/views/HardwareHubView', () => {
     const viewProps = {
       onUpdateVirtualPin: vi.fn(),
       onPublishMqtt: vi.fn(),
-      onConfigureMqtt: vi.fn(),
-      onSelectCore: vi.fn(),
       onAddCore: vi.fn(),
       onConfigureCore: vi.fn(),
       onSyncCore: vi.fn(),
       onClearCoreLogs: vi.fn(),
       onInspectCoreDb: vi.fn(async (): Promise<CoreDbInspection | null> => null),
       onStartPermitJoin: vi.fn(),
-      onOpenProvision: vi.fn(),
-      onOpenAddWidget: vi.fn(),
       onNotifyError: vi.fn(),
     };
     const { rerender } = render(
@@ -102,18 +97,14 @@ describe('src/components/views/HardwareHubView', () => {
         state={state}
         onUpdateVirtualPin={vi.fn()}
         onPublishMqtt={vi.fn()}
-        onConfigureMqtt={vi.fn()}
-        onSelectCore={vi.fn()}
-        onAddCore={vi.fn()}
+            onAddCore={vi.fn()}
         onConfigureCore={vi.fn()}
         onSyncCore={vi.fn()}
         onClearCoreLogs={vi.fn()}
         onInspectCoreDb={vi.fn(async () => null)}
         onRunCoreConsole={runConsole}
         onStartPermitJoin={vi.fn()}
-        onOpenProvision={vi.fn()}
-        onOpenAddWidget={vi.fn()}
-        onNotifyError={vi.fn()}
+            onNotifyError={vi.fn()}
       />
     );
     fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
@@ -133,8 +124,6 @@ describe('src/components/views/HardwareHubView', () => {
   it('covers MQTT stream, Core logs/console/DB inspector, Nodes virtual pins, Spatial Map, and empty/disconnected states', async () => {
     const onUpdateVirtualPin = vi.fn();
     const onPublishMqtt = vi.fn();
-    const onConfigureMqtt = vi.fn();
-    const onSelectCore = vi.fn();
     const onAddCore = vi.fn();
     const onConfigureCore = vi.fn();
     const onSyncCore = vi.fn();
@@ -157,8 +146,6 @@ describe('src/components/views/HardwareHubView', () => {
       traceId: `tr-cmd-${cmd}`,
     }));
     const onStartPermitJoin = vi.fn();
-    const onOpenProvision = vi.fn();
-    const onOpenAddWidget = vi.fn();
     const onNotifyError = vi.fn();
 
     const state = createMockAppState({
@@ -203,8 +190,6 @@ describe('src/components/views/HardwareHubView', () => {
         state={state}
         onUpdateVirtualPin={onUpdateVirtualPin}
         onPublishMqtt={onPublishMqtt}
-        onConfigureMqtt={onConfigureMqtt}
-        onSelectCore={onSelectCore}
         onAddCore={onAddCore}
         onConfigureCore={onConfigureCore}
         onSyncCore={onSyncCore}
@@ -212,28 +197,16 @@ describe('src/components/views/HardwareHubView', () => {
         onInspectCoreDb={onInspectCoreDb}
         onRunCoreConsole={onRunCoreConsole}
         onStartPermitJoin={onStartPermitJoin}
-        onOpenProvision={onOpenProvision}
-        onOpenAddWidget={onOpenAddWidget}
         onNotifyError={onNotifyError}
       />
     );
 
-    // Header actions & Core switcher
-    fireEvent.click(screen.getAllByRole('button', { name: 'Core' })[0]);
-    expect(onConfigureCore).toHaveBeenCalledWith('core-1');
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud Broker' }));
-    expect(onConfigureMqtt).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Sync Core' }));
-    expect(onSyncCore).toHaveBeenCalledWith('core-1');
-    fireEvent.click(screen.getByRole('button', { name: 'Pin' }));
-    expect(onOpenAddWidget).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-    expect(onOpenProvision).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole('button', { name: /Core 2/i }));
-    expect(onSelectCore).toHaveBeenCalledWith('core-2');
-    fireEvent.click(screen.getAllByRole('button', { name: 'Core' })[1]);
-    expect(onAddCore).toHaveBeenCalledTimes(1);
+    // Header duplicates and multi-core strip are owned by the top navbar.
+    expect(screen.queryByRole('button', { name: 'Cloud Broker' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sync Core' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Pin' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Core 2/i })).toBeNull();
 
     // TAB 1: MQTT Live
     fireEvent.click(screen.getByRole('button', { name: 'Zigbee Join' }));
@@ -258,6 +231,7 @@ describe('src/components/views/HardwareHubView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sync' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     fireEvent.click(screen.getByRole('button', { name: 'Core Setup' }));
+    expect(onConfigureCore).toHaveBeenCalledWith('core-1');
     expect(onClearCoreLogs).toHaveBeenCalledWith('core-1');
     fireEvent.click(screen.getByRole('button', { name: 'mqtt' }));
     expect(screen.getByText('err')).toBeInTheDocument();
@@ -320,8 +294,6 @@ describe('src/components/views/HardwareHubView', () => {
         state={emptyDisconnected}
         onUpdateVirtualPin={onUpdateVirtualPin}
         onPublishMqtt={onPublishMqtt}
-        onConfigureMqtt={onConfigureMqtt}
-        onSelectCore={onSelectCore}
         onAddCore={onAddCore}
         onConfigureCore={onConfigureCore}
         onSyncCore={onSyncCore}
@@ -329,8 +301,6 @@ describe('src/components/views/HardwareHubView', () => {
         onInspectCoreDb={onInspectCoreDb}
         onRunCoreConsole={onRunCoreConsole}
         onStartPermitJoin={onStartPermitJoin}
-        onOpenProvision={onOpenProvision}
-        onOpenAddWidget={onOpenAddWidget}
         onNotifyError={onNotifyError}
       />
     );
@@ -343,8 +313,6 @@ describe('src/components/views/HardwareHubView', () => {
         state={{ ...emptyDisconnected, rooms: [] }}
         onUpdateVirtualPin={onUpdateVirtualPin}
         onPublishMqtt={onPublishMqtt}
-        onConfigureMqtt={onConfigureMqtt}
-        onSelectCore={onSelectCore}
         onAddCore={onAddCore}
         onConfigureCore={onConfigureCore}
         onSyncCore={onSyncCore}
@@ -352,8 +320,6 @@ describe('src/components/views/HardwareHubView', () => {
         onInspectCoreDb={onInspectCoreDb}
         onRunCoreConsole={onRunCoreConsole}
         onStartPermitJoin={onStartPermitJoin}
-        onOpenProvision={onOpenProvision}
-        onOpenAddWidget={onOpenAddWidget}
         onNotifyError={onNotifyError}
       />
     );
@@ -372,10 +338,8 @@ describe('src/components/views/HardwareHubView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
     fireEvent.click(screen.getByRole('button', { name: 'Logs' }));
     expect(screen.getByText(/Connect RuangKitCore to manage MQTT/)).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole('button', { name: 'Add Core' })[0]);
-    expect(onAddCore).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Add Core' })[1]);
-    expect(onAddCore).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole('button', { name: 'Add Core' }));
+    expect(onAddCore).toHaveBeenCalledTimes(1);
 
     // Console submit while !state.activeCoreId
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
@@ -400,18 +364,14 @@ describe('src/components/views/HardwareHubView', () => {
         state={noUrlConnected}
         onUpdateVirtualPin={vi.fn()}
         onPublishMqtt={vi.fn()}
-        onConfigureMqtt={vi.fn()}
-        onSelectCore={vi.fn()}
-        onAddCore={vi.fn()}
+            onAddCore={vi.fn()}
         onConfigureCore={vi.fn()}
         onSyncCore={vi.fn()}
         onClearCoreLogs={vi.fn()}
         onInspectCoreDb={onInspectCoreDb}
         onRunCoreConsole={onRunCoreConsole}
         onStartPermitJoin={vi.fn()}
-        onOpenProvision={vi.fn()}
-        onOpenAddWidget={vi.fn()}
-        onNotifyError={vi.fn()}
+            onNotifyError={vi.fn()}
       />
     );
 
@@ -442,18 +402,14 @@ describe('src/components/views/HardwareHubView', () => {
         state={urlConnected}
         onUpdateVirtualPin={vi.fn()}
         onPublishMqtt={vi.fn()}
-        onConfigureMqtt={vi.fn()}
-        onSelectCore={vi.fn()}
-        onAddCore={vi.fn()}
+            onAddCore={vi.fn()}
         onConfigureCore={vi.fn()}
         onSyncCore={vi.fn()}
         onClearCoreLogs={vi.fn()}
         onInspectCoreDb={onInspectCoreDb}
         onRunCoreConsole={onRunCoreConsole}
         onStartPermitJoin={vi.fn()}
-        onOpenProvision={vi.fn()}
-        onOpenAddWidget={vi.fn()}
-        onNotifyError={vi.fn()}
+            onNotifyError={vi.fn()}
       />
     );
     expect(screen.getByText(/Select a table to inspect sanitized SQLite rows/)).toBeInTheDocument();
@@ -470,18 +426,14 @@ describe('src/components/views/HardwareHubView', () => {
         state={urlDisconnected}
         onUpdateVirtualPin={vi.fn()}
         onPublishMqtt={vi.fn()}
-        onConfigureMqtt={vi.fn()}
-        onSelectCore={vi.fn()}
-        onAddCore={vi.fn()}
+            onAddCore={vi.fn()}
         onConfigureCore={vi.fn()}
         onSyncCore={vi.fn()}
         onClearCoreLogs={vi.fn()}
         onInspectCoreDb={onInspectCoreDb}
         onRunCoreConsole={onRunCoreConsole}
         onStartPermitJoin={vi.fn()}
-        onOpenProvision={vi.fn()}
-        onOpenAddWidget={vi.fn()}
-        onNotifyError={vi.fn()}
+            onNotifyError={vi.fn()}
       />
     );
     expect(screen.getByText('Connect RuangKitCore first.')).toBeInTheDocument();

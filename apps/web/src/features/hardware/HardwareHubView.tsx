@@ -2,13 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Cpu,
   Database,
-  HardDrive,
   MapPin,
-  Plus,
   Radio,
   RefreshCw,
   Send,
-  Server,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -29,8 +26,6 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   state,
   onUpdateVirtualPin,
   onPublishMqtt,
-  onConfigureMqtt,
-  onSelectCore,
   onAddCore,
   onConfigureCore,
   onSyncCore,
@@ -38,8 +33,6 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   onInspectCoreDb,
   onRunCoreConsole,
   onStartPermitJoin,
-  onOpenProvision,
-  onOpenAddWidget,
   onNotifyError,
 }) => {
   const hub = useHardwareHub({
@@ -52,101 +45,14 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
 
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
-            Hardware Hub
-          </h1>
-          <p className="text-xs text-[#6B7A6E] dark:text-[#96A69B] font-mono">
-            {hub.activeCore ? `${hub.activeCore.name} · ${state.coreStatus.status}` : 'No Core'} · Cloud MQTT{' '}
-            {state.cloudMqtt?.status || 'unconfigured'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => (hub.activeCore ? onConfigureCore(hub.activeCore.id) : onAddCore())}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD]/70 dark:border-[#2A362F] hover:border-[#559129]/40 transition-colors"
-          >
-            <span
-              className={`w-2 h-2 rounded-full ${
-                !hub.activeCore
-                  ? 'bg-[#A6B3A8]'
-                  : state.coreStatus.status === 'connected'
-                  ? 'bg-[#559129]'
-                  : 'bg-[#D9482B]'
-              }`}
-            />
-            <HardDrive className="w-3.5 h-3.5" /> {hub.activeCore ? 'Core' : 'Add Core'}
-          </button>
-          <button
-            type="button"
-            onClick={onConfigureMqtt}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD]/70 dark:border-[#2A362F] hover:border-[#559129]/40 transition-colors"
-          >
-            <Server className="w-3.5 h-3.5" /> Cloud Broker
-          </button>
-          {hub.activeCore && (
-            <button
-              type="button"
-              onClick={() => onSyncCore(hub.activeCore.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD]/70 dark:border-[#2A362F] hover:border-[#559129]/40 transition-colors"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Sync Core
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onOpenAddWidget}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-[#161E1A] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] border border-[#DCE5DD]/70 dark:border-[#2A362F] hover:border-[#559129]/40 transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" /> Pin
-          </button>
-          <button
-            type="button"
-            onClick={onOpenProvision}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" /> Add
-          </button>
-        </div>
-      </div>
-
-      {/* Multi-Core Switcher Strip */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-        {state.cores.map((core) => {
-          const isActive = core.id === state.activeCoreId;
-          return (
-            <button
-              key={core.id}
-              type="button"
-              onClick={() => onSelectCore(core.id)}
-              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                isActive
-                  ? 'bg-[#559129] text-white'
-                  : 'bg-white dark:bg-[#161E1A] text-[#5B6B5E] dark:text-[#96A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] border border-[#DCE5DD]/60 dark:border-[#2A362F]'
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  core.status === 'connected' ? 'bg-[#A3E635]' : 'bg-[#D9482B]'
-                }`}
-              />
-              <span>{core.name}</span>
-              <span className={`text-[10px] font-mono ${isActive ? 'text-white/80' : 'text-[#6B7A6E] dark:text-[#96A69B]'}`}>
-                {core.deviceCount}
-              </span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={onAddCore}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#E9F4DF] dark:bg-[#1E2E1E] text-[#457A20] dark:text-[#8CE63C] text-xs font-semibold whitespace-nowrap shrink-0 hover:bg-[#DCECCB] dark:hover:bg-[#243824] transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" /> Core
-        </button>
+      <div>
+        <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
+          Hardware Hub
+        </h1>
+        <p className="text-xs text-[#6B7A6E] dark:text-[#96A69B] font-mono">
+          {hub.activeCore ? `${hub.activeCore.name} · ${state.coreStatus.status}` : 'No Core'} · Cloud MQTT{' '}
+          {state.cloudMqtt?.status || 'unconfigured'}
+        </p>
       </div>
 
       {/* Sub-Tabs */}

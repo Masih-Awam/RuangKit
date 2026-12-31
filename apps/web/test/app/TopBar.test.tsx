@@ -121,7 +121,7 @@ describe('src/components/TopBar', () => {
     expect(onOpenMqttConnect).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('topbar-connection-utilities').className).not.toContain('hidden');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Core Installer & Settings' }));
+    expect(screen.queryByRole('button', { name: 'Core Installer & Settings' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
     expect(onSelectTab).toHaveBeenCalledWith('profile');
 
@@ -210,9 +210,10 @@ describe('src/components/TopBar', () => {
       />
     );
 
-    const noCoreBtn = screen.getByRole('button', { name: 'Core selector (No Core)' });
-    fireEvent.click(noCoreBtn);
-    expect(screen.getByText('No Cores added yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Core selector (No Core)' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Core' }));
+    expect(onOpenAddCore).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('shows direct edit, reset, cancel, and done actions in the navbar while editing dashboard', () => {

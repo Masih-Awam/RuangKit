@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   Cloud,
-  Download,
   MapPin,
   Moon,
   Pencil,
@@ -213,12 +212,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => {
-              setCoreMenuOpen((o) => !o);
               setRoomMenuOpen(false);
+              if (cores.length === 0) {
+                setCoreMenuOpen(false);
+                onOpenAddCore();
+                return;
+              }
+              setCoreMenuOpen((o) => !o);
             }}
-            aria-expanded={coreMenuOpen}
-            aria-label={`Core selector (${coreLabel})`}
-            title={`Core: ${coreLabel}`}
+            aria-expanded={cores.length > 0 ? coreMenuOpen : undefined}
+            aria-label={cores.length === 0 ? 'Add Core' : `Core selector (${coreLabel})`}
+            title={cores.length === 0 ? 'Add Core' : `Core: ${coreLabel}`}
             className="relative h-9 sm:h-10 md:h-11 px-2.5 sm:px-3 md:px-3.5 rounded-full bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] hover:bg-[#FAFDFB] dark:hover:bg-[#1E2822] inline-flex items-center gap-1.5 sm:gap-2 text-xs font-semibold transition-colors whitespace-nowrap"
           >
             <Server className="w-4 h-4 text-[#559129] dark:text-[#8CE63C] shrink-0" />
@@ -423,20 +427,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                 isLive ? 'bg-[#559129] dark:bg-[#8CE63C]' : 'bg-[#D9482B]'
               }`}
             />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSelectTab('profile')}
-            aria-label="Core Installer & Settings"
-            title="Core Installer & Settings"
-            className={`hidden md:flex w-9 h-9 rounded-full items-center justify-center transition-colors ${
-              activeTab === 'profile'
-                ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-white'
-                : 'text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822]'
-            }`}
-          >
-            <Download className="w-[17px] h-[17px]" />
           </button>
 
           <button

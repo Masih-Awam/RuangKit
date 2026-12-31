@@ -240,7 +240,6 @@ export default function App() {
   const openNotifications = useCallback(() => setNotificationsOpen(true), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openMqttModal = useCallback(() => setMqttModalOpen(true), []);
-  const openSettings = useCallback(() => handleSelectTab('profile'), [handleSelectTab]);
   const toggleSearchDevice = useCallback((id: string) => actions.toggleDevice(id, 'Search'), [actions.toggleDevice]);
 
   if (!user || !state) {
@@ -304,39 +303,10 @@ export default function App() {
           <SidebarRail
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
-            onOpenSettings={openSettings}
             profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
           />
 
           <div className="flex-1 min-w-0 flex flex-col">
-            {state.cores.length === 0 ? (
-              <div className="mb-4 rounded-2xl bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-                <span>No RuangKitCore added yet. Add a Core to manage devices.</span>
-                <button
-                  type="button"
-                  onClick={openAddCoreModal}
-                  className="px-3.5 py-1.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] font-semibold"
-                >
-                  Add Core
-                </button>
-              </div>
-            ) : (
-              state.coreStatus.status !== 'connected' && (
-                <div className="mb-4 rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] text-[#8E5400] dark:text-[#FCD34D] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-                  <span>
-                    {activeCore?.name || 'RuangKitCore'} offline. Connect Core to manage devices.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openEditCoreModal(state.activeCoreId)}
-                    className="px-3.5 py-1 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] font-semibold"
-                  >
-                    Connect Core
-                  </button>
-                </div>
-              )
-            )}
-
             <main className="flex-1 min-w-0">
               <Suspense fallback={<ViewFallback />}>
               {activeTab === 'dashboard' && (
@@ -345,7 +315,6 @@ export default function App() {
                   selectedRoomId={selectedRoomId}
                   customizeMode={customizeMode}
                   layout={dashboardLayout}
-                  onOpenAddCard={openWidgetBuilder}
                   onUpdateWidget={actions.updateWidget}
                   onRemoveWidget={actions.removeWidget}
                   onToggleDevice={actions.toggleDevice}
@@ -361,7 +330,6 @@ export default function App() {
                 <DevicesView
                   state={state}
                   selectedRoomId={selectedRoomId}
-                  onSelectRoom={setSelectedRoomId}
                   onToggleDevice={actions.toggleDevice}
                   onSetDeviceLevel={actions.setDeviceLevel}
                   onToggleFavorite={actions.toggleFavoriteDevice}
@@ -369,8 +337,6 @@ export default function App() {
                   onToggleGroup={actions.toggleGroup}
                   onRefreshCloudDevice={actions.refreshCloudDevice}
                   onSyncCloud={actions.syncCloud}
-                  onOpenProvision={openProvision}
-                  onOpenRoomManager={openRoomManager}
                   token={token}
                 />
               )}
@@ -394,8 +360,6 @@ export default function App() {
                   state={state}
                   onUpdateVirtualPin={actions.updateVirtualPin}
                   onPublishMqtt={actions.publishMqtt}
-                  onConfigureMqtt={openMqttModal}
-                  onSelectCore={actions.selectCore}
                   onAddCore={openAddCoreModal}
                   onConfigureCore={openEditCoreModal}
                   onSyncCore={actions.syncCore}
@@ -403,8 +367,6 @@ export default function App() {
                   onInspectCoreDb={actions.inspectCoreDb}
                   onRunCoreConsole={actions.runCoreConsole}
                   onStartPermitJoin={actions.startZigbeePermitJoin}
-                  onOpenProvision={openProvision}
-                  onOpenAddWidget={openWidgetBuilder}
                   onNotifyError={notifyFormError}
                 />
               )}
@@ -423,7 +385,6 @@ export default function App() {
                   onOpenMqttConnect={openMqttModal}
                   onOpenCoreConnect={openEditCoreModal}
                   onSyncCore={actions.syncCore}
-                  onAddCore={openAddCoreModal}
                   onRemoveCore={actions.removeCore}
                   onResetWorkspace={actions.resetWorkspace}
                   onLogout={handleLogout}

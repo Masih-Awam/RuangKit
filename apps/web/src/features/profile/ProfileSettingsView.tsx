@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, LogOut, Plus, RefreshCw, RotateCcw, Server, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, LogOut, Plus, RefreshCw, RotateCcw, Server, Trash2 } from 'lucide-react';
 import { AppState, AuthUser, HouseholdMember } from '@ruangkit/contracts';
 import { CoreInstallerCard } from './CoreInstallerCard.tsx';
 import { AvatarIllustration } from '../../shared/ui/Primitives.tsx';
@@ -13,7 +13,6 @@ interface ProfileSettingsViewProps {
   onOpenMqttConnect: () => void;
   onOpenCoreConnect: (coreId?: string) => void;
   onSyncCore: (coreId?: string) => void;
-  onAddCore: () => void;
   onRemoveCore: (coreId: string) => void;
   onResetWorkspace: () => void;
   onLogout: () => void;
@@ -29,7 +28,6 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   onOpenMqttConnect,
   onOpenCoreConnect,
   onSyncCore,
-  onAddCore,
   onRemoveCore,
   onResetWorkspace,
   onLogout,
@@ -296,31 +294,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
         </section>
 
         <section className="rk-card p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF]">Gateway</h2>
-            <button
-              type="button"
-              onClick={onAddCore}
-              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] text-xs font-semibold"
-            >
-              <Plus className="w-3.5 h-3.5" /> Core
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#E3EAE4] dark:border-[#2A362F]">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] flex items-center justify-center">
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">2FA</div>
-                <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">Two-factor sign-in protection</div>
-              </div>
-            </div>
-            <span className="px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#6C796F] dark:text-[#98A69B] text-[10px] font-semibold whitespace-nowrap">
-              Coming soon
-            </span>
-          </div>
+          <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF]">Gateway</h2>
 
           <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#E3EAE4] dark:border-[#2A362F]">
             <div className="flex items-center gap-3 min-w-0">
@@ -347,16 +321,9 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
 
           <div className="space-y-2.5">
             {state.cores.length === 0 ? (
-              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#6C796F] dark:text-[#98A69B]">
-                <span>No Core nodes saved yet.</span>
-                <button
-                  type="button"
-                  onClick={onAddCore}
-                  className="px-3 py-1.5 rounded-full bg-[#A3E635] text-[#14260D] font-semibold"
-                >
-                  Add Core
-                </button>
-              </div>
+              <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+                No Core nodes saved yet.
+              </p>
             ) : (
               state.cores.map((core) => (
                 <div key={core.id} className="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-2.5">

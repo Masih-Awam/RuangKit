@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutGrid, Plus } from 'lucide-react';
 import { DashboardCardSettingsModal } from './DashboardCardSettingsModal.tsx';
 import {
   DashboardDeviceCard,
@@ -22,7 +21,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   selectedRoomId,
   customizeMode,
   layout,
-  onOpenAddCard,
   onUpdateWidget,
   onRemoveWidget,
   onToggleDevice,
@@ -159,28 +157,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           onResizeCard={layout.resizeCard}
         />
       ) : (
-        <div className="rk-card p-6 sm:p-8 text-center space-y-3">
-          <div className="w-11 h-11 mx-auto rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#559129] dark:text-[#8CE63C] flex items-center justify-center">
-            <LayoutGrid className="w-5 h-5" />
-          </div>
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
-              {layout.visibleCards.length > 0 ? 'No cards in this room' : 'No cards yet'}
-            </h2>
-            <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
-              {layout.visibleCards.length > 0
-                ? 'No cards match this room.'
-                : 'Add a card to start building your dashboard.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenAddCard}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-xs font-semibold"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Card
-          </button>
+        <div className="py-10 sm:py-12 text-center space-y-1">
+          <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
+            {layout.visibleCards.length > 0 ? 'No cards in this room' : 'No cards yet'}
+          </h2>
+          <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+            {layout.visibleCards.length > 0
+              ? 'No cards match this room.'
+              : 'Use Add Card in the navbar to start building your dashboard.'}
+          </p>
         </div>
       )}
 

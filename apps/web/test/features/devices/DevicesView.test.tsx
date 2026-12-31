@@ -6,14 +6,11 @@ import { createMockAppState } from '../../fixtures/mockAppState.ts';
 
 describe('src/components/views/DevicesView', () => {
   it('filters by category and room, renders all device categories/modes, toggles groups/devices, and handles empty state', () => {
-    const onSelectRoom = vi.fn();
     const onToggleDevice = vi.fn();
     const onSetDeviceLevel = vi.fn();
     const onToggleFavorite = vi.fn();
     const onDeleteDevice = vi.fn();
     const onToggleGroup = vi.fn();
-    const onOpenProvision = vi.fn();
-    const onOpenRoomManager = vi.fn();
 
     const state = createMockAppState({
       devices: [
@@ -140,14 +137,11 @@ describe('src/components/views/DevicesView', () => {
       <DevicesView
         state={state}
         selectedRoomId="all"
-        onSelectRoom={onSelectRoom}
         onToggleDevice={onToggleDevice}
         onSetDeviceLevel={onSetDeviceLevel}
         onToggleFavorite={onToggleFavorite}
         onDeleteDevice={onDeleteDevice}
         onToggleGroup={onToggleGroup}
-        onOpenProvision={onOpenProvision}
-        onOpenRoomManager={onOpenRoomManager}
         token="test-token"
       />
     );
@@ -155,10 +149,9 @@ describe('src/components/views/DevicesView', () => {
     expect(screen.getByText('Main Meter')).toBeInTheDocument();
     expect(screen.getByText(/Unassigned/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Rooms' }));
-    expect(onOpenRoomManager).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
-    expect(onOpenProvision).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Rooms' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'All Rooms' })).toBeNull();
 
     fireEvent.click(screen.getByRole('switch', { name: 'Toggle All Lights' }));
     expect(onToggleGroup).toHaveBeenCalledWith('grp-1');
@@ -201,12 +194,7 @@ describe('src/components/views/DevicesView', () => {
     fireEvent.change(screen.getByRole('slider', { name: 'Ceiling Light level' }), { target: { value: '42' } });
     expect(onSetDeviceLevel).toHaveBeenCalledWith('d-light', 42);
 
-    // Room buttons & Category filter
-    fireEvent.click(screen.getByRole('button', { name: 'All Rooms' }));
-    expect(onSelectRoom).toHaveBeenCalledWith('all');
-    fireEvent.click(screen.getByRole('button', { name: 'Living Room' }));
-    expect(onSelectRoom).toHaveBeenCalledWith('room-1');
-
+    // Category filters remain local; global room filtering comes from the navbar prop.
     fireEvent.click(screen.getByRole('button', { name: 'Meters' }));
     expect(screen.getByText('Main Meter')).toBeInTheDocument();
     expect(screen.queryByText('Wall Switch')).toBeNull();
@@ -219,19 +207,32 @@ describe('src/components/views/DevicesView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
     fireEvent.click(screen.getByRole('button', { name: 'Meters' }));
 
-    // Room-filtered view with no matching devices & empty groups
+    // Global room selection filters devices without redundant in-view room pills.
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
     rerender(
       <DevicesView
         state={{ ...state, deviceGroups: [] }}
-        selectedRoomId="room-2"
-        onSelectRoom={onSelectRoom}
+        selectedRoomId="room-1"
         onToggleDevice={onToggleDevice}
         onSetDeviceLevel={onSetDeviceLevel}
         onToggleFavorite={onToggleFavorite}
         onDeleteDevice={onDeleteDevice}
         onToggleGroup={onToggleGroup}
-        onOpenProvision={onOpenProvision}
-        onOpenRoomManager={onOpenRoomManager}
+        token="test-token"
+      />
+    );
+    expect(screen.getByText('Main Meter')).toBeInTheDocument();
+    expect(screen.queryByText('AC Unit')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Meters' }));
+    rerender(
+      <DevicesView
+        state={{ ...state, deviceGroups: [] }}
+        selectedRoomId="room-2"
+        onToggleDevice={onToggleDevice}
+        onSetDeviceLevel={onSetDeviceLevel}
+        onToggleFavorite={onToggleFavorite}
+        onDeleteDevice={onDeleteDevice}
+        onToggleGroup={onToggleGroup}
         token="test-token"
       />
     );
@@ -290,7 +291,6 @@ describe('DevicesView manual Cloud refresh controls', () => {
       <DevicesView
         state={state}
         selectedRoomId="all"
-        onSelectRoom={() => {}}
         onToggleDevice={() => {}}
         onSetDeviceLevel={() => {}}
         onToggleFavorite={() => {}}
@@ -298,8 +298,6 @@ describe('DevicesView manual Cloud refresh controls', () => {
         onToggleGroup={() => {}}
         onRefreshCloudDevice={onRefreshCloudDevice}
         onSyncCloud={onSyncCloud}
-        onOpenProvision={() => {}}
-        onOpenRoomManager={() => {}}
         token="jwt-token"
       />
     );
@@ -328,7 +326,6 @@ describe('DevicesView manual Cloud refresh controls', () => {
           },
         }}
         selectedRoomId="all"
-        onSelectRoom={() => {}}
         onToggleDevice={() => {}}
         onSetDeviceLevel={() => {}}
         onToggleFavorite={() => {}}
@@ -336,8 +333,6 @@ describe('DevicesView manual Cloud refresh controls', () => {
         onToggleGroup={() => {}}
         onRefreshCloudDevice={onRefreshCloudDevice}
         onSyncCloud={onSyncCloud}
-        onOpenProvision={() => {}}
-        onOpenRoomManager={() => {}}
         token="jwt-token"
       />
     );

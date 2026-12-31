@@ -127,8 +127,8 @@ vi.mock('../../src/app/TopBar.tsx', () => ({
 }));
 
 vi.mock('../../src/app/SidebarRail.tsx', () => ({
-  SidebarRail: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
-    <button onClick={onOpenSettings}>RailSettings</button>
+  SidebarRail: ({ onSelectTab }: { onSelectTab: (tab: NavTab) => void }) => (
+    <button onClick={() => onSelectTab('profile')}>RailProfile</button>
   ),
 }));
 
@@ -149,11 +149,8 @@ vi.mock('../../src/features/dashboard/DashboardView.tsx', () => ({
 }));
 
 vi.mock('../../src/features/devices/DevicesView.tsx', () => ({
-  DevicesView: (props: { onOpenProvision: () => void; onOpenRoomManager: () => void; selectedRoomId: string }) => (
-    <div data-testid="devices-view" data-selected-room={props.selectedRoomId}>
-      <button onClick={props.onOpenProvision}>DevProv</button>
-      <button onClick={props.onOpenRoomManager}>DevRoomMgr</button>
-    </div>
+  DevicesView: (props: { selectedRoomId: string }) => (
+    <div data-testid="devices-view" data-selected-room={props.selectedRoomId} />
   ),
 }));
 
@@ -162,18 +159,10 @@ vi.mock('../../src/features/automations/AutomationsView.tsx', () => ({
 }));
 
 vi.mock('../../src/features/hardware/HardwareHubView.tsx', () => ({
-  HardwareHubView: (props: {
-    onConfigureMqtt: () => void;
-    onConfigureCore: (cid?: string) => void;
-    onOpenProvision: () => void;
-    onOpenAddWidget: () => void;
-  }) => (
+  HardwareHubView: (props: { onConfigureCore: (cid?: string) => void }) => (
     <div data-testid="hardware-view">
-      <button onClick={props.onConfigureMqtt}>HwMqtt</button>
       <button onClick={() => props.onConfigureCore('missing-core')}>HwMissingCore</button>
       <button onClick={() => props.onConfigureCore()}>HwDefaultCore</button>
-      <button onClick={props.onOpenProvision}>HwProv</button>
-      <button onClick={props.onOpenAddWidget}>HwWidget</button>
     </div>
   ),
 }));
@@ -306,31 +295,28 @@ describe('src/App', () => {
     expect(await screen.findByTestId('auth-view')).toBeInTheDocument();
     expect(document.documentElement.classList.contains('dark')).toBe(true);
 
-    // Signed in with empty cores
+    // Signed in with empty cores: no persistent global setup banner; navbar owns Core entry.
     mockStoreState.user = mockUser;
     mockStoreState.state = createMockAppState({ cores: [], members: [] });
     rerender(<App />);
-    expect(await screen.findByText(/No RuangKitCore added yet/i)).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('button', { name: 'Add Core' }));
+    expect(screen.queryByText(/No RuangKitCore added yet/i)).toBeNull();
+    fireEvent.click(await screen.findByText('TopAddCore'));
     expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-mode', 'add');
     fireEvent.click(await screen.findByText('CloseCoreModal'));
 
-    // Signed in with connected core & default light theme check
+    // Signed in with connected and disconnected cores: no persistent global offline banner.
     const connectedState = createMockAppState();
     mockStoreState.state = connectedState;
     rerender(<App />);
     expect(screen.queryByText(/offline\. Connect Core/i)).toBeNull();
 
-    // Signed in with disconnected core
     const disconnectedState = createMockAppState();
     disconnectedState.cores[0].name = '';
     disconnectedState.coreStatus.status = 'disconnected';
     mockStoreState.state = disconnectedState;
     rerender(<App />);
-    expect(await screen.findByText(/RuangKitCore offline/i)).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect Core' }));
-    expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-mode', 'edit');
-    fireEvent.click(await screen.findByText('CloseCoreModal'));
+    expect(screen.queryByText(/RuangKitCore offline/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect Core' })).toBeNull();
 
     // Dashboard navbar actions, add-card modal and draft toggle
     expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
@@ -368,27 +354,17 @@ describe('src/App', () => {
     // Switch through all tabs
     fireEvent.click(await screen.findByText('TabDevices'));
     expect(await screen.findByTestId('devices-view')).toBeInTheDocument();
-    fireEvent.click(await screen.findByText('DevProv'));
-    fireEvent.click(await screen.findByText('CloseProvision'));
-    fireEvent.click(await screen.findByText('DevRoomMgr'));
-    fireEvent.click(await screen.findByText('CloseRoomMgr'));
 
     fireEvent.click(await screen.findByText('TabAuto'));
     expect(await screen.findByTestId('automations-view')).toBeInTheDocument();
 
     fireEvent.click(await screen.findByText('TabHardware'));
     expect(await screen.findByTestId('hardware-view')).toBeInTheDocument();
-    fireEvent.click(await screen.findByText('HwMqtt'));
-    fireEvent.click(await screen.findByText('CloseMqtt'));
     fireEvent.click(await screen.findByText('HwMissingCore'));
     expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-mode', 'add');
     fireEvent.click(await screen.findByText('CloseCoreModal'));
     fireEvent.click(await screen.findByText('HwDefaultCore'));
     fireEvent.click(await screen.findByText('CloseCoreModal'));
-    fireEvent.click(await screen.findByText('HwProv'));
-    fireEvent.click(await screen.findByText('CloseProvision'));
-    fireEvent.click(await screen.findByText('HwWidget'));
-    fireEvent.click(await screen.findByText('CloseWidget'));
 
     fireEvent.click(await screen.findByText('TabEnergy'));
     expect(await screen.findByTestId('energy-view')).toBeInTheDocument();
@@ -399,7 +375,7 @@ describe('src/App', () => {
     fireEvent.click(await screen.findByText('TabDash'));
     expect(await screen.findByTestId('dashboard-view')).toBeInTheDocument();
 
-    fireEvent.click(await screen.findByText('RailSettings'));
+    fireEvent.click(await screen.findByText('RailProfile'));
     expect(await screen.findByTestId('profile-view')).toBeInTheDocument();
     fireEvent.click(await screen.findByText('ProfMqtt'));
     fireEvent.click(await screen.findByText('CloseMqtt'));
@@ -461,7 +437,7 @@ describe('src/App', () => {
     });
     mockStoreState.state = state;
     const { rerender } = render(<App />);
-    fireEvent.click(await screen.findByText('RailSettings'));
+    fireEvent.click(await screen.findByText('RailProfile'));
     fireEvent.click(await screen.findByText('ProfCore'));
     expect(await screen.findByTestId('core-modal')).toHaveAttribute('data-core-id', 'core-1');
     fireEvent.click(await screen.findByText('CloseCoreModal'));

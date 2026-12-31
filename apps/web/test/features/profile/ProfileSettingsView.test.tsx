@@ -24,7 +24,6 @@ describe('src/components/views/ProfileSettingsView', () => {
     const onOpenMqttConnect = vi.fn();
     const onOpenCoreConnect = vi.fn();
     const onSyncCore = vi.fn();
-    const onAddCore = vi.fn();
     const onRemoveCore = vi.fn();
     const onResetWorkspace = vi.fn();
     const onLogout = vi.fn();
@@ -49,7 +48,6 @@ describe('src/components/views/ProfileSettingsView', () => {
         onOpenMqttConnect={onOpenMqttConnect}
         onOpenCoreConnect={onOpenCoreConnect}
         onSyncCore={onSyncCore}
-        onAddCore={onAddCore}
         onRemoveCore={onRemoveCore}
         onResetWorkspace={onResetWorkspace}
         onLogout={onLogout}
@@ -99,9 +97,9 @@ describe('src/components/views/ProfileSettingsView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Nadia Kusuma' }));
     expect(onRemoveMember).toHaveBeenCalledWith('mem-2');
 
-    // 2FA is clearly disabled until real enrollment and login challenge support exists.
-    expect(screen.getByText('Coming soon')).toBeInTheDocument();
-    expect(screen.queryByRole('switch', { name: 'Toggle 2FA' })).toBeNull();
+    // Nonfunctional 2FA placeholder is removed from Gateway.
+    expect(screen.queryByText(/2FA/i)).toBeNull();
+    expect(screen.queryByText('Coming soon')).toBeNull();
 
     const configureButtons = screen.getAllByRole('button', { name: 'Configure' });
     fireEvent.click(configureButtons[0]);
@@ -115,9 +113,7 @@ describe('src/components/views/ProfileSettingsView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Core Hybrid' }));
     expect(onRemoveCore).toHaveBeenCalledWith('c1');
-
-    fireEvent.click(screen.getByRole('button', { name: /Core$/i }));
-    expect(onAddCore).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /Core$/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
     expect(onResetWorkspace).toHaveBeenCalledTimes(1);
@@ -150,7 +146,6 @@ describe('src/components/views/ProfileSettingsView', () => {
         onOpenMqttConnect={onOpenMqttConnect}
         onOpenCoreConnect={onOpenCoreConnect}
         onSyncCore={onSyncCore}
-        onAddCore={onAddCore}
         onRemoveCore={onRemoveCore}
         onResetWorkspace={onResetWorkspace}
         onLogout={onLogout}
@@ -160,8 +155,8 @@ describe('src/components/views/ProfileSettingsView', () => {
 
     expect(screen.getByText('No Core nodes saved yet.')).toBeInTheDocument();
     expect(screen.getByText('Not configured')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Add Core' }));
-    expect(onAddCore).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: 'Add Core' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Core$/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
     fireEvent.change(screen.getByLabelText('Member name'), { target: { value: 'Clara' } });
@@ -182,7 +177,6 @@ describe('src/components/views/ProfileSettingsView', () => {
       onOpenMqttConnect: vi.fn(),
       onOpenCoreConnect: vi.fn(),
       onSyncCore: vi.fn(),
-      onAddCore: vi.fn(),
       onRemoveCore: vi.fn(),
       onResetWorkspace: vi.fn(),
       onLogout: vi.fn(),
@@ -219,7 +213,6 @@ describe('src/components/views/ProfileSettingsView', () => {
         onOpenMqttConnect={vi.fn()}
         onOpenCoreConnect={vi.fn()}
         onSyncCore={vi.fn()}
-        onAddCore={vi.fn()}
         onRemoveCore={vi.fn()}
         onResetWorkspace={onResetWorkspace}
         onLogout={vi.fn()}
