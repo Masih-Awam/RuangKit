@@ -141,3 +141,57 @@ describe('src/components/modals/RoomManagerModal', () => {
     expect(screen.getByText(/No rooms created yet/)).toBeInTheDocument();
   });
 });
+
+describe('RoomManagerModal pagination and bounded pickers', () => {
+  it('paginates rooms/groups independently and bounds the searchable device selector', () => {
+    const base = createMockAppState();
+    const state = createMockAppState({
+      rooms: Array.from({ length: 20 }, (_, index) => ({
+        ...base.rooms[0],
+        id: `pg-room-${index}`,
+        name: `Room ${index + 1}`,
+      })),
+      deviceGroups: Array.from({ length: 20 }, (_, index) => ({
+        ...base.deviceGroups[0],
+        id: `pg-group-${index}`,
+        name: `Group ${index + 1}`,
+      })),
+      devices: Array.from({ length: 40 }, (_, index) => ({
+        ...base.devices[index % base.devices.length],
+        id: `pg-device-${index}`,
+        name: `Picker Device ${index + 1}`,
+      })),
+    });
+    render(
+      <RoomManagerModal
+        open
+        state={state}
+        onClose={vi.fn()}
+        onAddRoom={vi.fn()}
+        onDeleteRoom={vi.fn()}
+        onAddGroup={vi.fn()}
+        onDeleteGroup={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getByText('20 total')).toBeInTheDocument();
+    expect(screen.getByText('1/3')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete room Room 8' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete room Room 9' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('2/3')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete room Room 9' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Device Groups/i }));
+    expect(screen.getAllByRole('button', { name: /^Picker Device / })).toHaveLength(24);
+    expect(screen.getByText(/Showing first 24 of 40 devices/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search devices'), { target: { value: 'Picker Device 40' } });
+    expect(screen.getAllByRole('button', { name: /^Picker Device / })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Picker Device 40' }));
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search devices'), { target: { value: '' } });
+
+    expect(screen.getByRole('button', { name: 'Delete group Group 8' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete group Group 9' })).toBeNull();
+  });
+});

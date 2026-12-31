@@ -359,3 +359,109 @@ describe('DevicesView manual Cloud refresh controls', () => {
   });
 });
 
+
+describe('DevicesView pagination, filtering, and group semantics', () => {
+  it('paginates filtered cards, resets on filters, clamps on shrink, and keeps group actions full-membership', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const onToggleGroup = vi.fn();
+    const base = createMockAppState();
+    const devices = Array.from({ length: 30 }, (_, index) => ({
+      ...base.devices[index % base.devices.length],
+      id: `pg-dev-${index}`,
+      name: `Paged Device ${index + 1}`,
+      category: index % 2 === 0 ? ('lighting' as const) : ('switches' as const),
+      roomId: index % 2 === 0 ? 'room-1' : 'room-2',
+      isOn: index % 3 === 0,
+      commandTopic: undefined,
+      tuyaDeviceId: undefined,
+    }));
+    const state = createMockAppState({
+      devices,
+      deviceGroups: [
+        {
+          id: 'grp-all',
+          name: 'All Paged',
+          roomId: 'all',
+          deviceIds: devices.slice(0, 20).map((device) => device.id),
+          icon: 'lightbulb',
+        },
+      ],
+    });
+    const renderView = (nextState: typeof state, selectedRoomId: string | 'all' = 'all') => (
+      <DevicesView
+        state={nextState}
+        selectedRoomId={selectedRoomId}
+        onToggleDevice={() => {}}
+        onSetDeviceLevel={() => {}}
+        onToggleFavorite={() => {}}
+        onDeleteDevice={() => {}}
+        onToggleGroup={onToggleGroup}
+        onOpenProvision={() => {}}
+        token={null}
+      />
+    );
+    const { container, rerender } = render(renderView(state));
+
+    expect(container.querySelectorAll('.rk-card.rk-card-hover')).toHaveLength(12);
+    expect(screen.getByText('30 total')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    expect(screen.getByText('1/3')).toBeInTheDocument();
+    expect(screen.getByText('Paged Device 1')).toBeInTheDocument();
+    expect(screen.queryByText('Paged Device 13')).toBeNull();
+    expect(screen.getByText('20 nodes')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch', { name: 'Toggle All Paged' }));
+    expect(onToggleGroup).toHaveBeenCalledWith('grp-all');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('2/3')).toBeInTheDocument();
+    expect(screen.getByText('Showing 13–24')).toBeInTheDocument();
+    expect(screen.getByText('Paged Device 13')).toBeInTheDocument();
+    expect(screen.queryByText('Paged Device 1')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '24' } });
+    expect(screen.getByText('1/2')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+    expect(container.querySelectorAll('.rk-card.rk-card-hover')).toHaveLength(24);
+    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '12' } });
+
+    // Category filter applies before pagination and resets to page 1.
+    fireEvent.click(screen.getByRole('button', { name: 'Lighting' }));
+    expect(screen.getByText('15 total')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    expect(screen.getByText('1/2')).toBeInTheDocument();
+    expect(screen.getByText('Paged Device 1')).toBeInTheDocument();
+    expect(screen.queryByText('Paged Device 2')).toBeNull();
+
+    // Search filter applies before pagination and hides controls for a single result.
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    fireEvent.change(screen.getByLabelText('Search devices'), { target: { value: 'Paged Device 29' } });
+    expect(screen.getByText('Paged Device 29')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Rows per page')).toBeNull();
+    expect(screen.queryByText(/total/)).toBeNull();
+
+    // Room filter resets pagination.
+    fireEvent.change(screen.getByLabelText('Search devices'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    rerender(renderView(state, 'room-2'));
+    expect(screen.getByText('15 total')).toBeInTheDocument();
+    expect(screen.getByText('1/2')).toBeInTheDocument();
+    expect(screen.getByText('Paged Device 2')).toBeInTheDocument();
+    expect(screen.queryByText('Paged Device 1')).toBeNull();
+
+    // Deletion/realtime shrink clamps the page instead of leaving an empty page.
+    rerender(renderView(state, 'all'));
+    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('3/3')).toBeInTheDocument();
+    expect(screen.getByText('Paged Device 25')).toBeInTheDocument();
+    const shrunk = { ...state, devices: devices.slice(0, 13), deviceGroups: [] };
+    rerender(renderView(shrunk, 'all'));
+    expect(screen.getByText('13 total')).toBeInTheDocument();
+    expect(screen.getByText('2/2')).toBeInTheDocument();
+    expect(screen.getByText('Showing 13–13')).toBeInTheDocument();
+    expect(screen.getByText('Paged Device 13')).toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+});

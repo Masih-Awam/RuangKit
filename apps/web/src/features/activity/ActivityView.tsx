@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Filter, Search } from 'lucide-react';
+import { Download, Filter, Search } from 'lucide-react';
 import { extractTraceId, formatIsoDate, formatIsoTime } from '@ruangkit/contracts';
 import { ActivityBadgeTone, AppState } from '@ruangkit/contracts';
 import { filterActivityLogs, formatCsvLogs } from '../../shared/utils/iotHelpers.ts';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 
 interface ActivityViewProps {
   state: AppState;
 }
+
+const ACTIVITY_PAGE_SIZES = [8, 15] as const;
 
 const BADGE_CLASSES: Record<ActivityBadgeTone, string> = {
   yellow: 'border border-warning-border bg-warning-bg text-warning',
@@ -20,17 +23,17 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
-  const [pageSize, setPageSize] = useState(8);
-  const [page, setPage] = useState(1);
 
   const filteredLogs = useMemo(
     () => filterActivityLogs(state.activityLogs, query, sourceFilter),
     [state.activityLogs, query, sourceFilter]
   );
-
-  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pageLogs = filteredLogs.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const pagination = usePagination({
+    totalItems: filteredLogs.length,
+    initialPageSize: 8,
+    pageSizeOptions: ACTIVITY_PAGE_SIZES,
+  });
+  const pageLogs = pagination.slicePage(filteredLogs);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -69,7 +72,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setPage(1);
+              pagination.resetPage();
             }}
             placeholder="Search..."
             aria-label="Search activity"
@@ -85,7 +88,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
               value={sourceFilter}
               onChange={(e) => {
                 setSourceFilter(e.target.value);
-                setPage(1);
+                pagination.resetPage();
               }}
               className="text-xs font-medium text-ink bg-transparent"
             >
@@ -203,46 +206,21 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
           </table>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-border text-xs text-ink-muted">
-          <div className="flex items-center gap-2">
-            <select
-              aria-label="Rows per page"
-              value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
-                setPage(1);
-              }}
-              className="bg-secondary rounded-lg px-2 py-1 font-semibold text-ink"
-            >
-              <option value={8}>8</option>
-              <option value={15}>15</option>
-            </select>
-            <span className="tabular-nums">{filteredLogs.length} total</span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              aria-label="Previous"
-              className="w-8 h-8 rounded-full bg-secondary disabled:opacity-40 flex items-center justify-center"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="px-2 tabular-nums">
-              {safePage}/{totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              aria-label="Next"
-              className="w-8 h-8 rounded-full bg-secondary disabled:opacity-40 flex items-center justify-center"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+        <div className="border-t border-border px-5 py-3 space-y-1.5 text-xs text-ink-muted">
+          <Pagination
+            page={pagination.page}
+            pageCount={pagination.pageCount}
+            pageSize={pagination.pageSize}
+            totalItems={filteredLogs.length}
+            pageSizeOptions={ACTIVITY_PAGE_SIZES}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+            hideWhenSinglePage={false}
+          />
+          <p className="text-[10px] text-ink-muted">
+            Retained workspace cache (latest events, not full history). CSV export includes all
+            filtered cached records, not only this page.
+          </p>
         </div>
       </div>
     </div>

@@ -214,3 +214,31 @@ describe('WidgetBuilderModal unified card picker', () => {
     expect(onNavigate).toHaveBeenCalledWith('hardware');
   });
 });
+
+describe('WidgetBuilderModal bounded catalog', () => {
+  it('bounds large searchable catalogs and reports how many items are hidden', () => {
+    const state = createMockAppState();
+    const availableCards = Array.from({ length: 80 }, (_, index) => ({
+      id: `scene:bulk-${index}`,
+      label: `Bulk Scene ${index + 1}`,
+    }));
+    render(
+      <WidgetBuilderModal
+        open
+        state={state}
+        onClose={vi.fn()}
+        onAddWidget={vi.fn()}
+        onNotifyError={vi.fn()}
+        availableCards={availableCards}
+        onAddCard={vi.fn()}
+      />
+    );
+    expect(screen.getAllByRole('button', { name: /^Bulk Scene / })).toHaveLength(48);
+    expect(screen.getByText(/Showing first 48 of/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search card catalog'), {
+      target: { value: 'Bulk Scene 80' },
+    });
+    expect(screen.getAllByRole('button', { name: /^Bulk Scene / })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Bulk Scene 80' })).toBeInTheDocument();
+  });
+});

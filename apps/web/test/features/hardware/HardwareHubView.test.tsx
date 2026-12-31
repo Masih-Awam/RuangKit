@@ -442,3 +442,121 @@ describe('src/components/views/HardwareHubView', () => {
     expect(await screen.findByText('Connect RuangKitCore first.')).toBeInTheDocument();
   });
 });
+
+describe('HardwareHubView pagination and bounded preview', () => {
+  it('paginates MQTT packets, Core logs, and MCU nodes while preserving filters and live updates', async () => {
+    const base = createMockAppState();
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [createMockCoreNode({ id: 'core-1', name: 'Core 1', status: 'connected' })],
+      coreStatus: { ...base.coreStatus, status: 'connected', urlSet: true },
+      mqttEvents: Array.from({ length: 60 }, (_, index) => ({
+        ...base.mqttEvents[0],
+        id: `pg-pkt-${index}`,
+        coreId: 'core-1',
+        topic: `pkt/topic/${index + 1}`,
+        traceparent: `00-pkt${index}-span-01`,
+      })),
+      coreLogs: Array.from({ length: 60 }, (_, index) => ({
+        ...base.coreLogs[0],
+        id: `pg-log-${index}`,
+        coreId: 'core-1',
+        module: index % 2 === 0 ? ('mqtt' as const) : ('zigbee' as const),
+        message: `hw-log-${index + 1}`,
+      })),
+      microcontrollers: Array.from({ length: 45 }, (_, index) => ({
+        ...base.microcontrollers[0],
+        id: `pg-mcu-${index}`,
+        coreId: 'core-1',
+        name: `Hub Node ${index + 1}`,
+      })),
+    });
+    const inspectDb = vi.fn(async () => ({
+      dbPath: '/var/lib/ruangkit.db',
+      sizeBytes: 4096,
+      tables: [{ name: 'core_logs', rowCount: 60 }],
+      activeTable: 'core_logs',
+      rows: Array.from({ length: 25 }, (_, index) => ({ id: index + 1 })),
+    }));
+    const viewProps = {
+      onUpdateVirtualPin: vi.fn(),
+      onPublishMqtt: vi.fn(),
+      onAddCore: vi.fn(),
+      onConfigureCore: vi.fn(),
+      onSyncCore: vi.fn(),
+      onClearCoreLogs: vi.fn(),
+      onInspectCoreDb: inspectDb,
+      onRunCoreConsole: vi.fn(async () => null),
+      onStartPermitJoin: vi.fn(),
+      onNotifyError: vi.fn(),
+    };
+    const { rerender } = render(<HardwareHubView {...viewProps} state={state} />);
+
+    expect(screen.getByText('60 total')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
+    expect(screen.getByText('1/3')).toBeInTheDocument();
+    expect(screen.getByText('pkt/topic/1')).toBeInTheDocument();
+    expect(screen.queryByText('pkt/topic/26')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('2/3')).toBeInTheDocument();
+    expect(screen.getByText('pkt/topic/26')).toBeInTheDocument();
+    expect(screen.queryByText('pkt/topic/1')).toBeNull();
+
+    // Live telemetry prepends an item but does not yank the user back to page 1.
+    rerender(
+      <HardwareHubView
+        {...viewProps}
+        state={{
+          ...state,
+          mqttEvents: [
+            {
+              ...base.mqttEvents[0],
+              id: 'pg-pkt-new',
+              coreId: 'core-1',
+              topic: 'pkt/topic/live',
+              traceparent: '00-pktnew-span-01',
+            },
+            ...state.mqttEvents,
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText('2/3')).toBeInTheDocument();
+
+    // Core logs pagination + module filter resets to page 1.
+    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    expect(screen.getByText('60 total')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
+    expect(screen.getByText('hw-log-1')).toBeInTheDocument();
+    expect(screen.queryByText('hw-log-26')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'mqtt' }));
+    expect(screen.getByText('30 total')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
+    expect(screen.getByText('hw-log-1')).toBeInTheDocument();
+    expect(screen.queryByText('hw-log-2')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '100' } });
+    expect(screen.getByText('Showing 1–30')).toBeInTheDocument();
+    expect(screen.getByText('1/1')).toBeInTheDocument();
+
+    // DB inspector clearly labels its bounded preview and reports table total.
+    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    expect(
+      await screen.findByText(/Bounded preview: 25 row\(s\) \(max 25 per request; not the full table\)/)
+    ).toBeInTheDocument();
+    expect(await screen.findByText('Table reports 60 row(s)')).toBeInTheDocument();
+
+    // MCU nodes: search + pagination.
+    fireEvent.click(screen.getByRole('button', { name: 'Nodes' }));
+    expect(screen.getAllByRole('button', { name: /Hub Node \d+/ })).toHaveLength(20);
+    expect(screen.getByText('45 total')).toBeInTheDocument();
+    expect(screen.getByText('1/3')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('2/3')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Hub Node 21/ })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search nodes'), { target: { value: 'Hub Node 45' } });
+    expect(screen.getAllByRole('button', { name: /Hub Node \d+/ })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Hub Node 45/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  });
+});
