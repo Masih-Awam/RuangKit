@@ -137,6 +137,8 @@ pub fn update_zigbee_metrics(
             native_id: ieee.to_owned(),
             generation: None,
             source: "zigbee_mqtt".into(),
+            event_sequence: None,
+            observation_revision: None,
         }),
     )?;
     Ok(outcome.events)

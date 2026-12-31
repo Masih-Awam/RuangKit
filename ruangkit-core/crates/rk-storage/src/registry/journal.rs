@@ -89,7 +89,9 @@ pub fn update_command_status(
     status: CommandStatus,
     error: Option<&str>,
 ) -> Result<Option<CommandView>, String> {
-    update_command_outcome(db, id, status, error, None, None, None, None, None, None)
+    update_command_outcome(
+        db, id, status, error, None, None, None, None, None, None, None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -104,11 +106,12 @@ pub fn update_command_outcome(
     dispatch_generation: Option<u64>,
     sent_at: Option<&str>,
     dispatch_config_revision: Option<i64>,
+    dispatch_boundary_sequence: Option<u64>,
 ) -> Result<Option<CommandView>, String> {
     let now = now_iso();
     let next = status.as_str();
     db.execute(
-        "UPDATE command_journal SET status=?2, error=?3, error_code=?5, error_stage=?6, error_kind=?7, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?9,?4) ELSE dispatched_at END, dispatch_generation=CASE WHEN ?2='dispatched' THEN COALESCE(?8,dispatch_generation) ELSE dispatch_generation END, dispatch_config_revision=CASE WHEN ?2='dispatched' THEN COALESCE(?10,dispatch_config_revision) ELSE dispatch_config_revision END WHERE id=?1 AND ((status='accepted' AND ?2 IN ('dispatched','confirmed','failed','timeout','unknown')) OR (status='dispatched' AND ?2 IN ('confirmed','failed','timeout','unknown')))",
+        "UPDATE command_journal SET status=?2, error=?3, error_code=?5, error_stage=?6, error_kind=?7, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?9,?4) ELSE dispatched_at END, dispatch_generation=CASE WHEN ?2='dispatched' THEN COALESCE(?8,dispatch_generation) ELSE dispatch_generation END, dispatch_config_revision=CASE WHEN ?2='dispatched' THEN COALESCE(?10,dispatch_config_revision) ELSE dispatch_config_revision END, dispatch_boundary_sequence=CASE WHEN ?2='dispatched' THEN COALESCE(?11,dispatch_boundary_sequence) ELSE dispatch_boundary_sequence END WHERE id=?1 AND ((status='accepted' AND ?2 IN ('dispatched','confirmed','failed','timeout','unknown')) OR (status='dispatched' AND ?2 IN ('confirmed','failed','timeout','unknown')))",
         params![
             id,
             next,
@@ -119,7 +122,8 @@ pub fn update_command_outcome(
             error_kind,
             dispatch_generation.map(|value| value as i64),
             sent_at,
-            dispatch_config_revision
+            dispatch_config_revision,
+            dispatch_boundary_sequence.map(|value| value as i64)
         ],
     )
     .map_err(|error| error.to_string())?;

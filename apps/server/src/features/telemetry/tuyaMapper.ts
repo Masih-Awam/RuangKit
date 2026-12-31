@@ -173,10 +173,14 @@ export function upsertTuyaCloudDevices(
     const id = `${coreId}-tuya-${snap.id}`;
     const idx = devices.findIndex(
       (d) => d.coreId === coreId &&
-        (d.id === id || (d.tuyaDeviceId === snap.id && (d.tuyaSource ?? d.tuyaMode) === 'cloud'))
+        d.tuyaSource === 'cloud' &&
+        d.tuyaMode === 'cloud' &&
+        d.protocol === 'tuya_cloud' &&
+        (d.id === id || d.tuyaDeviceId === snap.id)
     );
     const prev = idx >= 0 ? devices[idx] : undefined;
-    const mode = prev?.tuyaMode ?? 'cloud';
+    const hadIdConflict = idx === -1 && devices.some((d) => d.id === id);
+    const nextId = hadIdConflict ? `${id}-cloud` : (prev?.id ?? id);
     const fallbackName =
       (typeof snap.name === 'string' && snap.name.trim()) ||
       (typeof snap.productName === 'string' && snap.productName.trim()) ||
@@ -184,11 +188,11 @@ export function upsertTuyaCloudDevices(
     const safeCategory = typeof snap.category === 'string' ? snap.category : 'switches';
 
     const nextDev: Device = {
-      id: prev?.id ?? id,
+      id: nextId,
       name: prev?.name ?? fallbackName,
       roomId: prev?.roomId ?? state.rooms[0]?.id ?? '',
       category: prev?.category ?? mapTuyaCategory(safeCategory),
-      protocol: mode === 'local' ? 'tuya_local' : 'tuya_cloud',
+      protocol: 'tuya_cloud',
       isOn: parsed.isOn ?? prev?.isOn ?? false,
       isFavorite: prev?.isFavorite ?? true,
       online: Boolean(snap.online),
@@ -197,7 +201,7 @@ export function upsertTuyaCloudDevices(
       signalStrength: prev?.signalStrength ?? -48,
       lastSeen: ts,
       tuyaDeviceId: snap.id,
-      tuyaMode: mode,
+      tuyaMode: 'cloud',
       tuyaSource: 'cloud',
       tuyaIrCapable: false,
       tuyaLocalIp: (typeof snap.ip === 'string' && snap.ip) || prev?.tuyaLocalIp,
@@ -229,12 +233,34 @@ export function applyTuyaCloudEventToState(
   const safeStatus = Array.isArray(event.status) ? event.status : [];
   const parsed = extractMetricsFromCloudStatus(safeStatus);
   const ts = event.receivedAtIso || nowIso();
-  const coreId = event.coreId || state.activeCoreId || 'core-primary';
+  const coreId = event.coreId;
+  if (!coreId) {
+    const summary =
+      safeStatus
+        .filter((s): s is TuyaCloudStatusItem => Boolean(s && typeof s === 'object' && typeof s.code === 'string'))
+        .slice(0, 2)
+        .map((s) => `${s.code}:${String(s.value)}`)
+        .join(' · ') || (event.online === false ? 'offline' : 'online');
+    return {
+      nextState: state,
+      eventLog: {
+        id: `tuya-evt-${crypto.randomUUID()}`,
+        coreId: '',
+        topic: `tuya/cloud/${event.deviceId}`,
+        deviceId: `tuya-${event.deviceId}`,
+        summary,
+        metrics: {},
+        traceparent,
+        timestamp: ts,
+      },
+    };
+  }
 
   const devices = state.devices.map((d) => {
     if (
       d.coreId !== coreId ||
-      (d.tuyaDeviceId !== event.deviceId && d.id !== `${coreId}-tuya-${event.deviceId}`)
+      (d.tuyaSource ?? d.tuyaMode) !== 'cloud' ||
+      d.tuyaDeviceId !== event.deviceId
     ) return d;
     return {
       ...d,
@@ -293,6 +319,7 @@ export function applyTuyaLocalDataToState(
     canonicalDeviceId?: string;
     canonicalCoreId?: string;
     irProfile?: string;
+    authoritativeIdentity?: boolean;
   },
   traceparent = createTraceparent()
 ): { nextState: AppState; eventLog: MqttPacketLog } {
@@ -300,20 +327,43 @@ export function applyTuyaLocalDataToState(
     event.dps && typeof event.dps === 'object' && !Array.isArray(event.dps) ? event.dps : {};
   const parsed = extractMetricsFromLocalDps(safeDps);
   const ts = event.receivedAtIso || nowIso();
-  const coreId = event.coreId || state.activeCoreId || 'core-primary';
+  if (!event.coreId) {
+    return {
+      nextState: state,
+      eventLog: {
+        id: `tuya-loc-${crypto.randomUUID()}`,
+        coreId: '',
+        topic: `tuya/local/${event.deviceId}`,
+        deviceId: `tuya-${event.deviceId}`,
+        summary:
+          Object.entries(safeDps)
+            .slice(0, 2)
+            .map(([k, v]) => `dp${k}:${String(v)}`)
+            .join(' · ') || 'Local DPS',
+        metrics: parsed.metrics,
+        traceparent,
+        timestamp: ts,
+      },
+    };
+  }
+  const coreId = event.coreId;
   const idx = state.devices.findIndex(
     (d) => d.coreId === coreId &&
       (d.id === `${coreId}-tuya-local-${event.deviceId}` ||
-        (d.tuyaDeviceId === event.deviceId && (d.tuyaSource ?? d.tuyaMode) === 'local'))
+        (d.tuyaDeviceId === event.deviceId &&
+          d.tuyaSource === 'local' &&
+          d.tuyaMode === 'local' &&
+          d.protocol === 'tuya_local'))
   );
+  const metaHasCanonical = meta?.canonicalDeviceId !== undefined || meta?.canonicalCoreId !== undefined;
+  const metaHasProfile = meta?.irProfile !== undefined;
+  const authoritativeIdentity = meta?.authoritativeIdentity === true;
   const canonicalDeviceId = meta?.canonicalDeviceId;
   const canonicalCoreId = meta?.canonicalCoreId ?? coreId;
   const irProfile = meta?.irProfile;
-  const irCapable = Boolean(
-    canonicalDeviceId &&
-    canonicalDeviceId.startsWith('d_') &&
-    irProfile === 'wifi_system_dp201_202_v1'
-  );
+  const capableOf = (canonical: string | undefined, profile: string | undefined): boolean =>
+    Boolean(canonical && canonical.startsWith('d_') && profile === 'wifi_system_dp201_202_v1');
+  const irCapable = capableOf(canonicalDeviceId, irProfile);
   const devices = [...state.devices];
 
   if (idx === -1) {
@@ -353,10 +403,19 @@ export function applyTuyaLocalDataToState(
       protocol: 'tuya_local',
       tuyaMode: 'local',
       tuyaSource: 'local',
-      ...(canonicalDeviceId ? { tuyaCanonicalDeviceId: canonicalDeviceId } : {}),
-      tuyaCanonicalCoreId: canonicalCoreId,
-      ...(irProfile ? { tuyaIrProfile: irProfile } : {}),
-      tuyaIrCapable: irCapable,
+      ...((authoritativeIdentity || metaHasCanonical)
+        ? {
+            ...(canonicalDeviceId ? { tuyaCanonicalDeviceId: canonicalDeviceId } : { tuyaCanonicalDeviceId: undefined }),
+            tuyaCanonicalCoreId: canonicalCoreId,
+          }
+        : {}),
+      ...((authoritativeIdentity || metaHasProfile)
+        ? { tuyaIrProfile: irProfile }
+        : {}),
+      tuyaIrCapable: capableOf(
+        (authoritativeIdentity || metaHasCanonical) ? canonicalDeviceId : prev.tuyaCanonicalDeviceId,
+        (authoritativeIdentity || metaHasProfile) ? irProfile : prev.tuyaIrProfile,
+      ),
       online: Boolean(event.online),
       isOn: parsed.isOn ?? prev.isOn,
       wattage: parsed.wattage ?? prev.wattage,
@@ -559,9 +618,10 @@ export function applyCoreSnapshotToState(
         version: tuya.version,
         dpIndex: tuya.dpIndex,
         dpCode: tuya.dpCode,
-        ...(tuya.canonicalDeviceId ? { canonicalDeviceId: tuya.canonicalDeviceId } : {}),
+        canonicalDeviceId: tuya.canonicalDeviceId ?? undefined,
         canonicalCoreId: coreId,
-        ...(tuya.irProfile ? { irProfile: tuya.irProfile } : {}),
+        irProfile: tuya.irProfile ?? undefined,
+        authoritativeIdentity: true,
       },
       traceparent
     );

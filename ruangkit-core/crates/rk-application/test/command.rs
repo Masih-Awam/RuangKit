@@ -109,6 +109,7 @@ impl CommandRepository for StorageRepository {
         dispatch_generation: Option<u64>,
         sent_at: Option<&'a str>,
         dispatch_config_revision: Option<i64>,
+        dispatch_boundary_sequence: Option<u64>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
         let db = self.db.clone();
         Box::pin(async move {
@@ -123,6 +124,7 @@ impl CommandRepository for StorageRepository {
                 dispatch_generation,
                 sent_at,
                 dispatch_config_revision,
+                dispatch_boundary_sequence,
             )
         })
     }

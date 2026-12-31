@@ -31,6 +31,7 @@ export interface TuyaIrDeviceRef {
   coreId?: string;
   tuyaMode?: 'local' | 'cloud';
   irProfile?: string;
+  online?: boolean;
 }
 
 interface TuyaIrModalProps {
@@ -78,6 +79,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [lastCommand, setLastCommand] = useState<TuyaIrCommandResponse | null>(null);
   const [playbackPending, setPlaybackPending] = useState(false);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [newRemoteName, setNewRemoteName] = useState('');
@@ -92,11 +94,19 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [renameCodeName, setRenameCodeName] = useState('');
   const codeReadSeq = useRef(0);
   const playbackSeq = useRef(0);
+  const playbackTimerRef = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      playbackSeq.current += 1;
+      if (playbackTimerRef.current !== undefined) {
+        window.clearTimeout(playbackTimerRef.current);
+        playbackTimerRef.current = undefined;
+      }
+    };
   }, []);
 
   const selectedRemote = useMemo(
@@ -105,7 +115,10 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   );
   const activeOperation = Boolean(operation && !isTuyaIrTerminalState(operation.state));
   const cleanupPending = operation ? tuyaIrCleanupPending(operation) : false;
-  const writesBlocked = busy || activeOperation || cleanupPending || !supported || codesLoading;
+  const offline = device.online === false;
+  const writesBlocked =
+    busy || activeOperation || cleanupPending || !supported || codesLoading ||
+    playbackPending || offline || loadError !== null;
 
   const run = useCallback(async (action: () => Promise<void>) => {
     setError(null);
@@ -119,7 +132,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     }
   }, []);
 
-  const loadCodesFor = useCallback(async (remoteId: string) => {
+  const loadCodesFor = useCallback(async (remoteId: string): Promise<void> => {
     const seq = ++codeReadSeq.current;
     setCodes([]);
     if (!token || !remoteId || !supported) {
@@ -131,12 +144,15 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
       const response = await listTuyaIrCodesRequest(token, coreId, remoteId);
       if (mounted.current && seq === codeReadSeq.current) {
         setCodes(response.codes);
+        setLoadError(null);
       }
+      return;
     } catch (err) {
       if (mounted.current && seq === codeReadSeq.current) {
         setCodes([]);
         setError(errorText(err));
       }
+      return;
     } finally {
       if (mounted.current && seq === codeReadSeq.current) {
         setCodesLoading(false);
@@ -144,10 +160,11 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     }
   }, [coreId, supported, token]);
 
-  const loadRemotes = useCallback(async (preferRemoteName?: string) => {
-    if (!token || !supported) return;
+  const loadRemotes = useCallback(async (preferRemoteName?: string): Promise<TuyaIrRemote[]> => {
+    if (!token || !supported) return [];
     const response = await listTuyaIrRemotesRequest(token, coreId, device.id);
-    if (!mounted.current) return;
+    if (!mounted.current) return response.remotes;
+    setLoadError(null);
     setRemotes(response.remotes);
     setSelectedRemoteId((current) => {
       if (preferRemoteName) {
@@ -157,15 +174,35 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
       if (current && response.remotes.some((remote) => remote.id === current)) return current;
       return response.remotes[0]?.id ?? '';
     });
+    return response.remotes;
   }, [coreId, device.id, supported, token]);
+  const refreshAfterLearn = useCallback(async (remoteName: string) => {
+    const refreshed = await loadRemotes(remoteName);
+    const learned = refreshed.find((remote) => remote.name === remoteName);
+    if (learned) {
+      setSelectedRemoteId(learned.id);
+      await loadCodesFor(learned.id);
+    }
+  }, [loadCodesFor, loadRemotes]);
 
   useEffect(() => {
     if (!supported || !token) return;
     let cancelled = false;
     void run(async () => {
-      await loadRemotes();
+      try {
+        await loadRemotes();
+      } catch (err) {
+        setLoadError(errorText(err));
+        throw err;
+      }
       if (cancelled) return;
-      const operations = await listTuyaIrOperationsRequest(token, coreId, device.id);
+      let operations;
+      try {
+        operations = await listTuyaIrOperationsRequest(token, coreId, device.id);
+      } catch (err) {
+        setLoadError(errorText(err));
+        throw err;
+      }
       if (cancelled || !mounted.current) return;
       const active = operations.operations.find((op) => !isTuyaIrTerminalState(op.state));
       const pendingCleanup = operations.operations.find((op) => tuyaIrCleanupPending(op));
@@ -197,7 +234,11 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         setPollError(null);
         setOperation(updated);
         if (isTuyaIrTerminalState(updated.state)) {
-          await loadRemotes(updated.state === 'completed' ? updated.remoteName : undefined);
+          if (updated.state === 'completed') {
+            await refreshAfterLearn(updated.remoteName);
+          } else {
+            await loadRemotes();
+          }
           return;
         }
       } catch (err) {
@@ -211,7 +252,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [coreId, loadRemotes, operation?.id, operation?.state, supported, token]);
+  }, [coreId, loadRemotes, operation?.id, operation?.state, refreshAfterLearn, supported, token]);
 
   const confirmDelete = (label: string): boolean =>
     window.confirm(`Delete ${label}? This removes the saved IR metadata.`);
@@ -266,32 +307,48 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
   const pollPlayback = useCallback(async (commandId: string, seq: number) => {
     if (!token) return;
-    let timer: number | undefined;
+    let attempts = 0;
+    let failures = 0;
     const tick = async () => {
       if (!mounted.current || seq !== playbackSeq.current) return;
+      attempts += 1;
       try {
         const command = await getTuyaIrCommandRequest(token, coreId, commandId);
         if (!mounted.current || seq !== playbackSeq.current) return;
         setLastCommand(command);
+        failures = 0;
         if (['confirmed', 'failed', 'timeout', 'unknown'].includes(command.status)) {
           setPlaybackPending(false);
           return;
         }
       } catch {
-        // Keep bounded polling for journal visibility; the accepted/dispatched
-        // state remains visible and no automatic resend is attempted.
+        failures += 1;
       }
-      timer = window.setTimeout(() => { void tick(); }, 400);
+      if (attempts >= 6 || failures >= 3) {
+        setPlaybackPending(false);
+        setError('Playback status polling stopped or journal refresh failed; state is unknown. Refresh before any new press; no automatic resend was attempted.');
+        return;
+      }
+      playbackTimerRef.current = window.setTimeout(() => { void tick(); }, 400);
     };
-    timer = window.setTimeout(() => { void tick(); }, 400);
-    return () => { if (timer !== undefined) window.clearTimeout(timer); };
+    playbackTimerRef.current = window.setTimeout(() => { void tick(); }, 400);
   }, [coreId, token]);
 
   const playCode = (codeId: string) => run(async () => {
     if (!token || writesBlocked || playbackPending) return;
     const seq = ++playbackSeq.current;
+    if (playbackTimerRef.current !== undefined) {
+      window.clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = undefined;
+    }
     setPlaybackPending(true);
-    const result = await sendTuyaIrCodeRequest(token, coreId, codeId, makeRequestId('ir'));
+    let result;
+    try {
+      result = await sendTuyaIrCodeRequest(token, coreId, codeId, makeRequestId('ir'));
+    } catch (err) {
+      if (mounted.current && seq === playbackSeq.current) setPlaybackPending(false);
+      throw err;
+    }
     if (!mounted.current || seq !== playbackSeq.current) return;
     setLastCommand(result);
     if (['confirmed', 'failed', 'timeout', 'unknown'].includes(result.status)) {
@@ -313,7 +370,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     });
     setOperation(started);
     if (isTuyaIrTerminalState(started.state) && started.state === 'completed') {
-      await loadRemotes(started.remoteName);
+      await refreshAfterLearn(started.remoteName);
     }
   });
 
@@ -356,6 +413,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
           <button type="button" onClick={onClose} className="text-xs font-semibold px-2 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28]">Close</button>
         </div>
 
+        {offline && <div role="alert" className="text-xs rounded-xl bg-[#FFF4E5] p-3">Device is offline; IR writes are disabled. Cleanup remediation remains available when the session recovers.</div>}
+        {loadError && <div role="alert" className="text-xs rounded-xl bg-[#FFF4E5] p-3">IR library refresh failed: {loadError}</div>}
         {error && <div role="alert" className="text-xs rounded-xl bg-[#FDECEA] text-[#8A1C12] p-3">{error}</div>}
         {pollError && <div role="alert" className="text-xs rounded-xl bg-[#FFF4E5] p-3">Operation status refresh failed: {pollError}. Retrying…</div>}
 

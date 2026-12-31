@@ -323,4 +323,33 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
     expect(core.markCloudMqttPresence).toHaveBeenCalledWith(true);
     db.close();
   });
+
+  it('applies Local connection changes only to the matching Local row and Core', () => {
+    const { uc, wsRepo } = setupWorkspace([
+      makeMockCoreClient('core-1', 'key_one', true),
+      makeMockCoreClient('core-2', 'key_two', true),
+    ]);
+    const state = uc.getOrCreateWorkspace('u1');
+    const make = (id: string, coreId: string, source: 'local' | 'cloud') => ({
+      id, name: id, roomId: '', category: 'switches' as const,
+      protocol: source === 'local' ? 'tuya_local' as const : 'tuya_cloud' as const,
+      isOn: false, isFavorite: false, online: true, wattage: 0, signalStrength: -40,
+      lastSeen: '2026', tuyaDeviceId: 'shared-native', tuyaMode: source, tuyaSource: source,
+      coreId, coreManaged: true,
+    });
+    wsRepo.set('u1', {
+      ...state,
+      devices: [
+        make('local-core1', 'core-1', 'local'),
+        make('cloud-core1', 'core-1', 'cloud'),
+        make('local-core2', 'core-2', 'local'),
+      ],
+    });
+    uc.handleTuyaLocalConnectionChange('core-1', 'shared-native', false);
+    const updated = uc.getOrCreateWorkspace('u1').devices;
+    expect(updated.find((d) => d.id === 'local-core1')?.online).toBe(false);
+    expect(updated.find((d) => d.id === 'cloud-core1')?.online).toBe(true);
+    expect(updated.find((d) => d.id === 'local-core2')?.online).toBe(true);
+  });
+
 });

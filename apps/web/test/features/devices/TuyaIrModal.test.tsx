@@ -216,3 +216,110 @@ describe('TuyaIrModal', () => {
     expect(coreCalls.filter((url) => url.startsWith('/api/cores/'))).toEqual([]);
   });
 });
+
+describe('TuyaIrModal G4 lifecycle regressions', () => {
+  beforeEach(() => vi.spyOn(globalThis, 'fetch'));
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it('clears playback pending after known rejection so a later user press works', async () => {
+    let sends = 0;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [remote] });
+      if (url.includes('/operations?')) return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) return jsonResponse({ codes: [code] });
+      if (url.endsWith('/codes/code-1/send') && method === 'POST') {
+        sends += 1;
+        if (sends === 1) {
+          return jsonResponse({ status: 409, title: 'IR busy', detail: 'already active', errorCode: 'TUYA_IR_SESSION_BUSY' }, 409);
+        }
+        return jsonResponse({
+          id: 'cmd-2', deviceId: canonical, requestId: 'ir_2', capability: 'ir_code_1', value: 'press',
+          status: 'confirmed', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:01Z', expiresAt: '2026-01-01T00:01:00Z',
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    const button = await screen.findByRole('button', { name: 'Press Power' });
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/IR busy/);
+    await waitFor(() => expect(button).not.toBeDisabled());
+    fireEvent.click(button);
+    expect(await screen.findByRole('status')).toHaveTextContent(/Command cmd-2: confirmed/);
+    expect(sends).toBe(2);
+  });
+
+  it('bounds playback polling after repeated journal failures without resending', async () => {
+    let sends = 0;
+    let polls = 0;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [remote] });
+      if (url.includes('/operations?')) return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) return jsonResponse({ codes: [code] });
+      if (url.endsWith('/codes/code-1/send') && method === 'POST') {
+        sends += 1;
+        return jsonResponse({
+          id: 'cmd-loss', deviceId: canonical, requestId: 'ir_3', capability: 'ir_code_1', value: 'press',
+          status: 'dispatched', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:01Z', expiresAt: '2026-01-01T00:01:00Z',
+        });
+      }
+      if (url.endsWith('/commands/cmd-loss')) {
+        polls += 1;
+        throw new TypeError('network unavailable');
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Press Power' }));
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(/polling stopped|journal refresh failed/);
+    expect(polls).toBeGreaterThanOrEqual(2);
+    expect(polls).toBeLessThanOrEqual(3);
+    expect(sends).toBe(1);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Press Power' })).not.toBeDisabled());
+  });
+
+  it('reloads codes for an already selected remote after a successful learn', async () => {
+    let codesRound = 0;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [remote] });
+      if (url.includes('/operations?')) return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) {
+        codesRound += 1;
+        return jsonResponse({ codes: codesRound === 1 ? [] : [code] });
+      }
+      if (url.endsWith('/learn') && method === 'POST') {
+        return jsonResponse(op({ state: 'completed', commandName: 'Power' }));
+      }
+      return jsonResponse({}, 404);
+    });
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByText('AC')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Learn remote'), { target: { value: 'AC' } });
+    fireEvent.change(screen.getByLabelText('Learn command'), { target: { value: 'Power' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start learn' }));
+    expect(await screen.findByText('Power')).toBeInTheDocument();
+    expect(codesRound).toBeGreaterThanOrEqual(2);
+  });
+
+  it('disables writes when the synchronized device is offline', async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [remote] });
+      if (url.includes('/operations?')) return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) return jsonResponse({ codes: [code] });
+      return jsonResponse({});
+    });
+    render(<TuyaIrModal token="tok" coreId="core-1" device={{ ...device, online: false }} onClose={() => {}} />);
+    expect(await screen.findByText('Power')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Press Power' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('New remote name'), { target: { value: 'Blocked' } });
+    expect(screen.getByRole('button', { name: 'Create remote' })).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Device is offline/);
+  });
+});

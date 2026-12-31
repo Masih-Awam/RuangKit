@@ -100,6 +100,7 @@ impl CommandRepository for AppState {
         dispatch_generation: Option<u64>,
         sent_at: Option<&'a str>,
         dispatch_config_revision: Option<i64>,
+        dispatch_boundary_sequence: Option<u64>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
         Box::pin(async move {
             let db = self.db.lock().await;
@@ -114,6 +115,7 @@ impl CommandRepository for AppState {
                 dispatch_generation,
                 sent_at,
                 dispatch_config_revision,
+                dispatch_boundary_sequence,
             )
         })
     }
@@ -295,6 +297,9 @@ impl CommandDispatcher for AppState {
                     "IR action capability only accepts the exact value \"press\"",
                 ));
             }
+            if !expires_at.trim().is_empty() {
+                let _ = dispatch_deadline(expires_at)?;
+            }
             // Re-validate ownership/enabled and arbiter availability immediately
             // before any network write; a queued command must not transmit after
             // the device was disabled, removed, or an IR study took ownership.
@@ -406,7 +411,7 @@ impl CommandDispatcher for AppState {
                         )
                         .map_err(local_failure)?;
                         let generation = handle.status().generation;
-                        let deadline = dispatch_deadline(expires_at);
+                        let deadline = dispatch_deadline(expires_at)?;
                         let receipt = handle
                             .set_dp_fenced(
                                 crate::tuya_ir::DP_IR_CONTROL,
@@ -439,7 +444,7 @@ impl CommandDispatcher for AppState {
                                 )
                             })? as u32;
                         let generation = handle.status().generation;
-                        let deadline = dispatch_deadline(expires_at);
+                        let deadline = dispatch_deadline(expires_at)?;
                         let receipt = handle
                             .set_dp_fenced(
                                 dp,
@@ -526,7 +531,7 @@ impl CommandDispatcher for AppState {
                             ));
                         }
                     }
-                    let deadline = dispatch_deadline(expires_at);
+                    let deadline = dispatch_deadline(expires_at)?;
                     let result = match tokio::time::timeout_at(
                         deadline,
                         client.send_commands(&binding.native_id, &commands),
@@ -609,6 +614,7 @@ impl CommandDispatcher for AppState {
                     }
                     let mut payload = Map::new();
                     payload.insert(property.to_owned(), device_value);
+                    let _deadline = dispatch_deadline(expires_at)?;
                     adapters::publish_configured_mqtt(
                         self,
                         true,
@@ -639,6 +645,7 @@ impl CommandDispatcher for AppState {
                     crate::registry::validate_device_topic(topic).map_err(|error| {
                         DispatchFailure::not_sent("MQTT_INVALID_TOPIC", "validate_topic", error)
                     })?;
+                    let _deadline = dispatch_deadline(expires_at)?;
                     let payload_text = if let Some(template) = binding
                         .mapping
                         .get("payloadTemplate")
@@ -741,6 +748,7 @@ impl CommandDispatcher for AppState {
                             None,
                             &read_started,
                             "confirm_query",
+                            revision_before,
                         )
                     {
                         events = list;

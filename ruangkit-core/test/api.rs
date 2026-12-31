@@ -536,6 +536,7 @@ async fn appstate_command_repository_persists_typed_outcome_metadata() {
         Some(DispatchReceipt::default().generation.unwrap_or(77)),
         None,
         None,
+        None,
     )
     .await
     .unwrap()
@@ -549,6 +550,7 @@ async fn appstate_command_repository_persists_typed_outcome_metadata() {
         Some("TUYA_UNKNOWN_OUTCOME"),
         Some("write_ack"),
         Some("unknown_outcome"),
+        None,
         None,
         None,
         None,
@@ -680,5 +682,38 @@ async fn cloud_account_change_invalidates_inventory_specs_and_stale_dispatch() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["errorCode"], "TUYA_CLOUD_INVENTORY_STALE");
+    state.shutdown_workers().await;
+}
+
+#[tokio::test]
+async fn runtime_dispatch_rejects_explicit_expired_deadline_before_any_adapter_send() {
+    use rk_application::{CommandDispatcher, DispatchFailureKind};
+    let state = test_state();
+    let device_id = register_generic(&state).await;
+    let capability = crate::domain::Capability::simple(
+        "power",
+        crate::domain::CapabilityKind::Property,
+        crate::domain::CapabilityAccess::ReadWrite,
+        crate::domain::ValueType::Boolean,
+    );
+    for adapter in ["tuya_local", "tuya_cloud", "zigbee", "generic_mqtt"] {
+        let binding = rk_application::DispatchBinding {
+            adapter: adapter.into(),
+            native_id: "native-missing".into(),
+            mapping: json!({"dp": 1, "code": "switch_1", "property": "state", "commandTopic": "test/set"}),
+        };
+        let failure = CommandDispatcher::dispatch(
+            &state,
+            &binding,
+            &device_id,
+            &capability,
+            &json!(true),
+            "2000-01-01T00:00:00.000Z",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.kind, DispatchFailureKind::NotSent, "{adapter}");
+        assert_eq!(failure.code, "TUYA_COMMAND_EXPIRED", "{adapter}");
+    }
     state.shutdown_workers().await;
 }

@@ -179,7 +179,8 @@ describe('server/domain/tuyaMapper', () => {
       [{ id: 'dev001', name: 'Smart Plug', category: 'cz', online: true, status: [] }],
       () => false
     );
-    expect(s2.devices[0].protocol).toBe('tuya_local');
+    expect(s2.devices.find((d) => d.id === s1.devices[0].id)?.protocol).toBe('tuya_local');
+    expect(s2.devices.some((d) => d.tuyaSource === 'cloud' && d.id !== s1.devices[0].id)).toBe(true);
 
     // Upsert into workspace with empty rooms triggers '' roomId fallback
     const noRoomCloud = upsertTuyaCloudDevices(
@@ -511,4 +512,68 @@ describe('Tuya Local/Cloud canonical identity mapping', () => {
     expect(updated.devices.find((d) => d.id === 'core-a-tuya-native-same')?.tuyaMode).toBe('cloud');
     expect(updated.devices.find((d) => d.id === 'core-a-tuya-local-native-same')?.isOn).toBe(false);
   });
+
+  it('preserves IR metadata across metadata-free deltas and reconciles snapshot removals authoritatively', () => {
+    const base = makeBaseState();
+    const first = applyTuyaLocalDataToState(
+      base,
+      { coreId: 'core-a', deviceId: 'meta-delta', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
+      { canonicalDeviceId: 'd_0123456789abcdef01234567', canonicalCoreId: 'core-a', irProfile: 'wifi_system_dp201_202_v1' }
+    ).nextState;
+    const delta = applyTuyaLocalDataToState(
+      first,
+      { coreId: 'core-a', deviceId: 'meta-delta', dps: { '1': false }, online: true, receivedAtIso: '2026-01-01T00:00:01Z' },
+      undefined
+    ).nextState;
+    const local = delta.devices.find((d) => d.tuyaDeviceId === 'meta-delta')!;
+    expect(local.tuyaCanonicalDeviceId).toBe('d_0123456789abcdef01234567');
+    expect(local.tuyaIrProfile).toBe('wifi_system_dp201_202_v1');
+    expect(local.tuyaIrCapable).toBe(true);
+    const snapWith = applyCoreSnapshotToState(
+      delta,
+      {
+        version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 1,
+        tuyaDevices: [{ deviceId: 'meta-delta', canonicalDeviceId: 'd_0123456789abcdef01234567', irProfile: 'wifi_system_dp201_202_v1', online: true, dps: { '1': true }, version: '3.3' }],
+        zigbeeOnline: false, zigbeeDevices: [], logs: [],
+      } as unknown as Parameters<typeof applyCoreSnapshotToState>[1],
+      '',
+      'core-a'
+    );
+    const snapRemoved = applyCoreSnapshotToState(
+      snapWith,
+      {
+        version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 1,
+        tuyaDevices: [{ deviceId: 'meta-delta', online: true, dps: { '1': true }, version: '3.3' }],
+        zigbeeOnline: false, zigbeeDevices: [], logs: [],
+      } as unknown as Parameters<typeof applyCoreSnapshotToState>[1],
+      '',
+      'core-a'
+    );
+    const removed = snapRemoved.devices.find((d) => d.tuyaDeviceId === 'meta-delta')!;
+    expect(removed.tuyaCanonicalDeviceId).toBeUndefined();
+    expect(removed.tuyaIrProfile).toBeUndefined();
+    expect(removed.tuyaIrCapable).toBe(false);
+  });
+
+  it('applies Cloud events only to Cloud rows and ignores events without Core owner', () => {
+    const base = makeBaseState();
+    const cloud = upsertTuyaCloudDevices(base, [
+      { id: 'same-native', name: 'Cloud', category: 'cz', online: true, status: [] },
+    ], () => false, undefined, 'core-a');
+    const both = applyTuyaLocalDataToState(
+      cloud,
+      { coreId: 'core-a', deviceId: 'same-native', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
+      { canonicalDeviceId: 'd_0123456789abcdef01234567', canonicalCoreId: 'core-a' }
+    ).nextState;
+    const updated = applyTuyaCloudEventToState(both, {
+      coreId: 'core-a', deviceId: 'same-native', online: false, status: [], receivedAtIso: '2026-01-01T00:00:01Z',
+    }).nextState;
+    expect(updated.devices.find((d) => d.tuyaSource === 'cloud')?.online).toBe(false);
+    expect(updated.devices.find((d) => d.tuyaSource === 'local')?.online).toBe(true);
+    const noOwner = applyTuyaCloudEventToState(updated, {
+      deviceId: 'same-native', online: true, status: [], receivedAtIso: '2026-01-01T00:00:02Z',
+    }).nextState;
+    expect(noOwner.devices.find((d) => d.tuyaSource === 'cloud')?.online).toBe(false);
+  });
+
 });

@@ -369,7 +369,10 @@ export class WorkspaceRuntimeUseCases {
         (state) => this.syncCoreMirrors({
           ...state,
           devices: state.devices.map((d) =>
-            d.tuyaDeviceId === deviceId && (!d.coreId || d.coreId === coreId)
+            d.tuyaDeviceId === deviceId &&
+            d.coreId === coreId &&
+            (d.tuyaSource ?? d.tuyaMode) === 'local' &&
+            d.protocol === 'tuya_local'
               ? { ...d, online }
               : d
           ),
@@ -517,7 +520,10 @@ export class WorkspaceRuntimeUseCases {
           currentState = {
             ...currentState,
             devices: currentState.devices.map((d) =>
-              d.tuyaDeviceId === pkt.deviceId && (!d.coreId || d.coreId === client.id)
+              d.tuyaDeviceId === pkt.deviceId &&
+              d.coreId === client.id &&
+              (d.tuyaSource ?? d.tuyaMode) === 'cloud' &&
+              d.protocol === 'tuya_cloud'
                 ? { ...d, online }
                 : d
             ),
@@ -613,22 +619,59 @@ export class WorkspaceRuntimeUseCases {
     nextOn: boolean,
     traceparent: string
   ): Promise<void> {
-    if ((dev.protocol === 'tuya_local' || dev.tuyaMode === 'local') && dev.tuyaDeviceId) {
+    const source = dev.tuyaSource ?? dev.tuyaMode;
+    if (dev.tuyaDeviceId && source === 'local') {
+      if (
+        dev.protocol !== 'tuya_local' ||
+        dev.coreId !== core.id ||
+        dev.tuyaIrCapable ||
+        dev.tuyaIrProfile === 'wifi_system_dp201_202_v1' ||
+        !Number.isInteger(dev.tuyaLocalDpIndex) ||
+        (dev.tuyaLocalDpIndex ?? 0) < 1
+      ) {
+        throw new AppError(
+          409,
+          'Ambiguous Tuya Local device',
+          'Tuya Local control requires a synchronized non-IR device with explicit DP metadata.',
+          'tuya-control-ambiguous'
+        );
+      }
       await core.setTuyaLocalDps(
         dev.tuyaDeviceId,
-        dev.tuyaLocalDpIndex ?? 1,
+        dev.tuyaLocalDpIndex!,
         nextOn,
         traceparent
       );
       return;
     }
-    if ((dev.protocol === 'tuya_cloud' || dev.tuyaDeviceId) && dev.tuyaDeviceId) {
+    if (dev.tuyaDeviceId && source === 'cloud') {
+      if (dev.protocol !== 'tuya_cloud' || dev.coreId !== core.id || !dev.tuyaDpCode) {
+        throw new AppError(
+          409,
+          'Ambiguous Tuya Cloud device',
+          'Tuya Cloud control requires a synchronized Cloud device with explicit capability code metadata.',
+          'tuya-control-ambiguous'
+        );
+      }
       await core.sendTuyaCloudCommands(
         dev.tuyaDeviceId,
-        [{ code: dev.tuyaDpCode || 'switch_1', value: nextOn }],
+        [{ code: dev.tuyaDpCode, value: nextOn }],
         traceparent
       );
       return;
+    }
+    if (
+      dev.tuyaDeviceId ||
+      dev.tuyaMode !== undefined ||
+      dev.protocol === 'tuya_local' ||
+      dev.protocol === 'tuya_cloud'
+    ) {
+      throw new AppError(
+        409,
+        'Ambiguous Tuya device',
+        'Tuya control requires an explicit synchronized Local or Cloud source; refusing to guess an adapter or DP.',
+        'tuya-control-ambiguous'
+      );
     }
     if (dev.protocol === 'zigbee2mqtt') {
       await core.sendZigbeeCommand(
