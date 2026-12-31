@@ -55,7 +55,7 @@ export class AuthUseCases {
     if (
       !cleanName || cleanName.length < 2 ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ||
-      password.length < 12 || password.length > 128 ||
+      password.length < 8 || password.length > 128 ||
       this.userRepo.hasAdministrator() || this.userRepo.findByEmail(cleanEmail)
     ) {
       return false;
@@ -81,8 +81,8 @@ export class AuthUseCases {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       fieldErrors.email = 'Valid email required.';
     }
-    if (!password || password.length < 12 || password.length > 128) {
-      fieldErrors.password = 'Password must be 12-128 characters.';
+    if (!password || password.length < 8 || password.length > 128) {
+      fieldErrors.password = 'Password must be 8-128 characters.';
     }
     if (Object.keys(fieldErrors).length > 0) {
       return {
