@@ -468,3 +468,47 @@ describe('server/domain/tuyaMapper', () => {
     expect(snappedMissingOptionals.zigbee.permitJoinSeconds).toBe(0);
   });
 });
+
+describe('Tuya Local/Cloud canonical identity mapping', () => {
+  it('keeps Local and Cloud with the same native ID distinct and carries canonical IR identity', () => {
+    const base = makeBaseState();
+    const cloud = upsertTuyaCloudDevices(base, [
+      { id: 'native-same', name: 'Cloud Same', category: 'cz', online: true, status: [] },
+    ], () => false, undefined, 'core-a');
+    const local = applyTuyaLocalDataToState(
+      cloud,
+      { coreId: 'core-a', deviceId: 'native-same', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
+      {
+        name: 'Local Same',
+        canonicalDeviceId: 'd_0123456789abcdef01234567',
+        canonicalCoreId: 'core-a',
+        irProfile: 'wifi_system_dp201_202_v1',
+      }
+    ).nextState;
+    const sameNative = local.devices.filter((device) => device.tuyaDeviceId === 'native-same');
+    expect(sameNative).toHaveLength(2);
+    const localDevice = sameNative.find((device) => device.tuyaMode === 'local');
+    const cloudDevice = sameNative.find((device) => device.tuyaMode === 'cloud');
+    expect(localDevice).toMatchObject({
+      id: 'core-a-tuya-local-native-same',
+      tuyaSource: 'local',
+      tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+      tuyaCanonicalCoreId: 'core-a',
+      tuyaIrProfile: 'wifi_system_dp201_202_v1',
+      tuyaIrCapable: true,
+    });
+    expect(cloudDevice).toMatchObject({
+      id: 'core-a-tuya-native-same',
+      tuyaSource: 'cloud',
+      tuyaIrCapable: false,
+    });
+    // Re-applying a Local update never mutates the Cloud row.
+    const updated = applyTuyaLocalDataToState(
+      local,
+      { coreId: 'core-a', deviceId: 'native-same', dps: { '1': false }, online: false, receivedAtIso: '2026-01-01T00:00:02Z' },
+      { canonicalDeviceId: 'd_0123456789abcdef01234567', canonicalCoreId: 'core-a', irProfile: 'wifi_system_dp201_202_v1' }
+    ).nextState;
+    expect(updated.devices.find((d) => d.id === 'core-a-tuya-native-same')?.tuyaMode).toBe('cloud');
+    expect(updated.devices.find((d) => d.id === 'core-a-tuya-local-native-same')?.isOn).toBe(false);
+  });
+});

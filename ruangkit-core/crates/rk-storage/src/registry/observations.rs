@@ -253,6 +253,20 @@ pub fn observe_state_with_evidence(
         ],
     )
     .map_err(|error| error.to_string())?;
+    for (key, value) in &observed_values {
+        db.execute(
+            "INSERT INTO device_capability_observations(device_id,capability_key,value_json,observed_at,adapter,generation) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(device_id,capability_key) DO UPDATE SET value_json=excluded.value_json,observed_at=excluded.observed_at,adapter=excluded.adapter,generation=excluded.generation",
+            params![
+                device_id,
+                key,
+                value.to_string(),
+                observed_at,
+                evidence.map(|item| item.adapter.as_str()).unwrap_or(""),
+                generation
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    }
     if changed {
         events.push(CanonicalEvent {
             event_type: "state_changed".into(),
@@ -393,7 +407,7 @@ fn confirm_matching_commands(
     }
     let mut statement = db
         .prepare(
-            "SELECT id,capability,endpoint,value_json,request_id,principal,COALESCE(dispatched_at,updated_at),dispatch_generation,created_at FROM command_journal WHERE device_id=?1 AND status='dispatched' ORDER BY created_at ASC,id ASC",
+            "SELECT id,capability,endpoint,value_json,request_id,principal,COALESCE(dispatched_at,updated_at),dispatch_generation,created_at,dispatch_config_revision FROM command_journal WHERE device_id=?1 AND status='dispatched' ORDER BY created_at ASC,id ASC",
         )
         .map_err(|error| error.to_string())?;
     let pending = statement
@@ -408,6 +422,7 @@ fn confirm_matching_commands(
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, Option<i64>>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, Option<i64>>(9)?,
             ))
         })
         .map_err(|error| error.to_string())?
@@ -426,6 +441,7 @@ fn confirm_matching_commands(
         dispatched_at,
         dispatch_generation,
         created_at,
+        dispatch_config_revision,
     ) in pending
     {
         if let Some(dispatched_at) = dispatched_at.as_deref() {
@@ -434,6 +450,12 @@ fn confirm_matching_commands(
             }
         }
         let evidence_adapter = evidence.map(|item| item.adapter.as_str()).unwrap_or("");
+        if evidence_adapter == ADAPTER_TUYA_CLOUD {
+            let current_revision = cloud_config_revision(db)?;
+            if dispatch_config_revision.is_none() || dispatch_config_revision != current_revision {
+                continue;
+            }
+        }
         if evidence_adapter == ADAPTER_TUYA_LOCAL {
             let Some(observed) = evidence.and_then(|item| item.generation) else {
                 continue;
@@ -466,7 +488,7 @@ fn confirm_matching_commands(
             continue;
         }
         claimed_keys.insert(key.clone());
-        confirmed_keys.insert(key, id.clone());
+        confirmed_keys.insert(key.clone(), id.clone());
         let changed = db
             .execute(
                 "UPDATE command_journal SET status='confirmed', updated_at=?2 WHERE id=?1 AND status='dispatched'",
@@ -478,6 +500,11 @@ fn confirm_matching_commands(
         }
         confirmed.push(id.clone());
         let _ = created_at;
+        db.execute(
+            "DELETE FROM device_capability_observations WHERE device_id=?1 AND capability_key=?2",
+            params![device_id, key],
+        )
+        .map_err(|error| error.to_string())?;
         events.push(CanonicalEvent {
             event_type: "command_updated".into(),
             core_id: core_id.to_owned(),
@@ -511,70 +538,65 @@ pub fn confirm_command_from_fresh_state(
     if command.status != CommandStatus::Dispatched {
         return Ok(Some(command));
     }
-    let Some(dispatched_at) = db
+    let receipt: Option<(Option<String>, Option<i64>, Option<i64>)> = db
         .query_row(
-            "SELECT dispatched_at FROM command_journal WHERE id=?1",
+            "SELECT dispatched_at,dispatch_generation,dispatch_config_revision FROM command_journal WHERE id=?1",
             [command_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?
-        .flatten()
-    else {
-        return Ok(Some(command));
-    };
-    let row: Option<(String, Option<String>, Option<i64>)> = db
-        .query_row(
-            "SELECT state_json,observed_at,observation_generation FROM devices WHERE id=?1 AND removed=0",
-            [&command.device_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((state_json, observed_at, observation_generation)) = row else {
-        return Ok(Some(command));
-    };
-    let Some(observed_at) = observed_at else {
-        return Ok(Some(command));
-    };
-    if parse_iso(&observed_at) < parse_iso(&dispatched_at) {
-        return Ok(Some(command));
-    }
-    let dispatch_generation: Option<i64> = db
-        .query_row(
-            "SELECT dispatch_generation FROM command_journal WHERE id=?1",
-            [command_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?
-        .flatten();
-    if let Some(expected) = dispatch_generation {
-        if observation_generation != Some(expected) {
-            return Ok(Some(command));
-        }
-    }
-    let Ok(state) = serde_json::from_str::<Map<String, Value>>(&state_json) else {
+    let Some((Some(dispatched_at), dispatch_generation, dispatch_config_revision)) = receipt else {
         return Ok(Some(command));
     };
     let key = state_key(
         command.endpoint.as_deref().unwrap_or(""),
         &command.capability,
     );
-    let Some(observed_value) = state.get(&key) else {
+    let evidence: Option<(String, String, String, Option<i64>)> = db
+        .query_row(
+            "SELECT value_json,observed_at,adapter,generation FROM device_capability_observations WHERE device_id=?1 AND capability_key=?2",
+            params![command.device_id, key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((value_json, observed_at, adapter, observed_generation)) = evidence else {
         return Ok(Some(command));
     };
-    if !values_equal(observed_value, &command.value) {
+    if parse_iso(&observed_at) < parse_iso(&dispatched_at) {
         return Ok(Some(command));
     }
-    let changed = db
-        .execute(
-            "UPDATE command_journal SET status='confirmed', updated_at=?2 WHERE id=?1 AND status='dispatched'",
-            params![command_id, now_iso()],
-        )
-        .map_err(|error| error.to_string())?;
-    if changed == 0 {
-        return get_command(db, command_id);
+    if let Some(expected) = dispatch_generation {
+        if observed_generation != Some(expected) {
+            return Ok(Some(command));
+        }
     }
+    if adapter == ADAPTER_TUYA_LOCAL && dispatch_generation.is_none() {
+        return Ok(Some(command));
+    }
+    if adapter == ADAPTER_TUYA_CLOUD {
+        let current_revision = cloud_config_revision(db)?;
+        if dispatch_config_revision.is_none() || dispatch_config_revision != current_revision {
+            return Ok(Some(command));
+        }
+    }
+    let Ok(observed_value) = serde_json::from_str::<Value>(&value_json) else {
+        return Ok(Some(command));
+    };
+    if !values_equal(&observed_value, &command.value) {
+        return Ok(Some(command));
+    }
+    // One observation delta can confirm at most one pending command.
+    db.execute(
+        "DELETE FROM device_capability_observations WHERE device_id=?1 AND capability_key=?2",
+        params![command.device_id, key],
+    )
+    .map_err(|error| error.to_string())?;
+    db.execute(
+        "UPDATE command_journal SET status='confirmed', updated_at=?2 WHERE id=?1 AND status='dispatched'",
+        params![command_id, now_iso()],
+    )
+    .map_err(|error| error.to_string())?;
     get_command(db, command_id)
 }

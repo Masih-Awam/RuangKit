@@ -108,6 +108,25 @@ describe('Node RuangKitCoreClient ↔ Rust binary contract', () => {
     expect(cloud.coreKey).toBe('core_contract_1234567890abcdef123456');
     expect((await client.syncState()).cloudMqttStatus?.brokerUrl).toBe('mqtts://8.8.8.8:8883');
     expect((await client.fetchLogs({ limit: 10 })).length).toBe(0);
+    // Local IR routes through the real Core HTTP service: metadata list works,
+    // and invalid canonical identity fails with typed Core problem metadata.
+    const irList = await client.tuyaIrRequest<{ operations?: unknown[] }>(
+      'GET',
+      '/api/v1/tuya/local/ir/operations',
+      undefined
+    );
+    expect(irList.status).toBe(200);
+    expect(irList.data.operations).toEqual([]);
+    await expect(
+      client.tuyaIrRequest('POST', '/api/v1/tuya/local/ir/learn', {
+        deviceId: 'native-not-canonical',
+        remote: 'AC',
+        command: 'Power',
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      slug: 'core-tuya-device-not-found',
+    });
     expect((await client.inspectDatabase('cloud_mqtt_config')).rows[0]?.password).toBe('[REDACTED]');
     const invalidDiscovery = await fetch(`${baseUrl}/api/v1/tuya/discover`, {
       method: 'POST',

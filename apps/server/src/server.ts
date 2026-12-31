@@ -233,7 +233,11 @@ export async function startServer() {
   app.use((err: unknown, req: TracedRequest, res: Response, _next: NextFunction) => {
     const tp = req.traceparent!;
     if (err instanceof AppError && err.status < 500) {
-      sendProblem(req, res, err.status, err.title, err.detail, err.slug, err.fieldErrors);
+      sendProblem(req, res, err.status, err.title, err.detail, err.slug, err.fieldErrors, {
+        ...(err.errorCode ? { errorCode: err.errorCode } : {}),
+        ...(err.stage ? { stage: err.stage } : {}),
+        ...(typeof err.retryable === 'boolean' ? { retryable: err.retryable } : {}),
+      });
       return;
     }
     const status = err instanceof AppError && err.status >= 500 ? err.status : 500;

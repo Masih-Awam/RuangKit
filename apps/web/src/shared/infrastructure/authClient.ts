@@ -430,3 +430,9 @@ export function remediateTuyaIrOperationRequest(token: string, coreId: string, o
     token, coreId, 'POST', `operations/${encodeURIComponent(operationId)}/remediate`, {}, signal
   );
 }
+
+export function getTuyaIrCommandRequest(token: string, coreId: string, commandId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCommandResponse>(
+    token, coreId, 'GET', `commands/${encodeURIComponent(commandId)}`, undefined, signal
+  );
+}

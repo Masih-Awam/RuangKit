@@ -261,7 +261,6 @@ describe('src/store/useRuangKitStore', () => {
       });
       result.current.actions.deleteAutomation('a1');
       result.current.actions.startZigbeePermitJoin('c1');
-      result.current.actions.switchTuyaMode('d1', 'local');
       result.current.actions.addRoom({ name: 'Study', floor: 'F1', targetTemp: 23, icon: 'cpu' });
       result.current.actions.deleteRoom('r1');
       result.current.actions.addMember({

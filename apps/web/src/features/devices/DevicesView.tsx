@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AppState, Device, DeviceCategory } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
+import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
 import { TuyaIrModal } from './TuyaIrModal.tsx';
 
 interface DevicesViewProps {
@@ -24,7 +25,6 @@ interface DevicesViewProps {
   onToggleFavorite: (deviceId: string) => void;
   onDeleteDevice: (deviceId: string) => void;
   onToggleGroup: (groupId: string) => void;
-  onSwitchTuyaMode: (deviceId: string, mode: 'cloud' | 'local') => void;
   onOpenProvision: () => void;
   onOpenRoomManager: () => void;
   token?: string | null;
@@ -76,7 +76,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onToggleFavorite,
   onDeleteDevice,
   onToggleGroup,
-  onSwitchTuyaMode,
   onOpenProvision,
   onOpenRoomManager,
   token = null,
@@ -265,31 +264,46 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     {isTuya && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSwitchTuyaMode(
-                            device.id,
-                            device.tuyaMode === 'local' ? 'cloud' : 'local'
-                          )
-                        }
+                      <span
                         className="px-2 py-0.5 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] text-[10px] font-semibold"
                         title="Tuya Local and Tuya Cloud are independent integrations with independent IDs and credentials"
                       >
                         {device.tuyaMode === 'local' ? 'Local' : 'Cloud'}
-                      </button>
+                      </span>
                     )}
-                    {isTuya && device.tuyaMode === 'local' && (
-                      <button
-                        type="button"
-                        onClick={() => setIrDevice(device)}
-                        aria-label={`Manage Local IR for ${device.name}`}
-                        className="px-2 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#435246] dark:text-[#C5D1C8] text-[10px] font-semibold"
-                        title="Local IR learning and saved codes (independent from Tuya Cloud)"
-                      >
-                        Local IR
-                      </button>
-                    )}
+                    {isTuya && device.tuyaMode === 'local' && (() => {
+                      const canonical = device.tuyaCanonicalDeviceId;
+                      const hasCanonical = typeof canonical === 'string' && /^d_[A-Za-z0-9_-]+$/.test(canonical);
+                      const irCapable = Boolean(
+                        hasCanonical &&
+                        device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM &&
+                        device.tuyaCanonicalCoreId &&
+                        device.tuyaCanonicalCoreId === (device.coreId || state.activeCoreId)
+                      );
+                      const unavailableReason = !hasCanonical
+                        ? 'Local IR unavailable: waiting for Core canonical device synchronization'
+                        : device.tuyaIrProfile !== TUYA_IR_PROFILE_WIFI_SYSTEM
+                          ? 'Local IR unavailable: device has no explicit verified Local IR profile'
+                          : 'Local IR unavailable: canonical Core owner mismatch';
+                      return (
+                        <button
+                          type="button"
+                          disabled={!irCapable}
+                          onClick={() => {
+                            if (irCapable) setIrDevice(device);
+                          }}
+                          aria-label={irCapable ? `Manage Local IR for ${device.name}` : `Local IR unavailable for ${device.name}`}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            irCapable
+                              ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#435246] dark:text-[#C5D1C8]'
+                              : 'bg-[#F4F4F4] dark:bg-[#202722] text-[#9AA79D] cursor-not-allowed'
+                          }`}
+                          title={irCapable ? 'Local IR learning and saved codes (independent from Tuya Cloud)' : unavailableReason}
+                        >
+                          Local IR
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => onToggleFavorite(device.id)}
@@ -324,10 +338,11 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           token={token}
           coreId={irDevice.coreId || state.activeCoreId}
           device={{
-            id: irDevice.tuyaDeviceId || irDevice.id,
+            id: irDevice.tuyaCanonicalDeviceId || '',
             name: irDevice.name,
-            coreId: irDevice.coreId,
+            coreId: irDevice.tuyaCanonicalCoreId,
             tuyaMode: irDevice.tuyaMode,
+            irProfile: irDevice.tuyaIrProfile,
           }}
           onClose={() => setIrDevice(null)}
         />

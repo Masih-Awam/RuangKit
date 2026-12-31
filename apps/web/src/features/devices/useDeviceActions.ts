@@ -43,9 +43,5 @@ export function useDeviceActions(
       [send]
     ),
     deleteDeviceGroup: useCallback((groupId: string) => send('group:delete', { groupId }), [send]),
-    switchTuyaMode: useCallback(
-      (deviceId: string, mode: 'cloud' | 'local') => send('tuya:mode:switch', { deviceId, mode }),
-      [send]
-    ),
   };
 }

@@ -19,6 +19,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         "",
         &json!(true),
         3600,
+        None,
     )
     .unwrap();
     assert_eq!(command.status, CommandStatus::Accepted);
@@ -31,6 +32,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         None,
         None,
         Some(42),
+        None,
         None,
     )
     .unwrap()
@@ -55,6 +57,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         None,
         None,
         None,
+        None,
     )
     .unwrap()
     .unwrap();
@@ -64,6 +67,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         &command.id,
         CommandStatus::Timeout,
         Some("late"),
+        None,
         None,
         None,
         None,
@@ -83,6 +87,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         "",
         &json!(false),
         3600,
+        None,
     )
     .unwrap();
     let failed = update_command_outcome(
@@ -93,6 +98,7 @@ fn typed_outcome_metadata_dispatch_generation_and_atomic_terminal_transitions() 
         Some("TUYA_AUTH_FAILED"),
         Some("validate"),
         Some("rejected"),
+        None,
         None,
         None,
     )
@@ -117,6 +123,7 @@ fn interrupted_commands_recover_as_unknown_without_replay_and_epoch_reset_is_sco
         "",
         &json!(true),
         3600,
+        None,
     )
     .unwrap();
     let dispatched = insert_command(
@@ -128,6 +135,7 @@ fn interrupted_commands_recover_as_unknown_without_replay_and_epoch_reset_is_sco
         "",
         &json!(false),
         3600,
+        None,
     )
     .unwrap();
     update_command_status(&db, &dispatched.id, CommandStatus::Dispatched, None).unwrap();
@@ -140,6 +148,7 @@ fn interrupted_commands_recover_as_unknown_without_replay_and_epoch_reset_is_sco
         "",
         &json!(false),
         3600,
+        None,
     )
     .unwrap();
     update_command_status(&db, &done.id, CommandStatus::Confirmed, None).unwrap();
@@ -203,9 +212,9 @@ fn interrupted_commands_recover_as_unknown_without_replay_and_epoch_reset_is_sco
 }
 
 #[test]
-fn active_expired_commands_are_not_pruned_and_fresh_state_confirmation_is_generation_bound() {
+fn active_expired_commands_are_not_pruned_and_fresh_evidence_confirmation_is_generation_bound() {
     let db = memory_db();
-    db.execute("INSERT INTO devices(id,name,availability,revision,state_json,observed_at,observation_generation,removed,created_at,updated_at) VALUES('d_0123456789abcdef01234567','P','online',1,'{\"power\":true}','2020-01-01T00:00:00.000Z',5,0,'2020-01-01T00:00:00.000Z','2020-01-01T00:00:00.000Z')", []).unwrap();
+    db.execute("INSERT INTO devices(id,name,availability,revision,state_json,observed_at,observation_generation,removed,created_at,updated_at) VALUES('d_0123456789abcdef01234567','P','online',1,'{}','2020-01-01T00:00:00.000Z',5,0,'2020-01-01T00:00:00.000Z','2020-01-01T00:00:00.000Z')", []).unwrap();
     let command = insert_command(
         &db,
         "d_0123456789abcdef01234567",
@@ -215,13 +224,12 @@ fn active_expired_commands_are_not_pruned_and_fresh_state_confirmation_is_genera
         "",
         &json!(true),
         3600,
+        Some("2020-01-01T00:00:00.000Z"),
     )
     .unwrap();
-    db.execute(
-        "UPDATE command_journal SET expires_at='2020-01-01T00:00:00.000Z' WHERE id=?1",
-        [&command.id],
-    )
-    .unwrap();
+    // Retention expiry must not evict an active accepted/dispatched command.
+    assert_eq!(cleanup_expired_commands(&db).unwrap(), 0);
+    assert!(get_command(&db, &command.id).unwrap().is_some());
     let dispatched = update_command_outcome(
         &db,
         &command.id,
@@ -232,13 +240,19 @@ fn active_expired_commands_are_not_pruned_and_fresh_state_confirmation_is_genera
         None,
         Some(5),
         Some("2019-12-31T23:59:59.000Z"),
+        None,
     )
     .unwrap()
     .unwrap();
     assert_eq!(dispatched.status, CommandStatus::Dispatched);
-    // Generation mismatch leaves command dispatched.
+    // A cached state_json value is NOT evidence (F2): no per-capability row.
+    let not_confirmed = confirm_command_from_fresh_state(&db, "c", &command.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(not_confirmed.status, CommandStatus::Dispatched);
+    // Wrong generation evidence cannot confirm.
     db.execute(
-        "UPDATE devices SET observation_generation=4 WHERE id='d_0123456789abcdef01234567'",
+        "INSERT INTO device_capability_observations(device_id,capability_key,value_json,observed_at,adapter,generation) VALUES('d_0123456789abcdef01234567','power','true','2020-01-01T00:00:01.000Z','tuya_local',4)",
         [],
     )
     .unwrap();
@@ -246,9 +260,9 @@ fn active_expired_commands_are_not_pruned_and_fresh_state_confirmation_is_genera
         .unwrap()
         .unwrap();
     assert_eq!(not_confirmed.status, CommandStatus::Dispatched);
-    // Matching generation and post-send observation confirms exactly once.
+    // Matching generation and post-send evidence confirms exactly once.
     db.execute(
-        "UPDATE devices SET observation_generation=5 WHERE id='d_0123456789abcdef01234567'",
+        "UPDATE device_capability_observations SET generation=5 WHERE device_id='d_0123456789abcdef01234567' AND capability_key='power'",
         [],
     )
     .unwrap();
@@ -256,7 +270,44 @@ fn active_expired_commands_are_not_pruned_and_fresh_state_confirmation_is_genera
         .unwrap()
         .unwrap();
     assert_eq!(confirmed.status, CommandStatus::Confirmed);
-    // Terminal confirmed is immutable to late timeout.
+    // Consumed evidence cannot confirm a second conflicting command.
+    let second = insert_command(
+        &db,
+        "d_0123456789abcdef01234567",
+        "tester",
+        "req-confirm-2",
+        "power",
+        "",
+        &json!(true),
+        3600,
+        None,
+    )
+    .unwrap();
+    update_command_outcome(
+        &db,
+        &second.id,
+        CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        Some(5),
+        Some("2019-12-31T23:59:59.000Z"),
+        None,
+    )
+    .unwrap();
+    let second_after = confirm_command_from_fresh_state(&db, "c", &second.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_after.status, CommandStatus::Dispatched);
+    // Terminal entry can now be pruned by retention once its retention deadline passes.
+    db.execute(
+        "UPDATE command_journal SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?1",
+        [&command.id],
+    )
+    .unwrap();
+    assert_eq!(cleanup_expired_commands(&db).unwrap(), 1);
+    assert!(get_command(&db, &command.id).unwrap().is_none());
     let late = update_command_outcome(
         &db,
         &command.id,
@@ -267,10 +318,10 @@ fn active_expired_commands_are_not_pruned_and_fresh_state_confirmation_is_genera
         None,
         None,
         None,
+        None,
     )
-    .unwrap()
     .unwrap();
-    assert_eq!(late.status, CommandStatus::Confirmed);
+    assert!(late.is_none());
 }
 
 #[test]

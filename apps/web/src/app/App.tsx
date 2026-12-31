@@ -269,7 +269,6 @@ export default function App() {
                   onToggleFavorite={actions.toggleFavoriteDevice}
                   onDeleteDevice={actions.deleteDevice}
                   onToggleGroup={actions.toggleGroup}
-                  onSwitchTuyaMode={actions.switchTuyaMode}
                   onOpenProvision={openProvision}
                   onOpenRoomManager={openRoomManager}
                   token={token}

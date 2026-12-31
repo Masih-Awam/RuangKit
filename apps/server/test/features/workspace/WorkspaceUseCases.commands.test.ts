@@ -166,15 +166,15 @@ describe('server/application/WorkspaceUseCases - commands', () => {
     await expect(
       uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'missing', mode: 'local' })
     ).rejects.toThrow();
-    await uc.executeCommand('u1', 'tuya:mode:switch', {
+    await expect(uc.executeCommand('u1', 'tuya:mode:switch', {
       deviceId: tuyaCloudDev.id,
       mode: 'local',
       localKey: 'lk',
-    });
-    await uc.executeCommand('u1', 'tuya:mode:switch', {
+    })).rejects.toThrow(/cannot be switched/i);
+    await expect(uc.executeCommand('u1', 'tuya:mode:switch', {
       deviceId: tuyaCloudDev.id,
       mode: 'cloud',
-    });
+    })).rejects.toThrow(/cannot be switched/i);
 
     await expect(
       uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'missing', pinName: 'P1' })

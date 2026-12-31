@@ -18,13 +18,14 @@ fn command_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CommandView> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         expires_at: row.get(10)?,
+        execution_expires_at: row.get(15)?,
         idempotent_replay: None,
         principal: row.get(11)?,
     })
 }
 
 const COMMAND_COLUMNS: &str =
-    "id,device_id,request_id,capability,value_json,endpoint,status,error,created_at,updated_at,expires_at,principal,error_code,error_stage,error_kind";
+    "id,device_id,request_id,capability,value_json,endpoint,status,error,created_at,updated_at,expires_at,principal,error_code,error_stage,error_kind,execution_expires_at";
 
 pub fn find_command_by_request(
     db: &Connection,
@@ -56,6 +57,7 @@ pub fn insert_command(
     endpoint: &str,
     value: &Value,
     ttl_seconds: i64,
+    execution_expires_at: Option<&str>,
 ) -> Result<CommandView, String> {
     let id = format!("cmd_{}", uuid::Uuid::new_v4().simple());
     let created_at = now_iso();
@@ -63,7 +65,7 @@ pub fn insert_command(
         + chrono::Duration::seconds(ttl_seconds.clamp(60, 86_400)))
     .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     db.execute(
-        "INSERT INTO command_journal(id,device_id,principal,request_id,capability,endpoint,value_json,status,created_at,updated_at,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'accepted',?8,?8,?9)",
+        "INSERT INTO command_journal(id,device_id,principal,request_id,capability,endpoint,value_json,status,created_at,updated_at,expires_at,execution_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'accepted',?8,?8,?9,?10)",
         params![
             id,
             device_id,
@@ -73,7 +75,8 @@ pub fn insert_command(
             endpoint,
             value.to_string(),
             created_at,
-            expires_at
+            expires_at,
+            execution_expires_at
         ],
     )
     .map_err(|error| format!("could not persist command: {error}"))?;
@@ -86,7 +89,7 @@ pub fn update_command_status(
     status: CommandStatus,
     error: Option<&str>,
 ) -> Result<Option<CommandView>, String> {
-    update_command_outcome(db, id, status, error, None, None, None, None, None)
+    update_command_outcome(db, id, status, error, None, None, None, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -100,11 +103,12 @@ pub fn update_command_outcome(
     error_kind: Option<&str>,
     dispatch_generation: Option<u64>,
     sent_at: Option<&str>,
+    dispatch_config_revision: Option<i64>,
 ) -> Result<Option<CommandView>, String> {
     let now = now_iso();
     let next = status.as_str();
     db.execute(
-        "UPDATE command_journal SET status=?2, error=?3, error_code=?5, error_stage=?6, error_kind=?7, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?9,?4) ELSE dispatched_at END, dispatch_generation=CASE WHEN ?2='dispatched' THEN COALESCE(?8,dispatch_generation) ELSE dispatch_generation END WHERE id=?1 AND ((status='accepted' AND ?2 IN ('dispatched','confirmed','failed','timeout','unknown')) OR (status='dispatched' AND ?2 IN ('confirmed','failed','timeout','unknown')))",
+        "UPDATE command_journal SET status=?2, error=?3, error_code=?5, error_stage=?6, error_kind=?7, updated_at=?4, dispatched_at=CASE WHEN ?2='dispatched' THEN COALESCE(dispatched_at,?9,?4) ELSE dispatched_at END, dispatch_generation=CASE WHEN ?2='dispatched' THEN COALESCE(?8,dispatch_generation) ELSE dispatch_generation END, dispatch_config_revision=CASE WHEN ?2='dispatched' THEN COALESCE(?10,dispatch_config_revision) ELSE dispatch_config_revision END WHERE id=?1 AND ((status='accepted' AND ?2 IN ('dispatched','confirmed','failed','timeout','unknown')) OR (status='dispatched' AND ?2 IN ('confirmed','failed','timeout','unknown')))",
         params![
             id,
             next,
@@ -114,7 +118,8 @@ pub fn update_command_outcome(
             error_stage,
             error_kind,
             dispatch_generation.map(|value| value as i64),
-            sent_at
+            sent_at,
+            dispatch_config_revision
         ],
     )
     .map_err(|error| error.to_string())?;
@@ -146,10 +151,13 @@ pub fn reset_local_observation_epoch(db: &Connection) -> Result<usize, String> {
 pub fn cleanup_expired_commands(db: &Connection) -> Result<usize, String> {
     let now = now_iso();
     let removed = db
-        .execute("DELETE FROM command_journal WHERE expires_at < ?1", [now])
+        .execute(
+            "DELETE FROM command_journal WHERE expires_at < ?1 AND status IN ('confirmed','failed','timeout','unknown')",
+            [now],
+        )
         .map_err(|error| error.to_string())?;
     db.execute(
-        "DELETE FROM command_journal WHERE rowid NOT IN (SELECT rowid FROM command_journal ORDER BY created_at DESC LIMIT 5000)",
+        "DELETE FROM command_journal WHERE status IN ('confirmed','failed','timeout','unknown') AND rowid NOT IN (SELECT rowid FROM command_journal ORDER BY created_at DESC LIMIT 5000)",
         [],
     )
     .map_err(|error| error.to_string())?;

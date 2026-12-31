@@ -118,7 +118,7 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     ]),
     sendTuyaCloudCommands: vi.fn(async () => {}),
     discoverTuyaLan: vi.fn(async () => [{ id: 'lan1', ip: '192.168.1.40', version: '3.3' as const }]),
-    connectTuyaLocal: vi.fn(async () => ({ '1': true })),
+    connectTuyaLocal: vi.fn(async () => ({ deviceId: 'd1', canonicalDeviceId: 'd_0123456789abcdef01234567', dps: { '1': true } })),
     disconnectTuyaLocal: vi.fn(async () => {}),
     setTuyaLocalDps: vi.fn(async () => {}),
     tuyaIrRequest: vi.fn(async () => ({})) as unknown as IRuangKitCoreClient['tuyaIrRequest'],

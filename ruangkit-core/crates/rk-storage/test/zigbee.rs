@@ -64,6 +64,7 @@ fn zigbee_mqtt_ingress_observes_values_events_freshness_and_command_confirmation
         &state_cap.0,
         &json!(true),
         3600,
+        None,
     )
     .unwrap();
     update_command_status(&db, &command.id, CommandStatus::Dispatched, None).unwrap();

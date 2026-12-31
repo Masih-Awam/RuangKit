@@ -12,7 +12,6 @@ describe('src/components/views/DevicesView', () => {
     const onToggleFavorite = vi.fn();
     const onDeleteDevice = vi.fn();
     const onToggleGroup = vi.fn();
-    const onSwitchTuyaMode = vi.fn();
     const onOpenProvision = vi.fn();
     const onOpenRoomManager = vi.fn();
 
@@ -75,7 +74,31 @@ describe('src/components/views/DevicesView', () => {
           lastSeen: '2026-01-10T10:00:00Z',
           tuyaDeviceId: 'ty-ac',
           tuyaMode: 'local',
+          tuyaSource: 'local',
+          coreId: 'core-1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
+          tuyaIrProfile: 'wifi_system_dp201_202_v1',
+          tuyaIrCapable: true,
           tuyaLocalIp: '192.168.1.99',
+        },
+        {
+          id: 'd-local-unmapped',
+          name: 'Unmapped Local Plug',
+          roomId: 'room-2',
+          category: 'switches',
+          protocol: 'tuya_local',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          wattage: 0,
+          signalStrength: 80,
+          lastSeen: '2026-01-10T10:00:00Z',
+          tuyaDeviceId: 'ty-unmapped',
+          tuyaMode: 'local',
+          tuyaSource: 'local',
+          coreId: 'core-1',
+          tuyaIrProfile: 'wifi_system_dp201_202_v1',
         },
         {
           id: 'd-switch',
@@ -123,9 +146,9 @@ describe('src/components/views/DevicesView', () => {
         onToggleFavorite={onToggleFavorite}
         onDeleteDevice={onDeleteDevice}
         onToggleGroup={onToggleGroup}
-        onSwitchTuyaMode={onSwitchTuyaMode}
         onOpenProvision={onOpenProvision}
         onOpenRoomManager={onOpenRoomManager}
+        token="test-token"
       />
     );
 
@@ -143,16 +166,27 @@ describe('src/components/views/DevicesView', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Toggle Ceiling Light' }));
     expect(onToggleDevice).toHaveBeenCalledWith('d-light', 'Devices');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Local' }));
-    expect(onSwitchTuyaMode).toHaveBeenCalledWith('d-climate', 'cloud');
-    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }));
-    expect(onSwitchTuyaMode).toHaveBeenCalledWith('d-switch', 'local');
+    // Local and Cloud sources are read-only labels; no mutable mode switch exists.
+    expect(screen.queryByRole('button', { name: 'Local' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cloud' })).toBeNull();
+    expect(screen.getAllByText('Local').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Cloud').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: 'Local IR unavailable for Unmapped Local Plug' })).toBeDisabled();
 
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/tuya/ir/remotes?')) return new Response(JSON.stringify({ remoteCount: 0, remotes: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (url.includes('/tuya/ir/operations?')) return new Response(JSON.stringify({ operations: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Manage Local IR for AC Unit' }));
     expect(screen.getByRole('dialog', { name: 'Tuya Local IR' })).toBeInTheDocument();
     expect(screen.getByText(/independent from Tuya Cloud/)).toBeInTheDocument();
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('deviceId=d_0123456789abcdef01234567');
+    expect(String(fetchSpy.mock.calls[0]?.[0])).not.toContain('ty-ac');
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog', { name: 'Tuya Local IR' })).toBeNull();
+    fetchSpy.mockRestore();
 
     fireEvent.click(screen.getByRole('button', { name: 'Star Ceiling Light' }));
     expect(onToggleFavorite).toHaveBeenCalledWith('d-light');
@@ -196,9 +230,9 @@ describe('src/components/views/DevicesView', () => {
         onToggleFavorite={onToggleFavorite}
         onDeleteDevice={onDeleteDevice}
         onToggleGroup={onToggleGroup}
-        onSwitchTuyaMode={onSwitchTuyaMode}
         onOpenProvision={onOpenProvision}
         onOpenRoomManager={onOpenRoomManager}
+        token="test-token"
       />
     );
     expect(screen.getByText('No live devices yet.')).toBeInTheDocument();
