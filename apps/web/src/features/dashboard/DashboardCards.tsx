@@ -50,6 +50,10 @@ const HeroCard: React.FC<DashboardCardProps> = ({
     <img
       src={resolvedHeroSrc}
       alt="RuangKit smart living space"
+      width={1200}
+      height={896}
+      loading="eager"
+      decoding="async"
       onError={() => {
         if (heroImage !== DEFAULT_HERO_IMAGE) setFailedSrc(heroImage);
       }}

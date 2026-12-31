@@ -64,7 +64,7 @@ describe('src/components/views/HardwareHubView', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
-    const form = screen.getByPlaceholderText(/help \| status/i).closest('form')!;
+    const form = (await screen.findByPlaceholderText(/help \| status/i)).closest('form')!;
     fireEvent.submit(form);
     fireEvent.submit(form);
     expect(runConsole).toHaveBeenCalledTimes(1);
@@ -109,7 +109,7 @@ describe('src/components/views/HardwareHubView', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
-    const commandInput = screen.getByPlaceholderText(/help \| status/i);
+    const commandInput = await screen.findByPlaceholderText(/help \| status/i);
     fireEvent.change(commandInput, { target: { value: 'status' } });
     fireEvent.submit(commandInput.closest('form')!);
     await waitFor(() => expect(screen.getByText('trace-status')).toBeInTheDocument());
@@ -236,13 +236,13 @@ describe('src/components/views/HardwareHubView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'mqtt' }));
     expect(screen.getByText('err')).toBeInTheDocument();
 
-    // Console pane
+    // Console pane (lazy-loaded on explicit pane selection)
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
-    fireEvent.click(screen.getByRole('button', { name: 'help' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'help' }));
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'help', expect.any(AbortSignal)));
     expect(screen.getByText('$ help')).toBeInTheDocument();
 
-    const consoleInput = screen.getByPlaceholderText(/help \| status/i);
+    const consoleInput = await screen.findByPlaceholderText(/help \| status/i);
     fireEvent.change(consoleInput, { target: { value: '' } });
     fireEvent.submit(consoleInput.closest('form')!);
     expect(screen.getByText('Command required.')).toBeInTheDocument();
@@ -251,8 +251,9 @@ describe('src/components/views/HardwareHubView', () => {
     fireEvent.submit(consoleInput.closest('form')!);
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'status', expect.any(AbortSignal)));
 
-    // DB pane
+    // DB pane (lazy-loaded on explicit pane selection)
     fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    expect(await screen.findByText(/Bounded preview: 1 row/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('devices (3)')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'devices (3)' }));
     await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledWith('core-1', 'devices', 25, expect.any(AbortSignal)));
@@ -343,7 +344,7 @@ describe('src/components/views/HardwareHubView', () => {
 
     // Console submit while !state.activeCoreId
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
-    const disconnectedConsoleInput = screen.getByPlaceholderText(/help \| status/i);
+    const disconnectedConsoleInput = await screen.findByPlaceholderText(/help \| status/i);
     fireEvent.change(disconnectedConsoleInput, { target: { value: 'help' } });
     fireEvent.submit(disconnectedConsoleInput.closest('form')!);
     expect(onRunCoreConsole).toHaveBeenCalledTimes(2);
@@ -379,15 +380,15 @@ describe('src/components/views/HardwareHubView', () => {
     expect(screen.getByText('No Core logs yet.')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
-    expect(screen.getByText(/Direct HTTP Core URL is required for remote terminal access/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'help' }));
+    expect(await screen.findByText(/Direct HTTP Core URL is required for remote terminal access/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'help' }));
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledTimes(1));
     fireEvent.submit(screen.getByPlaceholderText(/help \| status/i).closest('form')!);
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledTimes(2));
 
     fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    expect(await screen.findByText(/Direct HTTP Core URL required to inspect remote SQLite tables/)).toBeInTheDocument();
     await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledTimes(1));
-    expect(screen.getByText(/Direct HTTP Core URL required to inspect remote SQLite tables/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledTimes(2));
 
@@ -412,9 +413,9 @@ describe('src/components/views/HardwareHubView', () => {
             onNotifyError={vi.fn()}
       />
     );
-    expect(screen.getByText(/Select a table to inspect sanitized SQLite rows/)).toBeInTheDocument();
+    expect(await screen.findByText(/Select a table to inspect sanitized SQLite rows/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Console' }));
-    expect(screen.getByText(/Ready\. Run help/)).toBeInTheDocument();
+    expect(await screen.findByText(/Ready.*Run help/)).toBeInTheDocument();
 
     // Disconnected with urlSet
     const urlDisconnected = createMockAppState({
@@ -436,8 +437,8 @@ describe('src/components/views/HardwareHubView', () => {
             onNotifyError={vi.fn()}
       />
     );
-    expect(screen.getByText('Connect RuangKitCore first.')).toBeInTheDocument();
+    expect(await screen.findByText('Connect RuangKitCore first.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'DB' }));
-    expect(screen.getByText('Connect RuangKitCore first.')).toBeInTheDocument();
+    expect(await screen.findByText('Connect RuangKitCore first.')).toBeInTheDocument();
   });
 });

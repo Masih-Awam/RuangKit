@@ -9,6 +9,7 @@ const mockStoreState = {
   user: null as AuthUser | null,
   state: null as AppState | null,
   wsStatus: 'open' as const,
+  sessionLoading: false,
   authLoading: false,
   authProblem: null,
   toasts: [] as Array<{ id: string; tone: 'info'; title: string }>,
@@ -296,6 +297,18 @@ describe('src/App', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('shows the accessible auth boot skeleton while restoring an initial session', async () => {
+    mockStoreState.sessionLoading = true;
+    mockStoreState.user = null;
+    mockStoreState.state = null;
+    const { rerender } = render(<App />);
+    expect(screen.getByRole('status')).toHaveAttribute('aria-label', 'Checking your session');
+    expect(screen.queryByTestId('auth-view')).toBeNull();
+    mockStoreState.sessionLoading = false;
+    rerender(<App />);
+    expect(await screen.findByTestId('auth-view')).toBeInTheDocument();
   });
 
   it('defaults to light theme when localStorage has no saved theme', async () => {

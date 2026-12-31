@@ -2,6 +2,7 @@ import React from 'react';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
+  fallback?: React.ReactNode | ((retry: () => void) => React.ReactNode);
 }
 
 interface ErrorBoundaryState {
@@ -15,8 +16,17 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     return { hasError: true };
   }
 
+  retry = () => {
+    this.setState({ hasError: false });
+  };
+
   render() {
     if (this.state.hasError) {
+      if (this.props.fallback !== undefined) {
+        return typeof this.props.fallback === 'function'
+          ? this.props.fallback(this.retry)
+          : this.props.fallback;
+      }
       return (
         <main role="alert" className="min-h-dvh grid place-items-center bg-canvas px-6 text-ink">
           <section className="max-w-md rounded-2xl bg-surface p-6 text-center shadow-modal" aria-labelledby="app-error-title">

@@ -324,7 +324,7 @@ describe('DashboardView', () => {
     expect(screen.queryByRole('combobox', { name: 'Card to adjust' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Home Climate Hero settings' }));
-    const heroDialog = screen.getByRole('dialog', { name: 'Home Climate settings' });
+    const heroDialog = await screen.findByRole('dialog', { name: 'Home Climate settings' });
     const urlInput = within(heroDialog).getByLabelText('Custom hero image URL');
     fireEvent.change(urlInput, { target: { value: '/assets/staged.jpg' } });
     fireEvent.submit(urlInput.closest('form')!);
@@ -336,7 +336,7 @@ describe('DashboardView', () => {
     expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute('src', DEFAULT_IMAGE);
 
     fireEvent.click(screen.getByRole('button', { name: 'Home Climate Hero settings' }));
-    const applyDialog = screen.getByRole('dialog', { name: 'Home Climate settings' });
+    const applyDialog = await screen.findByRole('dialog', { name: 'Home Climate settings' });
     const applyInput = within(applyDialog).getByLabelText('Custom hero image URL');
     fireEvent.change(applyInput, { target: { value: '/assets/hero-draft.jpg' } });
     fireEvent.submit(applyInput.closest('form')!);
@@ -348,7 +348,7 @@ describe('DashboardView', () => {
 
     // Widget metadata in a modal, with Cancel discarding and Save widget updating immediately.
     fireEvent.click(screen.getByRole('button', { name: 'Relay Switch settings' }));
-    const widgetDialog = screen.getByRole('dialog', { name: 'Relay Switch settings' });
+    const widgetDialog = await screen.findByRole('dialog', { name: 'Relay Switch settings' });
     expect(within(widgetDialog).getByText(/Saves immediately to server/i)).toBeInTheDocument();
     fireEvent.change(within(widgetDialog).getByLabelText('Widget title'), {
       target: { value: 'Canceled title' },
@@ -357,7 +357,7 @@ describe('DashboardView', () => {
     expect(handlers.onUpdateWidget).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Relay Switch settings' }));
-    const saveDialog = screen.getByRole('dialog', { name: 'Relay Switch settings' });
+    const saveDialog = await screen.findByRole('dialog', { name: 'Relay Switch settings' });
     fireEvent.change(within(saveDialog).getByLabelText('Widget title'), {
       target: { value: 'Relay Switch 2' },
     });

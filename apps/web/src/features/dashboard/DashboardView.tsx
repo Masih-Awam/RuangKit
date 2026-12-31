@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutGrid } from 'lucide-react';
-import { DashboardCardSettingsModal } from './DashboardCardSettingsModal.tsx';
+import { ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
 import {
   DashboardDeviceCard,
   DashboardSceneCard,
@@ -11,6 +11,12 @@ import { renderDashboardCard } from './DashboardCards.tsx';
 import { buildDashboardModel } from './model.ts';
 import type { DashboardViewProps } from './types.ts';
 import { parseDynamicCardId, type DashboardCardId } from './dashboardLayoutModel.ts';
+
+const DashboardCardSettingsModal = lazy(() =>
+  import('./DashboardCardSettingsModal.tsx').then((module) => ({
+    default: module.DashboardCardSettingsModal,
+  }))
+);
 
 function isConfigurableCard(cardId: DashboardCardId): boolean {
   if (cardId === 'hero') return true;
@@ -179,16 +185,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      <DashboardCardSettingsModal
-        cardId={settingsCardId}
-        state={state}
-        heroImage={layout.heroImage}
-        isCustomHeroImage={layout.isCustomHeroImage}
-        onSetHeroImage={layout.setHeroImage}
-        onResetHeroImage={layout.resetHeroImage}
-        onUpdateWidget={onUpdateWidget}
-        onClose={() => setSettingsCardId(null)}
-      />
+      {settingsCardId && (
+        <Suspense fallback={<ModalSkeleton label="Loading card settings" />}>
+          <DashboardCardSettingsModal
+            cardId={settingsCardId}
+            state={state}
+            heroImage={layout.heroImage}
+            isCustomHeroImage={layout.isCustomHeroImage}
+            onSetHeroImage={layout.setHeroImage}
+            onResetHeroImage={layout.resetHeroImage}
+            onUpdateWidget={onUpdateWidget}
+            onClose={() => setSettingsCardId(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

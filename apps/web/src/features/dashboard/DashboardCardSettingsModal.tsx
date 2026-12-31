@@ -166,6 +166,10 @@ const HeroSettingsForm: React.FC<{
               <img
                 src={imageDraft}
                 alt="Hero photo preview"
+                width={64}
+                height={48}
+                loading="lazy"
+                decoding="async"
                 className="w-16 h-12 rounded-xl object-cover shrink-0 border border-border-strong"
               />
             )}

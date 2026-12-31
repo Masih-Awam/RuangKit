@@ -28,6 +28,7 @@ export function useRuangKitStore() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [state, setState] = useState<AppState | null>(null);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('closed');
+  const [sessionLoading, setSessionLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
   const [authProblem, setAuthProblem] = useState<ProblemDetail | null>(null);
   const [lastProblem, setLastProblem] = useState<ProblemDetail | null>(null);
@@ -54,7 +55,10 @@ export function useRuangKitStore() {
       setToken(res.token);
       setUser(res.user);
       setState(res.state);
-    }).catch(() => {});
+      setSessionLoading(false);
+    }).catch(() => {
+      if (requestSequence === authRequestSequenceRef.current) setSessionLoading(false);
+    });
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -96,6 +100,7 @@ export function useRuangKitStore() {
     setToken(null);
     setUser(null);
     setState(null);
+    setSessionLoading(false);
     setAuthLoading(false);
     setAuthProblem(null);
     setWsStatus('closed');
@@ -224,7 +229,10 @@ export function useRuangKitStore() {
         }
         return false;
       } finally {
-        if (requestSequence === authRequestSequenceRef.current) setAuthLoading(false);
+        if (requestSequence === authRequestSequenceRef.current) {
+          setAuthLoading(false);
+          setSessionLoading(false);
+        }
       }
     },
     [pushToast]
@@ -265,7 +273,10 @@ export function useRuangKitStore() {
         }
         return false;
       } finally {
-        if (requestSequence === authRequestSequenceRef.current) setAuthLoading(false);
+        if (requestSequence === authRequestSequenceRef.current) {
+          setAuthLoading(false);
+          setSessionLoading(false);
+        }
       }
     },
     [pushToast]
@@ -278,6 +289,7 @@ export function useRuangKitStore() {
     setToken(null);
     setUser(null);
     setState(null);
+    setSessionLoading(false);
     setAuthLoading(false);
     setAuthProblem(null);
     setLastProblem(null);
@@ -305,6 +317,7 @@ export function useRuangKitStore() {
     user,
     state,
     wsStatus,
+    sessionLoading,
     authLoading,
     authProblem,
     lastProblem,

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { DevicesView } from '../../../src/features/devices/DevicesView.tsx';
 import { createMockAppState } from '../../fixtures/mockAppState.ts';
 
 describe('src/components/views/DevicesView', () => {
-  it('filters by category and room, renders all device categories/modes, toggles groups/devices, and handles empty state', () => {
+  it('filters by category and room, renders all device categories/modes, toggles groups/devices, and handles empty state', async () => {
     const onToggleDevice = vi.fn();
     const onSetDeviceLevel = vi.fn();
     const onToggleFavorite = vi.fn();
@@ -184,8 +184,9 @@ describe('src/components/views/DevicesView', () => {
       return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
     });
     fireEvent.click(screen.getByRole('button', { name: 'Manage Local IR for AC Unit' }));
-    expect(screen.getByRole('dialog', { name: 'Tuya Local IR' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Tuya Local IR' })).toBeInTheDocument();
     expect(screen.getByText(/independent from Tuya Cloud/)).toBeInTheDocument();
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
     expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('deviceId=d_0123456789abcdef01234567');
     expect(String(fetchSpy.mock.calls[0]?.[0])).not.toContain('ty-ac');
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));

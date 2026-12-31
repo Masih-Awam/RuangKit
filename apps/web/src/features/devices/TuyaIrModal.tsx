@@ -10,6 +10,7 @@ import type {
 } from '@ruangkit/contracts';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM, isTuyaIrTerminalState, tuyaIrCleanupPending } from '@ruangkit/contracts';
 import { ApiProblemError } from '../../shared/infrastructure/authClient.ts';
+import { Skeleton } from '../../shared/ui/Skeleton.tsx';
 import {
   cancelTuyaIrOperationRequest,
   createTuyaIrCodeRequest,
@@ -621,7 +622,18 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
         <section aria-label="IR codes" className="space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Saved codes {selectedRemote ? `— ${selectedRemote.name}` : ''}</h3>
-          {codesLoading && <div role="status" className="text-xs text-ink-muted">Loading codes…</div>}
+          {codesLoading && (
+            <div role="status" aria-busy="true" aria-label="Loading saved IR codes" className="space-y-2">
+              <span className="sr-only">Loading codes…</span>
+              {Array.from({ length: 3 }, (_, index) => (
+                <div key={index} className="flex items-center gap-2 rounded-xl border border-border p-2">
+                  <Skeleton className="h-3 w-24 rounded-full" />
+                  <Skeleton className="h-2.5 w-16 rounded-full" />
+                  <Skeleton className="ml-auto h-6 w-20 rounded-full" />
+                </div>
+              ))}
+            </div>
+          )}
           {selectedRemote && !codesLoading && codes.map((code) => (
             <div key={code.id} className="rounded-xl border border-border p-2 flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold">{code.commandName}</span>

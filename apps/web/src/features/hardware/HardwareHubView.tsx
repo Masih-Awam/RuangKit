@@ -1,7 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense } from 'react';
 import {
   Cpu,
-  Database,
   MapPin,
   Radio,
   RefreshCw,
@@ -17,8 +16,20 @@ import {
   CoreLogModule,
 } from '@ruangkit/contracts';
 import { AvatarIllustration, ToggleSwitch } from '../../shared/ui/Primitives.tsx';
+import { FormSkeleton, TableListSkeleton } from '../../shared/ui/Skeleton.tsx';
 import { useHardwareHub } from './useHardwareHub.ts';
 import type { HardwareHubViewProps } from './types.ts';
+
+const HardwareCoreConsolePane = lazy(() =>
+  import('./HardwareCoreConsolePane.tsx').then((module) => ({
+    default: module.HardwareCoreConsolePane,
+  }))
+);
+const HardwareCoreDbPane = lazy(() =>
+  import('./HardwareCoreDbPane.tsx').then((module) => ({
+    default: module.HardwareCoreDbPane,
+  }))
+);
 
 
 
@@ -353,149 +364,37 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           )}
 
           {hub.corePane === 'console' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap gap-1.5">
-                {['help', 'status', 'db tables', 'logs all all 20', 'tuya scan', 'tuya list', 'z2m list'].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.consoleRunning}
-                    onClick={async () => {
-                      hub.setConsoleCmd(preset);
-                      await hub.runConsole(preset);
-                    }}
-                    className="px-2.5 py-1 rounded-full bg-secondary text-[11px] font-mono font-semibold text-ink hover:bg-secondary-hover disabled:opacity-40 transition-colors"
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!hub.consoleCmd.trim()) {
-                    hub.setConsoleError('Command required.');
-                    onNotifyError('Invalid console command', 'Command required.');
-                    return;
-                  }
-                  await hub.runConsole(hub.consoleCmd.trim());
-                }}
-                className="flex flex-col sm:flex-row gap-2"
-                noValidate
-              >
-                <div className="flex-1 min-w-0">
-                  <input
-                    type="text"
-                    value={hub.consoleCmd}
-                    onChange={(e) => hub.setConsoleCmd(e.target.value)}
-                    aria-invalid={Boolean(hub.consoleError)}
-                    placeholder="help | status | db tables | db read core_logs 20"
-                    className={`w-full px-3.5 py-2 rounded-xl bg-surface-subtle text-ink placeholder:text-ink-subtle border text-xs font-mono focus:border-focus focus:ring-2 focus:ring-focus ${
-                      hub.consoleError ? 'border-error' : 'border-border-strong'
-                    }`}
-                  />
-                  {hub.consoleError && (
-                    <p role="alert" className="mt-1 text-[11px] text-error font-medium">
-                      {hub.consoleError}
-                    </p>
-                  )}
-                </div>
-                <button
-                  type="submit"
-                  disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.consoleRunning}
-                  className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-40 shrink-0 transition-colors"
-                >
-                  {hub.consoleRunning ? '...' : 'Run'}
-                </button>
-              </form>
-
-              {/* Intentionally dark terminal surface remains fixed in both themes for console legibility. */}
-              <div className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-xs max-h-[380px] overflow-y-auto space-y-3 border border-[#24322A]">
-                {hub.consoleHistory.length === 0 ? (
-                  <div className="text-[#889B8E]">
-                    {!hub.activeCore?.urlSet
-                      ? 'Direct HTTP Core URL is required for remote terminal access (commands & telemetry still run via Cloud MQTT).'
-                      : state.coreStatus.status === 'connected'
-                      ? 'Ready. Run help, status, db tables, tuya scan, or z2m list.'
-                      : 'Connect RuangKitCore first.'}
-                  </div>
-                ) : (
-                  hub.consoleHistory.map((item) => (
-                    <div key={item.traceId} className="space-y-1 border-b border-white/10 pb-2.5 last:border-b-0 last:pb-0">
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#889B8E]">
-                        <span className="text-primary min-w-0 truncate">$ {item.command}</span>
-                        <span className="shrink-0">{item.traceId}</span>
-                      </div>
-                      <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
-                        {item.output}
-                      </pre>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+            <Suspense fallback={<FormSkeleton label="Loading Core console" />}>
+              <HardwareCoreConsolePane
+                activeCoreName={hub.activeCore?.name}
+                activeCoreUrlSet={Boolean(hub.activeCore?.urlSet)}
+                connected={state.coreStatus.status === 'connected'}
+                hasActiveCore={Boolean(state.activeCoreId)}
+                consoleCmd={hub.consoleCmd}
+                setConsoleCmd={hub.setConsoleCmd}
+                consoleError={hub.consoleError}
+                setConsoleError={hub.setConsoleError}
+                consoleRunning={hub.consoleRunning}
+                consoleHistory={hub.consoleHistory}
+                runConsole={hub.runConsole}
+                onNotifyError={onNotifyError}
+              />
+            </Suspense>
           )}
 
           {hub.corePane === 'db' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {hub.dbSnapshot?.tables.length ? (
-                    hub.dbSnapshot.tables.map((tbl) => (
-                      <button
-                        key={tbl.name}
-                        type="button"
-                        disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.dbLoading}
-                        onClick={async () => {
-                          hub.setDbTable(tbl.name);
-                          await hub.inspectDb(tbl.name);
-                        }}
-                        className={`px-3 py-1 rounded-full text-[11px] font-mono font-semibold disabled:opacity-40 transition-colors ${
-                          hub.dbTable === tbl.name
-                            ? 'border border-selected-border bg-selected text-ink'
-                            : 'bg-secondary text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        {tbl.name} ({tbl.rowCount})
-                      </button>
-                    ))
-                  ) : (
-                    <span className="text-[11px] text-ink-muted">
-                      Load live Core SQLite schema with Refresh.
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.dbLoading}
-                  onClick={() => void hub.inspectDb(hub.dbTable)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary text-xs font-semibold text-ink disabled:opacity-40 transition-colors"
-                >
-                  <Database className="w-3.5 h-3.5" /> {hub.dbLoading ? '...' : 'Refresh'}
-                </button>
-              </div>
-
-              {hub.dbSnapshot ? (
-                <div className="space-y-2">
-                  <div className="text-[11px] font-mono text-ink-muted">
-                    {hub.dbSnapshot.dbPath} · {(hub.dbSnapshot.sizeBytes / 1024).toFixed(1)} KB · {hub.dbSnapshot.rows.length} row(s)
-                  </div>
-                  <pre className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-[11px] leading-relaxed max-h-[360px] overflow-auto border border-[#24322A]">
-                    {JSON.stringify(hub.dbSnapshot.rows, null, 2)}
-                  </pre>
-                </div>
-              ) : (
-                <div className="py-10 text-center text-xs text-ink-muted">
-                  {!hub.activeCore?.urlSet
-                    ? 'Direct HTTP Core URL required to inspect remote SQLite tables.'
-                    : state.coreStatus.status === 'connected'
-                    ? 'Select a table to inspect sanitized SQLite rows.'
-                    : 'Connect RuangKitCore first.'}
-                </div>
-              )}
-            </div>
+            <Suspense fallback={<TableListSkeleton label="Loading Core database preview" />}>
+              <HardwareCoreDbPane
+                activeCoreUrlSet={Boolean(hub.activeCore?.urlSet)}
+                connected={state.coreStatus.status === 'connected'}
+                hasActiveCore={Boolean(state.activeCoreId)}
+                dbLoading={hub.dbLoading}
+                dbSnapshot={hub.dbSnapshot}
+                dbTable={hub.dbTable}
+                setDbTable={hub.setDbTable}
+                inspectDb={hub.inspectDb}
+              />
+            </Suspense>
           )}
         </section>
       )}

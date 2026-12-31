@@ -5,6 +5,13 @@ import { selectActiveCore, selectUnreadNotificationCount } from '../shared/sessi
 import { SidebarRail } from './SidebarRail.tsx';
 import { TopBar } from './TopBar.tsx';
 import { ToastContainer } from '../shared/ui/ToastContainer.tsx';
+import { ErrorBoundary } from './ErrorBoundary.tsx';
+import {
+  AuthBootSkeleton,
+  ModalSkeleton,
+  RouteSkeleton,
+  type SkeletonVariant,
+} from '../shared/ui/Skeleton.tsx';
 import { useDashboardLayout } from '../features/dashboard/useDashboardLayout.ts';
 import { makeWidgetCardId, type DashboardCardId } from '../features/dashboard/dashboardLayoutModel.ts';
 import type { DashboardWidget } from '@ruangkit/contracts';
@@ -24,15 +31,22 @@ const CoreConnectModal = lazy(() => import('../features/hardware/CoreConnectModa
 const NotificationsDrawer = lazy(() => import('../features/overlays/QuickOverlays.tsx').then((m) => ({ default: m.NotificationsDrawer })));
 const QuickSearchModal = lazy(() => import('../features/overlays/QuickOverlays.tsx').then((m) => ({ default: m.QuickSearchModal })));
 
-function ViewFallback() {
-  return (
-    <div role="status" className="rounded-2xl bg-surface px-4 py-6 text-sm text-ink-muted">
-      Loading…
-    </div>
-  );
-}
-
 const THEME_STORAGE_KEY = 'ruangkit_theme';
+
+function routeSkeletonVariant(tab: NavTab): SkeletonVariant {
+  switch (tab) {
+    case 'dashboard':
+      return 'dashboard';
+    case 'devices':
+      return 'cards';
+    case 'energy':
+      return 'chart';
+    case 'profile':
+      return 'form';
+    default:
+      return 'list';
+  }
+}
 
 export default function App() {
   const {
@@ -40,6 +54,7 @@ export default function App() {
     user,
     state,
     wsStatus,
+    sessionLoading = false,
     authLoading,
     authProblem,
     commandResult,
@@ -251,10 +266,18 @@ export default function App() {
   const toggleSearchDevice = useCallback((id: string) => actions.toggleDevice(id, 'Search'), [actions.toggleDevice]);
 
   if (!user || !state) {
+    if (sessionLoading) {
+      return (
+        <>
+          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+          <AuthBootSkeleton />
+        </>
+      );
+    }
     return (
       <>
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-        <Suspense fallback={<ViewFallback />}>
+        <Suspense fallback={<AuthBootSkeleton label="Loading sign in" />}>
           <AuthView
             loading={authLoading}
             problem={authProblem}
@@ -315,7 +338,34 @@ export default function App() {
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <Suspense fallback={<ViewFallback />}>
+              <ErrorBoundary
+                key={activeTab}
+                fallback={(retry) => (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error-border bg-error-bg px-4 py-3 text-xs text-error"
+                  >
+                    <span>This section failed to load. Check your connection and try again.</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={retry}
+                        className="rounded-full bg-surface px-3 py-1.5 text-[11px] font-semibold text-ink border border-border-strong"
+                      >
+                        Try again
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="rounded-full bg-primary px-3 py-1.5 text-[11px] font-semibold text-on-primary"
+                      >
+                        Reload page
+                      </button>
+                    </div>
+                  </div>
+                )}
+              >
+              <Suspense fallback={<RouteSkeleton variant={routeSkeletonVariant(activeTab)} />}>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   state={state}
@@ -400,13 +450,14 @@ export default function App() {
                 />
               )}
               </Suspense>
+              </ErrorBoundary>
             </main>
           </div>
         </div>
       </div>
 
       {provisionOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeleton label="Loading Add Device" />}>
         <ProvisionModal
           open={provisionOpen}
           state={state}
@@ -429,7 +480,7 @@ export default function App() {
       )}
 
       {widgetBuilderOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeleton label="Loading card picker" />}>
         <WidgetBuilderModal
           open={widgetBuilderOpen}
           state={state}
@@ -444,7 +495,7 @@ export default function App() {
       )}
 
       {roomManagerOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeleton label="Loading room manager" />}>
         <RoomManagerModal
           open={roomManagerOpen}
           state={state}
@@ -459,7 +510,7 @@ export default function App() {
       )}
 
       {mqttModalOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeleton label="Loading Cloud Broker" />}>
         <MqttConnectModal
           open={mqttModalOpen}
           cloudMqtt={state.cloudMqtt}
@@ -474,7 +525,7 @@ export default function App() {
       )}
 
       {coreModalOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeleton label="Loading Core settings" />}>
         <CoreConnectModal
           open={coreModalOpen}
           mode={coreModalMode}
@@ -497,7 +548,7 @@ export default function App() {
       )}
 
       {notificationsOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeleton label="Loading alerts" />}>
         <NotificationsDrawer
           open={notificationsOpen}
           state={state}
@@ -508,7 +559,7 @@ export default function App() {
       )}
 
       {searchOpen && (
-        <Suspense fallback={null}>
+        <Suspense fallback={<ModalSkeleton label="Loading search" />}>
         <QuickSearchModal
           open={searchOpen}
           state={state}

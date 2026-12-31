@@ -68,6 +68,7 @@ describe('src/store/useRuangKitStore', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(mockState.refreshRequestSpy).toHaveBeenCalledTimes(1);
     expect(result.current.user?.id).toBe('u1');
+    expect(result.current.sessionLoading).toBe(false);
   });
 
   it('handles login, register, logout, toast lifecycle, WS callbacks, core inspection, and all actions', async () => {

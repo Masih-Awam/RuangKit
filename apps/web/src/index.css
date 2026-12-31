@@ -209,6 +209,32 @@
   box-shadow: var(--rk-shadow-hover);
 }
 
+.rk-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--rk-ink) 8%, var(--rk-surface-subtle));
+}
+
+.rk-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--rk-surface) 65%, transparent),
+    transparent
+  );
+  animation: rkSkeletonShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes rkSkeletonShimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
 /* Customizable dashboard grid (react-grid-layout) */
 .dashboard-grid {
   width: 100%;
@@ -352,5 +378,10 @@ input[type="range"].rk-slider::-webkit-slider-thumb:hover {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .rk-skeleton::after {
+    animation: none;
+    opacity: 0;
   }
 }

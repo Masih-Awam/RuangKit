@@ -179,4 +179,13 @@ describe('semantic theme tokens', () => {
     expect(css).not.toContain('bg-[#');
     expect(css).not.toContain('--color-accent: #559129');
   });
+
+  it('defines theme-aware skeleton shimmer styles with reduced-motion support', () => {
+    expect(css).toContain('.rk-skeleton');
+    expect(css).toContain('var(--rk-ink)');
+    expect(css).toContain('var(--rk-surface-subtle)');
+    expect(css).toContain('@keyframes rkSkeletonShimmer');
+    expect(css).toContain('prefers-reduced-motion: reduce');
+    expect(css).toMatch(/\.rk-skeleton::after\s*\{[^}]*animation:\s*none/);
+  });
 });
