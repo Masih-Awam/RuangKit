@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import {
   Bell,
+  ChevronDown,
   Cloud,
   Download,
+  MapPin,
   Moon,
   Plus,
   Search,
   Server,
+  Settings,
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
@@ -15,6 +18,7 @@ import {
   CloudMqttBrokerState,
   CoreNode,
   HouseholdMember,
+  Room,
 } from '@ruangkit/contracts';
 import type { NavTab } from '../shared/navigation.ts';
 import { AvatarIllustration, RuangKitLogo } from '../shared/ui/Primitives.tsx';
@@ -24,6 +28,9 @@ interface TopBarProps {
   activeCoreId: string;
   onSelectCore: (coreId: string) => void;
   onOpenAddCore: () => void;
+  onOpenCoreSettings?: (coreId?: string) => void;
+  rooms?: Room[];
+  selectedRoomId?: string | 'all';
   onSelectRoom: (roomId: string | 'all') => void;
   onOpenProvision: () => void;
   onOpenSearch: () => void;
@@ -45,6 +52,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeCoreId,
   onSelectCore,
   onOpenAddCore,
+  onOpenCoreSettings,
+  rooms = [],
+  selectedRoomId = 'all',
   onSelectRoom,
   onOpenProvision,
   onOpenSearch,
@@ -61,8 +71,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeTheme,
 }) => {
   const [coreMenuOpen, setCoreMenuOpen] = useState(false);
+  const [roomMenuOpen, setRoomMenuOpen] = useState(false);
   const activeCore = cores.find((c) => c.id === activeCoreId) ?? cores[0];
   const coreLabel = activeCore?.name ?? 'No Core';
+  const roomLabel =
+    selectedRoomId === 'all'
+      ? 'All Rooms'
+      : rooms.find((room) => room.id === selectedRoomId)?.name ?? 'All Rooms';
 
   const brokerConnected = cloudMqttStatus?.status === 'connected';
   const isLive = wsStatus === 'open' && brokerConnected;
@@ -94,11 +109,95 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="truncate text-left flex-1">Search...</span>
         </button>
 
+        {/* Room Dropdown */}
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setRoomMenuOpen((open) => !open);
+              setCoreMenuOpen(false);
+            }}
+            aria-expanded={roomMenuOpen}
+            aria-label={`Room selector (${roomLabel})`}
+            title={`Room: ${roomLabel}`}
+            className="h-9 sm:h-10 md:h-11 px-2 sm:px-3 md:px-3.5 rounded-full bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] hover:bg-[#FAFDFB] dark:hover:bg-[#1E2822] inline-flex items-center gap-1 sm:gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap max-w-[72px] sm:max-w-[160px]"
+          >
+            <MapPin className="w-4 h-4 text-[#559129] dark:text-[#8CE63C] shrink-0" />
+            <span className="truncate">{roomLabel}</span>
+            <ChevronDown className="w-3.5 h-3.5 text-[#6C796F] dark:text-[#98A69B] shrink-0" />
+          </button>
+
+          {roomMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                onClick={() => setRoomMenuOpen(false)}
+                aria-hidden="true"
+              />
+              <div
+                role="menu"
+                aria-label="Room selector menu"
+                className="absolute left-1/2 -translate-x-1/2 mt-2 w-56 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-[#161E1A] rounded-2xl shadow-[0_14px_36px_rgba(16,28,18,0.16)] border border-[#E3EAE4] dark:border-[#2A362F] p-1.5 z-40 max-h-[70vh] overflow-y-auto"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onSelectRoom('all');
+                    setRoomMenuOpen(false);
+                  }}
+                  className={`w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 ${
+                    selectedRoomId === 'all'
+                      ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-white font-semibold'
+                      : 'text-[#556358] dark:text-[#98A69B] hover:bg-[#F4F7F4] dark:hover:bg-[#1E2822]'
+                  }`}
+                >
+                  <span className="text-xs truncate">All Rooms</span>
+                </button>
+                {rooms.map((room) => (
+                  <button
+                    key={room.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSelectRoom(room.id);
+                      setRoomMenuOpen(false);
+                    }}
+                    className={`w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 ${
+                      selectedRoomId === room.id
+                        ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-white font-semibold'
+                        : 'text-[#556358] dark:text-[#98A69B] hover:bg-[#F4F7F4] dark:hover:bg-[#1E2822]'
+                    }`}
+                  >
+                    <span className="text-xs truncate">{room.name}</span>
+                  </button>
+                ))}
+                <div className="my-1 border-t border-[#E3EAE4] dark:border-[#2A362F]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setRoomMenuOpen(false);
+                    onOpenRoomManager();
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-[#559129] dark:text-[#8CE63C] hover:bg-[#F4F7F4] dark:hover:bg-[#1E2822] flex items-center gap-2"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Rooms &amp; Groups
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
         {/* Core Switcher Circle / Compact Pill */}
         <div className="relative shrink-0">
           <button
             type="button"
-            onClick={() => setCoreMenuOpen((o) => !o)}
+            onClick={() => {
+              setCoreMenuOpen((o) => !o);
+              setRoomMenuOpen(false);
+            }}
             aria-expanded={coreMenuOpen}
             aria-label={`Core selector (${coreLabel})`}
             title={`Core: ${coreLabel}`}
@@ -164,6 +263,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                   ))
                 )}
                 <div className="my-1 border-t border-[#E3EAE4] dark:border-[#2A362F]" />
+                {activeCore && onOpenCoreSettings && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setCoreMenuOpen(false);
+                      onOpenCoreSettings(activeCore.id);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-[#142217] dark:text-[#EEF4EF] hover:bg-[#F4F7F4] dark:hover:bg-[#1E2822] flex items-center gap-2"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[#559129] dark:text-[#8CE63C]" />
+                    Core settings
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -175,18 +288,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   <Server className="w-3.5 h-3.5 text-[#559129] dark:text-[#8CE63C]" />
                   Add Core
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setCoreMenuOpen(false);
-                    onOpenRoomManager();
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-[#559129] dark:text-[#8CE63C] hover:bg-[#F4F7F4] dark:hover:bg-[#1E2822] flex items-center gap-2"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  Rooms &amp; Groups
                 </button>
               </div>
             </>
@@ -210,11 +311,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={onOpenProvision}
-          className="h-9 sm:h-10 md:h-11 px-2.5 sm:px-4.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1 sm:gap-1.5 shadow-[0_4px_14px_rgba(132,204,22,0.28)] transition-colors whitespace-nowrap shrink-0"
+          aria-label="Add Device"
+          className="h-9 sm:h-10 md:h-11 w-9 sm:w-auto px-0 sm:px-4.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-1 sm:gap-1.5 shadow-[0_4px_14px_rgba(132,204,22,0.28)] transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span className="hidden sm:inline">Add Device</span>
-          <span className="sm:hidden">Add</span>
         </button>
 
         {/* Grouped Utility Pill (Cloud MQTT, Core Installer, Notifications) */}
@@ -272,7 +373,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <div
           role="group"
           aria-label="Color theme"
-          className="inline-flex items-center bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full h-9 sm:h-10 md:h-11 p-1 gap-0.5 shrink-0"
+          className="hidden sm:inline-flex items-center bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full h-9 sm:h-10 md:h-11 p-1 gap-0.5 shrink-0"
         >
           <button
             type="button"

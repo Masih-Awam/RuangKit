@@ -184,6 +184,9 @@ export default function App() {
           activeCoreId={state.activeCoreId}
           onSelectCore={actions.selectCore}
           onOpenAddCore={openAddCoreModal}
+          onOpenCoreSettings={openEditCoreModal}
+          rooms={state.rooms}
+          selectedRoomId={selectedRoomId}
           onSelectRoom={setSelectedRoomId}
           onOpenProvision={openProvision}
           onOpenSearch={openSearch}
