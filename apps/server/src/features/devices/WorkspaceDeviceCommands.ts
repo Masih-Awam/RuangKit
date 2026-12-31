@@ -10,6 +10,9 @@ export function removeWorkspaceDevice(state: AppState, deviceId: string): AppSta
     ...state,
     devices: state.devices.filter((device) => device.id !== deviceId),
     deviceGroups: state.deviceGroups.map((group) => ({ ...group, deviceIds: group.deviceIds.filter((id) => id !== deviceId) })),
+    automations: state.automations.map((rule) =>
+      rule.action?.targetId === deviceId ? { ...rule, enabled: false } : rule
+    ),
   };
 }
 
