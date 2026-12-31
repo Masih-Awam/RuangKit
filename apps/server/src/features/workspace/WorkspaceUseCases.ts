@@ -136,9 +136,19 @@ export class WorkspaceUseCases {
     data: Record<string, unknown>,
     traceparent = createTraceparent()
   ): Promise<AppState> {
-    return this.runtime.withUserMutation(userId, () =>
+    const state = await this.runtime.withUserMutation(userId, () =>
       this.executeCommandSerial(userId, action, data, traceparent)
     );
+    this.runtime.schedulePendingTuyaReconciliation(userId);
+    return state;
+  }
+
+  reconcilePendingTuyaCommands(
+    userId: string,
+    coreId?: string,
+    traceparent = createTraceparent()
+  ): Promise<AppState | null> {
+    return this.runtime.reconcilePendingTuyaCommands(userId, coreId, traceparent);
   }
 
   private async executeCommandSerial(

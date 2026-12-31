@@ -243,7 +243,7 @@ pub fn update_cloud_sync_result(
         .map_err(|error| error.to_string())?;
     } else {
         db.execute(
-            "UPDATE tuya_cloud_config SET last_sync_status='error',last_error_code=?1,last_error_message=?2 WHERE id='default'",
+            "UPDATE tuya_cloud_config SET last_sync_status='error',last_error_code=?1,last_error_message=?2,updated_at=?3 WHERE id='default'",
             params![error_code, error_message.map(|m| m.chars().take(256).collect::<String>()), now],
         )
         .map_err(|error| error.to_string())?;

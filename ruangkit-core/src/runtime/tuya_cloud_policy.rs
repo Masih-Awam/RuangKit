@@ -4,9 +4,7 @@
 
 pub(crate) use super::tuya_cloud_failure::CloudFailure;
 use crate::registry::{self, CloudPolicyStateRow};
-use crate::tuya_cloud::{
-    CloudRequestEventKind, CloudRequestHooks, TuyaCloudClient, TuyaCloudError,
-};
+use crate::tuya_cloud::{TuyaCloudClient, TuyaCloudError};
 use crate::AppState;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use serde_json::Value;
@@ -30,20 +28,20 @@ pub(super) struct PendingUsage {
 type InflightMap = HashMap<String, (u64, watch::Sender<Option<Result<Value, CloudFailure>>>)>;
 
 pub(super) struct RuntimeState {
-    identity: String,
-    active_revision: Option<i64>,
-    day: String,
-    month: String,
-    daily_budget: Option<u64>,
-    daily_attempts: u64,
-    cooldown_seconds: u64,
-    retry_after_until: Option<DateTime<Utc>>,
-    exhausted_code: Option<&'static str>,
-    blocked_reason: Option<&'static str>,
-    last_refresh_at: Option<DateTime<Utc>>,
-    last_successful_refresh_at: Option<DateTime<Utc>>,
-    last_refresh_error_code: Option<String>,
-    last_refresh_error_at: Option<DateTime<Utc>>,
+    pub(super) identity: String,
+    pub(super) active_revision: Option<i64>,
+    pub(super) day: String,
+    pub(super) month: String,
+    pub(super) daily_budget: Option<u64>,
+    pub(super) daily_attempts: u64,
+    pub(super) cooldown_seconds: u64,
+    pub(super) retry_after_until: Option<DateTime<Utc>>,
+    pub(super) exhausted_code: Option<&'static str>,
+    pub(super) blocked_reason: Option<&'static str>,
+    pub(super) last_refresh_at: Option<DateTime<Utc>>,
+    pub(super) last_successful_refresh_at: Option<DateTime<Utc>>,
+    pub(super) last_refresh_error_code: Option<String>,
+    pub(super) last_refresh_error_at: Option<DateTime<Utc>>,
     pub(super) pending: Vec<PendingUsage>,
     inflight: InflightMap,
     active_scopes: std::collections::HashSet<String>,
@@ -77,7 +75,7 @@ impl Default for RuntimeState {
 }
 
 impl RuntimeState {
-    fn tick(&mut self, now: DateTime<Utc>) {
+    pub(super) fn tick(&mut self, now: DateTime<Utc>) {
         let day = day_key(now);
         let month = month_key(now);
         if day != self.day {
@@ -93,7 +91,7 @@ impl RuntimeState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push(
+    pub(super) fn push(
         &mut self,
         identity: &str,
         category: &'static str,
@@ -130,6 +128,8 @@ pub struct CloudPolicy {
 pub(super) struct CloudPolicyInner {
     client: AsyncMutex<Option<CachedClient>>,
     pub(super) runtime: StdMutex<RuntimeState>,
+    pub(super) admission: AsyncMutex<()>,
+    pub(super) flush_lock: AsyncMutex<()>,
 }
 
 impl Default for CloudPolicy {
@@ -138,6 +138,8 @@ impl Default for CloudPolicy {
             inner: Arc::new(CloudPolicyInner {
                 client: AsyncMutex::new(None),
                 runtime: StdMutex::new(RuntimeState::default()),
+                admission: AsyncMutex::new(()),
+                flush_lock: AsyncMutex::new(()),
             }),
         }
     }
@@ -196,7 +198,7 @@ fn iso(time: Option<DateTime<Utc>>) -> Option<String> {
     time.map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
-fn state_row(runtime: &RuntimeState) -> CloudPolicyStateRow {
+pub(super) fn state_row(runtime: &RuntimeState) -> CloudPolicyStateRow {
     CloudPolicyStateRow {
         identity: runtime.identity.clone(),
         retry_after_until: iso(runtime.retry_after_until),
@@ -207,100 +209,6 @@ fn state_row(runtime: &RuntimeState) -> CloudPolicyStateRow {
         last_refresh_error_code: runtime.last_refresh_error_code.clone(),
         last_refresh_error_at: iso(runtime.last_refresh_error_at),
     }
-}
-
-fn hooks_for(
-    inner: &Arc<CloudPolicyInner>,
-    identity: String,
-    revision: i64,
-) -> Arc<CloudRequestHooks> {
-    let weak = Arc::downgrade(inner);
-    let observer_identity = identity.clone();
-    let observer: crate::tuya_cloud::CloudRequestObserver = Arc::new(move |category, kind| {
-        let Some(inner) = weak.upgrade() else {
-            return;
-        };
-        let Ok(mut runtime) = inner.runtime.lock() else {
-            return;
-        };
-        let now = Utc::now();
-        runtime.tick(now);
-        let name = category.as_str();
-        match kind {
-            CloudRequestEventKind::Attempted => {
-                runtime.push(&observer_identity, name, true, false, false, false, now);
-                if runtime.identity == observer_identity {
-                    runtime.daily_attempts = runtime.daily_attempts.saturating_add(1);
-                }
-            }
-            CloudRequestEventKind::Succeeded => {}
-            CloudRequestEventKind::Failed => {
-                runtime.push(&observer_identity, name, false, true, false, false, now);
-            }
-        }
-    });
-    let gate_weak = Arc::downgrade(inner);
-    let gate_identity = identity;
-    let gate: crate::tuya_cloud::CloudRequestGate = Arc::new(move |category| {
-        let Some(inner) = gate_weak.upgrade() else {
-            return Err(TuyaCloudError::PolicyBlocked(
-                "TUYA_CLOUD_POLICY_UNAVAILABLE",
-            ));
-        };
-        let Ok(mut runtime) = inner.runtime.lock() else {
-            return Err(TuyaCloudError::PolicyBlocked(
-                "TUYA_CLOUD_POLICY_UNAVAILABLE",
-            ));
-        };
-        let now = Utc::now();
-        runtime.tick(now);
-        if runtime.active_revision != Some(revision) || runtime.identity != gate_identity {
-            return Err(TuyaCloudError::PolicyBlocked("TUYA_CLOUD_CONFIG_CHANGED"));
-        }
-        if runtime.retry_after_until.is_some() {
-            runtime.push(
-                &gate_identity,
-                category.as_str(),
-                false,
-                false,
-                true,
-                false,
-                now,
-            );
-            return Err(TuyaCloudError::PolicyBlocked("TUYA_CLOUD_RETRY_AFTER"));
-        }
-        if let Some(code) = runtime.exhausted_code {
-            runtime.push(
-                &gate_identity,
-                category.as_str(),
-                false,
-                false,
-                true,
-                false,
-                now,
-            );
-            return Err(TuyaCloudError::PolicyBlocked(code));
-        }
-        if runtime
-            .daily_budget
-            .is_some_and(|budget| runtime.daily_attempts >= budget)
-        {
-            runtime.push(
-                &gate_identity,
-                category.as_str(),
-                false,
-                false,
-                true,
-                false,
-                now,
-            );
-            return Err(TuyaCloudError::PolicyBlocked(
-                "TUYA_CLOUD_LOCAL_BUDGET_EXHAUSTED",
-            ));
-        }
-        Ok(())
-    });
-    Arc::new(CloudRequestHooks { observer, gate })
 }
 
 impl CloudPolicy {
@@ -358,18 +266,11 @@ impl CloudPolicy {
                 });
             }
         }
-        flush_usage(state).await;
+        let _ = flush_usage(state).await;
         let secret = state
             .secrets
             .decrypt(&encrypted_secret)
             .map_err(|_| "Tuya Cloud credential cannot be decrypted".to_owned())?;
-        let hooks = hooks_for(&self.inner, identity.clone(), revision);
-        let client = crate::runtime::adapters::build_cloud_client(
-            &region,
-            client_id,
-            secrecy::SecretString::new(secret.into()),
-            hooks,
-        )?;
         let now = Utc::now();
         let day = day_key(now);
         let month = month_key(now);
@@ -384,13 +285,24 @@ impl CloudPolicy {
         let (stored_state, attempts) = {
             let db = state.db.lock().await;
             let stored = registry::load_cloud_policy_state(&db, &identity)
-                .ok()
-                .flatten();
+                .map_err(|_| "Tuya Cloud local request policy state is unavailable".to_owned())?;
             let attempts = registry::cloud_usage_attempts_for_day(&db, &identity, &day)
-                .unwrap_or(0)
+                .map_err(|_| "Tuya Cloud local request usage state is unavailable".to_owned())?
                 .max(0) as u64;
             (stored, attempts)
         };
+        let hooks = super::tuya_cloud_hooks::hooks_for(
+            &self.inner,
+            identity.clone(),
+            revision,
+            Arc::clone(&state.db),
+        );
+        let client = crate::runtime::adapters::build_cloud_client(
+            &region,
+            client_id,
+            secrecy::SecretString::new(secret.into()),
+            hooks,
+        )?;
         let handle = CloudClientHandle {
             client: Arc::clone(&client),
             uid: uid.clone(),
@@ -451,9 +363,23 @@ impl CloudPolicy {
     }
 
     pub(crate) async fn clear_for_config_change(&self, state: &AppState) {
-        flush_usage(state).await;
+        let _ = flush_usage(state).await;
         let mut cache = self.inner.client.lock().await;
         cache.take();
+        let previous = {
+            let Ok(runtime) = self.inner.runtime.lock() else {
+                return;
+            };
+            if runtime.identity.is_empty() {
+                None
+            } else {
+                Some(state_row(&runtime))
+            }
+        };
+        if let Some(row) = previous {
+            let db = state.db.lock().await;
+            let _ = registry::save_cloud_policy_state(&db, &row);
+        }
         if let Ok(mut runtime) = self.inner.runtime.lock() {
             runtime.active_revision = None;
             runtime.retry_after_until = None;
@@ -466,8 +392,6 @@ impl CloudPolicy {
             runtime.last_refresh_error_code = None;
             runtime.last_refresh_error_at = None;
         }
-        let db = state.db.lock().await;
-        let _ = registry::clear_cloud_policy_state(&db);
     }
 
     pub(crate) async fn clear_exhausted_guard(&self, state: &AppState) {
@@ -563,31 +487,7 @@ impl CloudPolicy {
             if runtime.identity == handle.identity
                 && runtime.active_revision == Some(handle.revision)
             {
-                match error {
-                    TuyaCloudError::RateLimited { retry_after_secs } => match retry_after_secs {
-                        Some(seconds) => {
-                            runtime.retry_after_until =
-                                Some(now + ChronoDuration::seconds(*seconds as i64));
-                        }
-                        None => {
-                            runtime.exhausted_code = Some("TUYA_CLOUD_RATE_LIMITED");
-                            runtime.blocked_reason = Some("TUYA_CLOUD_RATE_LIMITED");
-                        }
-                    },
-                    TuyaCloudError::Api { classification, .. }
-                        if *classification == "subscription_expired" =>
-                    {
-                        runtime.exhausted_code = Some("TUYA_CLOUD_SUBSCRIPTION_EXPIRED");
-                        runtime.blocked_reason = Some("TUYA_CLOUD_SUBSCRIPTION_EXPIRED");
-                    }
-                    TuyaCloudError::Api { classification, .. }
-                        if *classification == "permission_denied" =>
-                    {
-                        runtime.exhausted_code = Some("TUYA_CLOUD_PERMISSION_DENIED");
-                        runtime.blocked_reason = Some("TUYA_CLOUD_PERMISSION_DENIED");
-                    }
-                    _ => {}
-                }
+                super::tuya_cloud_hooks::apply_error_guard(&mut runtime, error, now);
             }
         }
         self.persist_state(state, &handle.identity, handle.revision)

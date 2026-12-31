@@ -37,29 +37,44 @@ pub fn record_cloud_usage_events(
         return Ok(());
     }
     let prune_before = (chrono::Utc::now().date_naive() - chrono::Duration::days(400)).to_string();
-    for event in events {
+    db.execute_batch("SAVEPOINT cloud_usage_events")
+        .map_err(|error| error.to_string())?;
+    let result = (|| -> Result<(), String> {
+        for event in events {
+            db.execute(
+                "INSERT INTO tuya_cloud_usage(config_identity,period_day,period_month,category,attempts,failures,blocked,coalesced,last_attempt_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?5>0 THEN ?9 ELSE NULL END) ON CONFLICT(config_identity,period_day,period_month,category) DO UPDATE SET attempts=attempts+excluded.attempts,failures=failures+excluded.failures,blocked=blocked+excluded.blocked,coalesced=coalesced+excluded.coalesced,last_attempt_at=CASE WHEN excluded.attempts>0 THEN excluded.last_attempt_at ELSE tuya_cloud_usage.last_attempt_at END",
+                params![
+                    event.identity,
+                    event.day,
+                    event.month,
+                    event.category,
+                    event.attempted as i64,
+                    event.failed as i64,
+                    event.blocked as i64,
+                    event.coalesced as i64,
+                    event.at
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        }
         db.execute(
-            "INSERT INTO tuya_cloud_usage(config_identity,period_day,period_month,category,attempts,failures,blocked,coalesced,last_attempt_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?5>0 THEN ?9 ELSE NULL END) ON CONFLICT(config_identity,period_day,period_month,category) DO UPDATE SET attempts=attempts+excluded.attempts,failures=failures+excluded.failures,blocked=blocked+excluded.blocked,coalesced=coalesced+excluded.coalesced,last_attempt_at=CASE WHEN excluded.attempts>0 THEN excluded.last_attempt_at ELSE tuya_cloud_usage.last_attempt_at END",
-            params![
-                event.identity,
-                event.day,
-                event.month,
-                event.category,
-                event.attempted as i64,
-                event.failed as i64,
-                event.blocked as i64,
-                event.coalesced as i64,
-                event.at
-            ],
+            "DELETE FROM tuya_cloud_usage WHERE period_day < ?1",
+            [&prune_before],
         )
         .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            db.execute_batch("RELEASE cloud_usage_events")
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = db.execute_batch("ROLLBACK TO cloud_usage_events; RELEASE cloud_usage_events");
+            Err(error)
+        }
     }
-    db.execute(
-        "DELETE FROM tuya_cloud_usage WHERE period_day < ?1",
-        [&prune_before],
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(())
 }
 
 pub fn cloud_usage_attempts_for_day(

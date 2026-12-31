@@ -10,8 +10,13 @@ actions admit vendor HTTP calls:
 - `POST /api/v1/tuya/cloud/refresh` (`tuya cloud refresh <canonicalDeviceId>`)
   performs one status refresh for an explicitly bound Cloud canonical device.
 - `POST /api/v1/tuya/cloud/sync` (`tuya cloud sync [--refresh-specs]`) performs
-  explicit inventory synchronization, reusing valid cached specifications and
-  fetching missing/specification-refresh entries with bounded concurrency.
+  explicit inventory synchronization from the configured inventory endpoint,
+  with no implicit per-device status calls and no error-driven endpoint
+  probing/fallback. Valid cached specifications are reused; remaining
+  specification requests are admitted one at a time through the same durable
+  policy gate and disclosed in `specificationCalls`
+  (`planned`/`executed`/`cached`/`notSent`). Empty inventory status stays
+  cached/unknown and never manufactures a fresh observed timestamp.
 - `POST /api/v1/tuya/cloud/verify` (`tuya cloud verify`) performs explicit
   credential verification; a still-valid cached token avoids another call.
 - Canonical device commands and the explicit raw Cloud command route send only
@@ -25,18 +30,24 @@ token is cached in protected Core memory until expiry minus a safety margin and
 reused lazily. Identical concurrent manual refresh actions are single-flight;
 repeated manual refresh attempts use a persisted cooldown (default 5 seconds,
 configurable with `refreshCooldownSeconds` in configure or stored config).
-Full sync is single-active per Core/account.
+Full sync is single-active per Core/account/revision; refresh and verification
+single-flight keys include the configuration revision.
 
 Request accounting is a **Core-local estimate**, never official Tuya billing
 usage: attempts/failures/blocked/coalesced counts by category (auth,
 inventory, status, specification, command) are persisted per config identity
 per UTC day/month and survive restart. An optional local daily cap can be set
 with `localDailyBudget` in Cloud configure (or `CORE_TUYA_CLOUD_DAILY_BUDGET`,
-counted across auth/API/failures, zero disables). HTTP 429 respects a verified
-numeric `Retry-After` as a not-before gate; quota/subscription/permission
-signals set a local repeated-click guard cleared only by explicit `force` or
-configuration change. No scheduler/retry loop exists. Refresh failure preserves
-cached data and observation timestamps; stale cache is not device offline.
+counted across auth/API/failures, zero disables). Admission reserves and
+durably records the attempt before network I/O; an unreadable or unwritable
+local budget/policy state fails closed with no vendor request. HTTP 429
+respects a verified numeric `Retry-After` as a not-before gate for the same
+account identity across config saves, restart and `force`; it is never bypassed
+by force. Quota/subscription/permission signals set a local repeated-click
+guard for the same account; only an explicit verified `force` action clears
+that exhaustion guard (never the Retry-After not-before time). No
+scheduler/retry loop exists. Refresh failure preserves cached data and
+observation timestamps; stale cache is not device offline.
 
 ## Portable Local IR library (#17)
 
@@ -70,7 +81,11 @@ REST (administrator-only for export/import/preview):
 
 - `POST /api/v1/tuya/local/ir/export` returns an admin attachment
   (`Cache-Control: no-store`) and accepts optional `remotes` / `commands`
-  selection arrays.
+  selection arrays. Explicit empty arrays are rejected; every selected name
+  must exist. The serialized export is validated with the same strict parser
+  and 256 KiB bounds as import before any success response; an oversized
+  selection returns typed `TUYA_IR_EXPORT_TOO_LARGE` (413) with selective-export
+  guidance instead of an unrestorable backup.
 - `POST /api/v1/tuya/local/ir/import` accepts the strict library document or
   `{deviceId, libraryBase64, dryRun, onConflict}`. `onConflict` is `reject`
   (default), `skip` or `overwrite`; `reject` fails if any remote or command
@@ -91,7 +106,21 @@ ruangkit-core tuya local ir import <canonicalDeviceId> --input <file|-> [--dry-r
 ```
 
 File size is bounded at 256 KiB; decoding/validation is bounded by depth,
-remote/command counts, per-code decoded size and total decoded bytes. Ordinary
-IR metadata, canonical state, events, HA/MQTT discovery, logs and diagnostics
-remain metadata-only. Compatibility is limited to the explicitly verified Local
-Wi-Fi system-DP201/202 profile; no live hardware proof is implied.
+remote/command counts, per-code decoded size and total decoded bytes. Every
+successful export passes the identical import validator and is restorable into
+a fresh compatible target. CLI export creates private (0600) temporary files,
+fails/cleans on permission or write errors, and persists with atomic
+no-clobber behavior unless `--force` is explicit. Ordinary IR metadata,
+canonical state, events, HA/MQTT discovery, logs and diagnostics remain
+metadata-only. Compatibility is limited to the explicitly verified Local Wi-Fi
+system-DP201/202 profile; no live hardware proof is implied.
+
+## Web/server command metadata reconciliation (I1)
+
+The Node server records Core command submission receipts without synthesizing
+`accepted` for a missing or malformed receipt. Pending Tuya command metadata is
+reconciled only by reading the known command ID from the owned Core's local
+command journal (`GET /api/v1/commands/{id}`) via bounded local follow-ups and
+explicit state syncs; reconciliation updates pending/terminal metadata without
+changing observed device state or issuing vendor HTTP calls. Unknown outcomes
+stay terminal without replay.

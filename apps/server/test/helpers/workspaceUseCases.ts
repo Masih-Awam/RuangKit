@@ -145,6 +145,12 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
       status: 'accepted',
       createdAt: '2026-01-01T00:00:00.000Z',
     })),
+    getCommandStatus: vi.fn(async (commandId: string) => ({
+      id: commandId,
+      status: 'accepted',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    })),
     refreshTuyaCloudDevice: vi.fn(async () => ({ ok: true })),
     verifyTuyaCloud: vi.fn(async () => ({ ok: true })),
     tuyaCloudRequest: vi.fn(async () => ({ status: 200, data: {} })) as unknown as IRuangKitCoreClient['tuyaCloudRequest'],

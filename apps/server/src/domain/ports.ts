@@ -273,6 +273,10 @@ export interface IRuangKitCoreClient {
     value: unknown,
     traceparent: string
   ): Promise<import('@ruangkit/contracts').CoreCommandSubmission>;
+  getCommandStatus(
+    commandId: string,
+    traceparent: string
+  ): Promise<import('@ruangkit/contracts').CoreCommandSubmission>;
   refreshTuyaCloudDevice(
     canonicalDeviceId: string,
     options: { force?: boolean },

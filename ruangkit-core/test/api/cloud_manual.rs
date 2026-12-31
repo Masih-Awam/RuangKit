@@ -38,9 +38,20 @@ impl Counters {
 
 struct Knobs {
     status_body: Mutex<String>,
+    inventory_body: Mutex<String>,
     status_429: AtomicBool,
     status_retry_after: AtomicUsize,
     status_subscription_error: AtomicBool,
+    inventory_429: AtomicBool,
+    inventory_retry_after: AtomicUsize,
+    inventory_subscription_error: AtomicBool,
+    inventory_permission_error: AtomicBool,
+    spec_429: AtomicBool,
+    spec_retry_after: AtomicUsize,
+    spec_subscription_error: AtomicBool,
+    spec_permission_error: AtomicBool,
+    token_429: AtomicBool,
+    token_retry_after: AtomicUsize,
     hold_status: AtomicBool,
     hold_inventory: AtomicBool,
     hold_command: AtomicBool,
@@ -50,9 +61,20 @@ impl Default for Knobs {
     fn default() -> Self {
         Self {
             status_body: Mutex::new(r#"[{"code":"switch_1","value":true}]"#.into()),
+            inventory_body: Mutex::new(r#"{"devices":[{"id":"cloud-manual","name":"Manual Plug","category":"cz","online":true,"product_id":"p-manual","status":[{"code":"switch_1","value":true}]}],"has_more":false,"last_row_key":""}"#.into()),
             status_429: AtomicBool::new(false),
             status_retry_after: AtomicUsize::new(0),
             status_subscription_error: AtomicBool::new(false),
+            inventory_429: AtomicBool::new(false),
+            inventory_retry_after: AtomicUsize::new(0),
+            inventory_subscription_error: AtomicBool::new(false),
+            inventory_permission_error: AtomicBool::new(false),
+            spec_429: AtomicBool::new(false),
+            spec_retry_after: AtomicUsize::new(0),
+            spec_subscription_error: AtomicBool::new(false),
+            spec_permission_error: AtomicBool::new(false),
+            token_429: AtomicBool::new(false),
+            token_retry_after: AtomicUsize::new(0),
             hold_status: AtomicBool::new(false),
             hold_inventory: AtomicBool::new(false),
             hold_command: AtomicBool::new(false),
@@ -64,6 +86,7 @@ struct MockCloud {
     base_url: String,
     counts: Arc<Counters>,
     knobs: Arc<Knobs>,
+    inventory_paths: Arc<Mutex<Vec<String>>>,
     entered: mpsc::UnboundedReceiver<String>,
     status_release: Arc<Semaphore>,
     inventory_release: Arc<Semaphore>,
@@ -130,6 +153,7 @@ async fn start_cloud() -> MockCloud {
     let address = listener.local_addr().unwrap();
     let counts = Arc::new(Counters::new());
     let knobs = Arc::new(Knobs::default());
+    let inventory_paths = Arc::new(Mutex::new(Vec::new()));
     let (entered_tx, entered_rx) = mpsc::unbounded_channel();
     let status_release = Arc::new(Semaphore::new(0));
     let inventory_release = Arc::new(Semaphore::new(0));
@@ -140,6 +164,7 @@ async fn start_cloud() -> MockCloud {
     let inventory_release_task = inventory_release.clone();
     let command_release_task = command_release.clone();
     let entered_task = entered_tx.clone();
+    let inventory_paths_task = inventory_paths.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
@@ -151,6 +176,7 @@ async fn start_cloud() -> MockCloud {
             let inventory_release = inventory_release_task.clone();
             let command_release = command_release_task.clone();
             let entered = entered_task.clone();
+            let inventory_paths = inventory_paths_task.clone();
             tokio::spawn(async move {
                 let Some((method, path)) = read_request(&mut stream).await else {
                     return;
@@ -159,8 +185,16 @@ async fn start_cloud() -> MockCloud {
                 let mut status = 200u16;
                 let body = if path.starts_with("/v1.0/token") && method == "GET" {
                     counts.token.fetch_add(1, Ordering::SeqCst);
-                    r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#
-                        .to_owned()
+                    if knobs.token_429.load(Ordering::SeqCst) {
+                        status = 429;
+                        if knobs.token_retry_after.load(Ordering::SeqCst) > 0 {
+                            extra_headers.push(("retry-after", "60"));
+                        }
+                        r#"{"success":false,"code":28841002}"#.to_owned()
+                    } else {
+                        r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#
+                            .to_owned()
+                    }
                 } else if path.contains("/commands") && method == "POST" {
                     counts.command.fetch_add(1, Ordering::SeqCst);
                     if knobs.hold_command.load(Ordering::SeqCst) {
@@ -190,17 +224,47 @@ async fn start_cloud() -> MockCloud {
                     }
                 } else if path.contains("/specification") && method == "GET" {
                     counts.specification.fetch_add(1, Ordering::SeqCst);
-                    r#"{"success":true,"result":{"category":"cz","functions":[{"code":"switch_1","type":"Boolean","values":"{}"}],"status":[{"code":"switch_1","type":"Boolean","values":"{}"}]}}"#.to_owned()
+                    if knobs.spec_429.load(Ordering::SeqCst) {
+                        status = 429;
+                        if knobs.spec_retry_after.load(Ordering::SeqCst) > 0 {
+                            extra_headers.push(("retry-after", "60"));
+                        }
+                        r#"{"success":false,"code":28841002}"#.to_owned()
+                    } else if knobs.spec_subscription_error.load(Ordering::SeqCst) {
+                        r#"{"success":false,"code":28841002,"msg":"subscription expired"}"#
+                            .to_owned()
+                    } else if knobs.spec_permission_error.load(Ordering::SeqCst) {
+                        r#"{"success":false,"code":1106,"msg":"permission deny"}"#.to_owned()
+                    } else {
+                        r#"{"success":true,"result":{"category":"cz","functions":[{"code":"switch_1","type":"Boolean","values":"{}"}],"status":[{"code":"switch_1","type":"Boolean","values":"{}"}]}}"#.to_owned()
+                    }
                 } else if path.contains("/associated-users/devices")
                     || path.contains("/users/")
                     || path.contains("/cloud/thing/device")
                 {
                     counts.inventory.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut paths) = inventory_paths.lock() {
+                        paths.push(path.clone());
+                    }
                     if knobs.hold_inventory.load(Ordering::SeqCst) {
                         let _ = entered.send("inventory".into());
                         let _ = inventory_release.acquire().await;
                     }
-                    r#"{"success":true,"result":{"devices":[{"id":"cloud-manual","name":"Manual Plug","category":"cz","online":true,"product_id":"p-manual","status":[{"code":"switch_1","value":true}]}],"has_more":false,"last_row_key":""}}"#.to_owned()
+                    if knobs.inventory_429.load(Ordering::SeqCst) {
+                        status = 429;
+                        if knobs.inventory_retry_after.load(Ordering::SeqCst) > 0 {
+                            extra_headers.push(("retry-after", "60"));
+                        }
+                        r#"{"success":false,"code":28841002}"#.to_owned()
+                    } else if knobs.inventory_subscription_error.load(Ordering::SeqCst) {
+                        r#"{"success":false,"code":28841002,"msg":"subscription expired"}"#
+                            .to_owned()
+                    } else if knobs.inventory_permission_error.load(Ordering::SeqCst) {
+                        r#"{"success":false,"code":1106,"msg":"permission deny"}"#.to_owned()
+                    } else {
+                        let body = knobs.inventory_body.lock().unwrap().clone();
+                        format!(r#"{{"success":true,"result":{body}}}"#)
+                    }
                 } else {
                     counts.other.fetch_add(1, Ordering::SeqCst);
                     r#"{"success":true,"result":{}}"#.to_owned()
@@ -213,6 +277,7 @@ async fn start_cloud() -> MockCloud {
         base_url: format!("http://{address}"),
         counts,
         knobs,
+        inventory_paths,
         entered: entered_rx,
         status_release,
         inventory_release,
@@ -600,3 +665,6 @@ async fn cloud_manual_refresh_in_flight_config_change_cannot_write_old_state() {
 
 #[path = "cloud_manual/extra.rs"]
 mod extra;
+
+#[path = "cloud_manual/j1_j2.rs"]
+mod j1_j2;

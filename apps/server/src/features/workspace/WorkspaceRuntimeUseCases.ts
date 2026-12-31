@@ -55,6 +55,11 @@ import {
   type TuyaControlOutcome,
 } from '../../domain/tuyaCanonicalControl.ts';
 import {
+  applyTuyaJournalUpdates,
+  listPendingTuyaCommands,
+  readTuyaJournalUpdates,
+} from '../devices/TuyaCommandReconciler.ts';
+import {
   makeLog,
   getRoomName,
   MAX_CLOUD_TELEMETRY_PACKETS,
@@ -72,6 +77,7 @@ export class WorkspaceRuntimeUseCases {
   readonly userMutationQueues = new Map<string, Promise<void>>();
   readonly userMutationQueueDepth = new Map<string, number>();
   readonly automationCooldowns = new Map<string, number>();
+  private readonly tuyaReconcileKeys = new Set<string>();
 
   constructor(
     workspaceRepo: IWorkspaceRepository,
@@ -574,6 +580,7 @@ export class WorkspaceRuntimeUseCases {
       } else {
         this.hub?.broadcastWorkspaceState(userId, finalized);
       }
+      this.schedulePendingTuyaReconciliation(userId);
       });
     }
   }
@@ -682,6 +689,69 @@ export class WorkspaceRuntimeUseCases {
         ...state.activityLogs,
       ].slice(0, 60),
     };
+  }
+
+  schedulePendingTuyaReconciliation(userId: string): void {
+    const state = this.workspaceRepo.get(userId);
+    if (!state) return;
+    const delays = [750, 2_500, 6_000, 15_000, 30_000];
+    for (const pending of listPendingTuyaCommands(state)) {
+      const key = `${userId}:${pending.coreId}:${pending.commandId}`;
+      if (this.tuyaReconcileKeys.has(key)) continue;
+      this.tuyaReconcileKeys.add(key);
+      const schedule = (index: number) => {
+        const timer = setTimeout(() => {
+          const current = this.workspaceRepo.get(userId);
+          const stillPending = Boolean(current && listPendingTuyaCommands(current, pending.coreId)
+            .some((entry) => entry.commandId === pending.commandId));
+          if (!stillPending) {
+            this.tuyaReconcileKeys.delete(key);
+            return;
+          }
+          void this.reconcilePendingTuyaCommands(userId, pending.coreId)
+            .catch(() => undefined)
+            .finally(() => {
+              if (index + 1 < delays.length) {
+                schedule(index + 1);
+              } else {
+                this.tuyaReconcileKeys.delete(key);
+              }
+            });
+        }, delays[index]);
+        timer.unref?.();
+      };
+      schedule(0);
+    }
+  }
+
+  async reconcilePendingTuyaCommands(
+    userId: string,
+    coreId?: string,
+    traceparent = createTraceparent()
+  ): Promise<AppState | null> {
+    const initial = this.workspaceRepo.get(userId);
+    if (!initial) return null;
+    const pending = listPendingTuyaCommands(initial, coreId);
+    if (pending.length === 0) return initial;
+    const updates = await readTuyaJournalUpdates(
+      pending,
+      (ownedCoreId) => this.getOwnedCoreClient(userId, ownedCoreId),
+      traceparent
+    );
+    if (updates.length === 0) return this.workspaceRepo.get(userId) ?? initial;
+    let changed = false;
+    await this.updateWorkspaceNowOrQueue(
+      userId,
+      (state) => {
+        const next = applyTuyaJournalUpdates(state, updates);
+        changed = next !== state;
+        return next;
+      },
+      (next) => {
+        if (changed) this.hub?.broadcastWorkspaceState(userId, next, traceparent);
+      }
+    );
+    return this.workspaceRepo.get(userId) ?? initial;
   }
 
   async executeAutomationRule(

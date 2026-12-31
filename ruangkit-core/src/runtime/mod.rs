@@ -10,6 +10,7 @@ pub mod northbound_host;
 pub mod operations;
 pub mod sessions;
 pub mod tuya_cloud_failure;
+mod tuya_cloud_hooks;
 pub mod tuya_cloud_policy;
 pub mod tuya_cloud_usage;
 pub mod tuya_observation;

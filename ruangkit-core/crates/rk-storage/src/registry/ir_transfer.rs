@@ -98,7 +98,10 @@ pub fn export_ir_library(
     ensure_active_device(db, device_id)?;
     let remotes = list_ir_remotes(db, device_id)?;
     let selected_remotes: Vec<IrRemoteView> = match remote_selection {
-        Some(names) if !names.is_empty() => {
+        Some(names) => {
+            if names.is_empty() {
+                return Err("Selected IR remote list must not be empty".into());
+            }
             for name in names {
                 if !remotes.iter().any(|remote| remote.name == *name) {
                     return Err(format!("Selected IR remote not found: {name}"));
@@ -110,10 +113,15 @@ pub fn export_ir_library(
                 .cloned()
                 .collect()
         }
-        _ => remotes,
+        None => remotes,
     };
-    let commands_filter = command_selection.filter(|names| !names.is_empty());
-    let mut matched_commands = 0usize;
+    let commands_filter = match command_selection {
+        Some([]) => {
+            return Err("Selected IR command list must not be empty".into());
+        }
+        other => other,
+    };
+    let mut found_commands = BTreeSet::new();
     let mut output = Vec::new();
     for remote in selected_remotes {
         let mut commands = Vec::new();
@@ -136,7 +144,7 @@ pub fn export_ir_library(
                 if !names.iter().any(|name| name == &command.command_name) {
                     continue;
                 }
-                matched_commands += 1;
+                found_commands.insert(command.command_name.clone());
             }
             commands.push(command);
         }
@@ -149,10 +157,15 @@ pub fn export_ir_library(
         });
     }
     if let Some(names) = commands_filter {
-        if matched_commands == 0 {
+        let missing: Vec<&str> = names
+            .iter()
+            .filter(|name| !found_commands.contains(name.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
             return Err(format!(
                 "Selected IR command(s) not found: {}",
-                names.join(", ")
+                missing.join(", ")
             ));
         }
     }

@@ -516,6 +516,13 @@ impl CommandDispatcher for AppState {
                     let handle = self.cloud_policy.client(self).await.map_err(|message| {
                         DispatchFailure::not_sent("TUYA_CLOUD_UNAVAILABLE", "config", message)
                     })?;
+                    if Some(handle.revision) != revision {
+                        return Err(DispatchFailure::not_sent(
+                            "TUYA_CLOUD_CONFIG_CHANGED",
+                            "validate_cloud",
+                            "Tuya Cloud configuration changed before dispatch",
+                        ));
+                    }
                     let client = std::sync::Arc::clone(&handle.client);
                     let commands = vec![crate::tuya_cloud::TuyaCloudCommand {
                         code: code.to_owned(),
@@ -572,7 +579,7 @@ impl CommandDispatcher for AppState {
                             .note_tuya_error(self, &handle, error)
                             .await;
                     }
-                    crate::runtime::tuya_cloud_policy::flush_usage(self).await;
+                    let _ = crate::runtime::tuya_cloud_policy::flush_usage(self).await;
                     result.map_err(cloud_failure)?;
                     Ok(DispatchReceipt {
                         generation: None,

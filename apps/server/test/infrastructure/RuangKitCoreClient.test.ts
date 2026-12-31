@@ -630,6 +630,39 @@ describe('RuangKitCoreClient canonical device commands', () => {
     await expect(unconfigured.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true)).rejects.toMatchObject({
       slug: 'core-unconfigured',
     });
+    await expect(unconfigured.getCommandStatus('cmd_0123456789abcdef0123456789abcdef')).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+  });
+
+  it('reads known command journal status through the local Core command endpoint without vendor transport', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+      zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'cmd_0123456789abcdef0123456789abcdef',
+      status: 'unknown',
+      errorCode: 'TUYA_UNKNOWN_OUTCOME',
+      errorKind: 'unknown_outcome',
+      updatedAt: '2026-01-01T00:00:10.000Z',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const journal = await client.getCommandStatus('cmd_0123456789abcdef0123456789abcdef', 'tp');
+    expect(journal).toMatchObject({
+      id: 'cmd_0123456789abcdef0123456789abcdef',
+      status: 'unknown',
+      errorCode: 'TUYA_UNKNOWN_OUTCOME',
+    });
+    const [url, init] = fetchSpy.mock.calls.at(-1)!;
+    expect(String(url)).toContain('/api/v1/commands/cmd_0123456789abcdef0123456789abcdef');
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeUndefined();
+    await expect(client.getCommandStatus('../status', 'tp')).rejects.toMatchObject({
+      status: 400,
+    });
   });
 });
 

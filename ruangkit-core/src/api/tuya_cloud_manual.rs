@@ -102,18 +102,22 @@ pub(crate) async fn cloud_refresh_device(
         Ok(identity) => identity,
         Err(response) => return response,
     };
-    let key = format!("refresh:{}:{}", identity.0, device_id);
+    let key = format!("refresh:{}:{}:{}", identity.0, identity.1, device_id);
     let policy = state.cloud_policy.clone();
     let state_action = state.clone();
     let canonical = device_id.clone();
     let identity_key = identity.0.clone();
-    let result = policy
-        .coalesced(key, "status", identity_key.clone(), move || {
-            let state = state_action.clone();
-            async move { run_refresh(&state, &canonical, &identity_key, force).await }
-        })
-        .await;
-    crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
+    let expected_revision = identity.1;
+    let result =
+        policy
+            .coalesced(key, "status", identity_key.clone(), move || {
+                let state = state_action.clone();
+                async move {
+                    run_refresh(&state, &canonical, &identity_key, expected_revision, force).await
+                }
+            })
+            .await;
+    let _ = crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
     match result {
         Ok(value) => (StatusCode::OK, Json(value)).into_response(),
         Err(failure) => failure_response(&failure, &trace.traceparent),
@@ -169,6 +173,7 @@ async fn run_refresh(
     state: &AppState,
     canonical_id: &str,
     identity: &str,
+    expected_revision: i64,
     force: bool,
 ) -> Result<Value, CloudFailure> {
     let handle = state.cloud_policy.client(state).await.map_err(|message| {
@@ -181,7 +186,7 @@ async fn run_refresh(
             false,
         )
     })?;
-    if handle.identity != identity {
+    if handle.identity != identity || handle.revision != expected_revision {
         return Err(CloudFailure::new(
             409,
             "Tuya Cloud configuration changed",
@@ -277,7 +282,7 @@ async fn run_refresh(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let read_started = now_iso();
     let fetched = tokio::time::timeout_at(deadline, handle.client.fetch_status(&native_id)).await;
-    crate::runtime::tuya_cloud_policy::flush_usage(state).await;
+    let _ = crate::runtime::tuya_cloud_policy::flush_usage(state).await;
     match fetched {
         Ok(Ok(status)) => {
             let events = {
@@ -382,10 +387,11 @@ pub(crate) async fn cloud_verify(
         Ok(identity) => identity,
         Err(response) => return response,
     };
-    let key = format!("verify:{}", identity.0);
+    let key = format!("verify:{}:{}", identity.0, identity.1);
     let policy = state.cloud_policy.clone();
     let state_action = state.clone();
     let identity_key = identity.0.clone();
+    let expected_revision = identity.1;
     let result = policy
         .coalesced(key, "auth", identity_key.clone(), move || {
             let state = state_action.clone();
@@ -400,7 +406,7 @@ pub(crate) async fn cloud_verify(
                         false,
                     )
                 })?;
-                if handle.identity != identity_key {
+                if handle.identity != identity_key || handle.revision != expected_revision {
                     return Err(CloudFailure::new(
                         409,
                         "Tuya Cloud configuration changed",
@@ -421,7 +427,7 @@ pub(crate) async fn cloud_verify(
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
                 let outcome =
                     tokio::time::timeout_at(deadline, handle.client.verify_credentials()).await;
-                crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
+                let _ = crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
                 match outcome {
                     Ok(Ok(())) => {
                         state
@@ -446,7 +452,7 @@ pub(crate) async fn cloud_verify(
             }
         })
         .await;
-    crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
+    let _ = crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
     match result {
         Ok(value) => (StatusCode::OK, Json(value)).into_response(),
         Err(failure) => failure_response(&failure, &trace.traceparent),
