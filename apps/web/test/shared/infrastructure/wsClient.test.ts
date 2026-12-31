@@ -256,6 +256,23 @@ describe('src/infrastructure/wsClient', () => {
     client.disconnect();
   });
 
+  it('closes the previous socket when connect is called again', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client } = makeClient();
+    client.connect('jwt-1');
+    const first = MockWebSocket.instances[0];
+    first.triggerOpen();
+    first.triggerMessage({ type: 'auth:ok', payload: {} });
+
+    client.connect('jwt-2');
+    expect(first.closeCalls).toContainEqual({ code: 1000, reason: 'Reconnecting' });
+    const second = MockWebSocket.instances[1];
+    expect(second).toBeTruthy();
+    expect(second.url).toBe(first.url);
+    client.disconnect();
+  });
+
   it('closes authenticated sockets that miss the application pong deadline', () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);

@@ -719,5 +719,60 @@ describe('RuangKitCoreClient manual Cloud endpoints and configuration fields', (
       slug: 'core-unconfigured',
     });
   });
+  it('preserves previous HTTP config when a reconfigure fails', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const okBody = {
+      version: '1.0',
+      coreName: 'C',
+      uptimeSec: 1,
+      tuyaLocalOnline: 0,
+      discoveredLan: [],
+      tuyaDevices: [],
+      zigbeeOnline: false,
+      zigbeePermitJoinSeconds: 0,
+      zigbeeDevices: [],
+      logs: [],
+    };
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    fetchSpy.mockResolvedValueOnce(json(okBody));
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    await client.configure({ url: 'http://127.0.0.1:8080', token: 'tok', transportMode: 'http' });
+
+    fetchSpy.mockRejectedValueOnce(new Error('network down'));
+    await expect(
+      client.configure({ url: 'http://127.0.0.1:9999', token: 'newtok', transportMode: 'http' })
+    ).rejects.toThrow();
+
+    fetchSpy.mockResolvedValueOnce(json({ ...okBody, uptimeSec: 2 }));
+    await client.syncState();
+    expect(String(fetchSpy.mock.calls.at(-1)?.[0])).toContain('127.0.0.1:8080');
+  });
+
+  it('keeps persisted startup config after a transient configure failure', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const okBody = {
+      version: '1.0',
+      coreName: 'C',
+      uptimeSec: 1,
+      tuyaLocalOnline: 0,
+      discoveredLan: [],
+      tuyaDevices: [],
+      zigbeeOnline: false,
+      zigbeePermitJoinSeconds: 0,
+      zigbeeDevices: [],
+      logs: [],
+    };
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    await expect(
+      client.configure({ url: 'http://127.0.0.1:8080', token: 'tok', transportMode: 'http' })
+    ).rejects.toThrow();
+
+    fetchSpy.mockResolvedValueOnce(json(okBody));
+    await client.syncState();
+    expect(String(fetchSpy.mock.calls.at(-1)?.[0])).toContain('127.0.0.1:8080');
+  });
+
 });
 
