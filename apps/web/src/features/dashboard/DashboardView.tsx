@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutGrid } from 'lucide-react';
-import { ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
+import { LazyChunkError, ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
+import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
 import {
   DashboardDeviceCard,
   DashboardSceneCard,
@@ -186,18 +187,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {settingsCardId && (
-        <Suspense fallback={<ModalSkeleton label="Loading card settings" />}>
-          <DashboardCardSettingsModal
-            cardId={settingsCardId}
-            state={state}
-            heroImage={layout.heroImage}
-            isCustomHeroImage={layout.isCustomHeroImage}
-            onSetHeroImage={layout.setHeroImage}
-            onResetHeroImage={layout.resetHeroImage}
-            onUpdateWidget={onUpdateWidget}
-            onClose={() => setSettingsCardId(null)}
-          />
-        </Suspense>
+        <ErrorBoundary
+          fallback={
+            <LazyChunkError
+              label="Card settings failed to load"
+              onClose={() => setSettingsCardId(null)}
+            />
+          }
+        >
+          <Suspense
+            fallback={
+              <ModalSkeleton
+                label="Loading card settings"
+                onClose={() => setSettingsCardId(null)}
+              />
+            }
+          >
+            <DashboardCardSettingsModal
+              cardId={settingsCardId}
+              state={state}
+              heroImage={layout.heroImage}
+              isCustomHeroImage={layout.isCustomHeroImage}
+              onSetHeroImage={layout.setHeroImage}
+              onResetHeroImage={layout.resetHeroImage}
+              onUpdateWidget={onUpdateWidget}
+              onClose={() => setSettingsCardId(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </div>
   );

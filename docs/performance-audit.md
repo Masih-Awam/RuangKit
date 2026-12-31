@@ -13,7 +13,8 @@ All measurements were produced locally with production builds and deterministic 
 ## Loading semantics
 
 - Shared `Skeleton` primitive and shape placeholders (`DashboardSkeleton`, `DeviceCardsSkeleton`, `TableListSkeleton`, `FormSkeleton`, `ChartSkeleton`, `ModalSkeleton`, `AuthBootSkeleton`) use semantic theme tokens, `aria-hidden` decorative shapes inside `role="status"`/`aria-busy` wrappers, and reduced-motion CSS.
-- Initial session restore shows an auth boot skeleton instead of flashing the sign-in form; chunk loading uses shape-matched route skeletons while the shell/nav stays mounted; modal chunks use visible non-intercepting placeholders; failed lazy sections are recoverable through boundary retry actions.
+- Initial session restore shows an auth boot skeleton instead of flashing the sign-in form; route chunk loading uses shape-matched route skeletons while the shell/nav stays mounted; modal chunks use cancellable modal loading dialogs (`role="dialog"`, `aria-modal`, real close button, Escape/backdrop dismissal, focus trap/restoration, and pointer-blocking backdrop, including nested IR/card settings modals).
+- Lazy chunk error recovery uses `Reload page` (because `React.lazy` caches rejected import promises) plus real close/back actions rather than boundary-only retry: `LazyModal` dialogs and nested IR/card settings modals use scoped dismissible error dialogs, route errors offer `Reload page` alongside working shell navigation, and hardware console/DB pane failures offer `Reload page` and `Back to Core logs` inside the pane.
 - Actual pending requests (installer manifest, DB preview, IR codes, console/DB panes) use skeletons/status text only while data is absent; existing live data is kept visible during refresh. Empty/offline/error states are not replaced with skeletons.
 
 ## Lazy loading and bundle deltas

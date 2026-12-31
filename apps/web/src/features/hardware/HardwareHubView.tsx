@@ -16,7 +16,12 @@ import {
   CoreLogModule,
 } from '@ruangkit/contracts';
 import { AvatarIllustration, ToggleSwitch } from '../../shared/ui/Primitives.tsx';
-import { FormSkeleton, TableListSkeleton } from '../../shared/ui/Skeleton.tsx';
+import {
+  FormSkeleton,
+  LazyChunkError,
+  TableListSkeleton,
+} from '../../shared/ui/Skeleton.tsx';
+import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { useHardwareHub } from './useHardwareHub.ts';
 import type { HardwareHubViewProps } from './types.ts';
@@ -428,37 +433,59 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           )}
 
           {hub.corePane === 'console' && (
-            <Suspense fallback={<FormSkeleton label="Loading Core console" />}>
-              <HardwareCoreConsolePane
-                activeCoreName={hub.activeCore?.name}
-                activeCoreUrlSet={Boolean(hub.activeCore?.urlSet)}
-                connected={state.coreStatus.status === 'connected'}
-                hasActiveCore={Boolean(state.activeCoreId)}
-                consoleCmd={hub.consoleCmd}
-                setConsoleCmd={hub.setConsoleCmd}
-                consoleError={hub.consoleError}
-                setConsoleError={hub.setConsoleError}
-                consoleRunning={hub.consoleRunning}
-                consoleHistory={hub.consoleHistory}
-                runConsole={hub.runConsole}
-                onNotifyError={onNotifyError}
-              />
-            </Suspense>
+            <ErrorBoundary
+              fallback={
+                <LazyChunkError
+                  modal={false}
+                  label="Core console failed to load"
+                  closeLabel="Back to Core logs"
+                  onClose={() => hub.setCorePane('logs')}
+                />
+              }
+            >
+              <Suspense fallback={<FormSkeleton label="Loading Core console" />}>
+                <HardwareCoreConsolePane
+                  activeCoreName={hub.activeCore?.name}
+                  activeCoreUrlSet={Boolean(hub.activeCore?.urlSet)}
+                  connected={state.coreStatus.status === 'connected'}
+                  hasActiveCore={Boolean(state.activeCoreId)}
+                  consoleCmd={hub.consoleCmd}
+                  setConsoleCmd={hub.setConsoleCmd}
+                  consoleError={hub.consoleError}
+                  setConsoleError={hub.setConsoleError}
+                  consoleRunning={hub.consoleRunning}
+                  consoleHistory={hub.consoleHistory}
+                  runConsole={hub.runConsole}
+                  onNotifyError={onNotifyError}
+                />
+              </Suspense>
+            </ErrorBoundary>
           )}
 
           {hub.corePane === 'db' && (
-            <Suspense fallback={<TableListSkeleton label="Loading Core database preview" />}>
-              <HardwareCoreDbPane
-                activeCoreUrlSet={Boolean(hub.activeCore?.urlSet)}
-                connected={state.coreStatus.status === 'connected'}
-                hasActiveCore={Boolean(state.activeCoreId)}
-                dbLoading={hub.dbLoading}
-                dbSnapshot={hub.dbSnapshot}
-                dbTable={hub.dbTable}
-                setDbTable={hub.setDbTable}
-                inspectDb={hub.inspectDb}
-              />
-            </Suspense>
+            <ErrorBoundary
+              fallback={
+                <LazyChunkError
+                  modal={false}
+                  label="Database preview failed to load"
+                  closeLabel="Back to Core logs"
+                  onClose={() => hub.setCorePane('logs')}
+                />
+              }
+            >
+              <Suspense fallback={<TableListSkeleton label="Loading Core database preview" />}>
+                <HardwareCoreDbPane
+                  activeCoreUrlSet={Boolean(hub.activeCore?.urlSet)}
+                  connected={state.coreStatus.status === 'connected'}
+                  hasActiveCore={Boolean(state.activeCoreId)}
+                  dbLoading={hub.dbLoading}
+                  dbSnapshot={hub.dbSnapshot}
+                  dbTable={hub.dbTable}
+                  setDbTable={hub.setDbTable}
+                  inspectDb={hub.inspectDb}
+                />
+              </Suspense>
+            </ErrorBoundary>
           )}
         </section>
       )}
