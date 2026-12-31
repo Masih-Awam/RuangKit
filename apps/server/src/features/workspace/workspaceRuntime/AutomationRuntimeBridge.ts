@@ -14,14 +14,25 @@ import {
 import { AutomationScheduler } from '../../automations/AutomationScheduler.ts';
 import { isSafeAutomationRule } from './helpers.ts';
 import { runWorkspaceSceneWithOutcome } from '../../presentation/WorkspacePresentationCommands.ts';
-import type { WorkspaceRuntimeUseCases } from '../WorkspaceRuntimeUseCases.ts';
+export interface AutomationRuntimeHost {
+  readonly workspaceRepo: {
+    get(userId: string): AppState | undefined;
+    set(userId: string, state: AppState): void;
+    entries(): Array<{ userId: string; state: AppState }>;
+  };
+  hub: { broadcastWorkspaceState(userId: string, state: AppState, traceparent?: string): void } | null;
+  withUserMutation<T>(userId: string, operation: () => Promise<T>): Promise<T>;
+  allowAutomationRun(userId: string, ruleId: string): boolean;
+  getOwnedCoreClient(userId: string, coreId: string): IRuangKitCoreClient | undefined;
+  requireCoreClient(userId: string, coreId: string): IRuangKitCoreClient;
+}
 
 /** Wires shared automation validation/evaluation/execution to the workspace runtime without feature cycles. */
 export class AutomationRuntimeBridge {
   readonly scheduler: AutomationScheduler;
   readonly context: AutomationExecutionContext;
 
-  constructor(private readonly runtime: WorkspaceRuntimeUseCases) {
+  constructor(private readonly runtime: AutomationRuntimeHost) {
     this.context = {
       getOwnedCoreClient: (userId, coreId) => runtime.getOwnedCoreClient(userId, coreId ?? ''),
       requireCoreClient: (userId, coreId) => runtime.requireCoreClient(userId, coreId),

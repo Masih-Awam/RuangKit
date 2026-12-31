@@ -90,19 +90,19 @@ function numericCapabilities(cap: TuyaMappedCapability): boolean {
 }
 
 function endpointLabel(cap: TuyaMappedCapability): string {
-  if (cap.displayName) return cap.displayName;
   if (!cap.endpoint) return '';
   return /^\d+$/.test(cap.endpoint) ? `Gang ${Number(cap.endpoint) + 1}` : `Gang ${humanizeKey(cap.endpoint)}`;
 }
 
-function functionLabel(cap: TuyaMappedCapability, device: Device): string {
+function functionLabel(cap: TuyaMappedCapability, _device: Device): string {
+  if (cap.displayName) return cap.displayName;
   const ep = endpointLabel(cap);
-  const name = cap.displayName || (isPowerCapability(cap)
+  const name = isPowerCapability(cap)
     ? 'Power'
     : cap.id === 'brightness' || cap.id === 'level'
       ? 'Brightness'
-      : humanizeKey(cap.id));
-  return ep && !name.toLowerCase().includes(ep.toLowerCase()) ? `${ep} · ${name}` : name;
+      : humanizeKey(cap.id);
+  return ep ? `${ep} · ${name}` : name;
 }
 
 function secondaryDeviceLabel(device: Device): string {

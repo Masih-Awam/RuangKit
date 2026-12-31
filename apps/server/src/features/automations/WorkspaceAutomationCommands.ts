@@ -20,7 +20,7 @@ function requireName(raw: unknown): string {
 function validateCandidate(state: AppState, candidate: AutomationRule): AutomationRule {
   const name = requireName(candidate.name);
   const trigger = validateTrigger(state, candidate.trigger);
-  const rawActions = Array.isArray(candidate.actions) && candidate.actions.length > 0
+  const rawActions = Array.isArray(candidate.actions)
     ? candidate.actions
     : candidate.action ? [candidate.action] : [];
   if (rawActions.length === 0) {
@@ -64,6 +64,7 @@ export function updateWorkspaceAutomation(state: AppState, data: Record<string, 
   const merged: AutomationRule = {
     ...existing,
     ...(data as Partial<AutomationRule>),
+    ...(data.actions === undefined && data.action !== undefined ? { actions: undefined } : {}),
     id: existing.id,
     lastRun: existing.lastRun,
     lastResult: existing.lastResult,

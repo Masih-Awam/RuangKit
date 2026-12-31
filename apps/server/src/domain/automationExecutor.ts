@@ -356,9 +356,9 @@ export async function executeActionList(
       try {
         await core.publishMqtt(topic, { [pin.commandKey || pin.pin]: action.value }, traceparent);
         outcome.submitted += 1;
-      } catch {
+      } catch (error) {
         outcome.failed += 1;
-        outcome.details.push(`${mcu.name} · ${pin.pin}: command failed`);
+        outcome.details.push(`${mcu.name} · ${pin.pin}: ${error instanceof Error ? error.message : 'command failed'}`);
       }
       continue;
     }
