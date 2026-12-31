@@ -256,8 +256,9 @@ export function upsertTuyaCloudDevices(
             tuyaCanonicalDeviceId: verifiedCanonicalId(snap.canonicalDeviceId),
             tuyaCanonicalCoreId: coreId,
             tuyaCapabilities: sanitizeCapabilities(snap.capabilities),
+            capabilities: sanitizeCapabilities(snap.capabilities),
           }
-        : { tuyaCanonicalDeviceId: undefined, tuyaCapabilities: [] }),
+        : { tuyaCanonicalDeviceId: undefined, tuyaCapabilities: [], capabilities: [] }),
       tuyaLocalKeySet: Boolean(snap.hasLocalKey || snap.localKey || hasLocalKey(snap.id) || prev?.tuyaLocalKeySet),
       coreId,
       coreManaged: true,
@@ -455,6 +456,7 @@ export function applyTuyaLocalDataToState(
       ...(irProfile ? { tuyaIrProfile: irProfile } : {}),
       tuyaIrCapable: irCapable,
       tuyaCapabilities: canonicalDeviceId ? sanitizeCapabilities(meta?.capabilities) : [],
+      capabilities: canonicalDeviceId ? sanitizeCapabilities(meta?.capabilities) : [],
       tuyaLocalIp: meta?.ip,
       tuyaLocalVersion: meta?.version ?? '3.3',
       tuyaLocalKeySet: true,
@@ -487,6 +489,9 @@ export function applyTuyaLocalDataToState(
       tuyaCapabilities: capabilitiesAuthoritative
         ? (verifiedCanonicalId(nextCanonical) ? sanitizeCapabilities(meta?.capabilities) : [])
         : prev.tuyaCapabilities,
+      capabilities: capabilitiesAuthoritative
+        ? (verifiedCanonicalId(nextCanonical) ? sanitizeCapabilities(meta?.capabilities) : [])
+        : prev.capabilities,
       online: Boolean(event.online),
       isOn: parsed.isOn ?? prev.isOn,
       wattage: parsed.wattage ?? prev.wattage,

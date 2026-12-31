@@ -22,16 +22,17 @@ export function addWorkspaceDeviceGroup(state: AppState, data: Record<string, un
   }
   const requestedIds = Array.isArray(data.deviceIds) ? data.deviceIds.map((id) => String(id)) : [];
   const knownIds = new Set(state.devices.map((device) => device.id));
-  const deviceIds: string[] = [];
   const seen = new Set<string>();
   for (const id of requestedIds) {
-    if (!knownIds.has(id) || seen.has(id)) continue;
+    if (!knownIds.has(id)) {
+      throw validationError('Invalid group member.', { deviceIds: 'Select valid devices.' });
+    }
+    if (seen.has(id)) {
+      throw validationError('Duplicate group member.', { deviceIds: 'Remove duplicate devices.' });
+    }
     seen.add(id);
-    deviceIds.push(id);
   }
-  if (requestedIds.length > 0 && deviceIds.length === 0) {
-    throw validationError('No valid group members.', { deviceIds: 'Select valid devices.' });
-  }
+  const deviceIds = [...requestedIds];
   return {
     ...state,
     deviceGroups: [...state.deviceGroups, {
