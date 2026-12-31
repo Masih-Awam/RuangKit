@@ -4,7 +4,7 @@
 //! RuangKit Web. Adapters translate vendor payloads into these types; the
 //! registry, state service and command router operate only on them.
 
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -360,7 +360,7 @@ impl PrincipalScope {
 
 pub fn generate_core_id() -> Result<String, String> {
     let mut bytes = [0u8; 12];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(|_| "secure random source unavailable".to_owned())?;
     Ok(format!("c_{}", hex(&bytes)))
@@ -368,7 +368,7 @@ pub fn generate_core_id() -> Result<String, String> {
 
 pub fn generate_device_id() -> Result<String, String> {
     let mut bytes = [0u8; 12];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(|_| "secure random source unavailable".to_owned())?;
     Ok(format!("d_{}", hex(&bytes)))
@@ -755,18 +755,27 @@ pub fn validate_command_identity(
 
 /// Parse an optional command expiry timestamp with bounded clock horizon.
 pub fn parse_expiry(expires_at: &str) -> Result<Option<String>, String> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(expires_at)
-        .map_err(|_| "expiresAt must be RFC 3339 UTC".to_owned())?;
-    let now = chrono::Utc::now();
-    if parsed.with_timezone(&chrono::Utc) < now {
+    let parsed =
+        time::OffsetDateTime::parse(expires_at, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| "expiresAt must be RFC 3339 UTC".to_owned())?;
+    let now = time::OffsetDateTime::now_utc();
+    if parsed < now {
         return Err("Command request is expired".into());
     }
-    if (parsed.with_timezone(&chrono::Utc) - now).num_seconds() > 3600 {
+    if (parsed - now).whole_seconds() > 3600 {
         return Err("expiresAt must be within one hour".into());
     }
-    Ok(Some(
-        parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    ))
+    let parsed = parsed.to_offset(time::UtcOffset::UTC);
+    Ok(Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        parsed.year(),
+        u8::from(parsed.month()),
+        parsed.day(),
+        parsed.hour(),
+        parsed.minute(),
+        parsed.second(),
+        parsed.millisecond()
+    )))
 }
 
 #[cfg(test)]

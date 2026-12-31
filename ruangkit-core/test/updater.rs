@@ -18,7 +18,11 @@ use ed25519_dalek::{Signer, SigningKey};
 #[test]
 fn signed_version_and_platform_identity_are_bound_to_checksums() {
     let version = b"v9.8.7\n";
-    let manifest = format!("{:x}  VERSION\n", Sha256::digest(version));
+    let digest: String = Sha256::digest(version)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let manifest = format!("{digest}  VERSION\n");
     let artifact = artifact_name().unwrap();
     assert!(verify_release_identity(&manifest, version, "v9.8.7", artifact).is_ok());
     assert!(verify_release_identity(&manifest, version, "v9.8.8", artifact).is_err());

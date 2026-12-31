@@ -179,9 +179,9 @@ pub(crate) fn mask_secret(value: &str) -> String {
     }
 }
 pub(crate) fn generate_auth_token() -> Result<String, std::io::Error> {
-    use rand::{rngs::OsRng, RngCore};
+    use rand::{rngs::SysRng, TryRng};
     let mut bytes = [0u8; 24];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(std::io::Error::other)?;
     Ok(format!(

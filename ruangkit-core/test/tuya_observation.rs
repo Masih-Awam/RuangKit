@@ -79,8 +79,9 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
         crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
     let core_id = registry::ensure_core_id(&db).unwrap();
     let ts = |offset: i64| {
-        (chrono::Utc::now() + chrono::Duration::seconds(offset))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        crate::time_util::format_iso_millis(
+            time::OffsetDateTime::now_utc() + time::Duration::seconds(offset),
+        )
     };
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_loc','Local','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_loc','tuya_local','native-1','',10,?1)", [ts(0)]).unwrap();
@@ -213,8 +214,9 @@ fn unchanged_online_liveness_refreshes_availability_at_without_property_or_revis
         crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
     let core_id = registry::ensure_core_id(&db).unwrap();
     let ts = |offset: i64| {
-        (chrono::Utc::now() + chrono::Duration::seconds(offset))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        crate::time_util::format_iso_millis(
+            time::OffsetDateTime::now_utc() + time::Duration::seconds(offset),
+        )
     };
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,observed_at,removed,created_at,updated_at) VALUES('d_stateless','IR','unknown',0,'{}','2020-01-01T00:00:00.000Z',0,?1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_stateless','tuya_local','native-s','',10,?1)", [ts(0)]).unwrap();
@@ -301,8 +303,9 @@ fn cached_power_and_unrelated_delta_do_not_confirm_but_matching_delta_confirms_o
         crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
     let core_id = registry::ensure_core_id(&db).unwrap();
     let ts = |offset_ms: i64| {
-        (chrono::Utc::now() + chrono::Duration::milliseconds(offset_ms))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        crate::time_util::format_iso_millis(
+            time::OffsetDateTime::now_utc() + time::Duration::milliseconds(offset_ms),
+        )
     };
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_c','C','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_c','tuya_local','native-c','',10,?1)", [ts(0)]).unwrap();
@@ -426,8 +429,9 @@ fn cloud_observation_confirmation_requires_matching_config_revision() {
         crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
     let core_id = registry::ensure_core_id(&db).unwrap();
     let ts = |offset_ms: i64| {
-        (chrono::Utc::now() + chrono::Duration::milliseconds(offset_ms))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        crate::time_util::format_iso_millis(
+            time::OffsetDateTime::now_utc() + time::Duration::milliseconds(offset_ms),
+        )
     };
     db.execute("INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default','sg','c','s','u',1,'ready',1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_cl','Cloud','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();

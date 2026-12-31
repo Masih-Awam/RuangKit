@@ -7,7 +7,7 @@ use crate::tuya::{
     TuyaSessionNegotiator,
 };
 use bytes::BytesMut;
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use serde_json::Value;
 use std::net::IpAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -95,7 +95,7 @@ pub(crate) async fn connect_and_handshake(
     let mut sequence = 1u32;
     if config.version != TuyaProtocolVersion::V33 {
         let mut nonce = [0u8; 16];
-        OsRng.try_fill_bytes(&mut nonce).map_err(|_| {
+        SysRng.try_fill_bytes(&mut nonce).map_err(|_| {
             TuyaLocalError::new(
                 TuyaLocalErrorCode::ProtocolError,
                 "handshake",

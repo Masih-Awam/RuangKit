@@ -10,7 +10,7 @@ use crate::error::{TuyaLocalError, TuyaLocalErrorCode};
 use crate::session_transport::connect_and_handshake;
 use crate::tuya::TuyaProtocolVersion;
 use crate::tuya_local::validate_target;
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use serde_json::Value;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -74,7 +74,7 @@ impl SessionStatus {
             reconnect_attempt: 0,
             last_error_code: None,
             last_inbound_at: None,
-            updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            updated_at: crate::time_util::now_iso(),
         }
     }
 }
@@ -470,7 +470,7 @@ struct SessionTask {
 }
 
 fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::time_util::now_iso()
 }
 
 fn allocate_event_sequence(counter: &AtomicU64) -> u64 {
@@ -626,7 +626,7 @@ async fn wait_backoff(
     let base_ms = config.backoff_base.as_millis() as u64;
     let max_ms = config.backoff_max.as_millis().max(1) as u64;
     let mut jitter_bytes = [0u8; 1];
-    let _ = OsRng.try_fill_bytes(&mut jitter_bytes);
+    let _ = SysRng.try_fill_bytes(&mut jitter_bytes);
     let jitter = (jitter_bytes[0] as u64) % (base_ms.max(1) + 1);
     let delay_ms = base_ms
         .saturating_mul(1u64 << shift)

@@ -8,8 +8,9 @@ fn cloud_ingress_rejects_missing_stale_revision_and_rotation_fences_old_receipts
         crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
     let core_id = registry::ensure_core_id(&db).unwrap();
     let ts = |offset_ms: i64| {
-        (chrono::Utc::now() + chrono::Duration::milliseconds(offset_ms))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        crate::time_util::format_iso_millis(
+            time::OffsetDateTime::now_utc() + time::Duration::milliseconds(offset_ms),
+        )
     };
     db.execute("INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default','sg','c','s','u',1,'ready',1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_rot','Cloud','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
@@ -231,8 +232,9 @@ fn duplicate_local_event_identity_cannot_confirm_competing_command() {
         crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
     let core_id = registry::ensure_core_id(&db).unwrap();
     let ts = |offset_ms: i64| {
-        (chrono::Utc::now() + chrono::Duration::milliseconds(offset_ms))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        crate::time_util::format_iso_millis(
+            time::OffsetDateTime::now_utc() + time::Duration::milliseconds(offset_ms),
+        )
     };
     db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_dup','Local','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
     db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_dup','tuya_local','native-dup','',10,?1)", [ts(0)]).unwrap();

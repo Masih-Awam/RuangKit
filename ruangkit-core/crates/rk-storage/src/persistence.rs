@@ -209,7 +209,7 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
-    let applied_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let applied_at = crate::time_util::now_iso();
     tx.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(2, ?1)",
         [&applied_at],

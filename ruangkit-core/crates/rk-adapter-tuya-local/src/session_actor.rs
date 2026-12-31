@@ -314,9 +314,9 @@ pub(crate) async fn run_connected(
                         let command = control_command(config.version);
                         let dps = json!({dp.to_string(): value});
                         let body = if config.version == TuyaProtocolVersion::V33 {
-                            json!({"gwId":config.device_id,"devId":config.device_id,"uid":config.device_id,"t":chrono::Utc::now().timestamp().to_string(),"dps":dps})
+                            json!({"gwId":config.device_id,"devId":config.device_id,"uid":config.device_id,"t":crate::time_util::now_utc().unix_timestamp().to_string(),"dps":dps})
                         } else {
-                            json!({"protocol":5,"t":chrono::Utc::now().timestamp(),"data":{"dps":dps}})
+                            json!({"protocol":5,"t":crate::time_util::now_utc().unix_timestamp(),"data":{"dps":dps}})
                         };
                         let plaintext = match serde_json::to_vec(&body) {
                             Ok(text) => text,

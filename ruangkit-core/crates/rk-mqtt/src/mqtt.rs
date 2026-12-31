@@ -1,5 +1,5 @@
 use futures_util::future::BoxFuture;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rumqttc::{AsyncClient, Event, EventLoop, Incoming, QoS};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::Sha256;
@@ -100,7 +100,7 @@ pub fn sign_cloud_command(
 ) -> String {
     let canonical_payload = payload.to_string();
     let message = format!("{request_id}\n{core_key}\n{action}\n{canonical_payload}\n{sent_at_iso}");
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key.expose_secret().as_bytes())
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key.expose_secret().as_bytes())
         .expect("HMAC accepts all key sizes");
     mac.update(message.as_bytes());
     mac.finalize()
@@ -380,7 +380,7 @@ async fn publish_telemetry_pending(
 }
 
 fn telemetry_batch_payloads(core_key: &str, packets: Vec<serde_json::Value>) -> Vec<Vec<u8>> {
-    let sent_at = chrono::Utc::now().to_rfc3339();
+    let sent_at = crate::time_util::now_iso();
     let mut result = Vec::new();
     let mut current = Vec::new();
     for packet in packets {
@@ -474,7 +474,7 @@ pub async fn run_core_event_loop_with_handler(
                         }
                         Err((request_id, action, trace_id, error)) => (request_id, action, trace_id, Err(error)),
                     };
-                    let ack=serde_json::json!({"requestId":request_id,"coreKey":core_key,"action":action,"ok":result.is_ok(),"error":result.err().unwrap_or_default(),"traceId":trace_id,"timestamp":chrono::Utc::now().to_rfc3339()}).to_string();
+                    let ack=serde_json::json!({"requestId":request_id,"coreKey":core_key,"action":action,"ok":result.is_ok(),"error":result.err().unwrap_or_default(),"traceId":trace_id,"timestamp":crate::time_util::now_iso()}).to_string();
                     let _=client.publish(topics[3].clone(),QoS::AtLeastOnce,false,ack).await;
                 }
                 Ok(_)=>{},
@@ -655,8 +655,9 @@ impl CommandReplayGuard {
         sent_at: &str,
     ) -> String {
         let message = format!("{request_id}\n{core_key}\n{action}\n{canonical_payload}\n{sent_at}");
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.key.expose_secret().as_bytes())
-            .expect("HMAC accepts all key sizes");
+        let mut mac =
+            <Hmac<Sha256> as KeyInit>::new_from_slice(self.key.expose_secret().as_bytes())
+                .expect("HMAC accepts all key sizes");
         mac.update(message.as_bytes());
         mac.finalize()
             .into_bytes()
@@ -689,7 +690,7 @@ impl CommandReplayGuard {
         };
         let message = format!("{request_id}\n{core_key}\n{action}\n{canonical_payload}\n{sent_at}");
         let Ok(mut mac) =
-            <Hmac<Sha256> as Mac>::new_from_slice(self.key.expose_secret().as_bytes())
+            <Hmac<Sha256> as KeyInit>::new_from_slice(self.key.expose_secret().as_bytes())
         else {
             return false;
         };
@@ -709,11 +710,11 @@ impl CommandReplayGuard {
 }
 
 fn timestamp_is_fresh(timestamp: &str) -> bool {
-    let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(timestamp) else {
+    let Some(timestamp) = crate::time_util::parse_rfc3339(timestamp) else {
         return false;
     };
-    (chrono::Utc::now() - timestamp.with_timezone(&chrono::Utc))
-        .num_seconds()
+    (time::OffsetDateTime::now_utc() - timestamp)
+        .whole_seconds()
         .unsigned_abs()
         <= 300
 }

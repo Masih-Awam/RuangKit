@@ -272,17 +272,15 @@ fn stale_after_seconds() -> i64 {
 fn effective_availability(
     stored: Availability,
     availability_at: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: time::OffsetDateTime,
 ) -> (Availability, bool) {
     if stored != Availability::Online {
         return (stored, false);
     }
-    let Some(observed) =
-        availability_at.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-    else {
+    let Some(observed) = availability_at.and_then(crate::time_util::parse_rfc3339) else {
         return (Availability::Stale, true);
     };
-    let age = (now - observed.with_timezone(&chrono::Utc)).num_seconds();
+    let age = (now - observed).whole_seconds();
     if age > stale_after_seconds() {
         (Availability::Stale, true)
     } else {
@@ -343,7 +341,7 @@ pub fn device_view(
     let (effective, _stale) = effective_availability(
         stored_availability,
         availability_at.as_deref(),
-        chrono::Utc::now(),
+        crate::time_util::now_utc(),
     );
     let capabilities = load_capabilities(db, device_id)?
         .into_iter()
@@ -397,8 +395,11 @@ pub fn device_state_view(
         return Ok(None);
     }
     let stored = Availability::parse(&availability).unwrap_or(Availability::Unknown);
-    let (effective, stale) =
-        effective_availability(stored, availability_at.as_deref(), chrono::Utc::now());
+    let (effective, stale) = effective_availability(
+        stored,
+        availability_at.as_deref(),
+        crate::time_util::now_utc(),
+    );
     Ok(Some(DeviceStateView {
         schema_version: CONTRACT_SCHEMA_VERSION,
         core_id: core_id.to_owned(),

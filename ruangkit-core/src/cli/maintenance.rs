@@ -36,6 +36,7 @@ pub(crate) async fn healthcheck() -> Result<(), Box<dyn std::error::Error + Send
         (false, false) => "http",
         _ => return Err("CORE_TLS_CERT and CORE_TLS_KEY must be configured together".into()),
     };
+    ruangkit_core::ensure_rustls_crypto_provider();
     let response = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()?

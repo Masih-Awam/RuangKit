@@ -61,9 +61,9 @@ pub fn insert_command(
 ) -> Result<CommandView, String> {
     let id = format!("cmd_{}", uuid::Uuid::new_v4().simple());
     let created_at = now_iso();
-    let expires_at = (chrono::Utc::now()
-        + chrono::Duration::seconds(ttl_seconds.clamp(60, 86_400)))
-    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let expires_at = crate::time_util::format_iso_millis(
+        crate::time_util::now_utc() + time::Duration::seconds(ttl_seconds.clamp(60, 86_400)),
+    );
     db.execute(
         "INSERT INTO command_journal(id,device_id,principal,request_id,capability,endpoint,value_json,status,created_at,updated_at,expires_at,execution_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'accepted',?8,?8,?9,?10)",
         params![

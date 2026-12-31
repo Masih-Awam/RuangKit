@@ -327,6 +327,7 @@ impl TuyaCloudClient {
         base_url: String,
         https_only: bool,
     ) -> Result<Self, TuyaCloudError> {
+        crate::ensure_rustls_crypto_provider();
         let client = reqwest::Client::builder()
             .https_only(https_only)
             .connect_timeout(Duration::from_secs(5))

@@ -56,9 +56,13 @@ fn generic_and_ha_set_topics_validate_exactly() {
 
 #[test]
 fn timestamp_freshness_and_ack_payload_hide_secrets() {
-    let fresh = chrono::Utc::now().to_rfc3339();
+    let fresh = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
     assert!(validate_inbound_timestamp(&fresh).is_ok());
-    let stale = (chrono::Utc::now() - chrono::Duration::seconds(600)).to_rfc3339();
+    let stale = (time::OffsetDateTime::now_utc() - time::Duration::seconds(600))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
     assert!(validate_inbound_timestamp(&stale).is_err());
     let ack = ack_payload("c_test", "d_test", "req-1", Some("cmd_1"), "accepted", None);
     let text = String::from_utf8(ack).unwrap();

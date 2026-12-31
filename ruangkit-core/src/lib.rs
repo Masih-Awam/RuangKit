@@ -5,6 +5,7 @@ pub mod command;
 pub mod config;
 pub mod diagnostics;
 pub mod runtime;
+mod time_util;
 pub use rk_domain as domain;
 pub mod envfile;
 pub use rk_integration_ha as home_assistant;
@@ -25,6 +26,16 @@ pub use rk_adapter_tuya_local::tuya;
 pub use rk_adapter_tuya_local::tuya_local;
 pub mod tuya_cloud_mapping;
 pub mod updater;
+
+/// Install the process-wide rustls crypto provider once before any TLS client
+/// or server configuration is built. `rustls-no-provider` delegates provider
+/// selection to the process, while RuangKit links only the ring provider.
+pub fn ensure_rustls_crypto_provider() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
 
 use axum::Router;
 use secrecy::ExposeSecret;
@@ -237,7 +248,7 @@ fn seed_environment_config_from(
     if !local_url.is_empty() {
         let user = encrypt(env.get("LOCAL_MQTT_USER").map(String::as_str).unwrap_or(""))?;
         let pass = encrypt(env.get("LOCAL_MQTT_PASS").map(String::as_str).unwrap_or(""))?;
-        db.execute("INSERT OR IGNORE INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default',?1,?2,?3,?4)", rusqlite::params![local_url,user,pass,chrono::Utc::now().to_rfc3339()])?;
+        db.execute("INSERT OR IGNORE INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default',?1,?2,?3,?4)", rusqlite::params![local_url,user,pass,time_util::now_iso()])?;
     }
     let zigbee_url = env.get("ZIGBEE_MQTT_URL").cloned().unwrap_or_default();
     if !zigbee_url.is_empty() {
@@ -255,7 +266,7 @@ fn seed_environment_config_from(
             .get("ZIGBEE_BASE_TOPIC")
             .map(String::as_str)
             .unwrap_or("zigbee2mqtt");
-        db.execute("INSERT OR IGNORE INTO zigbee_config(id,broker_url,username,password,base_topic,updated_at) VALUES('default',?1,?2,?3,?4,?5)", rusqlite::params![zigbee_url,user,pass,topic,chrono::Utc::now().to_rfc3339()])?;
+        db.execute("INSERT OR IGNORE INTO zigbee_config(id,broker_url,username,password,base_topic,updated_at) VALUES('default',?1,?2,?3,?4,?5)", rusqlite::params![zigbee_url,user,pass,topic,time_util::now_iso()])?;
     }
     if let Some(url) = config
         .cloud_mqtt_url
@@ -271,7 +282,7 @@ fn seed_environment_config_from(
                 .unwrap_or(""),
         )?;
         let key = encrypt(config.cloud_mqtt_core_key.as_deref().unwrap_or(""))?;
-        db.execute("INSERT OR IGNORE INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default',?1,?2,?3,?4,?5,?6)", rusqlite::params![url,username,password,key,config.coalesce_ms as i64,chrono::Utc::now().to_rfc3339()])?;
+        db.execute("INSERT OR IGNORE INTO cloud_mqtt_config(id,broker_url,username,password,core_key,coalesce_ms,updated_at) VALUES('default',?1,?2,?3,?4,?5,?6)", rusqlite::params![url,username,password,key,config.coalesce_ms as i64,time_util::now_iso()])?;
     }
     let client_id = env.get("TUYA_CLIENT_ID").map(String::as_str).unwrap_or("");
     let client_secret = env
@@ -280,7 +291,7 @@ fn seed_environment_config_from(
         .unwrap_or("");
     if !client_id.is_empty() && !client_secret.is_empty() {
         let encrypted = encrypt(client_secret)?;
-        db.execute("INSERT OR IGNORE INTO tuya_cloud_config(id,region,client_id,client_secret,uid,updated_at) VALUES('default',?1,?2,?3,?4,?5)", rusqlite::params![env.get("TUYA_REGION").map(String::as_str).unwrap_or("sg"),client_id,encrypted,env.get("TUYA_UID").map(String::as_str).unwrap_or(""),chrono::Utc::now().to_rfc3339()])?;
+        db.execute("INSERT OR IGNORE INTO tuya_cloud_config(id,region,client_id,client_secret,uid,updated_at) VALUES('default',?1,?2,?3,?4,?5)", rusqlite::params![env.get("TUYA_REGION").map(String::as_str).unwrap_or("sg"),client_id,encrypted,env.get("TUYA_UID").map(String::as_str).unwrap_or(""),time_util::now_iso()])?;
     }
     northbound::seed_integration_config(db, secrets, &env).map_err(|error| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(error)))

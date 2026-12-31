@@ -564,19 +564,23 @@ mod pinned_wss_tests {
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tokio_rustls::{rustls, TlsAcceptor};
+    use tokio_rustls::{
+        rustls::{
+            self,
+            pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
+        },
+        TlsAcceptor,
+    };
 
     const CA_CERT: &[u8] = include_bytes!("../tests/certs/test-ca.crt");
     const SERVER_CERT: &[u8] = include_bytes!("../tests/certs/broker.example.crt");
     const KEY: &[u8] = include_bytes!("../tests/certs/broker.example.key");
 
     fn server_acceptor() -> TlsAcceptor {
-        let certificates = rustls_pemfile::certs(&mut Cursor::new(SERVER_CERT))
+        let certificates = CertificateDer::pem_slice_iter(SERVER_CERT)
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let key = rustls_pemfile::private_key(&mut Cursor::new(KEY))
-            .unwrap()
-            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(KEY).unwrap();
         let config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certificates, key)
@@ -585,7 +589,7 @@ mod pinned_wss_tests {
     }
 
     fn client_tls() -> TlsConfiguration {
-        let certificates = rustls_pemfile::certs(&mut Cursor::new(CA_CERT))
+        let certificates = CertificateDer::pem_slice_iter(CA_CERT)
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         let mut roots = rustls::RootCertStore::empty();

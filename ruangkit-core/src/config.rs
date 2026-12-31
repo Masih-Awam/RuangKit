@@ -28,8 +28,8 @@ impl CoreConfig {
         let mut token = env::var("CORE_AUTH_TOKEN").unwrap_or_default();
         if token.is_empty() || token == "replace-with-strong-random-token" {
             let mut random = [0u8; 32];
-            use rand::{rngs::OsRng, RngCore};
-            OsRng
+            use rand::{rngs::SysRng, TryRng};
+            SysRng
                 .try_fill_bytes(&mut random)
                 .map_err(|_| "secure token generation failed")?;
             token = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, random);
@@ -55,8 +55,8 @@ impl CoreConfig {
         }
         if env::var("LOCAL_MQTT_PASS").unwrap_or_default().is_empty() {
             let mut broker_pass = [0u8; 32];
-            use rand::{rngs::OsRng, RngCore};
-            OsRng
+            use rand::{rngs::SysRng, TryRng};
+            SysRng
                 .try_fill_bytes(&mut broker_pass)
                 .map_err(|_| "secure broker credential generation failed")?;
             setup_values.push((
@@ -69,8 +69,8 @@ impl CoreConfig {
             .is_empty()
         {
             let mut secret_key = [0u8; 32];
-            use rand::{rngs::OsRng, RngCore};
-            OsRng
+            use rand::{rngs::SysRng, TryRng};
+            SysRng
                 .try_fill_bytes(&mut secret_key)
                 .map_err(|_| "secure at-rest key generation failed")?;
             setup_values.push((

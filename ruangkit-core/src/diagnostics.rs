@@ -94,7 +94,7 @@ pub async fn log_diagnostic(state: &AppState, event: DiagnosticEvent<'_>) {
         "INSERT INTO core_logs(id,timestamp,level,module,device_id,message,traceparent) VALUES(?1,?2,?3,?4,?5,?6,?7)",
         rusqlite::params![
             uuid::Uuid::new_v4().to_string(),
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            crate::time_util::now_iso(),
             level,
             module,
             device,

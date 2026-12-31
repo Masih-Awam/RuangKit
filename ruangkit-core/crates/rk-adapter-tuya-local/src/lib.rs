@@ -9,6 +9,7 @@ pub mod error;
 pub mod ir;
 pub mod session;
 mod session_transport;
+mod time_util;
 pub mod tuya;
 pub mod tuya_local;
 pub use error::{TuyaLocalError, TuyaLocalErrorCode};

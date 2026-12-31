@@ -164,7 +164,7 @@ fn client_inner(
     if let Ok(topics) = core_topics(core_key) {
         options.set_last_will(LastWill::new(
             topics[0].clone(),
-            serde_json::json!({"online":false,"coreKey":core_key,"timestamp":chrono::Utc::now().to_rfc3339()}).to_string(),
+            serde_json::json!({"online":false,"coreKey":core_key,"timestamp":crate::time_util::now_iso()}).to_string(),
             QoS::AtLeastOnce,
             true,
         ));

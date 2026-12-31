@@ -19,6 +19,6 @@ tokio-util = { workspace = true, features = ["rt"] }
 [dev-dependencies]
 rk-storage = { path = "../rk-storage" }
 rusqlite.workspace = true
-secrecy = "0.10"
+secrecy.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
