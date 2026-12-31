@@ -599,9 +599,14 @@ async fn collect_state_projects_verified_zigbee_capabilities_from_exposes() {
     assert!(caps
         .iter()
         .any(|c| c["id"] == "power" && c["access"] == "read_write"));
-    assert!(caps
+    let brightness = caps
         .iter()
-        .any(|c| c["id"] == "brightness" && c["access"] == "read_write"));
+        .find(|c| c["id"] == "brightness" && c["access"] == "read_write")
+        .unwrap();
+    assert_eq!(brightness["max"], 100.0);
+    assert_eq!(brightness["mapping"]["conversion"], "percent");
+    assert_eq!(brightness["mapping"]["deviceMin"], 0.0);
+    assert_eq!(brightness["mapping"]["deviceMax"], 254.0);
 }
 
 #[path = "api/tuya_ir_http.rs"]

@@ -75,14 +75,30 @@ function findLevelCapability(device: Device): TuyaMappedCapability | undefined {
   );
 }
 
-function nativeScale(device: Device): number {
-  const scale = device.commandMapping?.levelScale;
-  if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) return scale;
-  const cap = findLevelCapability(device);
-  if (cap && typeof cap.min === 'number' && typeof cap.max === 'number' && cap.max > cap.min && cap.max > 100) {
-    return cap.max - cap.min;
+/** Resolves the native command range from explicit mapping or Core's verified percent conversion. */
+function nativeLevelRange(device: Device): { min: number; max: number } {
+  const mapping = device.commandMapping;
+  const scale = mapping?.levelScale;
+  if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) {
+    return { min: 0, max: scale };
   }
-  return 100;
+  const cap = findLevelCapability(device);
+  const native = cap?.mapping;
+  if (
+    native &&
+    native.conversion === 'percent' &&
+    typeof native.deviceMin === 'number' &&
+    typeof native.deviceMax === 'number' &&
+    Number.isFinite(native.deviceMin) &&
+    Number.isFinite(native.deviceMax) &&
+    native.deviceMax > native.deviceMin
+  ) {
+    return { min: native.deviceMin, max: native.deviceMax };
+  }
+  if (cap && typeof cap.min === 'number' && typeof cap.max === 'number' && cap.max > cap.min && cap.max > 100) {
+    return { min: cap.min, max: cap.max };
+  }
+  return { min: 0, max: 100 };
 }
 
 export function resolvePowerCommand(device: Device): PowerCommand {
@@ -145,8 +161,8 @@ export function resolveLevelCommand(device: Device, rawLevel: unknown): LevelCom
       { level: 'Device has no configured level command path.' }
     );
   }
-  const scale = nativeScale(device);
-  const native = Math.round((level / 100) * scale);
+  const range = nativeLevelRange(device);
+  const native = Math.round(range.min + (level / 100) * (range.max - range.min));
   const mapping = device.commandMapping;
   if (typeof mapping?.min === 'number' && native < mapping.min) {
     throw validationError(`Level below ${mapping.min} is not supported.`, { level: `Minimum is ${mapping.min}.` });
@@ -157,7 +173,17 @@ export function resolveLevelCommand(device: Device, rawLevel: unknown): LevelCom
   if (typeof mapping?.step === 'number' && mapping.step > 0 && native % mapping.step !== 0) {
     throw validationError(`Level does not match the ${mapping.step} step.`, { level: `Step is ${mapping.step}.` });
   }
-  if (cap) validateCapabilityRange(cap, native);
+  // Core percent conversions express capability range in 0..100 while the native device range
+  // (e.g. Zigbee brightness 0..254) is carried in capability.mapping.
+  if (cap && cap.mapping?.conversion !== 'percent') {
+    validateCapabilityRange(cap, native);
+  } else if (cap && typeof cap.step === 'number' && cap.step > 0) {
+    const steps = level / cap.step;
+    if (Math.abs(steps - Math.round(steps)) > 1e-6) {
+      throw validationError(`Level does not match the ${cap.step} step of ${cap.id}.`, { level: `Step is ${cap.step}.` });
+    }
+    validateCapabilityEnum(cap, level);
+  }
   if (zigbeeAuthorized) {
     return { kind: 'zigbee', target: device.ieeeAddress!, payload: { brightness: native } };
   }

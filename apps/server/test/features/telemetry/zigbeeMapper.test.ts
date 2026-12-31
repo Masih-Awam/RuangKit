@@ -3,6 +3,7 @@ import { createInitialAppState } from '../../../src/domain/workspaceFactory.ts';
 import { applyCoreZigbeeDataToState } from '../../../src/features/telemetry/zigbeeMapper.ts';
 import { deviceRemovalKey, deviceSupportsLevel, deviceSupportsPower } from '@ruangkit/contracts';
 import { resolveLevelCommand, resolvePowerCommand } from '../../../src/domain/deviceCommandValidation.ts';
+import { makeMockCoreClient, setupWorkspace } from '../../helpers/workspaceUseCases.ts';
 import type { AppState } from '@ruangkit/contracts';
 
 function emptyState(): AppState {
@@ -114,5 +115,33 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
     expect(deviceSupportsLevel(actuator)).toBe(true);
     expect(resolvePowerCommand(actuator)).toMatchObject({ kind: 'zigbee', target: '0xaabbccdd' });
     expect(resolveLevelCommand(actuator, 60)).toMatchObject({ kind: 'zigbee', payload: { brightness: 60 } });
+  });
+
+  it('carries Core snapshot exposes mapping end-to-end into Zigbee brightness commands (0..100% -> 0..254)', async () => {
+    const core = makeMockCoreClient('core-1');
+    const ctx = setupWorkspace([core]);
+    ctx.uc.getOrCreateWorkspace('u1');
+    ctx.uc.handleCoreSnapshot('core-1', {
+      version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [],
+      tuyaDevices: [], tuyaCloudDevices: [], logs: [],
+      zigbeeOnline: true, zigbeePermitJoinSeconds: 0,
+      zigbeeDevices: [{
+        coreId: 'core-1', ieeeAddress: '0xaabbccdd', friendlyName: 'Bulb', online: true,
+        receivedAtIso: '2026-01-01T00:00:00Z', metrics: { state: 'ON', brightness: 127 },
+        capabilities: [
+          { id: 'power', access: 'read_write', valueType: 'boolean', endpoint: '1' },
+          {
+            id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, step: 1,
+            mapping: { conversion: 'percent', deviceMin: 0, deviceMax: 254 },
+          },
+        ],
+      }],
+    });
+    const device = ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.ieeeAddress === '0xaabbccdd')!;
+    expect(device.capabilities?.[0]?.endpoint).toBe('1');
+    expect(device.capabilities?.[1]?.mapping).toMatchObject({ conversion: 'percent', deviceMin: 0, deviceMax: 254 });
+    await ctx.uc.executeCommand('u1', 'device:level', { deviceId: device.id, level: 50 });
+    expect(core.sendZigbeeCommand).toHaveBeenCalledWith('0xaabbccdd', { brightness: 127 }, expect.any(String));
+    ctx.db.close();
   });
 });

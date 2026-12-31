@@ -1,6 +1,6 @@
 import {
   createTraceparent,
-  deviceRemovalKey,
+  isDeviceRemoved,
   isValidTraceparent,
   nowIso,
 } from '@ruangkit/contracts';
@@ -620,12 +620,12 @@ export function ingestMqttPacketIntoState(
   }
 
   const coreId = packet.coreId || state.activeCoreId || 'core-primary';
-  const removedKeys = new Set(state.removedDeviceKeys || []);
-  if (removedKeys.has(deviceRemovalKey({ coreId, protocol: 'mqtt', mqttTopic: packet.topic }))) {
+  const removedKeys = state.removedDeviceKeys;
+  if (isDeviceRemoved(removedKeys, { coreId, protocol: 'mqtt', mqttTopic: packet.topic })) {
     return null;
   }
   const ieee = packet.topic.split('/').find((seg) => /^0x[0-9a-f]+$/i.test(seg));
-  if (ieee && removedKeys.has(deviceRemovalKey({ coreId, protocol: 'zigbee2mqtt', ieeeAddress: ieee.toLowerCase() }))) {
+  if (ieee && isDeviceRemoved(removedKeys, { coreId, protocol: 'zigbee2mqtt', ieeeAddress: ieee.toLowerCase() })) {
     return null;
   }
   const traceparent = extractTraceparentFromPayload(parsed);
@@ -640,7 +640,7 @@ export function ingestMqttPacketIntoState(
     coreId
   );
 
-  const visibleDevices = mappedState.devices.filter((d) => !removedKeys.has(deviceRemovalKey(d)));
+  const visibleDevices = mappedState.devices.filter((d) => !isDeviceRemoved(removedKeys, d));
   if (!visibleDevices.some((d) => d.id === deviceId || d.mqttTopic === packet.topic)) {
     return null;
   }
