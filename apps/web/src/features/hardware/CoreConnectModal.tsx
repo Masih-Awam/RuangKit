@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RefreshCw, Server, Trash2, X } from 'lucide-react';
-import type { ActivityLog, CoreNode } from '@ruangkit/contracts';
+import type { ActivityLog, CloudMqttBrokerState, CoreNode } from '@ruangkit/contracts';
 import { validateCoreUrl } from '../../shared/utils/secureUrls.ts';
 import {
   COMMAND_PENDING_TIMEOUT_MS,
@@ -25,6 +25,8 @@ type CoreConfigurePayload = {
   transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
 };
 
+const CORE_KEY_PATTERN = /^[a-zA-Z0-9_-]{3,48}$/;
+
 type CoreRequest =
   | { mode: 'add'; payload: CoreAddPayload }
   | { mode: 'edit'; payload: CoreConfigurePayload };
@@ -34,6 +36,9 @@ interface CoreConnectModalProps {
   mode: 'add' | 'edit';
   coreNode?: CoreNode;
   cores?: readonly CoreNode[];
+  /** Cloud Broker prerequisite status for Cloud MQTT and Hybrid transports. */
+  cloudMqtt?: CloudMqttBrokerState;
+  onOpenMqttConnect?: () => void;
   /** Kept for compatibility; state updates from unrelated activity logs never resolve a pending submit. */
   activityLogs?: readonly ActivityLog[];
   commandResult?: WsCommandResult | null;
@@ -71,6 +76,8 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   mode,
   coreNode,
   cores = [],
+  cloudMqtt,
+  onOpenMqttConnect,
   commandResult = null,
   wsStatus = 'open',
   canRemove,
@@ -86,7 +93,6 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   const [token, setToken] = useState('');
   const [coreKey, setCoreKey] = useState('');
   const [selectedTransport, setSelectedTransport] = useState<'http' | 'cloud-mqtt' | 'hybrid'>('http');
-  const [transportTouched, setTransportTouched] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitState, setSubmitState] = useState<CoreSubmitFeedback>({ kind: 'idle' });
@@ -104,7 +110,6 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     lastRequestRef.current = null;
     setFieldErrors({});
     setShowToken(false);
-    setTransportTouched(false);
     setSubmitState({ kind: 'idle' });
     if (mode === 'add') {
       setName('');
@@ -245,11 +250,11 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
 
   if (!open) return null;
 
-  const derivedAddTransport: 'http' | 'cloud-mqtt' | 'hybrid' = transportTouched
-    ? selectedTransport
-    : coreKey.trim()
-      ? (url.trim() ? 'hybrid' : 'cloud-mqtt')
-      : 'http';
+  const activeTransport: 'http' | 'cloud-mqtt' | 'hybrid' =
+    mode === 'edit' ? coreNode?.transportMode ?? 'http' : selectedTransport;
+  const showDirectFields = activeTransport !== 'cloud-mqtt';
+  const showCoreKey = activeTransport === 'cloud-mqtt' || activeTransport === 'hybrid';
+  const showBrokerPrereq = activeTransport === 'cloud-mqtt' || activeTransport === 'hybrid';
 
   const submitRequest = (request: CoreRequest) => {
     lastRequestRef.current = request;
@@ -294,24 +299,32 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     const cleanUrl = url.trim();
     const cleanToken = token.trim();
     const cleanCoreKey = coreKey.trim();
-    const coreUrlValidation = cleanUrl ? validateCoreUrl(cleanUrl) : null;
+    const coreUrlValidation = showDirectFields && cleanUrl ? validateCoreUrl(cleanUrl) : null;
 
     if ((mode === 'add' || cleanName.length > 0) && (cleanName.length < 2 || cleanName.length > 80)) {
       errs.name = 'Core name min 2 characters.';
     }
 
-    const nextTransport = mode === 'edit'
-      ? coreNode?.transportMode ?? 'http'
-      : derivedAddTransport;
-    if (nextTransport !== 'cloud-mqtt' && !cleanUrl) {
-      errs.url = 'Core Domain URL required.';
-    }
-    if (cleanUrl && coreUrlValidation && !coreUrlValidation.valid) {
-      errs.url = coreUrlValidation.message;
+    if (showCoreKey) {
+      if (!cleanCoreKey) {
+        errs.coreKey =
+          activeTransport === 'hybrid'
+            ? 'Core Key required for hybrid mode.'
+            : 'Core Key required for Cloud MQTT mode.';
+      } else if (!CORE_KEY_PATTERN.test(cleanCoreKey)) {
+        errs.coreKey = 'Core Key must be 3-48 chars [a-zA-Z0-9_-].';
+      }
     }
 
-    if (nextTransport !== 'cloud-mqtt' && cleanUrl && (mode === 'add' || !coreNode?.tokenSet) && !cleanToken) {
-      errs.token = 'Bearer token required for Core Domain URL.';
+    if (showDirectFields) {
+      if (!cleanUrl) {
+        errs.url = 'Core Domain URL required.';
+      } else if (coreUrlValidation && !coreUrlValidation.valid) {
+        errs.url = coreUrlValidation.message;
+      }
+      if (cleanUrl && (mode === 'add' || !coreNode?.tokenSet) && !cleanToken) {
+        errs.token = 'Bearer token required for Core Domain URL.';
+      }
     }
 
     if (Object.keys(errs).length > 0) {
@@ -328,15 +341,15 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     }
 
     setFieldErrors({});
+    const resolvedUrl = coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl;
     if (mode === 'add') {
       submitRequest({
         mode: 'add',
         payload: {
           name: cleanName,
-          transportMode: nextTransport,
-          url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
-          token: cleanToken,
-          coreKey: cleanCoreKey || undefined,
+          transportMode: activeTransport,
+          ...(showDirectFields ? { url: resolvedUrl, token: cleanToken } : {}),
+          ...(showCoreKey ? { coreKey: cleanCoreKey } : {}),
         },
       });
     } else if (coreNode) {
@@ -345,24 +358,31 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
         payload: {
           coreId: coreNode.id,
           name: cleanName || undefined,
-          transportMode: nextTransport,
-          url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
-          token: cleanToken || undefined,
-          coreKey: cleanCoreKey || undefined,
+          transportMode: activeTransport,
+          ...(showDirectFields
+            ? { url: resolvedUrl, ...(cleanToken ? { token: cleanToken } : {}) }
+            : {}),
+          ...(showCoreKey ? { coreKey: cleanCoreKey } : {}),
         },
       });
     }
     setToken('');
   };
 
-  const coreUrlValidation = url.trim() ? validateCoreUrl(url) : null;
+  const coreUrlValidation = showDirectFields && url.trim() ? validateCoreUrl(url) : null;
 
   const modeLabel =
-    coreNode?.transportMode === 'hybrid'
+    activeTransport === 'hybrid'
       ? 'Direct Core + Cloud MQTTS'
-      : coreNode?.transportMode === 'cloud-mqtt'
+      : activeTransport === 'cloud-mqtt'
         ? 'Cloud MQTTS'
         : 'Direct Core';
+  const addSubtitle =
+    activeTransport === 'cloud-mqtt'
+      ? 'Cloud MQTT · Core Key + Cloud Broker'
+      : activeTransport === 'hybrid'
+        ? 'Hybrid · URL, token, and Core Key'
+        : 'Direct HTTP(S) · URL + Bearer Token';
 
   return (
     <div
@@ -394,9 +414,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                   {coreNode.version ? ` · v${coreNode.version}` : ''}
                 </p>
               ) : (
-                <p className="text-[11px] text-ink-muted truncate">
-                  Direct Core management · Auto-generated token
-                </p>
+                <p className="text-[11px] text-ink-muted truncate">{addSubtitle}</p>
               )}
             </div>
           </div>
@@ -443,16 +461,13 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                     { id: 'hybrid', label: 'Hybrid' },
                   ] as const
                 ).map((option) => {
-                  const active = derivedAddTransport === option.id;
+                  const active = activeTransport === option.id;
                   return (
                     <button
                       key={option.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => {
-                        setSelectedTransport(option.id);
-                        setTransportTouched(true);
-                      }}
+                      onClick={() => setSelectedTransport(option.id)}
                       className={`px-2 py-1.5 rounded-full text-[11px] font-semibold transition-colors ${
                         active
                           ? 'bg-selected text-ink ring-1 ring-selected-border'
@@ -465,98 +480,146 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                 })}
               </div>
               <p className="text-[11px] text-ink-muted">
-                {derivedAddTransport === 'cloud-mqtt'
+                {activeTransport === 'cloud-mqtt'
                   ? 'Requires a Core Key and a configured Cloud Broker.'
-                  : derivedAddTransport === 'hybrid'
+                  : activeTransport === 'hybrid'
                     ? 'Requires Domain URL, Bearer Token, and Core Key.'
                     : 'Requires Domain URL and Bearer Token.'}
               </p>
             </div>
           )}
 
-          <div>
-            <label htmlFor="core-key" className="block text-xs font-semibold text-ink mb-1">
-              Core Key (optional)
-            </label>
-            <input
-              id="core-key"
-              type="text"
-              value={coreKey}
-              onChange={(e) => setCoreKey(e.target.value)}
-              placeholder="core-..."
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs font-mono text-ink"
-            />
-          </div>
+          {showBrokerPrereq && (
+            <div className="rounded-2xl bg-surface-subtle border border-border px-3.5 py-2.5 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-ink">Cloud Broker</p>
+                  <p className="text-[11px] text-ink-muted font-mono truncate">
+                    {cloudMqtt?.brokerUrl || 'Not configured'} · {cloudMqtt?.status || 'unconfigured'}
+                  </p>
+                </div>
+                {onOpenMqttConnect && (
+                  <button
+                    type="button"
+                    onClick={onOpenMqttConnect}
+                    className="px-3 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-[11px] font-semibold shrink-0"
+                  >
+                    Configure Cloud Broker
+                  </button>
+                )}
+              </div>
+              {cloudMqtt?.status !== 'connected' && (
+                <p className="text-[11px] text-warning font-medium">
+                  Configure and connect a Cloud Broker before this Core can come online.
+                </p>
+              )}
+            </div>
+          )}
 
-          <div>
-            <label htmlFor="core-url" className="block text-xs font-semibold text-ink mb-1">
-              Domain URL
-            </label>
-            <input
-              id="core-url"
-              type="url"
-              aria-invalid={Boolean(fieldErrors.url)}
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://core.yourdomain.com"
-              className={`w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
-                fieldErrors.url ? 'border-error' : 'border-border-strong'
-              }`}
-            />
-            {fieldErrors.url && (
-              <p role="alert" className="mt-1 text-[11px] text-error font-medium">
-                {fieldErrors.url}
-              </p>
-            )}
-            {coreUrlValidation?.valid && !coreUrlValidation.secure && (
-              <p role="note" className="mt-1 text-[11px] text-warning font-medium">
-                HTTP is unencrypted. Use HTTPS when available; local Core connections may use HTTP.
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label htmlFor="core-token" className="block text-xs font-semibold text-ink mb-1">
-              Bearer Token
-            </label>
-            <div className="relative">
+          {showCoreKey && (
+            <div>
+              <label htmlFor="core-key" className="block text-xs font-semibold text-ink mb-1">
+                Core Key
+              </label>
               <input
-                id="core-token"
-                type={showToken ? 'text' : 'password'}
-                aria-invalid={Boolean(fieldErrors.token)}
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder={
-                  mode === 'edit' && coreNode?.tokenSet
-                    ? '•••••• (keep existing)'
-                    : 'rkc_... (auto-generated on Core install)'
-                }
-                className={`w-full pl-3.5 pr-10 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
-                  fieldErrors.token ? 'border-error' : 'border-border-strong'
+                id="core-key"
+                type="text"
+                aria-invalid={Boolean(fieldErrors.coreKey)}
+                aria-required="true"
+                value={coreKey}
+                onChange={(e) => setCoreKey(e.target.value)}
+                placeholder="core-..."
+                className={`w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
+                  fieldErrors.coreKey ? 'border-error' : 'border-border-strong'
                 }`}
               />
-              <button
-                type="button"
-                onClick={() => setShowToken((prev) => !prev)}
-                aria-label={showToken ? 'Hide token' : 'Show token'}
-                aria-pressed={showToken}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-ink-muted hover:text-ink transition-colors"
-              >
-                {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-            <p className="mt-1.5 text-[11px] text-ink-muted">
-              Auto-generated on Core setup. Check with{' '}
-              <code className="font-mono text-ink">
-                ruangkit-core env get --reveal CORE_AUTH_TOKEN
-              </code>
-            </p>
-            {fieldErrors.token && (
-              <p role="alert" className="mt-1 text-[11px] text-error font-medium">
-                {fieldErrors.token}
+              <p className="mt-1.5 text-[11px] text-ink-muted">
+                Auto-generated on Core setup. Check with{' '}
+                <code className="font-mono text-ink">
+                  ruangkit-core env get --reveal CLOUD_MQTT_CORE_KEY
+                </code>
               </p>
-            )}
-          </div>
+              {fieldErrors.coreKey && (
+                <p role="alert" className="mt-1 text-[11px] text-error font-medium">
+                  {fieldErrors.coreKey}
+                </p>
+              )}
+            </div>
+          )}
+
+          {showDirectFields && (
+            <div>
+              <label htmlFor="core-url" className="block text-xs font-semibold text-ink mb-1">
+                Domain URL
+              </label>
+              <input
+                id="core-url"
+                type="url"
+                aria-invalid={Boolean(fieldErrors.url)}
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://core.yourdomain.com"
+                className={`w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
+                  fieldErrors.url ? 'border-error' : 'border-border-strong'
+                }`}
+              />
+              {fieldErrors.url && (
+                <p role="alert" className="mt-1 text-[11px] text-error font-medium">
+                  {fieldErrors.url}
+                </p>
+              )}
+              {coreUrlValidation?.valid && !coreUrlValidation.secure && (
+                <p role="note" className="mt-1 text-[11px] text-warning font-medium">
+                  HTTP is unencrypted. Use HTTPS when available; local Core connections may use HTTP.
+                </p>
+              )}
+            </div>
+          )}
+
+          {showDirectFields && (
+            <div>
+              <label htmlFor="core-token" className="block text-xs font-semibold text-ink mb-1">
+                Bearer Token
+              </label>
+              <div className="relative">
+                <input
+                  id="core-token"
+                  type={showToken ? 'text' : 'password'}
+                  aria-invalid={Boolean(fieldErrors.token)}
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder={
+                    mode === 'edit' && coreNode?.tokenSet
+                      ? '•••••• (keep existing)'
+                      : 'rkc_... (auto-generated on Core install)'
+                  }
+                  className={`w-full pl-3.5 pr-10 py-2.5 rounded-2xl bg-surface-subtle border text-xs font-mono text-ink ${
+                    fieldErrors.token ? 'border-error' : 'border-border-strong'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowToken((prev) => !prev)}
+                  aria-label={showToken ? 'Hide token' : 'Show token'}
+                  aria-pressed={showToken}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-ink-muted hover:text-ink transition-colors"
+                >
+                  {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] text-ink-muted">
+                Auto-generated on Core setup. Check with{' '}
+                <code className="font-mono text-ink">
+                  ruangkit-core env get --reveal CORE_AUTH_TOKEN
+                </code>
+              </p>
+              {fieldErrors.token && (
+                <p role="alert" className="mt-1 text-[11px] text-error font-medium">
+                  {fieldErrors.token}
+                </p>
+              )}
+            </div>
+          )}
 
           {mode === 'edit' && coreNode && (
             <div className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-[11px] font-mono text-ink-muted">
