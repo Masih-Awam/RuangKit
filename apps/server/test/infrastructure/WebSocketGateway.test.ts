@@ -149,6 +149,10 @@ describe('server/infrastructure/WebSocketGateway', () => {
       await new Promise<void>((resolve) => c1.ws.once('close', () => resolve()));
     }
     expect(c1.frames.some((f) => f.type === 'pong')).toBe(true);
+    await waitFor(
+      () => (gw as unknown as { clients: Map<string, unknown> }).clients.size === 0,
+      5000
+    );
 
     const idleSockets: WebSocket[] = [];
     for (let i = 0; i < 10; i += 1) idleSockets.push((await connectWs()).ws);

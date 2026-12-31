@@ -125,7 +125,19 @@ describe('Node RuangKitCoreClient ↔ Rust binary contract', () => {
       })
     ).rejects.toMatchObject({
       status: 400,
+      slug: 'core-tuya-invalid-request',
+      errorCode: 'TUYA_INVALID_REQUEST',
+    });
+    await expect(
+      client.tuyaIrRequest('POST', '/api/v1/tuya/local/ir/learn', {
+        deviceId: 'd_0123456789abcdef01234567',
+        remote: 'AC',
+        command: 'Power',
+      })
+    ).rejects.toMatchObject({
+      status: 404,
       slug: 'core-tuya-device-not-found',
+      errorCode: 'TUYA_DEVICE_NOT_FOUND',
     });
     expect((await client.inspectDatabase('cloud_mqtt_config')).rows[0]?.password).toBe('[REDACTED]');
     const invalidDiscovery = await fetch(`${baseUrl}/api/v1/tuya/discover`, {
