@@ -712,3 +712,6 @@ async fn ir_library_validation_scope_arbiter_and_sentinel_checks() {
         assert!(!text.contains("sentinel-head"), "{path} leaked raw head");
     }
 }
+
+#[path = "tuya_ir_transfer/j1_j3.rs"]
+mod j1_j3;

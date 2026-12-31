@@ -53,6 +53,13 @@ fn selection_list(
             "TUYA_INVALID_REQUEST",
         ));
     };
+    if items.is_empty() {
+        return Err(bad_request(
+            &format!("{key} selection must not be empty; omit the field to export all"),
+            trace,
+            "TUYA_INVALID_REQUEST",
+        ));
+    }
     if items.len() > 256 {
         return Err(bad_request(
             &format!("{key} selection is too large"),
@@ -160,6 +167,31 @@ pub(crate) async fn export(
             )
         }
     };
+    if let Err(error) = parse_library_bytes(&bytes) {
+        let (status, code, title, detail): (StatusCode, &str, &str, &str) = if error.status == 413 {
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "TUYA_IR_EXPORT_TOO_LARGE",
+                "IR library export too large",
+                "IR library export exceeds the portable bounded size; export selected remotes or commands in smaller batches",
+            )
+        } else if error.status == 422 {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "TUYA_IR_EXPORT_UNSUPPORTED",
+                "IR library export not portable",
+                error.detail.as_str(),
+            )
+        } else {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "TUYA_IR_EXPORT_INVALID",
+                "IR library export invalid",
+                error.detail.as_str(),
+            )
+        };
+        return problem_typed(status, title, detail, &traceparent, code, "export", false);
+    }
     let mut response = Response::new(axum::body::Body::from(bytes));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();

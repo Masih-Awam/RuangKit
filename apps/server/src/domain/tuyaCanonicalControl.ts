@@ -18,9 +18,24 @@ export function isTuyaControlDevice(device: Device): boolean {
     device.protocol === 'tuya_cloud';
 }
 
-function normalizeSubmission(raw: CoreCommandSubmission | null | undefined): CoreCommandSubmission {
-  if (!raw || typeof raw !== 'object') return { status: 'accepted' };
+const COMMAND_STATUSES = new Set([
+  'accepted',
+  'dispatched',
+  'pending',
+  'confirmed',
+  'failed',
+  'timeout',
+  'unknown',
+]);
+
+function normalizeSubmission(raw: CoreCommandSubmission | null | undefined): CoreCommandSubmission | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.status !== 'string' || !COMMAND_STATUSES.has(raw.status)) return null;
   return raw;
+}
+
+function isPendingStatus(status: string): boolean {
+  return status === 'accepted' || status === 'dispatched' || status === 'pending';
 }
 
 export function applyTuyaCommandSubmission(
@@ -31,7 +46,8 @@ export function applyTuyaCommandSubmission(
   outcome: TuyaControlOutcome,
 ): AppState {
   const command = normalizeSubmission(outcome.command);
-  const status = typeof command.status === 'string' && command.status ? command.status : 'accepted';
+  if (!command || !command.status) return state;
+  const status = command.status;
   const nextStatus: TuyaCommandStatus = {
     ...(command.id ? { id: command.id } : {}),
     ...(command.requestId ? { requestId: command.requestId } : {}),
@@ -39,17 +55,52 @@ export function applyTuyaCommandSubmission(
     kind,
     desiredValue,
     status,
-    pending: status === 'accepted' || status === 'dispatched' || status === 'pending',
+    pending: isPendingStatus(status),
     submittedAt: command.createdAt || nowIso(),
-    ...(command.errorCode ? { errorCode: command.errorCode } : {}),
-    ...(command.errorStage ? { errorStage: command.errorStage } : {}),
-    ...(command.errorKind ? { errorKind: command.errorKind } : {}),
-    ...(command.error ? { error: command.error } : {}),
+    ...(status !== 'confirmed' && command.errorCode ? { errorCode: command.errorCode } : {}),
+    ...(status !== 'confirmed' && command.errorStage ? { errorStage: command.errorStage } : {}),
+    ...(status !== 'confirmed' && command.errorKind ? { errorKind: command.errorKind } : {}),
+    ...(status !== 'confirmed' && command.error ? { error: command.error } : {}),
   };
   return {
     ...state,
     devices: state.devices.map((device) =>
       device.id === deviceId ? { ...device, tuyaCommand: nextStatus } : device
+    ),
+  };
+}
+
+export function reconcileTuyaCommandFromJournal(
+  state: AppState,
+  deviceId: string,
+  journal: CoreCommandSubmission | null | undefined,
+): AppState {
+  if (!journal || typeof journal !== 'object' || Array.isArray(journal)) return state;
+  if (typeof journal.id !== 'string' || !journal.id || !COMMAND_STATUSES.has(journal.status ?? '')) {
+    return state;
+  }
+  const device = state.devices.find((item) => item.id === deviceId);
+  const current = device?.tuyaCommand;
+  if (!device || !current || !current.id || current.id !== journal.id) return state;
+  const status = journal.status as string;
+  if (!current.pending && isPendingStatus(status)) return state;
+  const next: TuyaCommandStatus = {
+    ...current,
+    status,
+    pending: isPendingStatus(status),
+    ...(status === 'confirmed'
+      ? { errorCode: undefined, errorStage: undefined, errorKind: undefined, error: undefined }
+      : {
+          ...(journal.errorCode ? { errorCode: journal.errorCode } : { errorCode: undefined }),
+          ...(journal.errorStage ? { errorStage: journal.errorStage } : { errorStage: undefined }),
+          ...(journal.errorKind ? { errorKind: journal.errorKind } : { errorKind: undefined }),
+          ...(journal.error ? { error: journal.error } : { error: undefined }),
+        }),
+  };
+  return {
+    ...state,
+    devices: state.devices.map((item) =>
+      item.id === deviceId ? { ...item, tuyaCommand: next } : item
     ),
   };
 }
@@ -143,7 +194,7 @@ export async function sendTuyaSwitchControl(
     );
   }
   const command = await core.sendDeviceCommand(device.tuyaCanonicalDeviceId!, capability.id, nextOn, traceparent);
-  return { command: normalizeSubmission(command), capability: capability.id };
+  return { command: normalizeSubmission(command) ?? {}, capability: capability.id };
 }
 
 export async function sendTuyaLevelControl(
@@ -176,5 +227,5 @@ export async function sendTuyaLevelControl(
     if (capability.valueType === 'integer' || (capability.step ?? 0) >= 1) value = Math.round(value);
   }
   const command = await core.sendDeviceCommand(device.tuyaCanonicalDeviceId!, capability.id, value, traceparent);
-  return { command: normalizeSubmission(command), capability: capability.id };
+  return { command: normalizeSubmission(command) ?? {}, capability: capability.id };
 }

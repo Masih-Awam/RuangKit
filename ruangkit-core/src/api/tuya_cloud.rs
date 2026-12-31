@@ -245,17 +245,18 @@ pub(crate) async fn run_cloud_sync_response(
     options: SyncOptions,
 ) -> Response {
     let response = match sync_inner_options(&state, &traceparent, options).await {
-        Ok(diagnostics) => match cloud_sync_result(&state, &traceparent).await {
+        Ok(outcome) => match cloud_sync_result(&state, &traceparent).await {
             Ok(mut value) => {
-                value["diagnostics"] = json!(diagnostics);
-                value["specificationWarnings"] = json!(diagnostics.len());
+                value["diagnostics"] = json!(outcome.diagnostics);
+                value["specificationWarnings"] = json!(outcome.diagnostics.len());
+                value["specificationCalls"] = outcome.specification_calls;
                 Json(value).into_response()
             }
             Err(response) => response,
         },
         Err(response) => response,
     };
-    crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
+    let _ = crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
     response
 }
 
@@ -548,6 +549,17 @@ pub(crate) async fn tuya_cloud_command(
                 .into_response()
         }
     };
+    if revision != Some(handle.revision) {
+        return problem_typed(
+            StatusCode::CONFLICT,
+            "Tuya Cloud configuration changed",
+            "Tuya Cloud configuration changed before command transmission",
+            &traceparent,
+            "TUYA_CLOUD_CONFIG_CHANGED",
+            "validate",
+            false,
+        );
+    }
     let client = std::sync::Arc::clone(&handle.client);
     {
         let db = state.db.lock().await;
@@ -571,7 +583,7 @@ pub(crate) async fn tuya_cloud_command(
             .note_tuya_error(&state, &handle, error)
             .await;
     }
-    crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
+    let _ = crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
     match send_result {
         Ok(()) => {
             {

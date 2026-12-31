@@ -5,25 +5,47 @@ use crate::registry::{self, CloudUsageEvent};
 use crate::AppState;
 use chrono::Utc;
 use serde_json::{json, Value};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-pub(crate) async fn flush_usage(state: &AppState) {
+#[cfg(test)]
+static FAIL_USAGE_WRITES: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn set_test_fail_usage_persistence(fail: bool) {
+    FAIL_USAGE_WRITES.store(fail, Ordering::SeqCst);
+}
+
+pub(crate) fn persist_usage_events(
+    db: &rusqlite::Connection,
+    events: &[CloudUsageEvent],
+) -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_USAGE_WRITES.load(Ordering::SeqCst) {
+        return Err("injected usage persistence failure".to_owned());
+    }
+    registry::record_cloud_usage_events(db, events)
+}
+
+pub(crate) async fn flush_usage(state: &AppState) -> Result<(), String> {
     let inner = Arc::clone(&state.cloud_policy.inner);
+    let _flush = inner.flush_lock.lock().await;
     let pending = {
         let Ok(mut runtime) = inner.runtime.lock() else {
-            return;
+            return Err("Cloud request policy state is unavailable".to_owned());
         };
         if runtime.pending.is_empty() {
-            return;
+            return Ok(());
         }
         std::mem::take(&mut runtime.pending)
     };
     let events: Vec<CloudUsageEvent> = pending
-        .into_iter()
+        .iter()
         .map(|item| {
             let parsed = parse_time(Some(&item.at)).unwrap_or_else(Utc::now);
             CloudUsageEvent {
-                identity: item.identity,
+                identity: item.identity.clone(),
                 day: day_key(parsed),
                 month: month_key(parsed),
                 category: item.category.to_owned(),
@@ -31,12 +53,23 @@ pub(crate) async fn flush_usage(state: &AppState) {
                 failed: item.failed,
                 blocked: item.blocked,
                 coalesced: item.coalesced,
-                at: item.at,
+                at: item.at.clone(),
             }
         })
         .collect();
-    let db = state.db.lock().await;
-    let _ = registry::record_cloud_usage_events(&db, &events);
+    let result = {
+        let db = state.db.lock().await;
+        persist_usage_events(&db, &events)
+    };
+    if let Err(error) = result {
+        if let Ok(mut runtime) = inner.runtime.lock() {
+            let mut restored = pending;
+            restored.append(&mut runtime.pending);
+            runtime.pending = restored;
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(crate) async fn usage_summary(state: &AppState) -> Result<Value, String> {

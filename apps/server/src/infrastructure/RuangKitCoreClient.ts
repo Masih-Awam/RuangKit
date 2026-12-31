@@ -31,6 +31,7 @@ import type {
   TuyaLocalDeviceConfig,
 } from '../domain/ports.ts';
 import {
+  getCoreCommandJournal,
   refreshTuyaCloudDeviceRequest,
   sendCanonicalDeviceCommand,
   tuyaCloudHttpRequest,
@@ -734,6 +735,10 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
 
   async sendDeviceCommand(canonicalDeviceId: string, capabilityId: string, value: unknown, traceparent = createTraceparent()): Promise<CoreCommandSubmission> {
     return sendCanonicalDeviceCommand((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), canonicalDeviceId, capabilityId, value, traceparent);
+  }
+
+  async getCommandStatus(commandId: string, traceparent = createTraceparent()): Promise<CoreCommandSubmission> {
+    return getCoreCommandJournal((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), commandId, traceparent);
   }
 
   async tuyaIrRequest<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body: unknown, traceparent = createTraceparent()): Promise<{ status: number; data: T; latencyMs: number }> {

@@ -8,13 +8,9 @@ use crate::tuya_cloud::{TuyaCloudError, TuyaCloudSpecification};
 use crate::tuya_cloud_mapping::build_cloud_profile;
 use crate::AppState;
 use axum::{http::StatusCode, response::Response};
-use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::time::Duration;
-
-const SPEC_CONCURRENCY: usize = 4;
 
 struct CommitError {
     status: StatusCode,
@@ -161,11 +157,16 @@ pub(crate) struct SyncOptions {
     pub refresh_specifications: bool,
 }
 
+pub(crate) struct SyncOutcome {
+    pub(crate) diagnostics: Vec<Value>,
+    pub(crate) specification_calls: Value,
+}
+
 pub(crate) async fn sync_inner_options(
     state: &AppState,
     trace: &str,
     options: SyncOptions,
-) -> Result<Vec<Value>, Response> {
+) -> Result<SyncOutcome, Response> {
     let initial = {
         let db = state.db.lock().await;
         read_sync_config(&db)
@@ -209,16 +210,17 @@ pub(crate) async fn sync_inner_options(
     };
     let _scope_guard = state
         .cloud_policy
-        .try_scope("sync", "inventory", &identity)
+        .try_scope(
+            &format!("sync:{}:{}", identity, initial.revision),
+            "inventory",
+            &identity,
+        )
         .map_err(|failure| super::tuya_cloud_manual::failure_response(&failure, trace))?;
     let _sync_guard = state
         .command_locks
         .lock_for("tuya-cloud-sync")
         .lock_owned()
         .await;
-    if options.force {
-        state.cloud_policy.clear_exhausted_guard(state).await;
-    }
     let deadline_secs = env_secs("CORE_TUYA_CLOUD_SYNC_DEADLINE_SECONDS", 30, 5, 120);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
     let handle = match state.cloud_policy.client(state).await {
@@ -246,6 +248,20 @@ pub(crate) async fn sync_inner_options(
             ));
         }
     };
+    if handle.revision != initial.revision || handle.identity != identity {
+        return Err(problem_typed(
+            StatusCode::CONFLICT,
+            "Tuya Cloud configuration changed",
+            "Tuya Cloud configuration changed before sync; retry with the current configuration",
+            trace,
+            "TUYA_CLOUD_CONFIG_CHANGED",
+            "sync",
+            true,
+        ));
+    }
+    if options.force {
+        state.cloud_policy.clear_exhausted_guard(state).await;
+    }
     let client = std::sync::Arc::clone(&handle.client);
     let uid = handle.uid.clone();
     let inventory_read_started = now_iso();
@@ -261,7 +277,7 @@ pub(crate) async fn sync_inner_options(
                 .cloud_policy
                 .note_tuya_error(state, &handle, &error)
                 .await;
-            crate::runtime::tuya_cloud_policy::flush_usage(state).await;
+            let _ = crate::runtime::tuya_cloud_policy::flush_usage(state).await;
             return Err(fail_sync(
                 state,
                 trace,
@@ -272,7 +288,7 @@ pub(crate) async fn sync_inner_options(
             .await);
         }
         Err(_) => {
-            crate::runtime::tuya_cloud_policy::flush_usage(state).await;
+            let _ = crate::runtime::tuya_cloud_policy::flush_usage(state).await;
             {
                 let db = state.db.lock().await;
                 if sync_still_current(&db, initial.revision) {
@@ -313,42 +329,78 @@ pub(crate) async fn sync_inner_options(
             })
             .collect()
     };
-    let client = Arc::clone(&client);
-    let fetches: BTreeMap<String, SpecFetch> =
-        futures_util::stream::iter(devices.iter().cloned().map(|device| {
-            let client = Arc::clone(&client);
-            let cached = fresh_cache.get(&device.id).copied().unwrap_or(false);
-            async move {
-                if cached {
-                    return (device.id.clone(), SpecFetch::Cached);
-                }
-                let id = device.id.clone();
-                let outcome =
-                    tokio::time::timeout_at(deadline, client.fetch_specification(&id)).await;
-                let result = match outcome {
-                    Ok(Ok(spec)) => SpecFetch::Fresh(spec),
-                    Ok(Err(error)) => SpecFetch::Failed {
-                        code: error.code().to_owned(),
-                        stage: error.stage(),
-                        retryable: error.retryable(),
-                        detail: error.safe_message(),
-                    },
-                    Err(_) => SpecFetch::Failed {
-                        code: "TUYA_CLOUD_TIMEOUT".to_owned(),
-                        stage: "spec",
-                        retryable: true,
-                        detail: "specification fetch exceeded the whole-sync deadline".into(),
-                    },
+    // Specification requests are admitted one at a time through the durable
+    // policy gate. Once a guard/rate-limit result is known, no further
+    // unadmitted specification request is issued; cached specifications stay
+    // intact and earlier partial outcomes are preserved.
+    let cached_specs = fresh_cache.values().filter(|fresh| **fresh).count();
+    let planned_spec_calls = devices.len().saturating_sub(cached_specs);
+    let mut executed_spec_calls = 0usize;
+    let mut not_sent_spec_calls = 0usize;
+    let mut fetches = BTreeMap::new();
+    let mut stopped: Option<(String, &'static str, bool, String)> = None;
+    for device in &devices {
+        if fresh_cache.get(&device.id).copied().unwrap_or(false) {
+            fetches.insert(device.id.clone(), SpecFetch::Cached);
+            continue;
+        }
+        if let Some((code, stage, retryable, detail)) = stopped.clone() {
+            not_sent_spec_calls += 1;
+            fetches.insert(
+                device.id.clone(),
+                SpecFetch::Failed {
+                    code,
+                    stage,
+                    retryable,
+                    detail,
+                },
+            );
+            continue;
+        }
+        executed_spec_calls += 1;
+        let outcome =
+            tokio::time::timeout_at(deadline, client.fetch_specification(&device.id)).await;
+        let result = match outcome {
+            Ok(Ok(spec)) => SpecFetch::Fresh(spec),
+            Ok(Err(error)) => {
+                let guard = matches!(
+                    error,
+                    TuyaCloudError::RateLimited { .. } | TuyaCloudError::PolicyBlocked(_)
+                ) || matches!(
+                    &error,
+                    TuyaCloudError::Api { classification, .. }
+                        if *classification == "subscription_expired"
+                            || *classification == "permission_denied"
+                );
+                let failure = SpecFetch::Failed {
+                    code: error.code().to_owned(),
+                    stage: error.stage(),
+                    retryable: error.retryable(),
+                    detail: error.safe_message(),
                 };
-                (id, result)
+                if guard {
+                    if let SpecFetch::Failed {
+                        code,
+                        stage,
+                        retryable,
+                        detail,
+                    } = &failure
+                    {
+                        stopped = Some((code.clone(), stage, *retryable, detail.clone()));
+                    }
+                }
+                failure
             }
-        }))
-        .buffer_unordered(SPEC_CONCURRENCY)
-        .collect::<Vec<_>>()
-        .await
-        .into_iter()
-        .collect();
-    crate::runtime::tuya_cloud_policy::flush_usage(state).await;
+            Err(_) => SpecFetch::Failed {
+                code: "TUYA_CLOUD_TIMEOUT".to_owned(),
+                stage: "spec",
+                retryable: true,
+                detail: "specification fetch exceeded the whole-sync deadline".into(),
+            },
+        };
+        fetches.insert(device.id.clone(), result);
+    }
+    let _ = crate::runtime::tuya_cloud_policy::flush_usage(state).await;
 
     let now = now_iso();
     let mut events_to_emit = Vec::new();
@@ -383,8 +435,10 @@ pub(crate) async fn sync_inner_options(
                     })?
                 };
                 let filtered_status = filter_cloud_status(&device.status);
+                let has_status = !filtered_status.is_empty();
                 let status =
                     serde_json::to_string(&filtered_status).unwrap_or_else(|_| "[]".into());
+                let updated_at = if has_status { now.as_str() } else { "" };
                 let spec_version = match fetches.get(&device.id) {
                     Some(SpecFetch::Fresh(spec)) => format!(
                         "{}:{}",
@@ -394,7 +448,7 @@ pub(crate) async fn sync_inner_options(
                     _ => String::new(),
                 };
                 db.execute(
-                    "INSERT INTO tuya_cloud_devices(id,name,category,product_name,product_id,spec_version,online,ip,status_json,local_key,account_revision,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,?11) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,product_id=CASE WHEN excluded.product_id!='' THEN excluded.product_id ELSE tuya_cloud_devices.product_id END,spec_version=CASE WHEN excluded.spec_version!='' THEN excluded.spec_version ELSE tuya_cloud_devices.spec_version END,online=excluded.online,ip=excluded.ip,status_json=excluded.status_json,local_key=CASE WHEN excluded.local_key!='' THEN excluded.local_key ELSE tuya_cloud_devices.local_key END,account_revision=excluded.account_revision,updated_at=excluded.updated_at",
+                    "INSERT INTO tuya_cloud_devices(id,name,category,product_name,product_id,spec_version,online,ip,status_json,local_key,account_revision,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,product_name=excluded.product_name,product_id=CASE WHEN excluded.product_id!='' THEN excluded.product_id ELSE tuya_cloud_devices.product_id END,spec_version=CASE WHEN excluded.spec_version!='' THEN excluded.spec_version ELSE tuya_cloud_devices.spec_version END,online=excluded.online,ip=excluded.ip,status_json=CASE WHEN ?13 THEN excluded.status_json ELSE tuya_cloud_devices.status_json END,local_key=CASE WHEN excluded.local_key!='' THEN excluded.local_key ELSE tuya_cloud_devices.local_key END,account_revision=excluded.account_revision,updated_at=CASE WHEN ?13 THEN excluded.updated_at ELSE tuya_cloud_devices.updated_at END",
                     rusqlite::params![
                         device.id,
                         device.name,
@@ -406,8 +460,9 @@ pub(crate) async fn sync_inner_options(
                         device.ip,
                         status,
                         encrypted_key,
-                        now,
-                        initial.revision
+                        initial.revision,
+                        updated_at,
+                        has_status as i64
                     ],
                 )
                 .map_err(|error| CommitError::storage("persist_inventory", error.to_string()))?;
@@ -467,23 +522,27 @@ pub(crate) async fn sync_inner_options(
                 if !crate::registry::device_exists(&db, &canonical).unwrap_or(false) {
                     continue;
                 }
-                let availability = Some(if device.online {
-                    Availability::Online
-                } else {
-                    Availability::Offline
-                });
-                let (_, events) = crate::runtime::tuya_observation::observe_cloud_status_locked(
-                    &db,
-                    &state.core_id,
-                    &device.id,
-                    &device.status,
-                    availability,
-                    &inventory_read_started,
-                    "cloud_sync",
-                    Some(initial.revision),
-                )
-                .map_err(|error| CommitError::storage("observe", error))?;
-                events_to_emit.extend(events);
+                let filtered_status = filter_cloud_status(&device.status);
+                if !filtered_status.is_empty() {
+                    let availability = Some(if device.online {
+                        Availability::Online
+                    } else {
+                        Availability::Offline
+                    });
+                    let (_, events) =
+                        crate::runtime::tuya_observation::observe_cloud_status_locked(
+                            &db,
+                            &state.core_id,
+                            &device.id,
+                            &filtered_status,
+                            availability,
+                            &inventory_read_started,
+                            "cloud_sync",
+                            Some(initial.revision),
+                        )
+                        .map_err(|error| CommitError::storage("observe", error))?;
+                    events_to_emit.extend(events);
+                }
                 let fresh_spec = matches!(
                     fetches.get(&device.id),
                     Some(SpecFetch::Fresh(_) | SpecFetch::Cached)
@@ -510,8 +569,21 @@ pub(crate) async fn sync_inner_options(
                     }
                 }
             }
-            crate::registry::update_cloud_sync_result(&db, true, None, None)
-                .map_err(|error| CommitError::storage("sync_status", error))?;
+            if let Some(first) = diagnostics.first() {
+                let code = first
+                    .get("errorCode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("TUYA_CLOUD_SPEC_PARTIAL");
+                let detail = first
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Some Cloud specifications could not be refreshed");
+                crate::registry::update_cloud_sync_result(&db, false, Some(code), Some(detail))
+                    .map_err(|error| CommitError::storage("sync_status", error))?;
+            } else {
+                crate::registry::update_cloud_sync_result(&db, true, None, None)
+                    .map_err(|error| CommitError::storage("sync_status", error))?;
+            }
             db.execute_batch("RELEASE cloud_sync")
                 .map_err(|error| CommitError::storage("commit", error.to_string()))?;
             Ok(diagnostics.clone())
@@ -520,11 +592,14 @@ pub(crate) async fn sync_inner_options(
             Ok(diagnostics) => {
                 // Prepare sanitized telemetry only after the transaction commits.
                 for device in &devices {
-                    let metrics: serde_json::Map<String, Value> =
-                        filter_cloud_status(&device.status)
-                            .into_iter()
-                            .map(|status| (status.code, status.value))
-                            .collect();
+                    let filtered_status = filter_cloud_status(&device.status);
+                    if filtered_status.is_empty() {
+                        continue;
+                    }
+                    let metrics: serde_json::Map<String, Value> = filtered_status
+                        .into_iter()
+                        .map(|status| (status.code, status.value))
+                        .collect();
                     telemetry_items.push(json!({
                         "kind":"tuya_conn",
                         "deviceId":device.id,
@@ -588,6 +663,14 @@ pub(crate) async fn sync_inner_options(
         },
     )
     .await;
-    crate::runtime::tuya_cloud_policy::flush_usage(state).await;
-    Ok(diagnostics)
+    let _ = crate::runtime::tuya_cloud_policy::flush_usage(state).await;
+    Ok(SyncOutcome {
+        diagnostics,
+        specification_calls: json!({
+            "planned": planned_spec_calls,
+            "executed": executed_spec_calls,
+            "cached": cached_specs,
+            "notSent": not_sent_spec_calls,
+        }),
+    })
 }

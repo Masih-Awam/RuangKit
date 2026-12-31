@@ -180,7 +180,8 @@ export class WebSocketGateway implements IRealtimeHub {
         clearTimeout(authTimeout);
         session.userId = user.id;
         session.token = token as string;
-        const state = this.workspaceUseCases.getOrCreateWorkspace(user.id);
+        const state = await this.workspaceUseCases.reconcilePendingTuyaCommands(user.id, undefined, traceparent)
+          .catch(() => null) ?? this.workspaceUseCases.getOrCreateWorkspace(user.id);
         this.sendFrame(ws, {
           type: 'auth:ok',
           timestamp: nowIso(),
@@ -209,7 +210,8 @@ export class WebSocketGateway implements IRealtimeHub {
       }
 
       if (frame.type === 'state:sync') {
-        const state = this.workspaceUseCases.getOrCreateWorkspace(session.userId);
+        const state = await this.workspaceUseCases.reconcilePendingTuyaCommands(session.userId, undefined, traceparent)
+          .catch(() => null) ?? this.workspaceUseCases.getOrCreateWorkspace(session.userId);
         this.sendFrame(ws, {
           type: 'state:snapshot',
           timestamp: nowIso(),

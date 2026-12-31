@@ -110,3 +110,25 @@ export async function verifyTuyaCloudRequest(
   );
   return result.data;
 }
+export async function getCoreCommandJournal(
+  request: CoreRequestFn,
+  httpAvailable: boolean,
+  commandId: string,
+  traceparent: string
+): Promise<CoreCommandSubmission> {
+  requireHttp(httpAvailable, 'Command journal reconciliation requires direct Core HTTP transport.');
+  if (!/^cmd_[0-9a-f]{32}$/.test(commandId)) {
+    throw new AppError(400, 'Invalid Command ID', 'Command IDs are opaque cmd_<32 hex> identifiers.', 'validation-error');
+  }
+  const { data } = await request(
+    'GET',
+    `/api/v1/commands/${encodeURIComponent(commandId)}`,
+    traceparent,
+    undefined,
+    10_000
+  );
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new AppError(502, 'Core journal unavailable', 'Core returned an invalid command journal response.', 'core-invalid-response');
+  }
+  return data as CoreCommandSubmission;
+}

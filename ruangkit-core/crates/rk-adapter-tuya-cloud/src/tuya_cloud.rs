@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashSet,
+    future::Future,
+    pin::Pin,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -53,15 +55,23 @@ pub enum CloudRequestEventKind {
     Failed,
 }
 
-pub type CloudRequestObserver =
-    Arc<dyn Fn(CloudRequestCategory, CloudRequestEventKind) + Send + Sync>;
-pub type CloudRequestGate =
-    Arc<dyn Fn(CloudRequestCategory) -> Result<(), TuyaCloudError> + Send + Sync>;
+pub type CloudHookFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+pub type CloudRequestAdmission =
+    Arc<dyn Fn(CloudRequestCategory) -> CloudHookFuture<Result<(), TuyaCloudError>> + Send + Sync>;
+pub type CloudRequestCompletion = Arc<
+    dyn Fn(
+            CloudRequestCategory,
+            CloudRequestEventKind,
+            Option<TuyaCloudError>,
+        ) -> CloudHookFuture<()>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone)]
 pub struct CloudRequestHooks {
-    pub observer: CloudRequestObserver,
-    pub gate: CloudRequestGate,
+    pub admit: CloudRequestAdmission,
+    pub complete: CloudRequestCompletion,
 }
 
 impl std::fmt::Debug for CloudRequestHooks {
@@ -70,7 +80,7 @@ impl std::fmt::Debug for CloudRequestHooks {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum TuyaCloudError {
     #[error("unsupported Tuya region")]
     Region,
@@ -273,16 +283,21 @@ impl TuyaCloudClient {
         self
     }
 
-    fn gate(&self, category: CloudRequestCategory) -> Result<(), TuyaCloudError> {
+    async fn admit(&self, category: CloudRequestCategory) -> Result<(), TuyaCloudError> {
         if let Some(hooks) = &self.hooks {
-            (hooks.gate)(category)?;
+            (hooks.admit)(category).await?;
         }
         Ok(())
     }
 
-    fn observe(&self, category: CloudRequestCategory, kind: CloudRequestEventKind) {
+    async fn complete(
+        &self,
+        category: CloudRequestCategory,
+        kind: CloudRequestEventKind,
+        error: Option<TuyaCloudError>,
+    ) {
         if let Some(hooks) = &self.hooks {
-            (hooks.observer)(category, kind);
+            (hooks.complete)(category, kind, error).await;
         }
     }
 
@@ -292,15 +307,16 @@ impl TuyaCloudClient {
         request: F,
     ) -> Result<reqwest::Response, TuyaCloudError>
     where
-        F: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+        F: Future<Output = Result<reqwest::Response, reqwest::Error>>,
     {
-        self.gate(category)?;
-        self.observe(category, CloudRequestEventKind::Attempted);
+        self.admit(category).await?;
         match request.await {
             Ok(response) => Ok(response),
             Err(_) => {
-                self.observe(category, CloudRequestEventKind::Failed);
-                Err(TuyaCloudError::Transport)
+                let error = TuyaCloudError::Transport;
+                self.complete(category, CloudRequestEventKind::Failed, Some(error.clone()))
+                    .await;
+                Err(error)
             }
         }
     }
@@ -390,15 +406,31 @@ impl TuyaCloudClient {
             .await?;
         let value: Value = match parse_response(response).await {
             Ok(value) if value.get("success").and_then(Value::as_bool) == Some(true) => {
-                self.observe(CloudRequestCategory::Auth, CloudRequestEventKind::Succeeded);
+                self.complete(
+                    CloudRequestCategory::Auth,
+                    CloudRequestEventKind::Succeeded,
+                    None,
+                )
+                .await;
                 value
             }
             Ok(value) => {
-                self.observe(CloudRequestCategory::Auth, CloudRequestEventKind::Failed);
-                return Err(api_error_from_envelope(&value));
+                let error = api_error_from_envelope(&value);
+                self.complete(
+                    CloudRequestCategory::Auth,
+                    CloudRequestEventKind::Failed,
+                    Some(error.clone()),
+                )
+                .await;
+                return Err(error);
             }
             Err(error) => {
-                self.observe(CloudRequestCategory::Auth, CloudRequestEventKind::Failed);
+                self.complete(
+                    CloudRequestCategory::Auth,
+                    CloudRequestEventKind::Failed,
+                    Some(error.clone()),
+                )
+                .await;
                 return Err(error);
             }
         };
@@ -458,40 +490,43 @@ impl TuyaCloudClient {
         let envelope: Value = match parse_response(response).await {
             Ok(envelope) => envelope,
             Err(error) => {
-                self.observe(category, CloudRequestEventKind::Failed);
+                self.complete(category, CloudRequestEventKind::Failed, Some(error.clone()))
+                    .await;
                 return Err(error);
             }
         };
         if envelope.get("success").and_then(Value::as_bool) != Some(true) {
-            self.observe(category, CloudRequestEventKind::Failed);
-            return Err(api_error_from_envelope(&envelope));
+            let error = api_error_from_envelope(&envelope);
+            self.complete(category, CloudRequestEventKind::Failed, Some(error.clone()))
+                .await;
+            return Err(error);
         }
-        self.observe(category, CloudRequestEventKind::Succeeded);
+        self.complete(category, CloudRequestEventKind::Succeeded, None)
+            .await;
         Ok(envelope.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    /// Fetches devices using the compatible associated-user API, with the
-    /// v2.0 Thing API fallback retained for compatibility with legacy devices.
+    /// Fetches inventory rows from the single supported endpoint for the
+    /// configured account mode. Inventory sync never issues implicit
+    /// per-device status calls and never probes or falls back to another
+    /// endpoint after a vendor error.
     pub async fn sync_devices(
         &self,
         uid: Option<&str>,
     ) -> Result<Vec<TuyaCloudDevice>, TuyaCloudError> {
         let rows = if let Some(uid) = uid.filter(|value| !value.trim().is_empty()) {
             let uid = encode_path_segment(uid)?;
-            match self
+            let result = self
                 .request(
                     CloudRequestCategory::Inventory,
                     reqwest::Method::GET,
                     &format!("/v1.0/users/{uid}/devices"),
                     None,
                 )
-                .await
-            {
-                Ok(result) => parse_devices(result)?,
-                Err(_) => self.fetch_without_uid().await?,
-            }
+                .await?;
+            parse_devices(result)?
         } else {
-            self.fetch_without_uid().await?
+            self.fetch_associated().await?
         };
         let mut seen = HashSet::new();
         let mut devices = Vec::with_capacity(rows.len().min(MAX_DEVICES));
@@ -499,41 +534,10 @@ impl TuyaCloudClient {
             if device.id.is_empty() || !seen.insert(device.id.clone()) {
                 continue;
             }
-            if device.status.is_empty() {
-                let id = encode_path_segment(&device.id)?;
-                if let Ok(value) = self
-                    .request(
-                        CloudRequestCategory::Status,
-                        reqwest::Method::GET,
-                        &format!("/v1.0/iot-03/devices/{id}/status"),
-                        None,
-                    )
-                    .await
-                {
-                    device.status = serde_json::from_value(value).unwrap_or_default();
-                }
-            }
             device.has_local_key |= !device.local_key.is_empty();
             devices.push(device);
         }
         Ok(devices)
-    }
-
-    async fn fetch_without_uid(&self) -> Result<Vec<TuyaCloudDevice>, TuyaCloudError> {
-        match self.fetch_associated().await {
-            Ok(rows) => Ok(rows),
-            Err(_) => {
-                let result = self
-                    .request(
-                        CloudRequestCategory::Inventory,
-                        reqwest::Method::GET,
-                        "/v2.0/cloud/thing/device?page_size=20",
-                        None,
-                    )
-                    .await?;
-                parse_devices(result)
-            }
-        }
     }
 
     async fn fetch_associated(&self) -> Result<Vec<TuyaCloudDevice>, TuyaCloudError> {

@@ -155,7 +155,11 @@ async fn export_library(args: &[String], stdout: &mut dyn Write) -> CliResult<()
     }
 }
 
-fn write_atomic_private(path: &std::path::Path, bytes: &[u8], force: bool) -> CliResult<()> {
+pub(super) fn write_atomic_private(
+    path: &std::path::Path,
+    bytes: &[u8],
+    force: bool,
+) -> CliResult<()> {
     let parent = path
         .parent()
         .filter(|value| !value.as_os_str().is_empty())
@@ -168,34 +172,68 @@ fn write_atomic_private(path: &std::path::Path, bytes: &[u8], force: bool) -> Cl
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or_default();
-    let temp_path = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
-    {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .map_err(|error| format!("could not create temporary output file: {error}"))?;
+    let mut temp_path = None;
+    for attempt in 0..16u32 {
+        let candidate = parent.join(format!(
+            ".{file_name}.tmp-{}-{nonce}-{attempt}",
+            std::process::id()
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        match options.open(&candidate) {
+            Ok(file) => {
+                temp_path = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("could not create temporary output file: {error}").into())
+            }
+        }
+    }
+    let Some((temp_path, mut file)) = temp_path else {
+        return Err("could not allocate a temporary output file".into());
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+            drop(file);
             let _ = fs::remove_file(&temp_path);
-            return Err(format!("could not write IR export file: {error}").into());
+            return Err(format!("could not secure IR export file permissions: {error}").into());
         }
     }
-    if !force && fs::symlink_metadata(path).is_ok() {
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
         let _ = fs::remove_file(&temp_path);
-        return Err(format!(
-            "output file already exists: {} (use --force to overwrite)",
-            path.display()
-        )
-        .into());
+        return Err(format!("could not write IR export file: {error}").into());
     }
-    if let Err(error) = fs::rename(&temp_path, path) {
+    drop(file);
+    if force {
+        if let Err(error) = fs::rename(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!("could not finalize IR export file: {error}").into());
+        }
+        return Ok(());
+    }
+    if let Err(error) = fs::hard_link(&temp_path, path) {
         let _ = fs::remove_file(&temp_path);
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(format!(
+                "output file already exists: {} (use --force to overwrite)",
+                path.display()
+            )
+            .into());
+        }
         return Err(format!("could not finalize IR export file: {error}").into());
+    }
+    if let Err(error) = fs::remove_file(&temp_path) {
+        return Err(format!("could not clean temporary IR export file: {error}").into());
     }
     Ok(())
 }
