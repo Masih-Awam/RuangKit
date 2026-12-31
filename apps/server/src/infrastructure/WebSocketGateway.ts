@@ -37,7 +37,7 @@ export class WebSocketGateway implements IRealtimeHub {
   private closed = false;
 
   constructor(
-    httpServer: HttpServer,
+    private readonly httpServer: HttpServer,
     authUseCases: AuthUseCases,
     workspaceUseCases: WorkspaceUseCases,
     traceLogger: TraceErrorLogger = new TraceErrorLogger(),
@@ -50,7 +50,8 @@ export class WebSocketGateway implements IRealtimeHub {
     this.wss.on('error', () => {});
     this.workspaceUseCases.attachRealtimeHub(this);
 
-    httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
+    this.httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
+      if (this.closed) { socket.destroy?.(); return; }
       let url: URL;
       try { url = new URL(req.url || '/', 'http://localhost'); } catch { socket.destroy(); return; }
       if (url.pathname !== '/ws') { socket.destroy?.(); return; }
@@ -122,7 +123,10 @@ export class WebSocketGateway implements IRealtimeHub {
     });
     ws.on('error', () => {});
 
-    ws.on('message', async (raw) => {
+    let messageChain = Promise.resolve();
+    ws.on('message', (raw) => {
+      messageChain = messageChain
+        .then(async () => {
       try {
       const now = Date.now();
       session.messageTimes = session.messageTimes.filter((time) => now - time < 10_000);
@@ -281,6 +285,8 @@ export class WebSocketGateway implements IRealtimeHub {
           createProblem(400, 'Invalid Frame', 'WebSocket frame could not be processed.', 'invalid-frame')
         );
       }
+        })
+        .catch(() => {});
     });
 
     ws.on('close', () => {
@@ -352,6 +358,7 @@ export class WebSocketGateway implements IRealtimeHub {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.httpServer.removeAllListeners('upgrade');
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
