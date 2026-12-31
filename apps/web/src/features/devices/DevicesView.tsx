@@ -96,6 +96,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editRoomId, setEditRoomId] = useState('');
+  const [editError, setEditError] = useState('');
   const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, boolean>>({});
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const lastRefreshSeen = useRef<string | null | undefined>(undefined);
@@ -459,6 +460,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                           setEditingDeviceId(device.id);
                           setEditName(device.name);
                           setEditRoomId(device.roomId);
+                          setEditError('');
                         }}
                         aria-label={`Edit ${device.name}`}
                         className="w-7 h-7 rounded-full text-ink-subtle hover:text-ink flex items-center justify-center"
@@ -510,6 +512,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               ))}
             </select>
           </label>
+          {editError && <p className="text-xs text-error">{editError}</p>}
           <div className="flex gap-2">
             <button
               type="button"
@@ -522,7 +525,12 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             <button
               type="button"
               onClick={() => {
+                if (editName.trim().length < 2) {
+                  setEditError('Device name min 2 characters.');
+                  return;
+                }
                 onEditDevice?.(editingDevice.id, editName.trim(), editRoomId);
+                setEditError('');
                 setEditingDeviceId(null);
               }}
             >

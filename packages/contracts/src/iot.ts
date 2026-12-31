@@ -536,17 +536,16 @@ function hasWritableCapability(device: Device, ids: readonly string[]): boolean 
 
 function legacyPowerSupported(device: Device): boolean {
   if (device.tuyaDeviceId || device.tuyaMode || device.protocol === 'tuya_local' || device.protocol === 'tuya_cloud') {
-    // Legacy/unknown Tuya requires canonical resolver at runtime; UI must not claim from category alone.
     return false;
   }
-  return Boolean(device.commandTopic) || device.protocol === 'zigbee2mqtt' || device.category === 'switches' || device.category === 'lighting';
+  return Boolean(device.commandTopic);
 }
 
 function legacyLevelSupported(device: Device): boolean {
   if (device.tuyaDeviceId || device.tuyaMode || device.protocol === 'tuya_local' || device.protocol === 'tuya_cloud') {
     return false;
   }
-  return Boolean(device.commandTopic) || device.protocol === 'zigbee2mqtt' || device.category === 'lighting' || device.category === 'blinds';
+  return Boolean(device.commandTopic);
 }
 
 export function deviceSupportsPower(device: Device): boolean {
@@ -563,10 +562,3 @@ export function deviceSupportsLevel(device: Device): boolean {
   return legacyLevelSupported(device);
 }
 
-export const supportsDevicePower = deviceSupportsPower;
-export const supportsPowerControl = deviceSupportsPower;
-export const isPowerControllable = deviceSupportsPower;
-export const deviceSupportsLevelControl = deviceSupportsLevel;
-export const supportsDeviceLevel = deviceSupportsLevel;
-export const supportsLevelControl = deviceSupportsLevel;
-export const isLevelControllable = deviceSupportsLevel;

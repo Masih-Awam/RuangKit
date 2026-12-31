@@ -258,7 +258,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           signalStrength: -40,
           lastSeen: '2026',
           mqttTopic: '',
-          commandTopic: '',
+          commandTopic: 'zigbee2mqtt/ZB Fallback/set',
           coreId: '',
         },
         {

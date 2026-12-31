@@ -38,11 +38,9 @@ const CATEGORY_MAP: Record<string, DeviceCategory> = {
   dlq: 'meters',
 };
 const SWITCH_CODE_PRIORITY = ['switch_1', 'switch_led', 'switch', 'power', 'switch_all'];
-
 function verifiedCanonicalId(value: unknown): string | undefined {
   return typeof value === 'string' && /^d_[A-Za-z0-9_-]+$/.test(value) ? value : undefined;
 }
-
 function sanitizeCapabilities(input: unknown): TuyaMappedCapability[] {
   if (!Array.isArray(input)) return [];
   const out: TuyaMappedCapability[] = [];
@@ -577,7 +575,9 @@ export function applyCoreZigbeeDataToState(
   }
   const id = `core-zb-${event.ieeeAddress}`;
   const idx = state.devices.findIndex(
-    (d) => d.id === id || (d.ieeeAddress && d.ieeeAddress === event.ieeeAddress)
+    (d) =>
+      (d.coreId === coreId || !d.coreId) &&
+      (d.id === id || (d.ieeeAddress && d.ieeeAddress === event.ieeeAddress))
   );
   if (idx >= 0) {
     const prevLastSeen = state.devices[idx]?.lastSeen;
