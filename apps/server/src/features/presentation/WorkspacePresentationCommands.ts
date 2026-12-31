@@ -172,7 +172,8 @@ export async function runWorkspaceSceneWithOutcome(
     action: 'scene:run',
     submitted: outcome.submitted,
     skipped: outcome.skipped,
-    failed: outcome.failed + outcome.unknown,
+    failed: outcome.failed,
+    unknown: outcome.unknown,
     traceparent,
     details: outcome.details,
   }, scene.name);

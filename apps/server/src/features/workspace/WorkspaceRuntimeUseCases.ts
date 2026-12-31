@@ -201,17 +201,18 @@ export class WorkspaceRuntimeUseCases {
     return this.automation.verifyIrSavedCode(core, device, remoteId, codeId, traceparent);
   }
 
-  queueObservationEvaluation(userId: string, before: AppState, traceparent: string): Promise<void> {
-    return this.automation.queueObservationEvaluation(userId, before, traceparent);
+  queueObservationEvaluation(userId: string, before: AppState, traceparent: string, observedAtIso?: string): Promise<void> {
+    return this.automation.queueObservationEvaluation(userId, before, traceparent, observedAtIso);
   }
 
   async evaluateObservations(
     userId: string,
     before: AppState,
     after: AppState,
-    traceparent: string
+    traceparent: string,
+    observedAtIso?: string
   ): Promise<AppState> {
-    return this.automation.evaluateObservations(userId, before, after, traceparent);
+    return this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso);
   }
 
   async runAutomationActions(
@@ -390,6 +391,7 @@ export class WorkspaceRuntimeUseCases {
 
   handleCoreSnapshot(coreId: string, snapshot: CoreStateSnapshot): void {
     const traceparent = createTraceparent();
+    const observedAtIso = snapshot.mqttPackets?.[0]?.receivedAtIso || snapshot.tuyaCloudDevices?.[0]?.updatedAtIso || nowIso();
     for (const { userId } of this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
       const before = this.workspaceRepo.get(userId);
@@ -401,7 +403,7 @@ export class WorkspaceRuntimeUseCases {
         ),
         (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
       );
-      void this.queueObservationEvaluation(userId, before, traceparent).catch(() => undefined);
+      void this.queueObservationEvaluation(userId, before, traceparent, observedAtIso).catch(() => undefined);
     }
   }
 
@@ -419,7 +421,7 @@ export class WorkspaceRuntimeUseCases {
         this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
         return next;
       });
-      void this.queueObservationEvaluation(userId, before, traceparent).catch(() => undefined);
+      void this.queueObservationEvaluation(userId, before, traceparent, event.receivedAtIso).catch(() => undefined);
     }
   }
 
@@ -437,7 +439,7 @@ export class WorkspaceRuntimeUseCases {
         this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
         return next;
       });
-      void this.queueObservationEvaluation(userId, before, traceparent).catch(() => undefined);
+      void this.queueObservationEvaluation(userId, before, traceparent, event.receivedAtIso).catch(() => undefined);
     }
   }
 
@@ -488,6 +490,7 @@ export class WorkspaceRuntimeUseCases {
 
   handleCloudCoreState(coreKey: string, envelope: CloudCoreStateEnvelope): void {
     const client = this.coreRegistry.findClientByCoreKey(coreKey);
+    const observedAtIso = envelope.timestamp || nowIso();
     const traceparent = createTraceparent();
     const snapshot = client?.ingestCloudMqttState(envelope, coreKey);
     if (!client) return;
@@ -504,7 +507,7 @@ export class WorkspaceRuntimeUseCases {
         ),
         (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
       );
-      void this.queueObservationEvaluation(userId, before, traceparent).catch(() => undefined);
+      void this.queueObservationEvaluation(userId, before, traceparent, observedAtIso).catch(() => undefined);
     }
   }
 
@@ -621,7 +624,7 @@ export class WorkspaceRuntimeUseCases {
 
       if (!mutated) return;
       const observed = this.syncCoreMirrors(currentState, userId);
-      const finalized = await this.evaluateObservations(userId, initialState, observed, lastDeltaLog?.traceparent ?? createTraceparent());
+      const finalized = await this.evaluateObservations(userId, initialState, observed, lastDeltaLog?.traceparent ?? createTraceparent(), lastDeltaLog?.timestamp ?? batch.sentAtIso ?? nowIso());
       this.workspaceRepo.set(userId, finalized);
       if (lastDeltaLog) {
         this.hub?.broadcastTelemetryDelta(userId, lastDeltaLog, finalized);
@@ -642,7 +645,7 @@ export class WorkspaceRuntimeUseCases {
       const result = ingestMqttPacketIntoState(state, { ...packet, coreId });
       if (!result) return;
       const observed = this.syncCoreMirrors(result.nextState, userId);
-      const nextState = await this.evaluateObservations(userId, state, observed, result.traceparent);
+      const nextState = await this.evaluateObservations(userId, state, observed, result.traceparent, packet.receivedAtIso || nowIso());
 
       this.workspaceRepo.set(userId, nextState);
       this.hub?.broadcastTelemetryDelta(userId, result.packetLog, nextState);

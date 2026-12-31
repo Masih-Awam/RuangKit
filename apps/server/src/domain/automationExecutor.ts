@@ -94,15 +94,26 @@ function interpretSubmission(
   outcome: ActionOutcome
 ): void {
   const status = submission?.status;
-  if (status === 'failed' || status === 'timeout') {
+  if (status === 'failed') {
     outcome.failed += 1;
-    outcome.details.push(`${label}: ${status}`);
-  } else if (status === 'unknown' || !status) {
+    outcome.details.push(`${label}: failed`);
+  } else if (status === 'timeout' || status === 'unknown' || !status) {
+    // Timeout or malformed receipt is an ambiguous submission, never a confirmed failure or retry.
     outcome.unknown += 1;
-    outcome.details.push(`${label}: unknown`);
+    outcome.details.push(`${label}: ${status ?? 'unknown'}`);
   } else {
     outcome.submitted += 1;
   }
+}
+
+function classifyTransportError(error: unknown): 'failed' | 'unknown' {
+  if (error instanceof AppError) {
+    // Definite 4xx rejections (unsupported/forbidden/busy) are failures; timeouts/5xx are ambiguous.
+    if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+      return 'failed';
+    }
+  }
+  return 'unknown';
 }
 
 async function executeIrAction(
@@ -163,9 +174,12 @@ async function executeIrAction(
     if (error instanceof AppError && error.status === 404) {
       outcome.skipped += 1;
       outcome.details.push(`${label}: saved command removed`);
+    } else if (classifyTransportError(error) === 'unknown') {
+      outcome.unknown += 1;
+      outcome.details.push(`${label}: IR send outcome unknown`);
     } else {
       outcome.failed += 1;
-      outcome.details.push(`${label}: IR send blocked`);
+      outcome.details.push(`${label}: IR send rejected`);
     }
   }
   // IR is unidirectional: never infer or mutate appliance power/temperature.
@@ -276,7 +290,8 @@ async function executeDeviceFunction(
     outcome.details.push(`${label}: command route unavailable`);
     return state;
   } catch (error) {
-    outcome.failed += 1;
+    if (classifyTransportError(error) === 'unknown') outcome.unknown += 1;
+    else outcome.failed += 1;
     outcome.details.push(`${label}: ${error instanceof Error ? error.message : 'command failed'}`);
     return state;
   }
@@ -357,7 +372,8 @@ export async function executeActionList(
         await core.publishMqtt(topic, { [pin.commandKey || pin.pin]: action.value }, traceparent);
         outcome.submitted += 1;
       } catch (error) {
-        outcome.failed += 1;
+        if (classifyTransportError(error) === 'unknown') outcome.unknown += 1;
+        else outcome.failed += 1;
         outcome.details.push(`${mcu.name} · ${pin.pin}: ${error instanceof Error ? error.message : 'command failed'}`);
       }
       continue;

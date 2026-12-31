@@ -39,8 +39,8 @@ export function baseAutomationState(devices: Device[] = [], microcontrollers: Mi
 }
 
 const dualGangCaps: TuyaMappedCapability[] = [
-  { id: 'power', endpoint: '1', kind: 'property', access: 'read_write', valueType: 'boolean', displayName: 'Gang 1 Power' },
-  { id: 'power', endpoint: '2', kind: 'property', access: 'read_write', valueType: 'boolean', displayName: 'Gang 2 Power' },
+  { id: 'power', endpoint: '1', kind: 'property', access: 'read_write', valueType: 'boolean', displayName: 'Gang 1 Power', mapping: { property: 'switch_1' } },
+  { id: 'power', endpoint: '2', kind: 'property', access: 'read_write', valueType: 'boolean', displayName: 'Gang 2 Power', mapping: { property: 'switch_2' } },
   { id: 'brightness', endpoint: '1', kind: 'property', access: 'read_write', valueType: 'integer', min: 10, max: 100, step: 10, unit: '%' },
   { id: 'mode', endpoint: '1', kind: 'property', access: 'read_write', valueType: 'enum', enum: ['cool', 'heat', 'fan'] },
   { id: 'temperature', endpoint: '1', kind: 'property', access: 'read_only', valueType: 'number', unit: '°C' },
@@ -54,7 +54,7 @@ export function dualGangTuyaDevice(): Device {
     coreId: 'core-a', coreManaged: true, tuyaMode: 'local', tuyaDeviceId: 'local-dual',
     tuyaCanonicalDeviceId: 'd_dual00000000000000000001', tuyaCanonicalCoreId: 'core-a',
     tuyaCapabilities: dualGangCaps, capabilities: dualGangCaps,
-    metrics: { temperature: 29.5 },
+    metrics: { temperature: 29.5, switch_1: false, switch_2: true },
   };
 }
 

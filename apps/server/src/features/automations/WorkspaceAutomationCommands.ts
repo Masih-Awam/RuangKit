@@ -43,14 +43,29 @@ function validateCandidate(state: AppState, candidate: AutomationRule): Automati
   };
 }
 
+/** Only definition fields may be supplied by a client; runtime state is server-owned. */
+function definitionFields(data: Record<string, unknown>): Pick<AutomationRule, 'name' | 'enabled' | 'icon' | 'trigger' | 'action' | 'actions'> {
+  return {
+    name: data.name as AutomationRule['name'],
+    enabled: (data.enabled as AutomationRule['enabled']) ?? true,
+    icon: data.icon as AutomationRule['icon'],
+    trigger: data.trigger as AutomationRule['trigger'],
+    action: data.action as AutomationRule['action'],
+    ...(Array.isArray(data.actions) || data.action !== undefined
+      ? { actions: data.actions as AutomationRule['actions'] }
+      : {}),
+  };
+}
+
 export function addWorkspaceAutomation(state: AppState, data: Record<string, unknown>): AppState {
   if (state.automations.length >= MAX_AUTOMATION_RULES) {
     throw validationError(`Rule limit reached (${MAX_AUTOMATION_RULES}).`, {
       automations: 'Remove a rule before adding another.',
     });
   }
+  const fields = definitionFields(data);
   const candidate = validateCandidate(state, {
-    ...(data as unknown as AutomationRule),
+    ...fields,
     id: `auto-${crypto.randomUUID()}`,
     enabled: data.enabled !== false,
   });
@@ -61,20 +76,33 @@ export function updateWorkspaceAutomation(state: AppState, data: Record<string, 
   const ruleId = typeof data.ruleId === 'string' ? data.ruleId.trim() : String(data.id ?? '').trim();
   const existing = state.automations.find((rule) => rule.id === ruleId);
   if (!existing) throw new AppError(404, 'Not Found', 'Automation rule not found.', 'automation-not-found');
+  const fields = definitionFields({ ...data, enabled: data.enabled ?? existing.enabled, icon: data.icon ?? existing.icon });
   const merged: AutomationRule = {
     ...existing,
-    ...(data as Partial<AutomationRule>),
-    ...(data.actions === undefined && data.action !== undefined ? { actions: undefined } : {}),
+    ...fields,
+    // Runtime-owned metadata is never client controlled.
     id: existing.id,
     lastRun: existing.lastRun,
+    lastAttempt: existing.lastAttempt,
     lastResult: existing.lastResult,
     conditionMet: existing.conditionMet,
     lastScheduleSlot: existing.lastScheduleSlot,
   };
   const validated = validateCandidate(state, merged);
+  const definitionChanged =
+    JSON.stringify(existing.trigger) !== JSON.stringify(validated.trigger) ||
+    JSON.stringify([existing.action, ...(existing.actions ?? [])]) !==
+      JSON.stringify([validated.action, ...(validated.actions ?? [])]);
   return {
     ...state,
-    automations: state.automations.map((rule) => rule.id === ruleId ? validated : rule),
+    automations: state.automations.map((rule) =>
+      rule.id === ruleId
+        ? {
+            ...validated,
+            ...(definitionChanged ? { conditionMet: undefined } : {}),
+          }
+        : rule
+    ),
   };
 }
 
@@ -88,7 +116,14 @@ export function toggleWorkspaceAutomation(state: AppState, ruleId: string): AppS
   return {
     ...state,
     automations: state.automations.map((rule) =>
-      rule.id === ruleId ? { ...rule, enabled: !rule.enabled } : rule
+      rule.id === ruleId
+        ? {
+            ...rule,
+            enabled: !rule.enabled,
+            // Re-enable starts a fresh observation baseline without surprise actuation.
+            ...(!rule.enabled ? { conditionMet: undefined } : {}),
+          }
+        : rule
     ),
   };
 }

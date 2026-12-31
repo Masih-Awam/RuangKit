@@ -29,6 +29,7 @@ export interface UiSource {
   valueType: 'boolean' | 'number' | 'string';
   unit?: string;
   endpoint?: string;
+  observedKey?: string;
   coreId?: string;
   currentValue?: Scalar;
 }
@@ -96,10 +97,29 @@ function isIrCap(cap: TuyaMappedCapability): boolean {
   return cap.id.startsWith('ir_') || Boolean(cap.mapping?.irCodeId);
 }
 
-function verifiedRoute(device: Device, cap: TuyaMappedCapability): boolean {
+function ambiguousZigbeeProperties(caps: readonly TuyaMappedCapability[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const cap of caps) {
+    if (cap.access !== 'read_write' && cap.access !== 'write_only') continue;
+    const property = typeof cap.mapping?.property === 'string' ? cap.mapping.property.trim() : '';
+    if (property) counts.set(property, (counts.get(property) ?? 0) + 1);
+  }
+  const ambiguous = new Set<string>();
+  for (const cap of caps) {
+    const property = typeof cap.mapping?.property === 'string' ? cap.mapping.property.trim() : '';
+    if (property && (counts.get(property) ?? 0) > 1) ambiguous.add(`${cap.id}:${cap.endpoint ?? ''}`);
+  }
+  return ambiguous;
+}
+
+function verifiedRoute(
+  device: Device,
+  cap: TuyaMappedCapability,
+  nativePropertyAmbiguous = false
+): boolean {
   if (device.tuyaCanonicalDeviceId && device.coreId === device.tuyaCanonicalCoreId &&
       (device.tuyaMode === 'local' || device.tuyaMode === 'cloud')) return true;
-  if (device.protocol === 'zigbee2mqtt' && device.ieeeAddress &&
+  if (device.protocol === 'zigbee2mqtt' && device.ieeeAddress && !nativePropertyAmbiguous &&
       typeof cap.mapping?.property === 'string' && cap.mapping.property.trim()) return true;
   if (device.protocol === 'mqtt' && device.commandTopic &&
       ((cap.id === 'power' && (device.commandMapping?.power || device.commandKey)) ||
@@ -107,44 +127,63 @@ function verifiedRoute(device: Device, cap: TuyaMappedCapability): boolean {
   return false;
 }
 
-/** Unified readable sources: Core catalog properties, observed metrics, and actual MCU pins. */
+function scalarMetric(metrics: Device['metrics'], key: string | undefined): Scalar | undefined {
+  if (!key || !metrics) return undefined;
+  const value = metrics[key];
+  return typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string'
+    ? value : undefined;
+}
+
+function observedKeyForCap(device: Device, cap: TuyaMappedCapability, readable: TuyaMappedCapability[]): string | undefined {
+  const mapped = typeof cap.mapping?.property === 'string' ? cap.mapping.property.trim() : '';
+  if (scalarMetric(device.metrics, mapped || cap.id) !== undefined) return mapped || cap.id;
+  if (isPowerCap(cap)) {
+    return readable.filter(isPowerCap).length === 1 ? 'isOn' : undefined;
+  }
+  if (cap.id === 'brightness' || cap.id === 'level') {
+    return readable.filter((c) => c.id === 'brightness' || c.id === 'level').length === 1 ? 'level' : undefined;
+  }
+  return undefined;
+}
+
+/** Unified readable sources from verified catalog capabilities and MCU pins only. */
 export function listUiSources(state: AppState): UiSource[] {
   const sources: UiSource[] = [];
   for (const device of state.devices) {
     const roomLabel = getRoomLabel(state, device.roomId);
     const caps = authoritativeCapabilities(device) ?? [];
-    const seenProps = new Set<string>();
-    for (const cap of caps) {
-      if (cap.access !== 'read_write' && cap.access !== 'read_only') continue;
-      if (cap.kind !== undefined && cap.kind !== 'property') continue;
-      const property = isPowerCap(cap) ? 'power' : cap.id;
-      const key = `${property}:${cap.endpoint ?? ''}`;
-      if (seenProps.has(key)) continue;
-      seenProps.add(key);
-      const valueType = cap.valueType === 'boolean' ? 'boolean' : isNumericCap(cap) ? 'number' : 'string';
-      sources.push({
-        id: `device:${device.id}:${cap.id}:${cap.endpoint ?? ''}`,
-        targetType: 'device', targetId: device.id, targetLabel: device.name,
-        roomId: device.roomId, roomLabel, secondaryLabel: device.coreId || device.protocol,
-        property, propertyLabel: capLabel(cap), valueType,
-        ...(cap.unit ? { unit: cap.unit } : {}),
-        ...(cap.endpoint ? { endpoint: cap.endpoint } : {}),
-        coreId: device.coreId,
-        currentValue: property === 'power' ? device.isOn
-          : property === 'level' ? device.level
-            : device.metrics?.[property],
-      });
-    }
-    if (caps.length === 0) {
+    if (caps.length > 0) {
+      const readable = caps.filter((cap) =>
+        (cap.access === 'read_write' || cap.access === 'read_only') &&
+        (cap.kind === undefined || cap.kind === 'property')
+      );
+      for (const cap of readable) {
+        const observedKey = observedKeyForCap(device, cap, readable);
+        if (!observedKey) continue;
+        const valueType = cap.valueType === 'boolean' ? 'boolean' : isNumericCap(cap) ? 'number' : 'string';
+        const currentValue = observedKey === 'isOn' ? device.isOn
+          : observedKey === 'level' ? device.level : scalarMetric(device.metrics, observedKey);
+        if (currentValue === undefined) continue;
+        sources.push({
+          id: `device:${device.id}:${cap.id}:${cap.endpoint ?? ''}`,
+          targetType: 'device', targetId: device.id, targetLabel: device.name,
+          roomId: device.roomId, roomLabel, secondaryLabel: device.coreId || device.protocol,
+          property: cap.id, propertyLabel: capLabel(cap), valueType,
+          observedKey,
+          ...(cap.unit ? { unit: cap.unit } : {}),
+          ...(cap.endpoint ? { endpoint: cap.endpoint } : {}),
+          coreId: device.coreId, currentValue,
+        });
+      }
+    } else if (deviceSupportsPower(device) || deviceSupportsLevel(device)) {
       if (deviceSupportsPower(device)) {
         sources.push({
           id: `device:${device.id}:power`, targetType: 'device', targetId: device.id,
           targetLabel: device.name, roomId: device.roomId, roomLabel,
           secondaryLabel: device.coreId || device.protocol,
           property: 'power', propertyLabel: 'Power state', valueType: 'boolean',
-          coreId: device.coreId, currentValue: device.isOn,
+          observedKey: 'isOn', coreId: device.coreId, currentValue: device.isOn,
         });
-        seenProps.add('power:');
       }
       if (deviceSupportsLevel(device)) {
         sources.push({
@@ -152,22 +191,9 @@ export function listUiSources(state: AppState): UiSource[] {
           targetLabel: device.name, roomId: device.roomId, roomLabel,
           secondaryLabel: device.coreId || device.protocol,
           property: 'level', propertyLabel: 'Level', valueType: 'number', unit: '%',
-          coreId: device.coreId, currentValue: device.level,
+          observedKey: 'level', coreId: device.coreId, currentValue: device.level,
         });
-        seenProps.add('level:');
       }
-    }
-    for (const [key, value] of Object.entries(device.metrics ?? {})) {
-      if (typeof value !== 'boolean' && typeof value !== 'number' && typeof value !== 'string') continue;
-      if (seenProps.has(`${key}:`)) continue;
-      sources.push({
-        id: `device:${device.id}:metric:${key}`,
-        targetType: 'device', targetId: device.id, targetLabel: device.name,
-        roomId: device.roomId, roomLabel, secondaryLabel: device.coreId || device.protocol,
-        property: key, propertyLabel: humanize(key),
-        valueType: typeof value === 'boolean' ? 'boolean' : typeof value === 'number' ? 'number' : 'string',
-        coreId: device.coreId, currentValue: value,
-      });
     }
   }
   for (const mcu of state.microcontrollers) {
@@ -196,26 +222,30 @@ export function findUiSource(
   property: string,
   endpoint?: string
 ): UiSource | undefined {
-  return listUiSources(state).find((s) =>
+  const matches = listUiSources(state).filter((s) =>
     s.targetType === targetType && s.targetId === targetId &&
     (s.property === property || s.id === property) &&
     (endpoint === undefined || (s.endpoint ?? '') === endpoint)
   );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** Verified writable functions only; read-only capabilities are never returned. */
+/** Verified writable functions only; read-only, structured and ambiguous capabilities are hidden. */
 export function listUiFunctions(state: AppState): UiFunction[] {
   const functions: UiFunction[] = [];
   for (const device of state.devices) {
     const roomLabel = getRoomLabel(state, device.roomId);
     const caps = authoritativeCapabilities(device) ?? [];
+    const ambiguous = ambiguousZigbeeProperties(caps);
     for (const cap of caps) {
       if (cap.access !== 'read_write' && cap.access !== 'write_only') continue;
       if (cap.kind !== undefined && cap.kind !== 'property' && cap.kind !== 'action') continue;
-      if (isIrCap(cap) || !verifiedRoute(device, cap)) continue;
-      const valueType: ValueType = cap.valueType === 'boolean' ? 'boolean'
-        : isNumericCap(cap) ? 'number'
-          : Array.isArray(cap.enum) && cap.enum.length > 0 ? 'enum' : 'string';
+      if (cap.kind === 'action' || (Array.isArray(cap.fields) && cap.fields.length > 0)) continue;
+      if (isIrCap(cap) || !verifiedRoute(device, cap, ambiguous.has(`${cap.id}:${cap.endpoint ?? ''}`))) continue;
+      const valueType: ValueType = Array.isArray(cap.enum) && cap.enum.length > 0
+        ? 'enum'
+        : cap.valueType === 'boolean' ? 'boolean'
+          : isNumericCap(cap) ? 'number' : 'string';
       if (valueType === 'string') continue;
       functions.push({
         id: `device:${device.id}:${cap.id}:${cap.endpoint ?? ''}`,
@@ -223,7 +253,7 @@ export function listUiFunctions(state: AppState): UiFunction[] {
         roomId: device.roomId, roomLabel, secondaryLabel: device.coreId || device.protocol,
         capabilityId: cap.id, functionLabel: capLabel(cap),
         ...(cap.endpoint ? { endpoint: cap.endpoint } : {}),
-        valueType, access: cap.kind === 'action' ? 'action' : 'property',
+        valueType, access: 'property',
         ...(cap.unit ? { unit: cap.unit } : {}),
         ...(typeof cap.min === 'number' ? { min: cap.min } : {}),
         ...(typeof cap.max === 'number' ? { max: cap.max } : {}),

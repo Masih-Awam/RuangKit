@@ -11,6 +11,8 @@ import {
 
 export interface EvaluationDeps {
   allowAutomationRun(userId: string, ruleId: string): boolean;
+  /** True only for a strictly newer authoritative ingress observation for this rule/source. */
+  acceptFreshObservation(key: string, observedAtIso: string): boolean;
   executeActions(
     state: AppState,
     userId: string,
@@ -47,7 +49,8 @@ export async function evaluateObservationRules(
   after: AppState,
   userId: string,
   traceparent: string,
-  deps: EvaluationDeps
+  deps: EvaluationDeps,
+  observedAtIso = nowIso()
 ): Promise<AppState> {
   let state = after;
   const evaluated: Array<{ id: string; conditionMet: boolean }> = [];
@@ -58,21 +61,20 @@ export async function evaluateObservationRules(
       original.trigger.property ?? original.trigger.pin ?? '',
       original.trigger.endpoint
     );
-    if (!source || !original.trigger.operator) {
+    if (!source || !original.trigger.operator || !deps.acceptFreshObservation(`${userId}:${original.id}:${source.id}`, observedAtIso)) {
+      // Unknown source or stale/replayed ingress must never establish a fake baseline or fire.
       evaluated.push({ id: original.id, conditionMet: Boolean(original.conditionMet) });
       continue;
     }
     const priorValue = observeAutomationSource(before, source);
     const currentValue = observeAutomationSource(state, source);
-    if (currentValue === undefined) {
-      evaluated.push({ id: original.id, conditionMet: Boolean(original.conditionMet) });
-      continue;
-    }
+    if (currentValue === undefined) continue; // Offline/unknown observation: no baseline, no dispatch.
     const met = compareCondition(currentValue, original.trigger.operator, original.trigger.threshold);
     const wasMet = original.conditionMet;
     evaluated.push({ id: original.id, conditionMet: met });
-    if (priorValue === undefined) continue; // First fresh observation establishes baseline.
-    if (priorValue === currentValue || wasMet === true || !met) continue;
+    // First fresh observation after create/edit/enable/restart establishes baseline without dispatch.
+    if (wasMet === undefined) continue;
+    if (priorValue === undefined || priorValue === currentValue || wasMet === true || !met) continue;
     if (describeDefinitionIssue(state, original)) continue;
     if (!deps.allowAutomationRun(userId, original.id)) continue;
     const result = await deps.executeActions(state, userId, original, traceparent, false, deps.context);
@@ -116,7 +118,7 @@ export async function executeAutomationActions(
     return {
       state: applyCommandFeedback(invalid, {
         action: manual ? 'automation:test' : 'automation:auto',
-        submitted: 0, skipped: 1, failed: 0, traceparent, details: [rule.name, issue],
+        submitted: 0, skipped: 1, failed: 0, unknown: 0, traceparent, details: [rule.name, issue],
       }, rule.name),
       outcome: { state: invalid, submitted: 0, skipped: 1, failed: 0, unknown: 0, details: [issue] },
     };
@@ -126,12 +128,13 @@ export async function executeAutomationActions(
     action: manual ? 'automation:test' : 'automation:auto',
     submitted: outcome.submitted,
     skipped: outcome.skipped,
-    failed: outcome.failed + outcome.unknown,
+    failed: outcome.failed,
+    unknown: outcome.unknown,
     traceparent,
     details: [rule.name, ...outcome.details],
   }, rule.name);
   const result = outcome.submitted === 0
-    ? (outcome.failed + outcome.unknown > 0 ? 'failed' : 'skipped')
+    ? (outcome.failed > 0 ? 'failed' : outcome.unknown > 0 ? 'unknown' : 'skipped')
     : (outcome.failed + outcome.skipped + outcome.unknown > 0 ? 'partial' : 'submitted');
   const attemptAt = nowIso();
   next = {

@@ -51,7 +51,7 @@ describe('features/workspace/WorkspaceUseCases - automation wiring, concurrency 
     });
     const created = await uc.executeCommand('u1', 'automation:add', {
       name: 'TV HDMI', enabled: true,
-      trigger: { type: 'device', sourceId: 'dev-dual', sourceLabel: 'Dual Relay', property: 'power', operator: 'is', threshold: false },
+      trigger: { type: 'device', sourceId: 'dev-dual', sourceLabel: 'Dual Relay', property: 'power', endpoint: '1', operator: 'is', threshold: false },
       action: { type: 'ir', targetId: ir.id, targetLabel: ir.name, remoteId: 'irr_tv0001', codeId: 'irc_hdmi01', value: 'press' },
     });
     const state = await uc.executeCommand('u1', 'automation:test', { ruleId: created.automations[0]!.id });

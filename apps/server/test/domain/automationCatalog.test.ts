@@ -6,6 +6,7 @@ import {
   listAutomationFunctions,
   listAutomationSources,
   observeAutomationSource,
+  validateAutomationAction,
   validateFunctionValue,
   validateSchedule,
   validateTrigger,
@@ -83,5 +84,64 @@ describe('domain/automationCatalog - verified descriptors and validation', () =>
       .toEqual({ time: '18:00', days: [1, 3, 5], timeZone: 'Asia/Jakarta' });
     expect(() => validateSchedule({ time: '25:00', days: [1], timeZone: 'Asia/Jakarta' })).toThrow(/local time/);
     expect(() => validateSchedule({ time: '18:00', days: [], timeZone: 'Asia/Jakarta' })).toThrow(/at least one day/);
+  });
+
+  it('reads endpoint-specific observed properties without aggregate fallback or raw metric shortcuts', () => {
+    const state = fullAutomationState();
+    const gang1 = findAutomationSource(state, 'device', 'dev-dual', 'power', '1');
+    const gang2 = findAutomationSource(state, 'device', 'dev-dual', 'power', '2');
+    expect(gang1?.observedKey).toBe('switch_1');
+    expect(gang2?.observedKey).toBe('switch_2');
+    expect(observeAutomationSource(state, gang1!)).toBe(false);
+    expect(observeAutomationSource(state, gang2!)).toBe(true);
+    // Omitting endpoint on a multi-endpoint source is ambiguous and must be rejected.
+    expect(findAutomationSource(state, 'device', 'dev-dual', 'power')).toBeUndefined();
+    expect(() => validateTrigger(state, {
+      type: 'device', sourceId: 'dev-dual', sourceLabel: 'Dual Relay',
+      property: 'power', operator: 'is', threshold: true,
+    })).toThrow(/source or property/);
+
+    // Raw metrics that are not verified catalog properties never become sources.
+    const withRawMetric = { ...state, devices: state.devices.map((d) => d.id === 'dev-dual'
+      ? { ...d, metrics: { ...d.metrics, undeclared_metric: 5 } } : d) };
+    expect(findAutomationSource(withRawMetric, 'device', 'dev-dual', 'undeclared_metric')).toBeUndefined();
+    // Offline devices yield unknown, never a cached/fake baseline.
+    const offline = { ...state, devices: state.devices.map((d) => d.id === 'dev-dual' ? { ...d, online: false } : d) };
+    expect(observeAutomationSource(offline, findAutomationSource(offline, 'device', 'dev-dual', 'power', '1')!)).toBeUndefined();
+  });
+
+  it('rejects same-native-property multi-endpoint collisions and hides unsupported/structured functions', () => {
+    const state = fullAutomationState();
+    const collisionDevice = {
+      ...state.devices.find((d) => d.id === 'dev-zb-dual')!,
+      capabilities: [
+        { id: 'power', endpoint: 'l1', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } },
+        { id: 'power', endpoint: 'l2', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } },
+        { id: 'color', endpoint: 'l1', access: 'read_write', valueType: 'object', fields: ['hue', 'saturation'] },
+        { id: 'custom', endpoint: 'l1', access: 'write_only', valueType: 'string' },
+      ],
+    };
+    const collisionState = {
+      ...state,
+      devices: state.devices.map((d) => d.id === 'dev-zb-dual' ? collisionDevice : d),
+    };
+    expect(findAutomationFunction(collisionState, 'device', 'dev-zb-dual', 'power', 'l1')?.route).toBeUndefined();
+    expect(findAutomationFunction(collisionState, 'device', 'dev-zb-dual', 'power', 'l2')?.route).toBeUndefined();
+    expect(() => validateAutomationAction(collisionState, {
+      type: 'device', targetId: 'dev-zb-dual', targetLabel: 'Zigbee Dual',
+      capabilityId: 'power', endpoint: 'l1', value: true,
+    })).toThrow(/not supported/);
+    const eligible = listAutomationFunctions(collisionState).filter((f) => f.targetId === 'dev-zb-dual');
+    expect(eligible.every((f) => f.valueType === 'boolean' || f.valueType === 'number' || f.valueType === 'enum')).toBe(true);
+    expect(eligible.some((f) => f.capabilityId === 'color' || f.capabilityId === 'custom')).toBe(false);
+    // Strict enum scalar equality preserves numeric/boolean choices (no stringification collisions).
+    expect(validateFunctionValue(
+      { ...findAutomationFunction(state, 'device', 'dev-dual', 'mode', '1')!, valueType: 'enum', enumValues: [1, 2, true, false] },
+      2
+    )).toBe(2);
+    expect(() => validateFunctionValue(
+      { ...findAutomationFunction(state, 'device', 'dev-dual', 'mode', '1')!, valueType: 'enum', enumValues: [1, 2, true, false] },
+      '2'
+    )).toThrow(/unsupported value/i);
   });
 });

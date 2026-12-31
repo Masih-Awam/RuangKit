@@ -75,6 +75,8 @@ function isNonexistentSlot(date: Date, timeZone: string, localDate: string, time
 /** Server-owned bounded scheduler: one interval, no timers per rule, no catch-up bursts. */
 export class AutomationScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private tickRunning = false;
+  private stopped = false;
   private readonly now: () => Date;
   private readonly intervalMs: number;
 
@@ -85,6 +87,7 @@ export class AutomationScheduler {
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => {
       void this.tick().catch(() => undefined);
     }, this.intervalMs);
@@ -92,48 +95,67 @@ export class AutomationScheduler {
   }
 
   stop(): void {
+    this.stopped = true;
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
   }
 
+  /** Bounded single-flight tick; rechecks the due slot at actual execution time. */
   async tick(): Promise<void> {
-    const now = this.now();
-    for (const { userId } of this.deps.entries()) {
-      await this.deps.withUserMutation(userId, async () => {
-        const state = this.deps.getState(userId);
-        if (!state) return;
-        let current = state;
-        let touched = false;
-        for (const rule of state.automations) {
-          if (!rule.enabled || rule.trigger.type !== 'schedule' || !rule.trigger.schedule) continue;
-          if (describeDefinitionIssue(state, rule)) continue;
-          let schedule;
-          try {
-            schedule = validateSchedule(rule.trigger.schedule);
-          } catch {
-            continue;
-          }
-          const parts = zonedParts(now, schedule.timeZone);
-          if (!parts || parts.localTime !== schedule.time || !schedule.days.includes(parts.weekday)) continue;
-          const slot = `${parts.localDate}T${schedule.time}`;
-          if (rule.lastScheduleSlot === slot) continue;
-          if (isNonexistentSlot(now, schedule.timeZone, parts.localDate, schedule.time)) continue;
-          // Persist the slot claim before dispatch: at-most-once attempt across restarts.
-          current = {
-            ...current,
-            automations: current.automations.map((item) =>
-              item.id === rule.id ? { ...item, lastScheduleSlot: slot } : item
-            ),
-          };
-          this.deps.setState(userId, current);
-          touched = true;
-          const traceparent = createTraceparent();
-          current = await this.deps.executeDueRule(current, userId, rule, traceparent);
-          this.deps.setState(userId, current);
+    if (this.tickRunning || this.stopped) return;
+    this.tickRunning = true;
+    try {
+      for (const { userId } of this.deps.entries()) {
+        if (this.stopped) return;
+        try {
+          await this.deps.withUserMutation(userId, async () => {
+            const state = this.deps.getState(userId);
+            if (!state) return;
+            let current = state;
+            let touched = false;
+            for (const rule of state.automations) {
+              if (this.stopped) return;
+              if (!rule.enabled || rule.trigger.type !== 'schedule' || !rule.trigger.schedule) continue;
+              if (describeDefinitionIssue(state, rule)) continue;
+              let schedule;
+              try {
+                schedule = validateSchedule(rule.trigger.schedule);
+              } catch {
+                continue;
+              }
+              // Recheck against the clock at execution time so a delayed tick cannot replay a missed slot.
+              const executionNow = this.now();
+              const parts = zonedParts(executionNow, schedule.timeZone);
+              if (!parts || parts.localTime !== schedule.time || !schedule.days.includes(parts.weekday)) continue;
+              const slot = `${parts.localDate}T${schedule.time}`;
+              if (rule.lastScheduleSlot === slot) continue;
+              if (isNonexistentSlot(executionNow, schedule.timeZone, parts.localDate, schedule.time)) continue;
+              // Persist the slot claim before dispatch: at-most-once attempt across restarts.
+              current = {
+                ...current,
+                automations: current.automations.map((item) =>
+                  item.id === rule.id ? { ...item, lastScheduleSlot: slot } : item
+                ),
+              };
+              this.deps.setState(userId, current);
+              touched = true;
+              try {
+                const traceparent = createTraceparent();
+                current = await this.deps.executeDueRule(current, userId, rule, traceparent);
+                this.deps.setState(userId, current);
+              } catch {
+                // A failing rule/workspace must not prevent later rules or workspaces from running.
+              }
+            }
+            if (touched && !this.stopped) this.deps.onState?.(userId, current, createTraceparent());
+          });
+        } catch {
+          // Isolate per-user failures.
         }
-        if (touched) this.deps.onState?.(userId, current, createTraceparent());
-      });
+      }
+    } finally {
+      this.tickRunning = false;
     }
   }
 }

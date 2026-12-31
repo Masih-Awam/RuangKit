@@ -82,9 +82,22 @@ describe('features/presentation/WorkspacePresentationCommands - capability-drive
         : d),
     };
     state = await runWorkspaceScene(state, 'u1', id, TRACE, makeContext(core));
-    expect(state.lastCommandFeedback).toMatchObject({ submitted: 0, failed: 2, skipped: 1 });
+    expect(state.lastCommandFeedback).toMatchObject({ submitted: 0, failed: 1, unknown: 1, skipped: 1 });
     expect(state.scenes[0]!.lastTriggered).toBeUndefined();
-    expect(state.activityLogs[0]?.statusLabel).toBe('Failed');
+    expect(state.activityLogs[0]?.statusLabel).toContain('1 unknown');
+  });
+
+  it('reports ambiguous timeout submissions as unknown without claiming success', async () => {
+    const core = makeCore({ id: 'cmd_1', status: 'timeout' });
+    const state = addWorkspaceScene(fullAutomationState(), {
+      name: 'Ambiguous', accent: 'blue', icon: 'sun',
+      actions: [{ targetType: 'device', targetId: 'dev-dual', capabilityId: 'power', endpoint: '1', value: true }],
+    });
+    const result = await runWorkspaceScene(state, 'u1', state.scenes[0]!.id, TRACE, makeContext(core));
+    expect(result.lastCommandFeedback).toMatchObject({ submitted: 0, failed: 0, unknown: 1 });
+    expect(result.scenes[0]!.lastTriggered).toBeUndefined();
+    expect(result.activityLogs[0]?.statusLabel).toBe('Unknown');
+    expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
   });
 
   it('rejects invalid scenes at create/edit and preserves the existing scene on invalid edit', () => {

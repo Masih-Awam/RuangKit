@@ -539,6 +539,8 @@ export interface CommandFeedbackSummary {
   submitted: number;
   skipped: number;
   failed: number;
+  /** Ambiguous submissions (timeout / transport failure) are reported separately, never retried. */
+  unknown?: number;
   traceparent: string;
   details?: string[];
 }

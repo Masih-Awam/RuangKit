@@ -358,7 +358,8 @@ export default function App() {
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <main className="flex min-h-0 min-w-0 flex-1 flex-col">
               {state.lastCommandFeedback &&
-                (state.lastCommandFeedback.failed > 0 || state.lastCommandFeedback.skipped > 0) &&
+                (state.lastCommandFeedback.failed > 0 || state.lastCommandFeedback.skipped > 0 ||
+                  (state.lastCommandFeedback.unknown ?? 0) > 0) &&
                 dismissedFeedbackTrace !== state.lastCommandFeedback.traceparent && (
                   <div
                     role="alert"
@@ -367,7 +368,8 @@ export default function App() {
                   >
                     <span>
                       {state.lastCommandFeedback.action}: {state.lastCommandFeedback.submitted} submitted,{' '}
-                      {state.lastCommandFeedback.skipped} skipped, {state.lastCommandFeedback.failed} failed.
+                      {state.lastCommandFeedback.skipped} skipped, {state.lastCommandFeedback.failed} failed
+                      {state.lastCommandFeedback.unknown ? `, ${state.lastCommandFeedback.unknown} unknown` : ''}.
                       {' '}{state.lastCommandFeedback.details?.slice(0, 3).join(' · ')}
                     </span>
                     <button

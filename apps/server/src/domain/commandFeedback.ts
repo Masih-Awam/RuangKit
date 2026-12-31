@@ -9,13 +9,17 @@ export function applyCommandFeedback(
   summary: CommandFeedbackSummary,
   targetLabel: string
 ): AppState {
-  const failedAll = summary.submitted === 0 && summary.failed > 0;
+  const unknown = summary.unknown ?? 0;
+  const failedAll = summary.submitted === 0 && summary.failed > 0 && unknown === 0;
+  const unknownAll = summary.submitted === 0 && unknown > 0 && summary.failed === 0;
   const statusLabel = failedAll
     ? 'Failed'
-    : summary.failed > 0 || summary.skipped > 0
-      ? `Partial (${summary.submitted} sent, ${summary.skipped} skipped, ${summary.failed} failed)`
-      : `Submitted (${summary.submitted} sent)`;
-  const badgeTone: ActivityBadgeTone = failedAll ? 'red' : summary.failed > 0 ? 'yellow' : 'blue';
+    : unknownAll
+      ? 'Unknown'
+      : summary.failed > 0 || summary.skipped > 0 || unknown > 0
+        ? `Partial (${summary.submitted} sent, ${summary.skipped} skipped, ${summary.failed} failed${unknown > 0 ? `, ${unknown} unknown` : ''})`
+        : `Submitted (${summary.submitted} sent)`;
+  const badgeTone: ActivityBadgeTone = failedAll ? 'red' : (summary.failed > 0 || unknown > 0) ? 'yellow' : 'blue';
   const log: ActivityLog = {
     id: `log-${crypto.randomUUID()}`,
     timestamp: nowIso(),

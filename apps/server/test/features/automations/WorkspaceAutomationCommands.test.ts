@@ -90,6 +90,43 @@ describe('features/automations/WorkspaceAutomationCommands - validation and life
     expect(state.automations[0]!.enabled).toBe(false);
   });
 
+  it('ignores client-injected runtime metadata and resets observation baseline on trigger/action changes', () => {
+    const state = addWorkspaceAutomation(fullAutomationState(), {
+      ...VALID_RULE,
+      lastRun: '2020-01-01T00:00:00Z', lastAttempt: '2020-01-01T00:00:00Z',
+      lastResult: 'submitted', conditionMet: true, lastScheduleSlot: '2020-01-01T18:00',
+    } as never);
+    const id = state.automations[0]!.id;
+    expect(state.automations[0]).not.toHaveProperty('lastRun');
+    expect(state.automations[0]).not.toHaveProperty('conditionMet');
+    expect(state.automations[0]).not.toHaveProperty('lastScheduleSlot');
+
+    const withBaseline = {
+      ...state,
+      automations: [{ ...state.automations[0]!, conditionMet: true, lastRun: '2026-01-01T00:00:00Z', lastScheduleSlot: '2026-01-01T18:00' }],
+    };
+    const renamed = updateWorkspaceAutomation(withBaseline, { ruleId: id, ...VALID_RULE, name: 'Renamed only' });
+    expect(renamed.automations[0]!.conditionMet).toBe(true);
+    expect(renamed.automations[0]!.lastRun).toBe('2026-01-01T00:00:00Z');
+
+    const changedTrigger = updateWorkspaceAutomation(withBaseline, {
+      ruleId: id, ...VALID_RULE,
+      trigger: { ...VALID_RULE.trigger, threshold: 28 },
+      conditionMet: true, lastRun: '2020-01-01T00:00:00Z',
+    } as never);
+    expect(changedTrigger.automations[0]!.conditionMet).toBeUndefined();
+    expect(changedTrigger.automations[0]!.lastRun).toBe('2026-01-01T00:00:00Z');
+    expect(changedTrigger.automations[0]!.lastScheduleSlot).toBe('2026-01-01T18:00');
+
+    const disabled = toggleWorkspaceAutomation(changedTrigger, id);
+    expect(disabled.automations[0]!.enabled).toBe(false);
+    const enabled = toggleWorkspaceAutomation({
+      ...disabled, automations: [{ ...disabled.automations[0]!, conditionMet: true }],
+    }, id);
+    expect(enabled.automations[0]!.enabled).toBe(true);
+    expect(enabled.automations[0]!.conditionMet).toBeUndefined();
+  });
+
   it('disables dependent rules and prunes scene actions when device, scene or Core is removed', () => {
     let state = addWorkspaceAutomation(fullAutomationState(), VALID_RULE);
     const ruleId = state.automations[0]!.id;
@@ -100,7 +137,7 @@ describe('features/automations/WorkspaceAutomationCommands - validation and life
     const sceneId = state.scenes[0]!.id;
     state = addWorkspaceAutomation(state, {
       ...VALID_RULE, name: 'Scene Rule',
-      trigger: { type: 'device', sourceId: 'dev-dual', sourceLabel: 'Dual Relay', property: 'power', operator: 'is', threshold: true },
+      trigger: { type: 'device', sourceId: 'dev-dual', sourceLabel: 'Dual Relay', property: 'power', endpoint: '1', operator: 'is', threshold: true },
       action: { type: 'scene', targetId: sceneId, targetLabel: 'Evening', value: true },
     });
     expect(state.automations).toHaveLength(2);

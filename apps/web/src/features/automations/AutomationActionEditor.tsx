@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import type { AppState, AutomationAction, SceneAction } from '@ruangkit/contracts';
 import { listTuyaIrCodesRequest, listTuyaIrRemotesRequest } from '../../shared/infrastructure/authClient.ts';
@@ -128,6 +128,7 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
   const [codes, setCodes] = useState<Array<{ id: string; commandName: string }>>([]);
   const [libraryError, setLibraryError] = useState('');
   const [libraryLoading, setLibraryLoading] = useState(false);
+  const irRequestSeq = useRef(0);
 
   const targets = useMemo(() => listUiTargets(state), [state]);
   const eligibleTargets = useMemo(() => {
@@ -140,17 +141,20 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
   }, [targets, kind, targetQuery, state.scenes]);
   const selectedTarget = eligibleTargets.find((t) => t.id === targetId) ??
     targets.find((t) => t.id === targetId);
+  // Never fall back to the first function on multi-function targets; require explicit choice.
   const selectedFn = selectedTarget?.functions.find((f) =>
     `${f.capabilityId}:${f.endpoint ?? ''}` === functionId
-  ) ?? selectedTarget?.functions[0];
+  );
   const scenes = state.scenes;
 
   const chooseKind = (next: FunctionKind) => {
+    irRequestSeq.current += 1;
     setKind(next); setTargetId(''); setFunctionId(''); setTargetQuery('');
     setRemoteId(''); setCodeId(''); setRemotes([]); setCodes([]); setLibraryError('');
   };
 
   const chooseTarget = (target: UiTarget) => {
+    irRequestSeq.current += 1;
     setTargetId(target.id); setFunctionId(''); setRemoteId(''); setCodeId('');
     setRemotes([]); setCodes([]); setLibraryError('');
     if (kind === 'control' && target.functions.length === 1) {
@@ -172,14 +176,16 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
       setLibraryError('IR remote library unavailable.');
       return;
     }
+    const seq = ++irRequestSeq.current;
     setLibraryLoading(true); setLibraryError('');
     try {
       const res = await listTuyaIrRemotesRequest(token, device.coreId, device.tuyaDeviceId);
+      if (irRequestSeq.current !== seq) return;
       setRemotes(res.remotes ?? []);
     } catch {
-      setLibraryError('Could not load saved remotes. Retry to continue.');
+      if (irRequestSeq.current === seq) setLibraryError('Could not load saved remotes. Retry to continue.');
     } finally {
-      setLibraryLoading(false);
+      if (irRequestSeq.current === seq) setLibraryLoading(false);
     }
   };
 
@@ -187,15 +193,17 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
     if (!token || !selectedTarget) return;
     const coreId = state.devices.find((d) => d.id === selectedTarget.targetId)?.coreId;
     if (!coreId) { setLibraryError('IR remote library unavailable.'); return; }
+    const seq = ++irRequestSeq.current;
     setLibraryLoading(true); setLibraryError('');
     try {
       const res = await listTuyaIrCodesRequest(token, coreId, remote);
+      if (irRequestSeq.current !== seq) return;
       setCodes(res.codes ?? []);
       setCodeId('');
     } catch {
-      setLibraryError('Could not load saved commands. Retry to continue.');
+      if (irRequestSeq.current === seq) setLibraryError('Could not load saved commands. Retry to continue.');
     } finally {
-      setLibraryLoading(false);
+      if (irRequestSeq.current === seq) setLibraryLoading(false);
     }
   };
 
@@ -227,6 +235,7 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
       };
     }
     if (!draft) return;
+    irRequestSeq.current += 1;
     onChange([...actions, draft]);
     setComposing(false); setTargetId(''); setFunctionId(''); setTargetQuery('');
     setRemoteId(''); setCodeId(''); setRemotes([]); setCodes([]); setLibraryError('');
@@ -271,7 +280,7 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
         <button
           type="button"
           disabled={actions.length >= maxActions ||
-            (targets.every((t) => t.kind === 'ir' || t.functions.length === 0) && scenes.length === 0)}
+            (!targets.some((t) => t.kind === 'ir' || t.functions.length > 0) && scenes.length === 0)}
           onClick={() => setComposing(true)}
           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-xs font-semibold text-ink disabled:opacity-40"
         >
@@ -332,22 +341,24 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
             )}
           </div>
 
-          {kind === 'control' && selectedFn && (
+          {kind === 'control' && selectedTarget && (selectedFn || selectedTarget.functions.length > 1) && (
             <div className="space-y-2 pt-1 border-t border-border">
-              {selectedTarget && selectedTarget.functions.length > 1 && (
+              {selectedTarget.functions.length > 1 && (
                 <div className="flex flex-wrap gap-1.5">
                   {selectedTarget.functions.map((fn) => (
                     <button key={fn.id} type="button" onClick={() => chooseFunction(fn)}
                       aria-label={`Function ${fn.functionLabel}`}
                       className={`px-2 py-1 rounded-full text-[11px] border ${
-                        selectedFn.id === fn.id ? 'border-selected-border bg-selected text-ink' : 'border-border-strong text-ink-muted'
+                        selectedFn?.id === fn.id ? 'border-selected-border bg-selected text-ink' : 'border-border-strong text-ink-muted'
                       }`}>
                       {fn.functionLabel}
                     </button>
                   ))}
                 </div>
               )}
-              {selectedFn.valueType === 'boolean' ? (
+              {!selectedFn ? (
+                <p className="text-[11px] text-ink-muted">Choose a supported function.</p>
+              ) : selectedFn.valueType === 'boolean' ? (
                 <div className="flex gap-1.5">
                   {[true, false].map((option) => (
                     <button key={String(option)} type="button" onClick={() => setValue(option)}
@@ -359,10 +370,17 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
                   ))}
                 </div>
               ) : selectedFn.valueType === 'enum' ? (
-                <select aria-label="Function value" value={String(value)}
-                  onChange={(e) => setValue(e.target.value)} className={inputClass}>
-                  {(selectedFn.enumValues ?? []).map((option) => (
-                    <option key={String(option)} value={String(option)}>{String(option)}</option>
+                <select
+                  aria-label="Function value"
+                  value={String(selectedFn.enumValues?.findIndex((entry) => entry === value) ?? -1)}
+                  onChange={(e) => {
+                    const option = selectedFn.enumValues?.[Number(e.target.value)];
+                    if (option !== undefined) setValue(option);
+                  }}
+                  className={inputClass}
+                >
+                  {(selectedFn.enumValues ?? []).map((option, index) => (
+                    <option key={String(option)} value={String(index)}>{String(option)}</option>
                   ))}
                 </select>
               ) : (

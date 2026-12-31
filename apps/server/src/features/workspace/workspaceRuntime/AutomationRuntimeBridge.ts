@@ -31,6 +31,7 @@ export interface AutomationRuntimeHost {
 export class AutomationRuntimeBridge {
   readonly scheduler: AutomationScheduler;
   readonly context: AutomationExecutionContext;
+  private readonly lastObservationAt = new Map<string, number>();
 
   constructor(private readonly runtime: AutomationRuntimeHost) {
     this.context = {
@@ -77,25 +78,48 @@ export class AutomationRuntimeBridge {
     return { remoteLabel: remote.name, codeLabel: code.commandName };
   }
 
+  /** Returns true only for strictly newer authoritative ingress observations for the same rule/source. */
+  acceptFreshObservation(key: string, observedAtIso: string): boolean {
+    const ts = Date.parse(observedAtIso);
+    if (!Number.isFinite(ts)) return false;
+    const previous = this.lastObservationAt.get(key);
+    if (previous !== undefined && ts <= previous) return false;
+    if (this.lastObservationAt.size >= 4096) {
+      const cutoff = ts - 3_600_000;
+      for (const [entry, at] of this.lastObservationAt) {
+        if (at < cutoff) this.lastObservationAt.delete(entry);
+      }
+      while (this.lastObservationAt.size >= 4096) {
+        const oldest = this.lastObservationAt.keys().next().value;
+        if (oldest === undefined) break;
+        this.lastObservationAt.delete(oldest);
+      }
+    }
+    this.lastObservationAt.set(key, ts);
+    return true;
+  }
+
   evaluateObservations(
     userId: string,
     before: AppState,
     after: AppState,
-    traceparent: string
+    traceparent: string,
+    observedAtIso?: string
   ): Promise<AppState> {
     return evaluateObservationRules(before, after, userId, traceparent, {
       allowAutomationRun: (id, ruleId) => this.runtime.allowAutomationRun(id, ruleId),
+      acceptFreshObservation: (key, iso) => this.acceptFreshObservation(key, iso),
       context: this.context,
       executeActions: async (state, id, rule, trace, manual, context) =>
         this.executeRule(id, state, rule, trace, manual, context),
-    });
+    }, observedAtIso);
   }
 
-  queueObservationEvaluation(userId: string, before: AppState, traceparent: string): Promise<void> {
+  queueObservationEvaluation(userId: string, before: AppState, traceparent: string, observedAtIso?: string): Promise<void> {
     return this.runtime.withUserMutation(userId, async () => {
       const after = this.runtime.workspaceRepo.get(userId);
       if (!after) return;
-      const next = await this.evaluateObservations(userId, before, after, traceparent);
+      const next = await this.evaluateObservations(userId, before, after, traceparent, observedAtIso);
       this.runtime.workspaceRepo.set(userId, next);
       this.runtime.hub?.broadcastWorkspaceState(userId, next, traceparent);
     });
