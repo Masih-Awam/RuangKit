@@ -18,7 +18,8 @@ use rusqlite::OptionalExtension;
 use secrecy::SecretString;
 use serde_json::{json, Value};
 
-use super::cloud::{parse_tuya_commands, tuya_cloud_client};
+use super::cloud::parse_tuya_commands;
+use super::tuya_cloud_sync::{sync_inner_options, SyncOptions};
 
 pub(crate) async fn tuya_cloud_configure(
     State(state): State<AppState>,
@@ -86,6 +87,38 @@ pub(crate) async fn tuya_cloud_configure(
         }
     };
     let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true) as i64;
+    let local_daily_budget = match body.get("localDailyBudget") {
+        None => None,
+        Some(value) => match value.as_u64() {
+            Some(value) if value <= 1_000_000 => Some(value as i64),
+            _ => return problem_typed(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid local request budget",
+                "localDailyBudget must be an integer between 0 and 1000000 (0 disables the cap)",
+                &traceparent,
+                "TUYA_INVALID_REQUEST",
+                "configure",
+                false,
+            ),
+        },
+    };
+    let refresh_cooldown_seconds = match body.get("refreshCooldownSeconds") {
+        None => None,
+        Some(value) => match value.as_u64() {
+            Some(value) if value <= 3600 => Some(value as i64),
+            _ => {
+                return problem_typed(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Invalid refresh cooldown",
+                    "refreshCooldownSeconds must be an integer between 0 and 3600",
+                    &traceparent,
+                    "TUYA_INVALID_REQUEST",
+                    "configure",
+                    false,
+                )
+            }
+        },
+    };
     let _config_guard = state
         .command_locks
         .lock_for("tuya-cloud-config")
@@ -123,14 +156,16 @@ pub(crate) async fn tuya_cloud_configure(
     }
     let persist = (|| -> Result<(), String> {
         db.execute(
-            "INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default',?1,?2,?3,?4,?5,'configured',1,?6) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,enabled=excluded.enabled,last_sync_status=CASE WHEN tuya_cloud_config.last_sync_status='ready' THEN 'ready' ELSE 'configured' END,last_error_code=NULL,last_error_message=NULL,config_revision=COALESCE(tuya_cloud_config.config_revision,0)+1,updated_at=excluded.updated_at",
+            "INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at,local_daily_budget,refresh_cooldown_seconds) VALUES('default',?1,?2,?3,?4,?5,'configured',1,?6,NULLIF(?7,0),COALESCE(?8,5)) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,enabled=excluded.enabled,last_sync_status=CASE WHEN tuya_cloud_config.last_sync_status='ready' THEN 'ready' ELSE 'configured' END,last_error_code=NULL,last_error_message=NULL,config_revision=COALESCE(tuya_cloud_config.config_revision,0)+1,updated_at=excluded.updated_at,local_daily_budget=CASE WHEN ?7 IS NOT NULL THEN NULLIF(?7,0) ELSE tuya_cloud_config.local_daily_budget END,refresh_cooldown_seconds=CASE WHEN ?8 IS NOT NULL THEN ?8 ELSE tuya_cloud_config.refresh_cooldown_seconds END",
             rusqlite::params![
                 region,
                 client_id,
                 encrypted_secret,
                 body.get("uid").and_then(Value::as_str).unwrap_or(""),
                 enabled,
-                now_iso()
+                now_iso(),
+                local_daily_budget,
+                refresh_cooldown_seconds
             ],
         )
         .map_err(|error| error.to_string())?;
@@ -180,6 +215,7 @@ pub(crate) async fn tuya_cloud_configure(
         );
     }
     drop(db);
+    state.cloud_policy.clear_for_config_change(&state).await;
     drop(_config_guard);
     Json(json!({
         "ok": true,
@@ -200,19 +236,27 @@ pub(crate) async fn tuya_cloud_sync(
     State(state): State<AppState>,
     Extension(trace): Extension<TraceContext>,
 ) -> Response {
-    let traceparent = trace.traceparent.clone();
-    let diagnostics = match sync_inner(&state, &traceparent).await {
-        Ok(diagnostics) => diagnostics,
-        Err(response) => return response,
-    };
-    match cloud_sync_result(&state, &traceparent).await {
-        Ok(mut value) => {
-            value["diagnostics"] = json!(diagnostics);
-            value["specificationWarnings"] = json!(diagnostics.len());
-            Json(value).into_response()
-        }
+    run_cloud_sync_response(state, trace.traceparent, SyncOptions::default()).await
+}
+
+pub(crate) async fn run_cloud_sync_response(
+    state: AppState,
+    traceparent: String,
+    options: SyncOptions,
+) -> Response {
+    let response = match sync_inner_options(&state, &traceparent, options).await {
+        Ok(diagnostics) => match cloud_sync_result(&state, &traceparent).await {
+            Ok(mut value) => {
+                value["diagnostics"] = json!(diagnostics);
+                value["specificationWarnings"] = json!(diagnostics.len());
+                Json(value).into_response()
+            }
+            Err(response) => response,
+        },
         Err(response) => response,
-    }
+    };
+    crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
+    response
 }
 
 async fn cloud_sync_result(state: &AppState, trace: &str) -> Result<Value, Response> {
@@ -317,8 +361,6 @@ pub(crate) fn query_cloud_devices(db: &rusqlite::Connection) -> Result<Vec<Value
     }
     Ok(devices)
 }
-
-use super::tuya_cloud_sync::sync_inner;
 
 pub(crate) async fn tuya_cloud_command(
     State(state): State<AppState>,
@@ -492,7 +534,7 @@ pub(crate) async fn tuya_cloud_command(
         }
         revision
     };
-    let (client, _, _) = match tuya_cloud_client(&state).await {
+    let handle = match state.cloud_policy.client(&state).await {
         Ok(value) => value,
         Err(error) => {
             return (
@@ -506,6 +548,7 @@ pub(crate) async fn tuya_cloud_command(
                 .into_response()
         }
     };
+    let client = std::sync::Arc::clone(&handle.client);
     {
         let db = state.db.lock().await;
         if crate::registry::cloud_config_revision(&db).ok().flatten() != revision {
@@ -521,7 +564,15 @@ pub(crate) async fn tuya_cloud_command(
         }
     }
     drop(config_guard);
-    match client.send_commands(device_id, &commands).await {
+    let send_result = client.send_commands(device_id, &commands).await;
+    if let Err(error) = &send_result {
+        state
+            .cloud_policy
+            .note_tuya_error(&state, &handle, error)
+            .await;
+    }
+    crate::runtime::tuya_cloud_policy::flush_usage(&state).await;
+    match send_result {
         Ok(()) => {
             {
                 let db = state.db.lock().await;
@@ -566,7 +617,10 @@ pub(crate) async fn tuya_cloud_command(
                 },
             )
             .await;
-            let status = if matches!(&error, TuyaCloudError::RateLimited) {
+            let status = if matches!(
+                &error,
+                TuyaCloudError::RateLimited { .. } | TuyaCloudError::PolicyBlocked(_)
+            ) {
                 StatusCode::TOO_MANY_REQUESTS
             } else if matches!(&error, TuyaCloudError::Region) {
                 StatusCode::BAD_REQUEST
@@ -640,6 +694,10 @@ pub(crate) async fn cloud_status(
         Some(status) if status.last_sync_status == "error" => ("degraded", "error"),
         Some(_) => ("degraded", "configured"),
     };
+    drop(db);
+    let usage = crate::runtime::tuya_cloud_policy::usage_summary(&state)
+        .await
+        .unwrap_or(Value::Null);
     Json(json!({
         "adapter": "tuya_cloud",
         "configured": status.as_ref().is_some_and(|value| value.configured),
@@ -660,6 +718,12 @@ pub(crate) async fn cloud_status(
             "lastCommandErrorCode": status.as_ref().and_then(|value| value.last_command_error_code.clone()),
         },
         "pulsarStatus": "disconnected",
+        "requestUsage": usage.clone(),
+        "lastRefreshAt": usage.get("lastRefreshAt").cloned().unwrap_or(Value::Null),
+        "lastSuccessfulRefreshAt": usage.get("lastSuccessfulRefreshAt").cloned().unwrap_or(Value::Null),
+        "lastRefreshErrorCode": usage.get("lastRefreshErrorCode").cloned().unwrap_or(Value::Null),
+        "retryAfterUntil": usage.get("retryAfterUntil").cloned().unwrap_or(Value::Null),
+        "exhaustedCode": usage.get("exhaustedCode").cloned().unwrap_or(Value::Null),
     }))
     .into_response()
 }

@@ -1,9 +1,58 @@
-import { AppError } from '../../domain/errors.ts';
-import type { IRuangKitCoreClient } from '../../domain/ports.ts';
-import type { Device, TuyaMappedCapability } from '@ruangkit/contracts';
+import { AppError } from './errors.ts';
+import type { IRuangKitCoreClient } from './ports.ts';
+import { nowIso } from '@ruangkit/contracts';
+import type { AppState, CoreCommandSubmission, Device, TuyaCommandStatus, TuyaMappedCapability } from '@ruangkit/contracts';
 
 const TUYA_IR_PROFILE = 'wifi_system_dp201_202_v1';
 const CANONICAL_ID = /^d_[A-Za-z0-9_-]+$/;
+
+export interface TuyaControlOutcome {
+  command: CoreCommandSubmission;
+  capability: string;
+}
+
+export function isTuyaControlDevice(device: Device): boolean {
+  return Boolean(device.tuyaDeviceId) ||
+    device.tuyaMode !== undefined ||
+    device.protocol === 'tuya_local' ||
+    device.protocol === 'tuya_cloud';
+}
+
+function normalizeSubmission(raw: CoreCommandSubmission | null | undefined): CoreCommandSubmission {
+  if (!raw || typeof raw !== 'object') return { status: 'accepted' };
+  return raw;
+}
+
+export function applyTuyaCommandSubmission(
+  state: AppState,
+  deviceId: string,
+  kind: 'switch' | 'level',
+  desiredValue: boolean | number,
+  outcome: TuyaControlOutcome,
+): AppState {
+  const command = normalizeSubmission(outcome.command);
+  const status = typeof command.status === 'string' && command.status ? command.status : 'accepted';
+  const nextStatus: TuyaCommandStatus = {
+    ...(command.id ? { id: command.id } : {}),
+    ...(command.requestId ? { requestId: command.requestId } : {}),
+    capability: outcome.capability,
+    kind,
+    desiredValue,
+    status,
+    pending: status === 'accepted' || status === 'dispatched' || status === 'pending',
+    submittedAt: command.createdAt || nowIso(),
+    ...(command.errorCode ? { errorCode: command.errorCode } : {}),
+    ...(command.errorStage ? { errorStage: command.errorStage } : {}),
+    ...(command.errorKind ? { errorKind: command.errorKind } : {}),
+    ...(command.error ? { error: command.error } : {}),
+  };
+  return {
+    ...state,
+    devices: state.devices.map((device) =>
+      device.id === deviceId ? { ...device, tuyaCommand: nextStatus } : device
+    ),
+  };
+}
 
 function isWritableProperty(cap: TuyaMappedCapability): boolean {
   return (
@@ -78,7 +127,7 @@ export async function sendTuyaSwitchControl(
   device: Device,
   nextOn: boolean,
   traceparent: string
-): Promise<void> {
+): Promise<TuyaControlOutcome> {
   const source = controlSource(device);
   if (device.coreId !== core.id || device.tuyaCanonicalCoreId !== core.id) {
     throw new AppError(409, 'Tuya control unavailable', 'Tuya control requires a canonical device owned by this Core.', 'tuya-control-unmapped');
@@ -93,7 +142,8 @@ export async function sendTuyaSwitchControl(
       'tuya-control-unmapped'
     );
   }
-  await core.sendDeviceCommand(device.tuyaCanonicalDeviceId!, capability.id, nextOn, traceparent);
+  const command = await core.sendDeviceCommand(device.tuyaCanonicalDeviceId!, capability.id, nextOn, traceparent);
+  return { command: normalizeSubmission(command), capability: capability.id };
 }
 
 export async function sendTuyaLevelControl(
@@ -101,7 +151,7 @@ export async function sendTuyaLevelControl(
   device: Device,
   level: number,
   traceparent: string
-): Promise<void> {
+): Promise<TuyaControlOutcome> {
   const source = controlSource(device);
   if (device.coreId !== core.id || device.tuyaCanonicalCoreId !== core.id) {
     throw new AppError(409, 'Tuya control unavailable', 'Tuya control requires a canonical device owned by this Core.', 'tuya-control-unmapped');
@@ -125,5 +175,6 @@ export async function sendTuyaLevelControl(
     value = capability.min + (level / 100) * (capability.max - capability.min);
     if (capability.valueType === 'integer' || (capability.step ?? 0) >= 1) value = Math.round(value);
   }
-  await core.sendDeviceCommand(device.tuyaCanonicalDeviceId!, capability.id, value, traceparent);
+  const command = await core.sendDeviceCommand(device.tuyaCanonicalDeviceId!, capability.id, value, traceparent);
+  return { command: normalizeSubmission(command), capability: capability.id };
 }

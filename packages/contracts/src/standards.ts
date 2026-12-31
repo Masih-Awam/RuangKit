@@ -134,6 +134,7 @@ export const WS_CLIENT_ACTIONS = [
   'zigbee:permit-join',
   'tuya:cloud:configure',
   'tuya:cloud:sync',
+  'tuya:cloud:refresh',
   'tuya:local:connect',
   'tuya:local:discover',
   'tuya:mode:switch',

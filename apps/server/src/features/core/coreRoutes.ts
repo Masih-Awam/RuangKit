@@ -163,6 +163,59 @@ function registerIrProxy(
   });
 }
 
+type CloudProxyMethod = 'GET' | 'POST';
+
+function coreCloudPath(raw: string): string {
+  if (!raw.startsWith('/api/v1/tuya/cloud/') || raw.includes('..')) {
+    throw new Error('Invalid Core Cloud proxy path');
+  }
+  return raw;
+}
+
+async function requireOwnedCoreAdmin(
+  req: TracedRequest,
+  res: Response,
+  deps: CoreRouteDeps
+): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
+  const user = deps.auth.authenticateBearer(extractBearer(req));
+  if (!user) {
+    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+    return null;
+  }
+  if (user.role !== 'Administrator') {
+    sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
+    return null;
+  }
+  return requireOwnedCore(req, res, deps);
+}
+
+function registerCloudProxy(
+  app: Express,
+  deps: CoreRouteDeps,
+  method: CloudProxyMethod,
+  route: string,
+  corePath: (req: TracedRequest) => string,
+  bodyOf: (req: TracedRequest) => unknown
+): void {
+  app[method.toLowerCase() as 'get' | 'post'](route, async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const path = coreCloudPath(corePath(traced));
+      const result = await owned.client.tuyaCloudRequest(
+        method,
+        path,
+        method === 'GET' ? undefined : bodyOf(traced),
+        traced.traceparent!
+      );
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
 export function registerTuyaIrRoutes(app: Express, deps: CoreRouteDeps): void {
   const req = (r: TracedRequest, name: string) => encodeURIComponent(String(r.params[name] || ''));
   registerIrProxy(
@@ -289,6 +342,111 @@ export function registerTuyaIrRoutes(app: Express, deps: CoreRouteDeps): void {
     'GET',
     '/api/cores/:coreId/tuya/ir/commands/:commandId',
     (r) => `/api/v1/commands/${req(r, 'commandId')}`,
+    () => undefined
+  );
+  app.post('/api/cores/:coreId/tuya/ir/export', async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req as TracedRequest, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const result = await owned.client.tuyaIrRequest(
+        'POST',
+        coreIrPath('/api/v1/tuya/local/ir/export'),
+        traced.body,
+        traced.traceparent!
+      );
+      res
+        .status(result.status)
+        .set('Content-Type', 'application/json; charset=utf-8')
+        .set('Content-Disposition', 'attachment; filename="ruangkit-ir-library.ruangkit-ir.json"')
+        .set('Cache-Control', 'no-store')
+        .set('Pragma', 'no-cache')
+        .set('X-Content-Type-Options', 'nosniff')
+        .send(JSON.stringify(result.data));
+    } catch (err) {
+      next(err);
+    }
+  });
+  app.post('/api/cores/:coreId/tuya/ir/import', async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req as TracedRequest, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const result = await owned.client.tuyaIrRequest(
+        'POST',
+        coreIrPath('/api/v1/tuya/local/ir/import'),
+        traced.body,
+        traced.traceparent!
+      );
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+  app.post('/api/cores/:coreId/tuya/ir/import/preview', async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req as TracedRequest, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const result = await owned.client.tuyaIrRequest(
+        'POST',
+        coreIrPath('/api/v1/tuya/local/ir/import/preview'),
+        traced.body,
+        traced.traceparent!
+      );
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+export function registerTuyaCloudRoutes(app: Express, deps: CoreRouteDeps): void {
+  registerCloudProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/cloud/sync',
+    () => '/api/v1/tuya/cloud/sync',
+    (r) => r.body ?? {}
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/cloud/refresh',
+    (r) => {
+      const body = r.body && typeof r.body === 'object' ? r.body as Record<string, unknown> : {};
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+      return `/api/v1/tuya/cloud/devices/${encodeURIComponent(deviceId)}/refresh`;
+    },
+    (r) => {
+      const body = r.body && typeof r.body === 'object' ? r.body as Record<string, unknown> : {};
+      return { force: body.force === true };
+    }
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/cloud/verify',
+    () => '/api/v1/tuya/cloud/verify',
+    (r) => r.body ?? {}
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/cloud/usage',
+    () => '/api/v1/tuya/cloud/usage',
+    () => undefined
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/cloud/status',
+    () => '/api/v1/tuya/cloud/status',
     () => undefined
   );
 }

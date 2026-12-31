@@ -62,7 +62,13 @@ pub(crate) fn cloud_failure(error: crate::tuya_cloud::TuyaCloudError) -> Dispatc
     let message = error.safe_message();
     if error.write_may_be_sent() {
         DispatchFailure::unknown_outcome(code, stage, message)
-    } else if error.retryable() || matches!(error, crate::tuya_cloud::TuyaCloudError::Region) {
+    } else if error.retryable()
+        || matches!(
+            error,
+            crate::tuya_cloud::TuyaCloudError::Region
+                | crate::tuya_cloud::TuyaCloudError::PolicyBlocked(_)
+        )
+    {
         DispatchFailure::not_sent(code, stage, message)
     } else {
         DispatchFailure::rejected(code, stage, message)

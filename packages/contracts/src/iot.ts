@@ -33,6 +33,62 @@ export interface Room {
   mapY: number;
 }
 
+export interface TuyaCommandStatus {
+  id?: string;
+  requestId?: string;
+  capability: string;
+  kind: 'switch' | 'level';
+  desiredValue: boolean | number;
+  status: string;
+  pending: boolean;
+  submittedAt: string;
+  errorCode?: string;
+  errorStage?: string;
+  errorKind?: string;
+  error?: string;
+}
+
+export interface TuyaCloudCategoryUsage {
+  attempts: number;
+  failures: number;
+  blocked: number;
+  coalesced: number;
+  lastAttemptAt?: string | null;
+}
+
+export interface TuyaCloudUsageWindow {
+  attempts: number;
+  failures: number;
+  blocked: number;
+  coalesced: number;
+  lastAttemptAt?: string | null;
+  byCategory: Record<string, TuyaCloudCategoryUsage>;
+}
+
+export interface TuyaCloudRequestUsage {
+  configured?: boolean;
+  configRevision?: number;
+  manualOnly: boolean;
+  localEstimate: boolean;
+  note: string;
+  today?: TuyaCloudUsageWindow | null;
+  month?: TuyaCloudUsageWindow | null;
+  budget?: {
+    dailyLimit: number;
+    used: number;
+    remaining: number;
+    exhausted: boolean;
+  } | null;
+  refreshCooldownSeconds?: number;
+  retryAfterUntil?: string | null;
+  exhaustedCode?: string | null;
+  blockedReason?: string | null;
+  lastRefreshAt?: string | null;
+  lastSuccessfulRefreshAt?: string | null;
+  lastRefreshErrorCode?: string | null;
+  lastRefreshErrorAt?: string | null;
+}
+
 export interface TuyaMappedCapability {
   id: string;
   endpoint?: string;
@@ -82,6 +138,7 @@ export interface Device {
   tuyaIrProfile?: string;
   tuyaIrCapable?: boolean;
   tuyaCapabilities?: TuyaMappedCapability[];
+  tuyaCommand?: TuyaCommandStatus;
   coreId?: string;
   coreManaged?: boolean;
   traceparent?: string;
@@ -231,6 +288,12 @@ export interface TuyaConnectionState {
   discoveredLan: TuyaDiscoveredLanDevice[];
   lastSyncIso?: string;
   error?: string;
+  requestUsage?: TuyaCloudRequestUsage;
+  lastRefreshAt?: string | null;
+  lastSuccessfulRefreshAt?: string | null;
+  lastRefreshErrorCode?: string | null;
+  retryAfterUntil?: string | null;
+  exhaustedCode?: string | null;
 }
 
 export interface ZigbeeBridgeConfig {

@@ -5,6 +5,7 @@ import {
 } from '@ruangkit/contracts';
 import type {
   CoreCloudMqttStatus,
+  CoreCommandSubmission,
   CoreConnectionState,
   CoreLogEntry,
   CoreNode,
@@ -29,6 +30,13 @@ import type {
   TuyaLocalDataEvent,
   TuyaLocalDeviceConfig,
 } from '../domain/ports.ts';
+import {
+  refreshTuyaCloudDeviceRequest,
+  sendCanonicalDeviceCommand,
+  tuyaCloudHttpRequest,
+  tuyaIrHttpRequest,
+  verifyTuyaCloudRequest,
+} from './coreClient/tuyaRequests.ts';
 import { createPinnedPublicDispatcher, isValidCoreKey, validateCoreUrl, validateResolvedPublicHost, validateTuyaLocalIp } from './envConfig.ts';
 import { CoreClientBase } from './coreClient/base.ts';
 import {
@@ -539,6 +547,9 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       clientId: config.clientId.trim(),
       clientSecret: config.clientSecret.trim(),
       uid: config.uid?.trim() || undefined,
+      ...(config.enabled !== undefined ? { enabled: config.enabled } : {}),
+      ...(config.localDailyBudget !== undefined ? { localDailyBudget: config.localDailyBudget } : {}),
+      ...(config.refreshCooldownSeconds !== undefined ? { refreshCooldownSeconds: config.refreshCooldownSeconds } : {}),
     };
     if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:cloud:configure', body, traceparent);
@@ -721,36 +732,24 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
-  async sendDeviceCommand(canonicalDeviceId: string, capabilityId: string, value: unknown, traceparent = createTraceparent()): Promise<void> {
-    if (!this.httpBaseUrl) throw new AppError(400, 'Core HTTP Required', 'Canonical device commands require direct Core HTTP transport.', 'core-unconfigured');
-    await this.request<unknown>('POST', `/api/v1/devices/${encodeURIComponent(canonicalDeviceId)}/command`, traceparent, {
-      requestId: `devcmd_${crypto.randomUUID().replace(/-/g, '')}`,
-      capability: capabilityId,
-      value,
-    }, 15_000);
+  async sendDeviceCommand(canonicalDeviceId: string, capabilityId: string, value: unknown, traceparent = createTraceparent()): Promise<CoreCommandSubmission> {
+    return sendCanonicalDeviceCommand((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), canonicalDeviceId, capabilityId, value, traceparent);
   }
 
-  async tuyaIrRequest<T>(
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
-    path: string,
-    body: unknown,
-    traceparent = createTraceparent()
-  ): Promise<{ status: number; data: T }> {
-    if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
-      throw new AppError(
-        400,
-        'Core HTTP Required',
-        'Tuya Local IR management requires direct Core HTTP transport.',
-        'core-unconfigured'
-      );
-    }
-    return this.request<T>(
-      method,
-      path,
-      traceparent,
-      method === 'GET' || method === 'DELETE' ? undefined : body,
-      20_000
-    );
+  async tuyaIrRequest<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body: unknown, traceparent = createTraceparent()): Promise<{ status: number; data: T; latencyMs: number }> {
+    return tuyaIrHttpRequest<T>((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), method, path, body, traceparent);
+  }
+
+  async tuyaCloudRequest<T>(method: 'GET' | 'POST', path: string, body: unknown, traceparent = createTraceparent()): Promise<{ status: number; data: T }> {
+    return tuyaCloudHttpRequest<T>((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), method, path, body, traceparent);
+  }
+
+  async refreshTuyaCloudDevice(canonicalDeviceId: string, options: { force?: boolean }, traceparent = createTraceparent()): Promise<unknown> {
+    return refreshTuyaCloudDeviceRequest((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), canonicalDeviceId, options, traceparent);
+  }
+
+  async verifyTuyaCloud(options: { force?: boolean }, traceparent = createTraceparent()): Promise<unknown> {
+    return verifyTuyaCloudRequest((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), options, traceparent);
   }
 
   async permitZigbeeJoin(seconds: number, traceparent = createTraceparent()): Promise<void> {

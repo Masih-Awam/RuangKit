@@ -11,6 +11,9 @@ use std::time::Duration;
 #[path = "tuya_ir_ops.rs"]
 mod ir_ops;
 
+#[path = "tuya_cloud_ops.rs"]
+mod cloud_ops;
+
 fn print_tuya_help(out: &mut dyn Write) -> CliResult<()> {
     writeln!(
         out,
@@ -22,12 +25,16 @@ fn print_tuya_help(out: &mut dyn Write) -> CliResult<()> {
   tuya local dps <deviceId> <dpIndex> <json-value>\n\
   tuya local ir learn <canonicalDeviceId> --remote NAME --command NAME [--timeout SECONDS] [--overwrite]\n\
   tuya local ir list <canonicalDeviceId>\n\
+  tuya local ir export <canonicalDeviceId> --output <file|-> [--remote NAME] [--command NAME] [--force]\n\
+  tuya local ir import <canonicalDeviceId> --input <file|-> [--dry-run] [--on-conflict reject|skip|overwrite]\n\
   tuya local ir send <commandId> [--request-id ID]\n\
   tuya local ir delete <commandId>\n\
   tuya local ir operation <operationId> | cancel <operationId>\n\
-  tuya cloud status | devices | diagnostics\n\
-  tuya cloud configure --client-id ID [--client-secret-file PATH] [--region REGION] [--uid UID] [--disable]\n\
-  tuya cloud sync\n\
+  tuya cloud status | devices | diagnostics | usage (local cache/counters, zero vendor API requests)\n\
+  tuya cloud configure --client-id ID [--client-secret-file PATH] [--region REGION] [--uid UID] [--daily-budget N] [--refresh-cooldown-seconds N] [--disable]\n\
+  tuya cloud sync [--force] [--refresh-specs] (explicit manual vendor inventory/spec request)\n\
+  tuya cloud refresh <canonicalDeviceId> [--force] (explicit manual single-device status request)\n\
+  tuya cloud verify [--force] (explicit manual auth verification; cached token may avoid a request)\n\
   tuya cloud command <nativeId> <code> <json-value>\n\
 Legacy aliases: tuya status, tuya cloud-sync, tuya discover, tuya connect, tuya dps, tuya disconnect.\n\
 Local key: use --local-key-file (or TUYA_LOCAL_KEY) or explicit --import-cloud-key from already encrypted Cloud inventory; no implicit Cloud fallback.\n\
@@ -285,7 +292,7 @@ async fn dps_command(rest: &[String], stdout: &mut dyn Write) -> CliResult<()> {
 async fn local_ir_command(rest: &[String], stdout: &mut dyn Write) -> CliResult<()> {
     let Some(action) = rest.first().map(String::as_str) else {
         return usage(
-            "tuya local ir requires learn|list|send|delete|operation|cancel|remotes|codes",
+            "tuya local ir requires learn|list|export|import|send|delete|operation|cancel|remotes|codes",
         );
     };
     let args = &rest[1..];
@@ -470,6 +477,7 @@ async fn local_ir_command(rest: &[String], stdout: &mut dyn Write) -> CliResult<
         "operation" | "cancel" | "remediate" => {
             ir_ops::handle_ir_operation_action(action, args, stdout).await
         }
+        "export" | "import" => ir_ops::handle_ir_transfer_action(action, args, stdout).await,
         "remotes" | "codes" => {
             if action == "remotes" {
                 match args.first().map(String::as_str) {
@@ -646,74 +654,6 @@ async fn local_command(args: &[String], stdout: &mut dyn Write) -> CliResult<()>
     }
 }
 
-async fn cloud_command(args: &[String], stdout: &mut dyn Write) -> CliResult<()> {
-    let Some(action) = args.first().map(String::as_str) else {
-        return usage("tuya cloud requires status|configure|sync|devices|diagnostics|command");
-    };
-    let rest = &args[1..];
-    match action {
-        "status" => {
-            let parsed = ParsedArgs::parse(rest, &[], &[])?;
-            parsed.require_positionals("tuya cloud status", 0)?;
-            get_json("/api/v1/tuya/cloud/status", stdout).await
-        }
-        "devices" => {
-            let parsed = ParsedArgs::parse(rest, &[], &[])?;
-            parsed.require_positionals("tuya cloud devices", 0)?;
-            get_json("/api/v1/tuya/cloud/devices", stdout).await
-        }
-        "diagnostics" => {
-            let parsed = ParsedArgs::parse(rest, &[], &[])?;
-            parsed.require_positionals("tuya cloud diagnostics", 0)?;
-            get_json("/api/v1/tuya/cloud/diagnostics", stdout).await
-        }
-        "configure" => {
-            let parsed = ParsedArgs::parse(
-                rest,
-                &["--client-id", "--client-secret-file", "--region", "--uid"],
-                &["--disable"],
-            )?;
-            parsed.require_positionals("tuya cloud configure", 0)?;
-            let Some(client_id) = parsed.value("--client-id") else {
-                return usage("tuya cloud configure requires --client-id");
-            };
-            let secret = credential_from(&parsed, "--client-secret-file", "TUYA_CLIENT_SECRET")?
-                .ok_or_else(|| super::UsageError("tuya cloud configure requires --client-secret-file or TUYA_CLIENT_SECRET (never plaintext arguments)".into()))?;
-            let mut body = json!({
-                "clientId": client_id,
-                "clientSecret": secret,
-                "region": parsed.value("--region").unwrap_or("sg"),
-                "enabled": !parsed.has("--disable"),
-            });
-            if let Some(uid) = parsed.value("--uid") {
-                body["uid"] = json!(uid);
-            }
-            post_json("POST", "/api/v1/tuya/cloud/configure", body, stdout).await
-        }
-        "sync" => {
-            let parsed = ParsedArgs::parse(rest, &[], &[])?;
-            parsed.require_positionals("tuya cloud sync", 0)?;
-            post_json("POST", "/api/v1/tuya/cloud/sync", json!({}), stdout).await
-        }
-        "command" => {
-            let parsed = ParsedArgs::parse(rest, &[], &[])?;
-            let pos = parsed.require_positionals("tuya cloud command", 3)?;
-            validate_tuya_id(&pos[0])?;
-            let value: Value = serde_json::from_str(&pos[2]).map_err(|error| {
-                super::UsageError(format!("invalid JSON value '{}': {error}", pos[2]))
-            })?;
-            post_json(
-                "POST",
-                "/api/v1/tuya/cloud/command",
-                json!({"deviceId": pos[0], "commands": [{"code": pos[1], "value": value}]}),
-                stdout,
-            )
-            .await
-        }
-        other => usage(format!("unknown tuya cloud subcommand: {other}")),
-    }
-}
-
 pub(crate) async fn tuya_command(
     args: &[String],
     stdout: &mut dyn Write,
@@ -729,7 +669,7 @@ pub(crate) async fn tuya_command(
     let rest = &args[1..];
     match action {
         "local" => local_command(rest, stdout).await,
-        "cloud" => cloud_command(rest, stdout).await,
+        "cloud" => cloud_ops::cloud_command(rest, stdout).await,
         "status" => {
             let parsed = ParsedArgs::parse(rest, &[], &[])?;
             parsed.require_positionals("tuya status", 0)?;

@@ -10,9 +10,15 @@ use std::path::Path;
 use std::sync::Arc;
 use tower::ServiceExt;
 
+static CLOUD_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn test_state() -> AppState {
-    let secrets = Arc::new(SecretStore::from_environment(true).unwrap());
-    let db = crate::persistence::open_with_secrets(Path::new(":memory:"), &secrets).unwrap();
+    test_state_at(Path::new(":memory:"))
+}
+
+fn test_state_at(path: &Path) -> AppState {
+    let secrets = Arc::new(SecretStore::from_environment(path == Path::new(":memory:")).unwrap());
+    let db = crate::persistence::open_with_secrets(path, &secrets).unwrap();
     let core_id = crate::registry::ensure_core_id(&db).unwrap();
     let (events, _) = tokio::sync::broadcast::channel(64);
     AppState {
@@ -21,7 +27,7 @@ fn test_state() -> AppState {
             port: 0,
             token: secrecy::SecretString::new("admin-token-0123456789abcdef".into()),
             name: "http-test".into(),
-            db_path: std::path::PathBuf::from(":memory:"),
+            db_path: path.to_path_buf(),
             cloud_mqtt_url: None,
             cloud_mqtt_username: None,
             cloud_mqtt_password: None,
@@ -50,6 +56,7 @@ fn test_state() -> AppState {
         command_locks: Arc::new(crate::command::CommandLocks::default()),
         device_arbiter: Arc::new(crate::runtime::operations::DeviceArbiter::default()),
         northbound: Arc::new(tokio::sync::Mutex::new(None)),
+        cloud_policy: Arc::new(crate::runtime::tuya_cloud_policy::CloudPolicy::default()),
         shutdown: tokio_util::sync::CancellationToken::new(),
     }
 }
@@ -585,6 +592,12 @@ mod cloud_http_race;
 
 #[path = "api/surface_sentinel.rs"]
 mod surface_sentinel;
+
+#[path = "api/cloud_manual.rs"]
+mod cloud_manual;
+
+#[path = "api/tuya_ir_transfer.rs"]
+mod tuya_ir_transfer;
 
 #[tokio::test]
 async fn cloud_account_change_invalidates_inventory_specs_and_stale_dispatch() {

@@ -230,7 +230,7 @@ pub fn delete_ir_remote(db: &Connection, id: &str) -> Result<IrRemoteView, Strin
     }
 }
 
-fn validate_code_fields(
+pub(super) fn validate_code_fields(
     command_name: &str,
     encoding_format: &str,
     raw_code: &str,

@@ -192,3 +192,143 @@ describe('server/application/WorkspaceUseCases - canonical Tuya control', () => 
     db.close();
   });
 });
+
+describe('server/application/WorkspaceUseCases - I1 observed state authority', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('does not optimistically change Tuya observation state or timestamps on toggle, level, group or rule', async () => {
+    const core = makeMockCoreClient();
+    const { uc, wsRepo, db } = setupWorkspace([core]);
+    uc.getOrCreateWorkspace('u1');
+    const localCanonical = 'd_dddddddddddddddddddddddd';
+    const cloudCanonical = 'd_eeeeeeeeeeeeeeeeeeeeeeee';
+    const commands = [
+      { id: 'cmd_1', requestId: 'req_1', status: 'accepted', createdAt: '2026-01-01T00:00:05.000Z' },
+      { id: 'cmd_2', requestId: 'req_2', status: 'failed', errorCode: 'TUYA_COMMAND_REJECTED', errorKind: 'rejected', createdAt: '2026-01-01T00:00:06.000Z' },
+      { id: 'cmd_3', requestId: 'req_3', status: 'unknown', errorCode: 'TUYA_UNKNOWN_OUTCOME', errorKind: 'unknown_outcome', createdAt: '2026-01-01T00:00:07.000Z' },
+      { id: 'cmd_4', requestId: 'req_4', status: 'accepted', createdAt: '2026-01-01T00:00:08.000Z' },
+      { id: 'cmd_5', requestId: 'req_5', status: 'accepted', createdAt: '2026-01-01T00:00:09.000Z' },
+    ];
+    vi.mocked(core.sendDeviceCommand).mockImplementation(async () => commands.shift() ?? { status: 'accepted' });
+    const caps = [
+      { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', deviceClass: 'switch' },
+      { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+    ];
+    const observedLocalAt = '2026-01-01T00:00:01.000Z';
+    const observedCloudAt = '2026-01-01T00:00:02.000Z';
+    uc.handleCoreSnapshot('core-1', snapshot({
+      tuyaDevices: [local({
+        deviceId: 'local-observed',
+        canonicalDeviceId: localCanonical,
+        capabilities: caps,
+        dps: { '1': false },
+        lastSuccessAt: observedLocalAt,
+      })],
+      tuyaCloudDevices: [cloud({
+        id: 'cloud-observed',
+        canonicalDeviceId: cloudCanonical,
+        capabilities: caps,
+        status: [{ code: 'switch_1', value: false }],
+        updatedAtIso: observedCloudAt,
+      })],
+    }));
+    let state = uc.getOrCreateWorkspace('u1');
+    const localId = state.devices.find((d) => d.tuyaDeviceId === 'local-observed')!.id;
+    const cloudId = state.devices.find((d) => d.tuyaDeviceId === 'cloud-observed')!.id;
+    const observable = () => {
+      const current = uc.getOrCreateWorkspace('u1');
+      const local = current.devices.find((d) => d.id === localId)!;
+      const cloud = current.devices.find((d) => d.id === cloudId)!;
+      return {
+        local: { isOn: local.isOn, level: local.level, lastSeen: local.lastSeen, metrics: local.metrics, command: local.tuyaCommand },
+        cloud: { isOn: cloud.isOn, level: cloud.level, lastSeen: cloud.lastSeen, metrics: cloud.metrics, command: cloud.tuyaCommand },
+      };
+    };
+    const initial = observable();
+    expect(initial.local.lastSeen).toBe(observedLocalAt);
+    expect(initial.cloud.lastSeen).toBe(observedCloudAt);
+
+    await uc.executeCommand('u1', 'device:toggle', { deviceId: localId });
+    let current = observable();
+    expect(current.local.isOn).toBe(false);
+    expect(current.local.lastSeen).toBe(observedLocalAt);
+    expect(current.local.command).toMatchObject({ status: 'accepted', pending: true, desiredValue: true, kind: 'switch', capability: 'power', requestId: 'req_1' });
+
+    await uc.executeCommand('u1', 'device:toggle', { deviceId: cloudId });
+    current = observable();
+    expect(current.cloud.isOn).toBe(false);
+    expect(current.cloud.lastSeen).toBe(observedCloudAt);
+    expect(current.cloud.command).toMatchObject({ status: 'failed', pending: false, desiredValue: true, errorCode: 'TUYA_COMMAND_REJECTED' });
+
+    await uc.executeCommand('u1', 'device:level', { deviceId: localId, level: 60 });
+    current = observable();
+    expect(current.local.isOn).toBe(false);
+    expect(current.local.level).toBeUndefined();
+    expect(current.local.lastSeen).toBe(observedLocalAt);
+    expect(current.local.command).toMatchObject({ status: 'unknown', pending: false, kind: 'level', desiredValue: 60, capability: 'brightness' });
+
+    // Group: Tuya observation remains unchanged while the non-Tuya contract still updates.
+    const mqttId = 'mqtt-in-group';
+    const withGroup = uc.getOrCreateWorkspace('u1');
+    wsRepo.set('u1', {
+      ...withGroup,
+      devices: [...withGroup.devices, {
+        id: mqttId, name: 'Plain MQTT', roomId: withGroup.rooms[0]?.id ?? '', category: 'switches',
+        protocol: 'mqtt', isOn: false, isFavorite: false, online: true, wattage: 0,
+        signalStrength: -40, lastSeen: '2026-01-01T00:00:03.000Z', commandTopic: 'plain/set',
+        coreId: 'core-1', coreManaged: true,
+      }],
+      deviceGroups: [{ id: 'grp-1', name: 'Mixed', roomId: 'all', icon: 'lightbulb', deviceIds: [localId, mqttId] }],
+    });
+    await uc.executeCommand('u1', 'group:toggle', { groupId: 'grp-1' });
+    current = observable();
+    expect(current.local.isOn).toBe(false);
+    expect(current.local.lastSeen).toBe(observedLocalAt);
+    expect(current.local.command?.status).toBe('accepted');
+    const repeated = uc.getOrCreateWorkspace('u1');
+    expect(repeated.devices.find((d) => d.id === mqttId)?.isOn).toBe(true);
+    expect(core.publishMqtt).toHaveBeenCalledWith('plain/set', { state: true }, expect.any(String));
+
+    // Rule/test automation path shares the same non-optimistic Tuya behavior.
+    const ruleState = uc.getOrCreateWorkspace('u1');
+    wsRepo.set('u1', {
+      ...ruleState,
+      automations: [{
+        id: 'rule-1', name: 'Cloud On', enabled: true, icon: 'zap',
+        trigger: { type: 'virtualPin', sourceId: 'mcu', sourceLabel: 'MCU', threshold: 1 },
+        action: { type: 'device', targetId: cloudId, targetLabel: 'Cloud', value: true },
+      }],
+    });
+    await uc.executeCommand('u1', 'automation:test', { ruleId: 'rule-1' });
+    current = observable();
+    expect(current.cloud.isOn).toBe(false);
+    expect(current.cloud.lastSeen).toBe(observedCloudAt);
+    expect(current.cloud.command?.status).toBe('accepted');
+
+    // A genuine subsequent Core observation changes actual state and timestamp.
+    const nextObserved = '2026-01-01T00:00:20.000Z';
+    uc.handleCoreSnapshot('core-1', snapshot({
+      tuyaDevices: [local({
+        deviceId: 'local-observed',
+        canonicalDeviceId: localCanonical,
+        capabilities: caps,
+        dps: { '1': true },
+        lastSuccessAt: nextObserved,
+      })],
+      tuyaCloudDevices: [cloud({
+        id: 'cloud-observed',
+        canonicalDeviceId: cloudCanonical,
+        capabilities: caps,
+        status: [{ code: 'switch_1', value: true }],
+        updatedAtIso: nextObserved,
+      })],
+    }));
+    current = observable();
+    expect(current.local.isOn).toBe(true);
+    expect(current.local.lastSeen).toBe(nextObserved);
+    expect(current.cloud.isOn).toBe(true);
+    expect(current.cloud.lastSeen).toBe(nextObserved);
+    db.close();
+  });
+});
+

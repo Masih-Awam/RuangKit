@@ -1,4 +1,4 @@
-import { upsertTuyaCloudDevices } from '../telemetry/tuyaMapper.ts';
+import { applyCoreSnapshotToState, upsertTuyaCloudDevices } from '../telemetry/tuyaMapper.ts';
 import { applyTuyaLocalDataToState } from '../telemetry/tuyaMapper.ts';
 import { validationError, AppError } from '../../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
@@ -14,7 +14,13 @@ export async function syncWorkspaceTuyaCloud(
 ): Promise<AppState> {
   const core = requireCoreClient(userId, coreId);
   const snapshots = await core.syncTuyaCloud(traceparent);
-  return upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
+  const next = upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
+  try {
+    const snapshot = await core.syncState(traceparent);
+    return applyCoreSnapshotToState(next, snapshot, traceparent, core.id);
+  } catch {
+    return next;
+  }
 }
 
 export async function discoverWorkspaceTuyaLocal(
@@ -46,7 +52,15 @@ export async function configureWorkspaceTuyaCloud(
   if (!clientSecret) fieldErrors.clientSecret = 'Access Secret required.';
   if (Object.keys(fieldErrors).length) throw validationError(Object.values(fieldErrors)[0], fieldErrors);
   const core = requireCoreClient(userId, coreId);
-  const snapshots = await core.configureTuyaCloud({ region, clientId, clientSecret, uid }, traceparent);
+  const snapshots = await core.configureTuyaCloud({
+    region,
+    clientId,
+    clientSecret,
+    uid,
+    ...(typeof data.localDailyBudget === 'number' ? { localDailyBudget: data.localDailyBudget } : {}),
+    ...(typeof data.refreshCooldownSeconds === 'number' ? { refreshCooldownSeconds: data.refreshCooldownSeconds } : {}),
+    ...(typeof data.enabled === 'boolean' ? { enabled: data.enabled } : {}),
+  }, traceparent);
   const next = upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
   return {
     ...next,
@@ -130,3 +144,53 @@ export async function switchWorkspaceTuyaMode(
     'tuya-mode-switch-unsupported'
   );
 }
+
+export async function refreshWorkspaceTuyaCloudDevice(
+  state: AppState,
+  userId: string,
+  data: Record<string, unknown>,
+  traceparent: string,
+  requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
+): Promise<AppState> {
+  const deviceId = String(data.deviceId ?? '');
+  const device = state.devices.find((item) => item.id === deviceId);
+  if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
+  const source = device.tuyaSource ?? device.tuyaMode;
+  if (
+    !device.tuyaDeviceId ||
+    source !== 'cloud' ||
+    device.tuyaMode !== 'cloud' ||
+    device.protocol !== 'tuya_cloud' ||
+    !device.coreId
+  ) {
+    throw new AppError(
+      409,
+      'Ambiguous Tuya Cloud device',
+      'Manual Cloud refresh requires an explicit synchronized Cloud device with Core ownership.',
+      'tuya-control-ambiguous'
+    );
+  }
+  const canonical = device.tuyaCanonicalDeviceId;
+  if (typeof canonical !== 'string' || !/^d_[A-Za-z0-9_-]+$/.test(canonical)) {
+    throw new AppError(
+      409,
+      'Tuya Cloud unavailable',
+      'Manual Cloud refresh requires a synchronized canonical Core device ID.',
+      'tuya-control-unmapped'
+    );
+  }
+  const core = requireCoreClient(userId, device.coreId || state.activeCoreId);
+  if (device.tuyaCanonicalCoreId && device.tuyaCanonicalCoreId !== core.id) {
+    throw new AppError(409, 'Tuya control unavailable', 'Canonical Core owner mismatch.', 'tuya-control-unmapped');
+  }
+  await core.refreshTuyaCloudDevice(canonical, { force: data.force === true }, traceparent);
+  // Refresh is explicit. Reading Core's cached state is a local read only and
+  // carries Core's real observation timestamps; no vendor request is added.
+  try {
+    const snapshot = await core.syncState(traceparent);
+    return applyCoreSnapshotToState(state, snapshot, traceparent, core.id);
+  } catch {
+    return state;
+  }
+}
+

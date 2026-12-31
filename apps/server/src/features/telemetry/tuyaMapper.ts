@@ -201,7 +201,6 @@ export function upsertTuyaCloudDevices(
     return state;
   }
 
-  const ts = nowIso();
   const devices = [...state.devices];
 
   for (const snap of snapshots) {
@@ -218,6 +217,9 @@ export function upsertTuyaCloudDevices(
         (d.id === id || d.tuyaDeviceId === snap.id)
     );
     const prev = idx >= 0 ? devices[idx] : undefined;
+    const observedTs = typeof snap.updatedAtIso === 'string' && snap.updatedAtIso
+      ? snap.updatedAtIso
+      : (prev?.lastSeen ?? '');
     const hadIdConflict = idx === -1 && devices.some((d) => d.id === id);
     const nextId = hadIdConflict ? `${id}-cloud` : (prev?.id ?? id);
     const fallbackName =
@@ -238,13 +240,14 @@ export function upsertTuyaCloudDevices(
       wattage: parsed.wattage ?? prev?.wattage ?? (parsed.isOn ? 10 : 0),
       level: parsed.level ?? prev?.level,
       signalStrength: prev?.signalStrength ?? -48,
-      lastSeen: ts,
+      lastSeen: observedTs,
       tuyaDeviceId: snap.id,
       tuyaMode: 'cloud',
       tuyaSource: 'cloud',
       tuyaIrCapable: false,
       tuyaLocalIp: (typeof snap.ip === 'string' && snap.ip) || prev?.tuyaLocalIp,
       tuyaLocalVersion: prev?.tuyaLocalVersion ?? '3.3',
+      ...(prev?.tuyaCommand ? { tuyaCommand: prev.tuyaCommand } : {}),
       ...(verifiedCanonicalId(snap.canonicalDeviceId)
         ? {
             tuyaCanonicalDeviceId: verifiedCanonicalId(snap.canonicalDeviceId),
@@ -368,7 +371,7 @@ export function applyTuyaLocalDataToState(
   const safeDps =
     event.dps && typeof event.dps === 'object' && !Array.isArray(event.dps) ? event.dps : {};
   const parsed = extractMetricsFromLocalDps(safeDps);
-  const ts = event.receivedAtIso || nowIso();
+  const ts = event.receivedAtIso || '';
   if (!event.coreId) {
     return {
       nextState: state,
@@ -649,6 +652,14 @@ export function applyCoreSnapshotToState(
 
   for (const tuya of Array.isArray(snapshot.tuyaDevices) ? snapshot.tuyaDevices : []) {
     if (!tuya || typeof tuya !== 'object' || !tuya.deviceId) continue;
+    const existing = next.devices.find((d) =>
+      d.coreId === coreId &&
+      d.tuyaDeviceId === tuya.deviceId &&
+      d.tuyaSource === 'local' &&
+      d.tuyaMode === 'local' &&
+      d.protocol === 'tuya_local'
+    );
+    const observedAt = (typeof tuya.lastSuccessAt === 'string' && tuya.lastSuccessAt) || existing?.lastSeen || '';
     const applied = applyTuyaLocalDataToState(
       next,
       {
@@ -656,7 +667,7 @@ export function applyCoreSnapshotToState(
         deviceId: tuya.deviceId,
         dps: tuya.dps && typeof tuya.dps === 'object' && !Array.isArray(tuya.dps) ? tuya.dps : {},
         online: Boolean(tuya.online),
-        receivedAtIso: nowIso(),
+        receivedAtIso: observedAt,
       },
       {
         name: tuya.name,

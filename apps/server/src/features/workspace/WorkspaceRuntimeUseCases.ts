@@ -48,7 +48,12 @@ import type {
   TuyaRegion,
 } from '@ruangkit/contracts';
 
-import { sendTuyaSwitchControl } from '../devices/tuyaCanonicalControl.ts';
+import {
+  applyTuyaCommandSubmission,
+  isTuyaControlDevice,
+  sendTuyaSwitchControl,
+  type TuyaControlOutcome,
+} from '../../domain/tuyaCanonicalControl.ts';
 import {
   makeLog,
   getRoomName,
@@ -619,15 +624,9 @@ export class WorkspaceRuntimeUseCases {
     dev: Device,
     nextOn: boolean,
     traceparent: string
-  ): Promise<void> {
-    const isTuyaCandidate =
-      Boolean(dev.tuyaDeviceId) ||
-      dev.tuyaMode !== undefined ||
-      dev.protocol === 'tuya_local' ||
-      dev.protocol === 'tuya_cloud';
-    if (isTuyaCandidate) {
-      await sendTuyaSwitchControl(core, dev, nextOn, traceparent);
-      return;
+  ): Promise<TuyaControlOutcome | null> {
+    if (isTuyaControlDevice(dev)) {
+      return sendTuyaSwitchControl(core, dev, nextOn, traceparent);
     }
     if (dev.protocol === 'zigbee2mqtt') {
       await core.sendZigbeeCommand(
@@ -635,12 +634,13 @@ export class WorkspaceRuntimeUseCases {
         { state: nextOn ? 'ON' : 'OFF' },
         traceparent
       );
-      return;
+      return null;
     }
     if (dev.commandTopic) {
       const payload = dev.commandKey ? { [dev.commandKey]: nextOn } : { state: nextOn };
       await core.publishMqtt(dev.commandTopic, payload, traceparent);
     }
+    return null;
   }
 
   applyDevicePower(
@@ -650,6 +650,9 @@ export class WorkspaceRuntimeUseCases {
     source: string,
     traceparent: string
   ): AppState {
+    if (isTuyaControlDevice(dev)) {
+      return state;
+    }
     const ts = nowIso();
     return {
       ...state,
@@ -692,10 +695,15 @@ export class WorkspaceRuntimeUseCases {
       const dev = state.devices.find((d) => d.id === rule.action.targetId);
       if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value) {
         const core = this.getOwnedCoreClient(userId, dev.coreId || state.activeCoreId);
+        let outcome: TuyaControlOutcome | null = null;
         if (core) {
-          await this.dispatchDeviceSwitch(core, dev, rule.action.value, traceparent).catch(() => {});
+          outcome = await this.dispatchDeviceSwitch(core, dev, rule.action.value, traceparent).catch(() => null);
         }
-        state = this.applyDevicePower(state, dev, rule.action.value, 'Rule', traceparent);
+        if (outcome) {
+          state = applyTuyaCommandSubmission(state, dev.id, 'switch', rule.action.value, outcome);
+        } else if (!isTuyaControlDevice(dev)) {
+          state = this.applyDevicePower(state, dev, rule.action.value, 'Rule', traceparent);
+        }
       }
     }
     return {

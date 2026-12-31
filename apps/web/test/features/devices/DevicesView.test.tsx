@@ -238,3 +238,113 @@ describe('src/components/views/DevicesView', () => {
     expect(screen.getByText('No live devices yet.')).toBeInTheDocument();
   });
 });
+
+describe('DevicesView manual Cloud refresh controls', () => {
+  it('shows explicit refresh/sync controls, timestamps, stale and request counters without implicit vendor calls', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const onRefreshCloudDevice = vi.fn();
+    const onSyncCloud = vi.fn();
+    const base = createMockAppState();
+    const state = {
+      ...base,
+      devices: [{
+        id: 'dev-cloud-manual',
+        name: 'Cloud Plug Manual',
+        roomId: 'room-1',
+        category: 'switches' as const,
+        protocol: 'tuya_cloud' as const,
+        isOn: false,
+        isFavorite: false,
+        online: true,
+        wattage: 0,
+        signalStrength: -50,
+        lastSeen: '2026-01-10T10:00:00.000Z',
+        tuyaDeviceId: 'cloud-native-manual',
+        tuyaMode: 'cloud' as const,
+        tuyaSource: 'cloud' as const,
+        coreId: 'core-1',
+        tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+        tuyaCanonicalCoreId: 'core-1',
+        tuyaCapabilities: [],
+        tuyaCommand: {
+          id: 'cmd_pending', requestId: 'req_pending', capability: 'power', kind: 'switch' as const,
+          desiredValue: true, status: 'accepted', pending: true, submittedAt: '2026-12-31T00:00:00.000Z',
+        },
+      }],
+      tuyaStatus: {
+        ...base.tuyaStatus,
+        requestUsage: {
+          configured: true, manualOnly: true, localEstimate: true,
+          note: 'Core-local attempted vendor request counters only; not official Tuya quota usage',
+          today: { attempts: 2, failures: 1, blocked: 0, coalesced: 0, lastAttemptAt: '2026-01-10T10:00:00.000Z', byCategory: {} },
+          month: { attempts: 2, failures: 1, blocked: 0, coalesced: 0, byCategory: {} },
+          budget: { dailyLimit: 10, used: 2, remaining: 8, exhausted: false },
+          refreshCooldownSeconds: 0,
+          lastRefreshAt: null,
+          retryAfterUntil: null,
+          exhaustedCode: null,
+        },
+      },
+    };
+    const { rerender } = render(
+      <DevicesView
+        state={state}
+        selectedRoomId="all"
+        onSelectRoom={() => {}}
+        onToggleDevice={() => {}}
+        onSetDeviceLevel={() => {}}
+        onToggleFavorite={() => {}}
+        onDeleteDevice={() => {}}
+        onToggleGroup={() => {}}
+        onRefreshCloudDevice={onRefreshCloudDevice}
+        onSyncCloud={onSyncCloud}
+        onOpenProvision={() => {}}
+        onOpenRoomManager={() => {}}
+        token="jwt-token"
+      />
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Cloud request usage')).toHaveTextContent(/Today requests: 2/);
+    expect(screen.getByLabelText('Cloud request usage')).toHaveTextContent(/Failures: 1/);
+    expect(screen.getByLabelText('Cloud request usage')).toHaveTextContent(/Daily budget: 2\/10/);
+    expect(screen.getByText(/Observed 2026-01-10T10:00:00.000Z/)).toBeInTheDocument();
+    expect(screen.getByText('Stale cache')).toBeInTheDocument();
+    expect(screen.getByText(/Command accepted \(pending\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sync Tuya Cloud' }));
+    expect(onSyncCloud).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Cloud Cloud Plug Manual' }));
+    expect(onRefreshCloudDevice).toHaveBeenCalledWith('dev-cloud-manual');
+    expect(screen.getByRole('button', { name: 'Refresh Cloud Cloud Plug Manual' })).toBeDisabled();
+    rerender(
+      <DevicesView
+        state={{
+          ...state,
+          tuyaStatus: {
+            ...state.tuyaStatus,
+            requestUsage: {
+              ...state.tuyaStatus.requestUsage,
+              exhaustedCode: 'TUYA_CLOUD_SUBSCRIPTION_EXPIRED',
+            },
+          },
+        }}
+        selectedRoomId="all"
+        onSelectRoom={() => {}}
+        onToggleDevice={() => {}}
+        onSetDeviceLevel={() => {}}
+        onToggleFavorite={() => {}}
+        onDeleteDevice={() => {}}
+        onToggleGroup={() => {}}
+        onRefreshCloudDevice={onRefreshCloudDevice}
+        onSyncCloud={onSyncCloud}
+        onOpenProvision={() => {}}
+        onOpenRoomManager={() => {}}
+        token="jwt-token"
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Sync Tuya Cloud' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Refresh Cloud Cloud Plug Manual' })).toBeDisabled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+});
+

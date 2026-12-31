@@ -12,6 +12,7 @@ export const SUCCESS_TOAST_MAP: Partial<Record<WsClientAction, { title: string; 
   'zigbee:permit-join': { title: 'Zigbee pairing', message: 'Join open for 60s' },
   'tuya:cloud:configure': { title: 'Tuya Cloud linked' },
   'tuya:cloud:sync': { title: 'Tuya synced' },
+  'tuya:cloud:refresh': { title: 'Cloud device refreshed' },
   'tuya:local:discover': { title: 'LAN scan complete' },
   'tuya:local:connect': { title: 'Tuya Local connected' },
   'tuya:mode:switch': { title: 'Tuya mode updated' },

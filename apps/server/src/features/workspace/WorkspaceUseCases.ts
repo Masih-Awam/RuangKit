@@ -59,7 +59,7 @@ import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, se
 import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from '../devices/WorkspaceDeviceIoCommands.ts';
 import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, resetWorkspaceState, selectWorkspaceCore, syncWorkspaceCore } from '../core/WorkspaceCoreCommands.ts';
 import { configureWorkspaceCloudMqtt, syncWorkspaceCloudMqtt } from '../integrations/WorkspaceCloudMqttCommands.ts';
-import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from '../integrations/WorkspaceTuyaCommands.ts';
+import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, refreshWorkspaceTuyaCloudDevice, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from '../integrations/WorkspaceTuyaCommands.ts';
 
 export class WorkspaceUseCases {
   private readonly runtime: WorkspaceRuntimeUseCases;
@@ -152,7 +152,7 @@ export class WorkspaceUseCases {
     const adminOnlyActions = new Set<string>([
       'core:select', 'core:add', 'core:configure', 'core:remove', 'core:sync', 'core:logs:clear',
       'cloud-mqtt:configure', 'cloud-mqtt:sync', 'mqtt:publish',
-      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:local:connect', 'tuya:local:discover',
+      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:cloud:refresh', 'tuya:local:connect', 'tuya:local:discover',
       'tuya:mode:switch', 'zigbee:permit-join',
       'device:toggle', 'device:level', 'scene:run', 'automation:test',
     ]);
@@ -422,6 +422,11 @@ export class WorkspaceUseCases {
 
       case 'tuya:cloud:sync': {
         state = await syncWorkspaceTuyaCloud(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        break;
+      }
+
+      case 'tuya:cloud:refresh': {
+        state = await refreshWorkspaceTuyaCloudDevice(state, userId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
         break;
       }
 

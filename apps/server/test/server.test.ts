@@ -422,6 +422,10 @@ describe('server.ts', () => {
     const mockCoreClient = {
       inspectDatabase: vi.fn(async () => ({ table: 'core_logs', rows: [] })),
       runConsoleCommand: vi.fn(async () => ({ ok: true, output: 'pong' })),
+      sendDeviceCommand: vi.fn(async () => ({ status: 'accepted', requestId: 'devcmd_mock' })),
+      refreshTuyaCloudDevice: vi.fn(async () => ({ ok: true })),
+      verifyTuyaCloud: vi.fn(async () => ({ ok: true })),
+      tuyaCloudRequest: vi.fn(async () => ({ status: 200, data: {} })),
       tuyaIrRequest: vi.fn(async (method: string, path: string, body: unknown) => ({
         status: method === 'POST' && (path.endsWith('/learn') || path.endsWith('/send')) ? 202 : 200,
         data: { method, path, body },

@@ -37,6 +37,7 @@ pub(crate) fn required_scope(method: &Method, path: &str) -> PrincipalScope {
             || path == "/api/v1/tuya/cloud/status"
             || path == "/api/v1/tuya/cloud/devices"
             || path == "/api/v1/tuya/cloud/diagnostics"
+            || path == "/api/v1/tuya/cloud/usage"
             || path.starts_with("/api/v1/tuya/local/ir/operations")
             || path.starts_with("/api/v1/tuya/local/ir/remotes")
             || path.starts_with("/api/v1/tuya/local/ir/codes")

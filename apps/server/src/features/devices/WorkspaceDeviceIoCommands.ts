@@ -1,12 +1,17 @@
 import { AppError, validationError } from '../../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
-import { sendTuyaLevelControl } from './tuyaCanonicalControl.ts';
+import {
+  applyTuyaCommandSubmission,
+  isTuyaControlDevice,
+  sendTuyaLevelControl,
+  type TuyaControlOutcome,
+} from '../../domain/tuyaCanonicalControl.ts';
 import type { ActivityLog, AppState, Device, DeviceCategory } from '@ruangkit/contracts';
 
 interface DeviceIoContext {
   requireCoreClient(userId: string, coreId: string): IRuangKitCoreClient;
-  dispatchDeviceSwitch(core: IRuangKitCoreClient, device: Device, nextOn: boolean, traceparent: string): Promise<void>;
+  dispatchDeviceSwitch(core: IRuangKitCoreClient, device: Device, nextOn: boolean, traceparent: string): Promise<TuyaControlOutcome | null>;
   applyDevicePower(state: AppState, device: Device, isOn: boolean, source: string, traceparent: string): AppState;
 }
 
@@ -22,7 +27,10 @@ export async function toggleWorkspaceDevice(
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
   const nextOn = !device.isOn;
-  await context.dispatchDeviceSwitch(core, device, nextOn, traceparent);
+  const outcome = await context.dispatchDeviceSwitch(core, device, nextOn, traceparent);
+  if (outcome) {
+    return applyTuyaCommandSubmission(state, device.id, 'switch', nextOn, outcome);
+  }
   return context.applyDevicePower(state, device, nextOn, source, traceparent);
 }
 
@@ -41,14 +49,11 @@ export async function setWorkspaceDeviceLevel(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-  if (
-    device.tuyaDeviceId ||
-    device.tuyaMode !== undefined ||
-    device.protocol === 'tuya_local' ||
-    device.protocol === 'tuya_cloud'
-  ) {
-    await sendTuyaLevelControl(core, device, level, traceparent);
-  } else if (device.protocol === 'zigbee2mqtt') {
+  if (isTuyaControlDevice(device)) {
+    const outcome = await sendTuyaLevelControl(core, device, level, traceparent);
+    return applyTuyaCommandSubmission(state, device.id, 'level', level, outcome);
+  }
+  if (device.protocol === 'zigbee2mqtt') {
     await core.sendZigbeeCommand(device.ieeeAddress || device.name, { brightness: Math.round((level / 100) * 254) }, traceparent);
   } else if (device.commandTopic) {
     await core.publishMqtt(device.commandTopic, { [device.commandKey || 'level']: level }, traceparent);
@@ -175,8 +180,10 @@ export async function toggleWorkspaceDeviceGroup(
     const device = state.devices.find((item) => item.id === deviceId);
     if (!device) continue;
     const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-    await context.dispatchDeviceSwitch(core, device, targetOn, traceparent);
-    state = context.applyDevicePower(state, device, targetOn, 'Group', traceparent);
+    const outcome = await context.dispatchDeviceSwitch(core, device, targetOn, traceparent);
+    state = outcome
+      ? applyTuyaCommandSubmission(state, device.id, 'switch', targetOn, outcome)
+      : context.applyDevicePower(state, device, targetOn, 'Group', traceparent);
   }
   return state;
 }

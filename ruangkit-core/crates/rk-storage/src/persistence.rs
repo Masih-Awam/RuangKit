@@ -178,6 +178,12 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         ("devices", "observation_adapter", "TEXT NOT NULL DEFAULT ''"),
         ("devices", "observation_generation", "INTEGER"),
         ("devices", "observation_event_sequence", "INTEGER"),
+        ("tuya_cloud_config", "local_daily_budget", "INTEGER"),
+        (
+            "tuya_cloud_config",
+            "refresh_cooldown_seconds",
+            "INTEGER NOT NULL DEFAULT 5",
+        ),
     ] {
         if !column_exists(&tx, table, column)? {
             tx.execute(
@@ -190,6 +196,8 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         }
     }
     tx.execute_batch("CREATE TABLE IF NOT EXISTS device_capability_observations(device_id TEXT NOT NULL, capability_key TEXT NOT NULL, value_json TEXT NOT NULL, observed_at TEXT NOT NULL, adapter TEXT NOT NULL DEFAULT '', generation INTEGER, event_sequence INTEGER, observation_revision INTEGER, PRIMARY KEY(device_id, capability_key))")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS tuya_cloud_usage(config_identity TEXT NOT NULL, period_day TEXT NOT NULL, period_month TEXT NOT NULL, category TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, coalesced INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, PRIMARY KEY(config_identity, period_day, period_month, category))")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS tuya_cloud_policy_state(config_identity TEXT PRIMARY KEY, retry_after_until TEXT, exhausted_code TEXT, blocked_reason TEXT, last_refresh_at TEXT, last_successful_refresh_at TEXT, last_refresh_error_code TEXT, last_refresh_error_at TEXT, updated_at TEXT NOT NULL)")?;
     tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_tuya_ir_operations_request ON tuya_ir_operations(request_id) WHERE request_id!=''")?;
     if legacy_local_enabled_added {
         // Conservative migration: only rows that were online at the old
@@ -373,6 +381,29 @@ CREATE TABLE IF NOT EXISTS device_capability_observations(
   event_sequence INTEGER,
   observation_revision INTEGER,
   PRIMARY KEY(device_id, capability_key)
+);
+CREATE TABLE IF NOT EXISTS tuya_cloud_usage(
+  config_identity TEXT NOT NULL,
+  period_day TEXT NOT NULL,
+  period_month TEXT NOT NULL,
+  category TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  failures INTEGER NOT NULL DEFAULT 0,
+  blocked INTEGER NOT NULL DEFAULT 0,
+  coalesced INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at TEXT,
+  PRIMARY KEY(config_identity, period_day, period_month, category)
+);
+CREATE TABLE IF NOT EXISTS tuya_cloud_policy_state(
+  config_identity TEXT PRIMARY KEY,
+  retry_after_until TEXT,
+  exhausted_code TEXT,
+  blocked_reason TEXT,
+  last_refresh_at TEXT,
+  last_successful_refresh_at TEXT,
+  last_refresh_error_code TEXT,
+  last_refresh_error_at TEXT,
+  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_command_device ON command_journal(device_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_command_expires ON command_journal(expires_at);

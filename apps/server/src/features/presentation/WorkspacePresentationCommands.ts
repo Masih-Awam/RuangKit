@@ -3,6 +3,7 @@ import { AppError } from '../../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
 import type { AppState } from '@ruangkit/contracts';
+import { applyTuyaCommandSubmission, type TuyaControlOutcome } from '../../domain/tuyaCanonicalControl.ts';
 
 export function addWorkspaceScene(state: AppState, data: Record<string, unknown>): AppState {
   const name = String(data.name ?? '').trim();
@@ -56,7 +57,7 @@ export async function runWorkspaceScene(
   sceneId: string,
   traceparent: string,
   requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
-  dispatchDeviceSwitch: (core: IRuangKitCoreClient, device: AppState['devices'][number], nextOn: boolean, traceparent: string) => Promise<void>,
+  dispatchDeviceSwitch: (core: IRuangKitCoreClient, device: AppState['devices'][number], nextOn: boolean, traceparent: string) => Promise<TuyaControlOutcome | null>,
   applyDevicePower: (state: AppState, device: AppState['devices'][number], isOn: boolean, source: string, traceparent: string) => AppState,
 ): Promise<AppState> {
   const scene = state.scenes.find((item) => item.id === sceneId);
@@ -66,8 +67,10 @@ export async function runWorkspaceScene(
     const device = state.devices.find((item) => item.id === action.targetId);
     if (!device || typeof action.value !== 'boolean') continue;
     const core = requireCoreClient(userId, device.coreId || state.activeCoreId);
-    await dispatchDeviceSwitch(core, device, action.value, traceparent);
-    state = applyDevicePower(state, device, action.value, 'Scene', traceparent);
+    const outcome = await dispatchDeviceSwitch(core, device, action.value, traceparent);
+    state = outcome
+      ? applyTuyaCommandSubmission(state, device.id, 'switch', action.value, outcome)
+      : applyDevicePower(state, device, action.value, 'Scene', traceparent);
   }
   return { ...state, scenes: state.scenes.map((item) => item.id === sceneId ? { ...item, lastTriggered: nowIso() } : item) };
 }

@@ -58,6 +58,7 @@ pub struct AppState {
     pub command_locks: Arc<command::CommandLocks>,
     pub device_arbiter: Arc<runtime::operations::DeviceArbiter>,
     pub northbound: Arc<tokio::sync::Mutex<Option<northbound::NorthboundHandle>>>,
+    pub cloud_policy: Arc<runtime::tuya_cloud_policy::CloudPolicy>,
     pub shutdown: tokio_util::sync::CancellationToken,
 }
 
@@ -159,6 +160,7 @@ pub async fn build_state(
         command_locks: Arc::new(command::CommandLocks::default()),
         device_arbiter: Arc::new(runtime::operations::DeviceArbiter::default()),
         northbound: Arc::new(tokio::sync::Mutex::new(None)),
+        cloud_policy: Arc::new(runtime::tuya_cloud_policy::CloudPolicy::default()),
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
     // Optional adapter/session restoration failures are recorded as degraded
