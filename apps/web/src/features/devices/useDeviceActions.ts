@@ -26,6 +26,8 @@ export function useDeviceActions(
     ),
     deleteDevice: useCallback((deviceId: string) => send('device:delete', { deviceId }), [send]),
     updateDevice: useCallback((deviceId: string, name?: string, roomId?: string) => send('device:update', { deviceId, name, roomId }), [send]),
+    reimportDevice: useCallback((payload: { key: string; forceReimport: true; name?: string; roomId?: string; commandTopic?: string }) =>
+      send('device:reimport', payload), [send]),
     provisionDevice: useCallback(
       (payload: {
         name: string;

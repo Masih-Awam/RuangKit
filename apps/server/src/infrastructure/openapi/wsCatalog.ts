@@ -109,6 +109,22 @@ const WS_ACTION_DESCRIPTIONS: Record<
         mqttTopic: { type: 'string' },
         commandTopic: { type: 'string' },
         wattage: { type: 'number', minimum: 0 },
+        forceReimport: { type: 'boolean' },
+        commandMapping: { type: 'object', properties: { power: { type: 'string' }, level: { type: 'string' }, levelScale: { type: 'number' } } },
+      },
+    },
+  },
+  'device:reimport': {
+    summary: 'Explicitly restore a tombstoned device binding from cached Core inventory or exact MQTT binding',
+    dataSchema: {
+      type: 'object',
+      required: ['key', 'forceReimport'],
+      properties: {
+        key: { type: 'string' },
+        forceReimport: { type: 'boolean', enum: [true] },
+        name: { type: 'string', minLength: 2 },
+        roomId: { type: 'string' },
+        commandTopic: { type: 'string' },
       },
     },
   },

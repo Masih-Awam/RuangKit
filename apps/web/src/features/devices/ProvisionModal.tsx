@@ -7,6 +7,7 @@ import {
   type TuyaRegion,
 } from '@ruangkit/contracts';
 import { TuyaCloudPanel, TuyaLocalPanel } from './TuyaProvisionPanels.tsx';
+import { RemovedDevicesPanel } from './RemovedDevicesPanel.tsx';
 import {
   getCorePrerequisite,
   isValidIPv4,
@@ -59,6 +60,7 @@ interface ProvisionModalProps {
   onOpenCoreSettings: (coreId?: string) => void;
   onOpenMqttConnect: () => void;
   onOpenHardwareHub: () => void;
+  onRestoreDevice?: (payload: { key: string; forceReimport: true; name?: string }) => string | undefined;
   onNotifyError: (title: string, message?: string) => void;
 }
 
@@ -103,6 +105,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   onOpenCoreSettings,
   onOpenMqttConnect,
   onOpenHardwareHub,
+  onRestoreDevice,
   onNotifyError,
 }) => {
   const [integration, setIntegration] = useState<IntegrationChoice>('tuya_local');
@@ -450,6 +453,13 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         </div>
 
         <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3.5">
+          {onRestoreDevice && (
+            <RemovedDevicesPanel
+              removedKeys={state.removedDeviceKeys}
+              commandResult={commandResult}
+              onRestore={onRestoreDevice}
+            />
+          )}
           <div className="grid grid-cols-2 gap-2">
             {CHOICES.map((choice) => {
               const Icon = choice.icon;

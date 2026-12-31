@@ -57,6 +57,7 @@ import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDev
 import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene, updateWorkspaceWidget } from '../presentation/WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from '../settings/WorkspaceSettingsCommands.ts';
 import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from '../devices/WorkspaceDeviceIoCommands.ts';
+import { restoreWorkspaceDevice } from '../devices/WorkspaceDeviceReimport.ts';
 import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, resetWorkspaceState, selectWorkspaceCore, syncWorkspaceCore } from '../core/WorkspaceCoreCommands.ts';
 import { configureWorkspaceCloudMqtt, syncWorkspaceCloudMqtt } from '../integrations/WorkspaceCloudMqttCommands.ts';
 import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, refreshWorkspaceTuyaCloudDevice, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from '../integrations/WorkspaceTuyaCommands.ts';
@@ -261,6 +262,14 @@ export class WorkspaceUseCases {
 
       case 'device:provision': {
         state = await provisionWorkspaceDevice(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id), getRoomName, makeLog);
+        break;
+      }
+
+      case 'device:reimport': {
+        state = await restoreWorkspaceDevice(state, userId, data, traceparent,
+          (owner, id) => this.runtime.requireCoreClient(owner, id),
+          (owner, id) => this.runtime.ownsCore(owner, id),
+          getRoomName, makeLog, applyCoreSnapshotToState);
         break;
       }
 

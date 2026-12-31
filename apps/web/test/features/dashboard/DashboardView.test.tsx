@@ -142,6 +142,7 @@ function richState() {
         signalStrength: 85,
         lastSeen: '2026-01-10T10:00:00Z',
         commandKey: 'power',
+        commandTopic: 'home/lamp/set',
       },
       {
         id: 'd-climate',

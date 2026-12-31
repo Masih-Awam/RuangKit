@@ -17,6 +17,7 @@ export const SUCCESS_TOAST_MAP: Partial<Record<WsClientAction, { title: string; 
   'tuya:local:connect': { title: 'Tuya Local connected' },
   'tuya:mode:switch': { title: 'Tuya mode updated' },
   'device:provision': { title: 'Device added' },
+  'device:reimport': { title: 'Device restored', message: 'Explicit reimport accepted from cached Core inventory.' },
   'room:add': { title: 'Room added' },
   'group:add': { title: 'Group created' },
   'widget:add': { title: 'Widget pinned' },

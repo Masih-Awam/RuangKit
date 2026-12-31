@@ -1,0 +1,179 @@
+import {
+  authoritativeCapabilities,
+  deviceSupportsLevel,
+  deviceSupportsPower,
+  type Device,
+  type TuyaMappedCapability,
+} from '@ruangkit/contracts';
+import { AppError, validationError } from './errors.ts';
+import type { IRuangKitCoreClient } from './ports.ts';
+import { isTuyaControlDevice, resolveTuyaControlCapability } from './tuyaCanonicalControl.ts';
+
+export type PowerCommand =
+  | { kind: 'tuya'; capability: TuyaMappedCapability }
+  | { kind: 'zigbee'; target: string }
+  | { kind: 'mqtt'; topic: string; key: string };
+
+export type LevelCommand =
+  | { kind: 'tuya'; capability: TuyaMappedCapability; value: number }
+  | { kind: 'zigbee'; target: string; payload: Record<string, unknown> }
+  | { kind: 'mqtt'; topic: string; payload: Record<string, unknown> };
+
+/** Explicitly bound devices must be commanded through their owning Core, never an active Core fallback. */
+export function requireCommandCore(device: Device, core: IRuangKitCoreClient): void {
+  if (device.coreId && device.coreId !== core.id) {
+    throw new AppError(409, 'Conflict', 'Device is bound to a different Core.', 'core-mismatch');
+  }
+}
+
+export function validatePowerValue(raw: unknown): boolean {
+  if (typeof raw !== 'boolean') {
+    throw validationError('Power value must be a boolean.', { value: 'Expected true or false.' });
+  }
+  return raw;
+}
+
+/** Normalized UI percentage (0..100) -> finite number, rejecting type/range coercion traps. */
+export function validateLevelPercent(raw: unknown): number {
+  const value = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) {
+    throw validationError('Level must be 0..100.', { level: 'Level must be a finite number between 0 and 100.' });
+  }
+  return value;
+}
+
+function validateCapabilityEnum(cap: TuyaMappedCapability, value: boolean | number): void {
+  if (!Array.isArray(cap.enum) || cap.enum.length === 0) return;
+  if (!cap.enum.some((entry) => entry === value)) {
+    throw validationError(`Value ${String(value)} is not supported by ${cap.id}.`, {
+      level: `Supported values: ${cap.enum.join(', ')}.`,
+    });
+  }
+}
+
+function validateCapabilityRange(cap: TuyaMappedCapability, value: number): void {
+  if (typeof cap.min === 'number' && value < cap.min) {
+    throw validationError(`Level below ${cap.min} is not supported by ${cap.id}.`, { level: `Minimum is ${cap.min}.` });
+  }
+  if (typeof cap.max === 'number' && value > cap.max) {
+    throw validationError(`Level above ${cap.max} is not supported by ${cap.id}.`, { level: `Maximum is ${cap.max}.` });
+  }
+  if (typeof cap.step === 'number' && cap.step > 0) {
+    const steps = (value - (typeof cap.min === 'number' ? cap.min : 0)) / cap.step;
+    if (Math.abs(steps - Math.round(steps)) > 1e-6) {
+      throw validationError(`Level does not match the ${cap.step} step of ${cap.id}.`, { level: `Step is ${cap.step}.` });
+    }
+  }
+  validateCapabilityEnum(cap, value);
+}
+
+function findLevelCapability(device: Device): TuyaMappedCapability | undefined {
+  return authoritativeCapabilities(device)?.find(
+    (cap) =>
+      cap.id === 'brightness' ||
+      cap.id === 'level'
+  );
+}
+
+function nativeScale(device: Device): number {
+  const scale = device.commandMapping?.levelScale;
+  if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) return scale;
+  const cap = findLevelCapability(device);
+  if (cap && typeof cap.min === 'number' && typeof cap.max === 'number' && cap.max > cap.min && cap.max > 100) {
+    return cap.max - cap.min;
+  }
+  return 100;
+}
+
+export function resolvePowerCommand(device: Device): PowerCommand {
+  if (isTuyaControlDevice(device)) {
+    const capability = resolveTuyaControlCapability(device, 'switch');
+    if (!capability) {
+      throw new AppError(409, 'Conflict', 'Tuya control requires a verified writable power capability from Core.', 'tuya-control-unmapped');
+    }
+    return { kind: 'tuya', capability };
+  }
+  if (!deviceSupportsPower(device)) {
+    throw validationError('This device does not support remote switching.', { deviceId: 'Device has no writable power capability.' });
+  }
+  if (device.protocol === 'zigbee2mqtt') {
+    if (!device.ieeeAddress) {
+      throw validationError('This device does not support remote switching.', { deviceId: 'Device has no Zigbee IEEE binding.' });
+    }
+    return { kind: 'zigbee', target: device.ieeeAddress };
+  }
+  const key = device.commandMapping?.power || device.commandKey;
+  if (!device.commandTopic || !key) {
+    throw validationError(
+      authoritativeCapabilities(device)?.length
+        ? 'This device has no configured power command path.'
+        : 'This device does not support remote switching.',
+      { deviceId: 'Device has no configured power command path.' }
+    );
+  }
+  return { kind: 'mqtt', topic: device.commandTopic, key };
+}
+
+export function resolveLevelCommand(device: Device, rawLevel: unknown): LevelCommand {
+  const level = validateLevelPercent(rawLevel);
+  if (isTuyaControlDevice(device)) {
+    const capability = resolveTuyaControlCapability(device, 'level');
+    if (!capability) {
+      throw new AppError(409, 'Conflict', 'Tuya control requires a verified writable brightness capability from Core.', 'tuya-control-unmapped');
+    }
+    let native: number = level;
+    if (
+      typeof capability.min === 'number' &&
+      typeof capability.max === 'number' &&
+      capability.max > capability.min
+    ) {
+      native = capability.min + (level / 100) * (capability.max - capability.min);
+      if (capability.valueType === 'integer' || (capability.step ?? 0) >= 1) native = Math.round(native);
+    }
+    validateCapabilityRange(capability, native);
+    return { kind: 'tuya', capability, value: native };
+  }
+  if (!deviceSupportsLevel(device)) {
+    throw validationError('This device does not support level control.', { level: 'Device has no writable level capability.' });
+  }
+  const key = device.commandMapping?.level;
+  const cap = findLevelCapability(device);
+  const zigbeeAuthorized = device.protocol === 'zigbee2mqtt' && Boolean(cap && device.ieeeAddress);
+  if (!zigbeeAuthorized && (!device.commandTopic || !key)) {
+    throw validationError(
+      cap ? 'This device has no configured level command path.' : 'This device does not support level control.',
+      { level: 'Device has no configured level command path.' }
+    );
+  }
+  const scale = nativeScale(device);
+  const native = Math.round((level / 100) * scale);
+  const mapping = device.commandMapping;
+  if (typeof mapping?.min === 'number' && native < mapping.min) {
+    throw validationError(`Level below ${mapping.min} is not supported.`, { level: `Minimum is ${mapping.min}.` });
+  }
+  if (typeof mapping?.max === 'number' && native > mapping.max) {
+    throw validationError(`Level above ${mapping.max} is not supported.`, { level: `Maximum is ${mapping.max}.` });
+  }
+  if (typeof mapping?.step === 'number' && mapping.step > 0 && native % mapping.step !== 0) {
+    throw validationError(`Level does not match the ${mapping.step} step.`, { level: `Step is ${mapping.step}.` });
+  }
+  if (cap) validateCapabilityRange(cap, native);
+  if (zigbeeAuthorized) {
+    return { kind: 'zigbee', target: device.ieeeAddress!, payload: { brightness: native } };
+  }
+  return { kind: 'mqtt', topic: device.commandTopic!, payload: { [key!]: native } };
+}
+
+/** Submits an already-validated command; caller owns validation and reported-state semantics. */
+export async function publishPowerCommand(
+  core: IRuangKitCoreClient,
+  command: Exclude<PowerCommand, { kind: 'tuya' }>,
+  nextOn: boolean,
+  traceparent: string
+): Promise<void> {
+  if (command.kind === 'zigbee') {
+    await core.sendZigbeeCommand(command.target, { state: nextOn ? 'ON' : 'OFF' }, traceparent);
+    return;
+  }
+  await core.publishMqtt(command.topic, { [command.key]: nextOn }, traceparent);
+}

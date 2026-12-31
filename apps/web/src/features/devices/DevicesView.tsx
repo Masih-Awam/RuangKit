@@ -29,11 +29,18 @@ interface DevicesViewProps {
   onSetDeviceLevel: (deviceId: string, level: number) => void;
   onToggleFavorite: (deviceId: string) => void;
   onDeleteDevice: (deviceId: string) => void;
-  onEditDevice?: (deviceId: string, name?: string, roomId?: string) => void;
+  onEditDevice?: (deviceId: string, name?: string, roomId?: string) => string | undefined;
   onToggleGroup: (groupId: string) => void;
   onRefreshCloudDevice?: (deviceId: string, force?: boolean) => void;
   onSyncCloud?: () => void;
   onOpenProvision: () => void;
+  commandResult?: {
+    seq: number;
+    action: string;
+    traceparent: string;
+    ok: boolean;
+    problem?: { detail?: string; title?: string };
+  } | null;
   token?: string | null;
 }
 
@@ -68,12 +75,14 @@ function getIcon(cat: DeviceCategory) {
 
 function formatMetrics(device: Device): string {
   const m = device.metrics;
-  if (!m) return device.isOn ? 'On' : 'Off';
-  const keys = Object.entries(m)
+  const keys = Object.entries(m ?? {})
     .filter(([, v]) => v !== undefined)
     .slice(0, 3)
     .map(([k, v]) => `${k}: ${String(v)}`);
-  return keys.join(' · ') || (device.isOn ? 'On' : 'Off');
+  if (typeof device.wattage === 'number' && m?.watt === undefined) keys.push(`watt: ${device.wattage}`);
+  if (keys.length > 0) return keys.join(' · ');
+  if (!device.lastSeen) return device.online ? 'Awaiting telemetry' : 'Offline · awaiting telemetry';
+  return device.online ? (device.isOn ? 'On' : 'Off') : 'Offline';
 }
 
 export const DevicesView: React.FC<DevicesViewProps> = ({
@@ -88,6 +97,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onRefreshCloudDevice,
   onSyncCloud,
   onOpenProvision,
+  commandResult = null,
   token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
@@ -97,6 +107,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [editName, setEditName] = useState('');
   const [editRoomId, setEditRoomId] = useState('');
   const [editError, setEditError] = useState('');
+  const [editPending, setEditPending] = useState<{ traceparent: string; prevSeq: number } | null>(null);
+  const [levelDrafts, setLevelDrafts] = useState<Record<string, number>>({});
   const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, boolean>>({});
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const lastRefreshSeen = useRef<string | null | undefined>(undefined);
@@ -137,6 +149,41 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     }, 20_000);
     return () => window.clearTimeout(timer);
   }, [cloudRefreshPending, cloudSyncing]);
+
+  // Close the edit dialog only on a matching traceparent-acknowledged save.
+  useEffect(() => {
+    if (!editPending || !commandResult) return;
+    if (commandResult.seq <= editPending.prevSeq) return;
+    if (commandResult.action !== 'device:update' || commandResult.traceparent !== editPending.traceparent) return;
+    setEditPending(null);
+    if (commandResult.ok) {
+      setEditingDeviceId(null);
+      setEditError('');
+    } else {
+      setEditError(commandResult.problem?.detail || commandResult.problem?.title || 'Server rejected the edit. Your draft was kept.');
+    }
+  }, [commandResult, editPending]);
+
+  useEffect(() => {
+    if (!editPending) return;
+    const timer = window.setTimeout(() => {
+      setEditPending(null);
+      setEditError('Save unconfirmed (timeout). Your draft was kept; retry when ready.');
+    }, 8_000);
+    return () => window.clearTimeout(timer);
+  }, [editPending]);
+
+  const commitLevel = (device: Device) => {
+    const draft = levelDrafts[device.id];
+    setLevelDrafts((prev) => {
+      const next = { ...prev };
+      delete next[device.id];
+      return next;
+    });
+    if (typeof draft === 'number' && draft !== device.level) {
+      onSetDeviceLevel(device.id, draft);
+    }
+  };
 
   const triggerCloudRefresh = (device: Device) => {
     if (!onRefreshCloudDevice || cloudRefreshPending[device.id]) return;
@@ -381,19 +428,22 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   </button>
                 )}
 
-                {deviceSupportsLevel(device) && typeof device.level === 'number' && (
+                {deviceSupportsLevel(device) && (
                   <label className="flex items-center gap-2 text-[11px] text-ink-muted">
                     <span className="shrink-0">Level</span>
                     <input
                       type="range"
                       min={0}
                       max={100}
-                      value={Math.max(0, Math.min(100, device.level))}
+                      value={Math.max(0, Math.min(100, levelDrafts[device.id] ?? device.level ?? 0))}
                       aria-label={`${device.name} level`}
-                      onChange={(event) => onSetDeviceLevel(device.id, Number(event.target.value))}
+                      onChange={(event) => setLevelDrafts((prev) => ({ ...prev, [device.id]: Number(event.target.value) }))}
+                      onPointerUp={() => commitLevel(device)}
+                      onKeyUp={() => commitLevel(device)}
+                      onBlur={() => commitLevel(device)}
                       className="min-w-0 flex-1 accent-accent"
                     />
-                    <span className="w-8 text-right tabular-nums">{device.level}%</span>
+                    <span className="w-8 text-right tabular-nums">{Math.round(levelDrafts[device.id] ?? device.level ?? 0)}%</span>
                   </label>
                 )}
 
@@ -471,7 +521,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        if (window.confirm(`Remove ${device.name}? This action cannot be undone.`)) {
+                        if (window.confirm(`Unlink ${device.name} from this workspace? This disables any active Tuya Local session but does not unpair or reset the physical device. You can restore the binding explicitly via Add Device > Removed devices.`)) {
                           onDeleteDevice(device.id);
                         }
                       }}
@@ -488,54 +538,83 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       )}
       {editingDevice && (
-        <div role="dialog" aria-label="Edit device" className="rk-card p-4 space-y-3">
-          <h2 className="text-sm font-semibold text-ink">Edit {editingDevice.name}</h2>
-          <label className="block text-xs text-ink-muted">
-            Name
-            <input
-              aria-label="Device name"
-              value={editName}
-              onChange={(event) => setEditName(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
-            />
-          </label>
-          <label className="block text-xs text-ink-muted">
-            Room
-            <select
-              aria-label="Device room"
-              value={editRoomId}
-              onChange={(event) => setEditRoomId(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
-            >
-              {state.rooms.map((room) => (
-                <option key={room.id} value={room.id}>{room.name}</option>
-              ))}
-            </select>
-          </label>
-          {editError && <p className="text-xs text-error">{editError}</p>}
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingDeviceId(null);
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (editName.trim().length < 2) {
-                  setEditError('Device name min 2 characters.');
-                  return;
-                }
-                onEditDevice?.(editingDevice.id, editName.trim(), editRoomId);
-                setEditError('');
-                setEditingDeviceId(null);
-              }}
-            >
-              Save
-            </button>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div role="dialog" aria-modal="true" aria-label="Edit device" className="rk-card w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-ink">Edit {editingDevice.name}</h2>
+              <button
+                type="button"
+                aria-label="Close edit dialog"
+                disabled={Boolean(editPending)}
+                onClick={() => {
+                  setEditingDeviceId(null);
+                  setEditPending(null);
+                  setEditError('');
+                }}
+                className="text-xs text-ink-muted hover:text-ink disabled:opacity-50"
+              >
+                Close
+              </button>
+            </div>
+            <label className="block text-xs text-ink-muted">
+              Name
+              <input
+                aria-label="Device name"
+                value={editName}
+                disabled={Boolean(editPending)}
+                onChange={(event) => setEditName(event.target.value)}
+                className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
+              />
+            </label>
+            <label className="block text-xs text-ink-muted">
+              Room
+              <select
+                aria-label="Device room"
+                value={editRoomId}
+                disabled={Boolean(editPending)}
+                onChange={(event) => setEditRoomId(event.target.value)}
+                className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
+              >
+                {state.rooms.map((room) => (
+                  <option key={room.id} value={room.id}>{room.name}</option>
+                ))}
+              </select>
+            </label>
+            {editError && <p role="alert" className="text-xs text-error">{editError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(editPending)}
+                onClick={() => {
+                  setEditingDeviceId(null);
+                  setEditPending(null);
+                  setEditError('');
+                }}
+                className="px-3 py-1.5 rounded-full bg-surface border border-border text-xs font-semibold text-ink disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(editPending)}
+                onClick={() => {
+                  if (editName.trim().length < 2) {
+                    setEditError('Device name min 2 characters.');
+                    return;
+                  }
+                  const traceparent = onEditDevice?.(editingDevice.id, editName.trim(), editRoomId);
+                  if (!traceparent) {
+                    setEditError('Unable to submit edit (connection unavailable). Your draft was kept.');
+                    return;
+                  }
+                  setEditError('');
+                  setEditPending({ traceparent, prevSeq: commandResult?.seq ?? 0 });
+                }}
+                className="px-3 py-1.5 rounded-full bg-primary text-on-primary text-xs font-semibold disabled:opacity-50"
+              >
+                {editPending ? 'Saving…' : 'Save'}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -259,6 +259,11 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           lastSeen: '2026',
           mqttTopic: '',
           commandTopic: 'zigbee2mqtt/ZB Fallback/set',
+          ieeeAddress: '0xzbnoname',
+          capabilities: [
+            { id: 'power', access: 'read_write', valueType: 'boolean' },
+            { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+          ],
           coreId: '',
         },
         {
@@ -433,7 +438,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     s2.wsRepo.set('u1', {
       ...curPinWs,
       devices: curPinWs.devices.map((d) =>
-        d.id === 'dev-mqtt-bare' ? { ...d, mcuId: 'mcu-nopins', virtualPin: 'OTHER', commandTopic: 'c/t' } : d
+        d.id === 'dev-mqtt-bare' ? { ...d, mcuId: 'mcu-nopins', virtualPin: 'OTHER', commandTopic: 'c/t', commandMapping: { power: 'state' } } : d
       ),
     });
     await s2.uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'mcu-nopins', pinName: 'OTHER', value: 'warm' });
