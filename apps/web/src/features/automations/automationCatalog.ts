@@ -413,3 +413,44 @@ export function describeRuleSummary(state: AppState, rule: AutomationRule): stri
 export function describeSceneSummary(state: AppState, scene: Scene): string {
   return describeActions(state, scene.actions);
 }
+
+/** Actionable reason for a rule that cannot be enabled or executed, without retargeting. */
+export function describeRuleIssue(state: AppState, rule: AutomationRule): string | undefined {
+  if (!rule.trigger || typeof rule.trigger.type !== 'string') {
+    return 'This saved rule is malformed. Edit it to choose a trigger and action.';
+  }
+  if (rule.trigger.type === 'schedule') {
+    const schedule = rule.trigger.schedule;
+    let validZone = false;
+    try {
+      if (schedule) {
+        new Intl.DateTimeFormat('en-US', { timeZone: schedule.timeZone });
+        validZone = true;
+      }
+    } catch { validZone = false; }
+    if (!schedule || !/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.time) ||
+        schedule.days.length === 0 || !validZone) {
+      return 'This schedule needs an edit.';
+    }
+  } else if (!findUiSource(state, rule.trigger.type, rule.trigger.sourceId,
+    rule.trigger.property ?? rule.trigger.pin ?? '', rule.trigger.endpoint)) {
+    return 'The source used by this rule is no longer available. Edit the rule to pick a source.';
+  }
+  const actions = rule.actions?.length ? rule.actions : [rule.action];
+  if (actions.length === 0) return 'This rule has no actions. Edit it to add one.';
+  for (const action of actions) {
+    const kind = action.type;
+    if (kind === 'scene') {
+      if (!state.scenes.some((s) => s.id === action.targetId)) return 'The scene used by this rule was removed. Edit the rule.';
+    } else if (kind === 'ir') {
+      if (!state.devices.some((d) => d.id === action.targetId && isIrBlaster(d))) {
+        return 'The saved IR blaster is no longer available. Edit the rule.';
+      }
+    } else if (!findUiFunction(state, kind === 'virtualPin' ? 'virtualPin' : 'device', action.targetId,
+      action.capabilityId ?? (kind === 'device' && typeof action.value === 'boolean' ? 'power' : action.pin ?? ''),
+      'endpoint' in action ? action.endpoint : undefined)) {
+      return 'A function used by this rule is no longer available. Edit the rule.';
+    }
+  }
+  return undefined;
+}

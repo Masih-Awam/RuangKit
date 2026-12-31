@@ -136,6 +136,21 @@ export class WorkspaceRuntimeUseCases {
     }
   }
 
+  clearAutomationRuntime(userId: string, ruleId?: string): void {
+    if (!ruleId) {
+      for (const key of this.automationCooldowns.keys()) {
+        if (key.startsWith(`${userId}:`)) this.automationCooldowns.delete(key);
+      }
+      return;
+    }
+    this.automationCooldowns.delete(`${userId}:${ruleId}`);
+  }
+
+  shutdownAutomationRuntime(): void {
+    this.scheduler.stop();
+    this.automationCooldowns.clear();
+  }
+
   allowAutomationRun(userId: string, ruleId: string): boolean {
     const key = `${userId}:${ruleId}`;
     const now = Date.now();

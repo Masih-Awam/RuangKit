@@ -4,7 +4,7 @@ import type { AppState, AutomationRule, Scene } from '@ruangkit/contracts';
 import type { WsCommandResult } from '../../shared/session/commandResult.ts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
-import { describeRuleSummary, describeSceneSummary } from './automationCatalog.ts';
+import { describeRuleIssue, describeRuleSummary, describeSceneSummary } from './automationCatalog.ts';
 import { AutomationEditorModal } from './AutomationEditorModal.tsx';
 import { SceneEditorModal } from './SceneEditorModal.tsx';
 
@@ -193,8 +193,15 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
                   <p className="text-[11px] text-ink-muted line-clamp-2" title={describeRuleSummary(state, rule)}>
                     {describeRuleSummary(state, rule)}
                   </p>
-                  {(rule.disabledReason || (!rule.enabled && describeRuleSummary(state, rule).includes('no longer available'))) && (
-                    <p className="text-[11px] text-error">{rule.disabledReason || 'This rule needs an edit before enabling.'}</p>
+                  {(rule.disabledReason || (!rule.enabled ? describeRuleIssue(state, rule) : undefined)) && (
+                    <p className="text-[11px] text-error">
+                      {rule.disabledReason || describeRuleIssue(state, rule)}
+                    </p>
+                  )}
+                  {rule.lastResult && (
+                    <p className="text-[10px] text-ink-subtle" data-last-result={rule.lastResult}>
+                      Last: {rule.lastResult}{rule.lastRun ? ` · ${new Date(rule.lastRun).toLocaleString()}` : ''}
+                    </p>
                   )}
                   <div className="flex items-center justify-between pt-2 border-t border-border">
                     <button type="button"

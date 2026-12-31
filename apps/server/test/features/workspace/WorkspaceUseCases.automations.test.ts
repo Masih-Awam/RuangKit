@@ -64,6 +64,23 @@ describe('features/workspace/WorkspaceUseCases - automation wiring, concurrency 
     db.close();
   });
 
+  it('rejects definitions bound to a Core the user no longer owns', async () => {
+    const core = makeMockCoreClient('core-a', 'core_one');
+    const { uc, wsRepo, db } = setupWorkspace([core]);
+    const base = fullAutomationState();
+    wsRepo.set('u1', {
+      ...uc.getOrCreateWorkspace('u1'), ...base,
+      devices: base.devices.map((d) => d.id === 'dev-dual'
+        ? { ...d, coreId: 'core-foreign', tuyaCanonicalCoreId: 'core-foreign' } : d),
+    });
+    await expect(uc.executeCommand('u1', 'automation:add', {
+      name: 'Foreign Core',
+      trigger: { type: 'virtualPin', sourceId: 'mcu-esp', sourceLabel: 'ESP32 V1', property: 'V1', pin: 'V1', operator: '>', threshold: 30 },
+      action: { type: 'device', targetId: 'dev-dual', targetLabel: 'Dual Relay', capabilityId: 'power', endpoint: '1', value: true },
+    })).rejects.toThrow(/function or endpoint|Core node not found/);
+    db.close();
+  });
+
   it('does not duplicate dispatch on concurrent ingress or cached state render/reconnect', async () => {
     const core = makeMockCoreClient('core-a', 'core_one');
     const { uc, wsRepo, db } = setupWorkspace([core]);

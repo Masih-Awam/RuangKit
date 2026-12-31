@@ -88,7 +88,7 @@ export class WorkspaceUseCases {
   }
 
   stopScheduler(): void {
-    this.runtime.scheduler.stop();
+    this.runtime.shutdownAutomationRuntime();
   }
 
   getOrCreateWorkspace(userId: string): AppState {
@@ -160,15 +160,29 @@ export class WorkspaceUseCases {
     return this.runtime.reconcilePendingTuyaCommands(userId, coreId, traceparent);
   }
 
-  private async verifyIrActionReferences(
+  /** Verifies Core/workspace ownership of every scoped definition target and saved IR code. */
+  private async verifyAutomationScope(
     state: AppState,
     userId: string,
+    sources: ReadonlyArray<{ sourceId?: string; sourceType?: string; coreId?: string }>,
     actions: ReadonlyArray<{ type?: string; targetType?: string; targetId: string; remoteId?: string; codeId?: string }>,
     traceparent: string
   ): Promise<void> {
+    const requireOwnedCore = (coreId: string | undefined) => {
+      if (coreId && !this.runtime.ownsCore(userId, coreId)) {
+        throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
+      }
+    };
+    for (const source of sources) {
+      const device = state.devices.find((d) => d.id === source.sourceId);
+      const mcu = state.microcontrollers.find((m) => m.id === source.sourceId);
+      requireOwnedCore(device?.coreId ?? mcu?.coreId);
+    }
     for (const action of actions) {
-      if ((action.type ?? action.targetType) !== 'ir') continue;
       const device = state.devices.find((d) => d.id === action.targetId);
+      const mcu = state.microcontrollers.find((m) => m.id === action.targetId);
+      requireOwnedCore(device?.coreId ?? mcu?.coreId);
+      if ((action.type ?? action.targetType) !== 'ir') continue;
       if (!device) throw new AppError(422, 'Unprocessable Content', 'Saved IR blaster not found.', 'ir-blaster-not-found');
       const core = this.runtime.getOwnedCoreClient(userId, device.coreId || state.activeCoreId);
       if (!core) throw new AppError(409, 'Conflict', 'Core unavailable for IR blaster.', 'core-missing');
@@ -357,7 +371,7 @@ export class WorkspaceUseCases {
 
       case 'scene:add': {
         const candidate = addWorkspaceScene(state, data);
-        await this.verifyIrActionReferences(candidate, userId, candidate.scenes[candidate.scenes.length - 1]!.actions, traceparent);
+        await this.verifyAutomationScope(candidate, userId, [], candidate.scenes[candidate.scenes.length - 1]!.actions, traceparent);
         state = candidate;
         break;
       }
@@ -365,7 +379,7 @@ export class WorkspaceUseCases {
       case 'scene:update': {
         const candidate = updateWorkspaceScene(state, data);
         const sceneId = typeof data.sceneId === 'string' ? data.sceneId.trim() : String(data.id ?? '').trim();
-        await this.verifyIrActionReferences(candidate, userId, candidate.scenes.find((s) => s.id === sceneId)?.actions ?? [], traceparent);
+        await this.verifyAutomationScope(candidate, userId, [], candidate.scenes.find((s) => s.id === sceneId)?.actions ?? [], traceparent);
         state = candidate;
         break;
       }
@@ -405,7 +419,8 @@ export class WorkspaceUseCases {
 
       case 'automation:add': {
         const candidate = addWorkspaceAutomation(state, data);
-        await this.verifyIrActionReferences(candidate, userId, candidate.automations[candidate.automations.length - 1]!.actions ?? [candidate.automations[candidate.automations.length - 1]!.action], traceparent);
+        const rule = candidate.automations[candidate.automations.length - 1]!;
+        await this.verifyAutomationScope(candidate, userId, [rule.trigger], rule.actions ?? [rule.action], traceparent);
         state = candidate;
         break;
       }
@@ -413,14 +428,16 @@ export class WorkspaceUseCases {
       case 'automation:update': {
         const candidate = updateWorkspaceAutomation(state, data);
         const ruleId = typeof data.ruleId === 'string' ? data.ruleId.trim() : String(data.id ?? '').trim();
-        const rule = candidate.automations.find((a) => a.id === ruleId);
-        await this.verifyIrActionReferences(candidate, userId, rule?.actions ?? [rule!.action], traceparent);
+        const rule = candidate.automations.find((a) => a.id === ruleId)!;
+        await this.verifyAutomationScope(candidate, userId, [rule.trigger], rule.actions ?? [rule.action], traceparent);
         state = candidate;
         break;
       }
 
       case 'automation:delete': {
-        state = deleteWorkspaceAutomation(state, String(data.ruleId ?? ''));
+        const ruleId = String(data.ruleId ?? '');
+        state = deleteWorkspaceAutomation(state, ruleId);
+        this.runtime.clearAutomationRuntime(userId, ruleId);
         break;
       }
 

@@ -63,6 +63,18 @@ describe('features/automations/AutomationsView - compact shell and cards', () =>
     expect(props.onDeleteScene).toHaveBeenCalledWith('scn-evening');
   });
 
+  it('shows an actionable reason and last result on disabled rules with stale sources', () => {
+    const base = createAutomationState();
+    const state = createAutomationState({
+      devices: base.devices.filter((d) => d.id !== 'dev-temp'),
+      automations: [{ ...base.automations[0]!, enabled: false, lastResult: 'failed' }],
+    });
+    render(<AutomationsView {...makeProps(state)} />);
+    expect(screen.getByText('The source used by this rule is no longer available. Edit the rule to pick a source.'))
+      .toBeInTheDocument();
+    expect(screen.getByText(/Last: failed/)).toBeInTheDocument();
+  });
+
   it('renders empty states and create flow with no devices or sources', () => {
     const state = createMockAppState({ devices: [], microcontrollers: [], scenes: [], automations: [] });
     const props = makeProps(state);
