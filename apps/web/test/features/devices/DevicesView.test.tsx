@@ -55,6 +55,7 @@ describe('src/components/views/DevicesView', () => {
           online: true,
           wattage: 12,
           level: 75,
+          commandTopic: 'home/ceiling/set',
           signalStrength: 88,
           lastSeen: '2026-01-10T10:00:00Z',
         },
