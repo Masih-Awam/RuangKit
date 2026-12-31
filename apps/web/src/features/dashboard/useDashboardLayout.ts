@@ -96,10 +96,12 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
   const [legacyImportAvailable, setLegacyImportAvailable] = useState(
     () => getLegacyDashboardPreferences(scope) !== null
   );
+  const [pendingLegacyImport, setPendingLegacyImport] = useState(false);
 
   useEffect(() => {
     setCommitted(loadDashboardPreferences(scope));
     setLegacyImportAvailable(getLegacyDashboardPreferences(scope) !== null);
+    setPendingLegacyImport(false);
     setDraft(null);
     setSaveError(null);
   }, [scope, scopeKey]);
@@ -123,28 +125,33 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
 
   const beginEdit = useCallback(() => {
     setSaveError(null);
+    setPendingLegacyImport(false);
     setDraft((prev) => prev ?? clonePreferences(committed));
   }, [committed]);
 
   const cancelEdit = useCallback(() => {
     setDraft(null);
     setSaveError(null);
+    setPendingLegacyImport(false);
     setLegacyImportAvailable(getLegacyDashboardPreferences(scope) !== null);
   }, [scope]);
 
   const saveEdit = useCallback((): SaveDashboardResult => {
     if (!draft) return { ok: true };
     setSaveError(null);
-    const result = saveDashboardPreferences(scope, draft);
+    const result = saveDashboardPreferences(scope, draft, undefined, {
+      consumeLegacy: pendingLegacyImport,
+    });
     if (!result.ok) {
       setSaveError(result.error);
       return { ok: false, error: result.error };
     }
     setCommitted(result.preferences);
     setDraft(null);
+    setPendingLegacyImport(false);
     setLegacyImportAvailable(false);
     return { ok: true };
-  }, [draft, scope]);
+  }, [draft, pendingLegacyImport, scope]);
 
   const updateDraft = useCallback(
     (updater: (current: DashboardPreferences) => DashboardPreferences) => {
@@ -170,9 +177,9 @@ export function useDashboardLayout({ accountId, homeId }: UseDashboardLayoutOpti
         layouts: result.preferences.visibleCards
           ? settleLayoutsForVisibility(prev.layouts, visibleCards)
           : prev.layouts,
-        heroImage: result.preferences.heroImage ?? prev.heroImage,
       };
     });
+    setPendingLegacyImport(true);
     setLegacyImportAvailable(false);
     setSaveError(null);
     return { ok: true };

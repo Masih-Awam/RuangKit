@@ -156,88 +156,109 @@ describe('dashboardLayoutStorage legacy opt-in import', () => {
     expect(storage.getItem('unrelated.keep')).toBe('1');
   });
 
-  it('offers legacy values to both accounts until one explicitly imports them', () => {
+  it('never reads, imports, or deletes unknown-owner legacy hero photos', () => {
+    const storage = new MemoryStorage();
+    storage.values.set(LEGACY_HERO_IMAGE_STORAGE_KEY, 'data:image/png;base64,PRIVATE');
+
+    expect(getLegacyDashboardPreferences(scopeA, storage)).toBeNull();
+    expect(importLegacyDashboardPreferences(scopeA, storage)).toEqual({
+      ok: false,
+      error: LEGACY_IMPORT_ERROR,
+    });
+    expect(storage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe('data:image/png;base64,PRIVATE');
+    expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
+
+    storage.values.set(LEGACY_CARDS_STORAGE_KEY, JSON.stringify(['hero', 'power_load']));
+    const imported = importLegacyDashboardPreferences(scopeA, storage);
+    expect(imported).toEqual({
+      ok: true,
+      preferences: { visibleCards: ['hero', 'power_load'] },
+    });
+    const prefsA = createDefaultPreferences();
+    prefsA.visibleCards = ['hero', 'power_load'];
+    expect(saveDashboardPreferences(scopeA, prefsA, storage, { consumeLegacy: true }).ok).toBe(true);
+    expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
+    expect(storage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe('data:image/png;base64,PRIVATE');
+    expect(loadDashboardPreferences(scopeA, storage).heroImage).toBe(DEFAULT_HERO_IMAGE);
+  });
+
+  it('writes no claim before Save so Cancel leaves legacy keys available to any account', () => {
     const storage = new MemoryStorage();
     storage.values.set(LEGACY_CARDS_STORAGE_KEY, JSON.stringify(['hero', 'power_load']));
-    storage.values.set(LEGACY_HERO_IMAGE_STORAGE_KEY, 'https://example.com/legacy-room.jpg');
 
     expect(getLegacyDashboardPreferences(scopeA, storage)).toEqual({
       visibleCards: ['hero', 'power_load'],
-      heroImage: 'https://example.com/legacy-room.jpg',
     });
     expect(getLegacyDashboardPreferences(scopeB, storage)).not.toBeNull();
 
     const importedA = importLegacyDashboardPreferences(scopeA, storage);
     expect(importedA.ok).toBe(true);
-    expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBe('user-a:home-1');
-    expect(getLegacyDashboardPreferences(scopeA, storage)).not.toBeNull();
-    expect(getLegacyDashboardPreferences(scopeB, storage)).toBeNull();
-    expect(importLegacyDashboardPreferences(scopeB, storage)).toEqual({
-      ok: false,
-      error: LEGACY_IMPORT_ERROR,
-    });
-    expect(loadDashboardPreferences(scopeB, storage)).toEqual(createDefaultPreferences());
-
-    if (!importedA.ok) throw new Error('expected import to succeed');
-    const prefsA = createDefaultPreferences();
-    prefsA.visibleCards = importedA.preferences.visibleCards ?? prefsA.visibleCards;
-    prefsA.heroImage = importedA.preferences.heroImage ?? prefsA.heroImage;
-    const saved = saveDashboardPreferences(scopeA, prefsA, storage);
-    expect(saved.ok).toBe(true);
-    expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
-    expect(storage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBeNull();
+    // No durable claim written on read-only import!
     expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
-    expect(loadDashboardPreferences(scopeA, storage).visibleCards).toEqual(['hero', 'power_load']);
-    expect(loadDashboardPreferences(scopeA, storage).heroImage).toBe(
-      'https://example.com/legacy-room.jpg'
-    );
-    expect(loadDashboardPreferences(scopeB, storage)).toEqual(createDefaultPreferences());
+    expect(getLegacyDashboardPreferences(scopeB, storage)).not.toBeNull();
+
+    // Account B can still import and Save because Account A never saved.
+    const importedB = importLegacyDashboardPreferences(scopeB, storage);
+    expect(importedB.ok).toBe(true);
+    const prefsB = createDefaultPreferences();
+    prefsB.visibleCards = ['hero', 'power_load'];
+    const savedB = saveDashboardPreferences(scopeB, prefsB, storage, { consumeLegacy: true });
+    expect(savedB.ok).toBe(true);
+    expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
+    expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
+    expect(loadDashboardPreferences(scopeB, storage).visibleCards).toEqual(['hero', 'power_load']);
+    expect(loadDashboardPreferences(scopeA, storage)).toEqual(createDefaultPreferences());
   });
 
-  it('keeps imported drafts recoverable on failed save and retries legacy cleanup later', () => {
+  it('keeps legacy keys recoverable on failed save and records a retry claim only if cleanup fails', () => {
     const storage = new MemoryStorage();
     storage.values.set(LEGACY_CARDS_STORAGE_KEY, '[]');
-    storage.values.set(LEGACY_HERO_IMAGE_STORAGE_KEY, 'https://example.com/legacy.jpg');
     const scopedKey = dashboardPreferencesStorageKey(scopeA);
 
     const imported = importLegacyDashboardPreferences(scopeA, storage);
     expect(imported).toEqual({
       ok: true,
-      preferences: { visibleCards: [], heroImage: 'https://example.com/legacy.jpg' },
+      preferences: { visibleCards: [] },
     });
+    expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
 
     storage.failSetKeys.add(scopedKey);
-    const failed = saveDashboardPreferences(scopeA, createDefaultPreferences(), storage);
+    const failed = saveDashboardPreferences(scopeA, createDefaultPreferences(), storage, {
+      consumeLegacy: true,
+    });
     expect(failed).toEqual({ ok: false, error: DASHBOARD_SAVE_ERROR });
-    expect(storage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
-      'https://example.com/legacy.jpg'
-    );
-    expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBe('user-a:home-1');
-    expect(importLegacyDashboardPreferences(scopeA, storage).ok).toBe(true);
+    expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBe('[]');
+    expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
 
+    // Remove failure after scoped save succeeds writes the claim for deferred cleanup retry.
     storage.failSetKeys.clear();
     storage.failRemoveKeys.add('*');
-    expect(saveDashboardPreferences(scopeA, createDefaultPreferences(), storage).ok).toBe(true);
+    expect(
+      saveDashboardPreferences(scopeA, createDefaultPreferences(), storage, {
+        consumeLegacy: true,
+      }).ok
+    ).toBe(true);
     expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBe('user-a:home-1');
-    expect(storage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
-      'https://example.com/legacy.jpg'
-    );
+    expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBe('[]');
+    expect(getLegacyDashboardPreferences(scopeB, storage)).toBeNull();
+    expect(importLegacyDashboardPreferences(scopeB, storage)).toEqual({
+      ok: false,
+      error: LEGACY_IMPORT_ERROR,
+    });
 
-    // A later load of the now-scoped account retries cleanup without re-importing.
+    // A later load of the owning account retries cleanup without re-importing.
     expect(loadDashboardPreferences(scopeA, storage).visibleCards).toHaveLength(9);
     expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBe('user-a:home-1');
 
     storage.failRemoveKeys.clear();
     expect(loadDashboardPreferences(scopeA, storage).visibleCards).toHaveLength(9);
     expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
-    expect(storage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBeNull();
     expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
   });
 
-  it('ignores malformed legacy values, rolls back the claim, and blocks import when scoped data exists', () => {
+  it('ignores malformed legacy values and blocks import when scoped data exists', () => {
     const storage = new MemoryStorage();
     storage.values.set(LEGACY_CARDS_STORAGE_KEY, '{broken');
-    storage.values.set(LEGACY_HERO_IMAGE_STORAGE_KEY, 'javascript:alert(1)');
     expect(getLegacyDashboardPreferences(scopeA, storage)).toBeNull();
     expect(importLegacyDashboardPreferences(scopeA, storage)).toEqual({
       ok: false,
@@ -247,10 +268,18 @@ describe('dashboardLayoutStorage legacy opt-in import', () => {
     expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBe('{broken');
 
     storage.values.set(LEGACY_CARDS_STORAGE_KEY, JSON.stringify(['nope']));
-    storage.values.set(LEGACY_HERO_IMAGE_STORAGE_KEY, 'https://example.com/only-photo.jpg');
     expect(getLegacyDashboardPreferences(scopeA, storage)).toEqual({
-      visibleCards: ['hero', 'power_load', 'power_consumption', 'indoor_climate', 'air_moisture', 'active_nodes', 'grid_voltage', 'telemetry_trend', 'air_co2'],
-      heroImage: 'https://example.com/only-photo.jpg',
+      visibleCards: [
+        'hero',
+        'power_load',
+        'power_consumption',
+        'indoor_climate',
+        'air_moisture',
+        'active_nodes',
+        'grid_voltage',
+        'telemetry_trend',
+        'air_co2',
+      ],
     });
 
     const stored = createDefaultPreferences();
@@ -261,15 +290,5 @@ describe('dashboardLayoutStorage legacy opt-in import', () => {
       ok: false,
       error: LEGACY_IMPORT_ERROR,
     });
-
-    storage.failSetKeys.add(LEGACY_CLAIM_STORAGE_KEY);
-    expect(importLegacyDashboardPreferences(scopeB, storage)).toEqual({
-      ok: false,
-      error: LEGACY_IMPORT_ERROR,
-    });
-    storage.failSetKeys.clear();
-    expect(storage.getItem(LEGACY_HERO_IMAGE_STORAGE_KEY)).toBe(
-      'https://example.com/only-photo.jpg'
-    );
   });
 });

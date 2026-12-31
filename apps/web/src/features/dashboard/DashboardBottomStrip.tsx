@@ -89,18 +89,27 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
 
     {/* Pinned Virtual Pins */}
     <section className="lg:col-span-8 rk-card p-5 space-y-3">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
           Pinned Telemetry
         </h2>
         <button
           type="button"
-          onClick={onOpenAddWidget}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+          onClick={() => {
+            if (!editMode) onOpenAddWidget();
+          }}
+          disabled={editMode}
+          title={editMode ? 'Exit Edit Dashboard to add or remove pinned widgets.' : undefined}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold disabled:opacity-40 disabled:cursor-default"
         >
           <Plus className="w-3.5 h-3.5" /> Pin Control
         </button>
       </div>
+      {editMode && (
+        <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+          Pinned widgets save immediately to the server. Exit Edit Dashboard to add or remove them.
+        </p>
+      )}
       {visibleWidgets.length === 0 ? (
         <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-6 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
           No pinned telemetry widgets yet.
@@ -164,7 +173,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                         Activate
                       </button>
                     )}
-                    {editMode && (
+                    {!editMode && (
                       <button
                         type="button"
                         onClick={() => {

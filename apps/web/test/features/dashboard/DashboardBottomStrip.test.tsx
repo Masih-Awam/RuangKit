@@ -25,12 +25,12 @@ describe('DashboardBottomStrip', () => {
     vi.restoreAllMocks();
   });
 
-  it('runs scenes and virtual-pin controls in view mode without removal affordances', () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+  it('runs scenes, virtual-pin controls, and explicit widget remove-with-confirm in view mode', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const { props } = renderStrip();
 
     expect(screen.getByText('Morning')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Remove Living Relay' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Pin Control/i })).toBeEnabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
     expect(props.onNavigate).toHaveBeenCalledWith('automations');
@@ -53,24 +53,6 @@ describe('DashboardBottomStrip', () => {
     );
     expect(screen.getByText('65 %')).toBeInTheDocument();
     expect(screen.getAllByText('24.5 °C').length).toBeGreaterThan(0);
-  });
-
-  it('disables commands in edit mode while keeping explicit remove-with-confirm and Pin Control', () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    const { props } = renderStrip({ editMode: true });
-
-    expect(screen.getByRole('button', { name: 'Manage' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Morning/i })).toBeDisabled();
-    expect(screen.getByRole('switch', { name: 'Living Relay' })).toBeDisabled();
-    expect(screen.getByRole('slider', { name: 'Dimmer level' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Activate Pulse Button' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Pin Control/i })).toBeEnabled();
-
-    fireEvent.click(screen.getByRole('button', { name: /Morning/i }));
-    fireEvent.click(screen.getByRole('switch', { name: 'Living Relay' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Activate Pulse Button' }));
-    expect(props.onRunScene).not.toHaveBeenCalled();
-    expect(props.onUpdateVirtualPin).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Dimmer' }));
     expect(confirm).toHaveBeenCalledWith('Remove widget Dimmer? This action cannot be undone.');
@@ -79,6 +61,29 @@ describe('DashboardBottomStrip', () => {
     confirm.mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: 'Remove Dimmer' }));
     expect(props.onRemoveWidget).toHaveBeenCalledWith('wid-2');
+  });
+
+  it('disables commands and hides widget add/remove mutations during layout editing', () => {
+    const { props } = renderStrip({ editMode: true });
+
+    expect(screen.getByRole('button', { name: 'Manage' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Morning/i })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Living Relay' })).toBeDisabled();
+    expect(screen.getByRole('slider', { name: 'Dimmer level' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Activate Pulse Button' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Pin Control/i })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Remove Dimmer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove Living Relay' })).toBeNull();
+    expect(screen.getByText(/Exit Edit Dashboard to add or remove them/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Morning/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Pin Control/i }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Living Relay' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Activate Pulse Button' }));
+    expect(props.onRunScene).not.toHaveBeenCalled();
+    expect(props.onOpenAddWidget).not.toHaveBeenCalled();
+    expect(props.onRemoveWidget).not.toHaveBeenCalled();
+    expect(props.onUpdateVirtualPin).not.toHaveBeenCalled();
   });
 
   it('shows empty states and handles missing MCU pins and missing button/slider bindings', () => {

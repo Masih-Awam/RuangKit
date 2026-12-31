@@ -10,7 +10,6 @@ interface DashboardCustomizePanelProps {
   hiddenCards: readonly DashboardCardMeta[];
   onShowCard: (cardId: DashboardCardId) => void;
   onResetLayout: () => void;
-  onAddWidget: () => void;
   onSave: () => void;
   onCancel: () => void;
   isDirty: boolean;
@@ -28,7 +27,6 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
   hiddenCards,
   onShowCard,
   onResetLayout,
-  onAddWidget,
   onSave,
   onCancel,
   isDirty,
@@ -173,11 +171,11 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
         <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] p-3.5 flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-xs font-semibold text-[#8E5400] dark:text-[#FCD34D]">
-              Legacy dashboard settings found
+              Legacy card layout found
             </p>
             <p className="text-[11px] text-[#8E5400] dark:text-[#FCD34D]/85">
-              This browser has older dashboard settings that are not linked to an account. Import
-              them for this account?
+              This browser has older card visibility settings that are not linked to an account.
+              Import them for this account? Any legacy hero photo is left untouched.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -271,20 +269,15 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
 
       {layoutControls}
 
-      {/* Add Cards / Widgets */}
+      {/* Restore Hidden Cards */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
             Add Card ({hiddenCards.length} hidden)
           </span>
-          <button
-            type="button"
-            onClick={onAddWidget}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#DDE6DF] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5 text-[#559129] dark:text-[#8CE63C]" />
-            Add Widget
-          </button>
+          <span className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+            Add or remove pinned widgets in normal view.
+          </span>
         </div>
         {hiddenCards.length === 0 ? (
           <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">

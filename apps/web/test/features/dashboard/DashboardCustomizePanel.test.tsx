@@ -14,7 +14,6 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof DashboardCus
     hiddenCards: DASHBOARD_CARDS.slice(0, 2),
     onShowCard: vi.fn(),
     onResetLayout: vi.fn(),
-    onAddWidget: vi.fn(),
     onSave: vi.fn(),
     onCancel: vi.fn(),
     isDirty: false,
@@ -33,16 +32,16 @@ describe('DashboardCustomizePanel', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows edit actions, hidden cards and save errors', () => {
+  it('shows edit actions, hidden cards and save errors without immediate widget mutation actions', () => {
     const { props, rerender } = renderPanel({ isDirty: true, saveError: DASHBOARD_SAVE_ERROR });
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(DASHBOARD_SAVE_ERROR);
     expect(screen.getByText('Add Card (2 hidden)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Add Widget/i })).toBeNull();
+    expect(screen.getByText(/Add or remove pinned widgets in normal view/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Home Climate Hero' }));
     expect(props.onShowCard).toHaveBeenCalledWith('hero');
-    fireEvent.click(screen.getByRole('button', { name: /Add Widget/i }));
-    expect(props.onAddWidget).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /Reset Layout/i }));
     expect(props.onResetLayout).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /Save/i }));
@@ -130,14 +129,15 @@ describe('DashboardCustomizePanel', () => {
       onImportLegacy,
       onDismissLegacy,
     });
-    expect(screen.getByText('Legacy dashboard settings found')).toBeInTheDocument();
+    expect(screen.getByText('Legacy card layout found')).toBeInTheDocument();
+    expect(screen.getByText(/legacy hero photo is left untouched/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Import legacy settings' }));
     expect(onImportLegacy).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
     expect(onDismissLegacy).toHaveBeenCalledTimes(1);
 
     rerender(<DashboardCustomizePanel {...props} legacyImportAvailable={false} />);
-    expect(screen.queryByText('Legacy dashboard settings found')).toBeNull();
+    expect(screen.queryByText('Legacy card layout found')).toBeNull();
   });
 
   it('blocks Save while reading and ignores stale or unmounted FileReader callbacks', () => {
@@ -204,7 +204,6 @@ describe('DashboardCustomizePanel', () => {
           hiddenCards={[]}
           onShowCard={vi.fn()}
           onResetLayout={vi.fn()}
-          onAddWidget={vi.fn()}
           onSave={vi.fn()}
           onCancel={vi.fn()}
           isDirty={false}

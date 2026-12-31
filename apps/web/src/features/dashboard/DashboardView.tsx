@@ -89,7 +89,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           hiddenCards={layout.hiddenCards}
           onShowCard={layout.showCard}
           onResetLayout={layout.resetLayout}
-          onAddWidget={onOpenAddWidget}
           onSave={handleSave}
           onCancel={handleCancel}
           isDirty={layout.isDirty}
@@ -310,18 +309,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </section>
 
       {/* Bottom Strip: Quick Scenes + Pinned Controls */}
-      {(state.scenes.length > 0 || m.visibleWidgets.length > 0 || editing) && (
-        <DashboardBottomStrip
-          state={state}
-          visibleWidgets={m.visibleWidgets}
-          editMode={editing}
-          onNavigate={onNavigate}
-          onRunScene={onRunScene}
-          onOpenAddWidget={onOpenAddWidget}
-          onRemoveWidget={onRemoveWidget}
-          onUpdateVirtualPin={onUpdateVirtualPin}
-        />
-      )}
+      <DashboardBottomStrip
+        state={state}
+        visibleWidgets={m.visibleWidgets}
+        editMode={editing}
+        onNavigate={onNavigate}
+        onRunScene={onRunScene}
+        onOpenAddWidget={onOpenAddWidget}
+        onRemoveWidget={onRemoveWidget}
+        onUpdateVirtualPin={onUpdateVirtualPin}
+      />
     </div>
   );
 };
