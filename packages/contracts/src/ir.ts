@@ -105,3 +105,31 @@ export function isTuyaIrTerminalState(state: string): state is TuyaIrTerminalSta
 export function tuyaIrCleanupPending(operation: Pick<TuyaIrOperation, 'cleanupRequired' | 'state'>): boolean {
   return operation.cleanupRequired === true && isTuyaIrTerminalState(operation.state);
 }
+
+/** Canonical Core capability metadata shared by Node/Web clients (IR actions included). */
+export interface CoreCapabilityContract {
+  id: string;
+  kind: 'property' | 'action' | 'event';
+  access: 'read' | 'write' | 'read_write' | 'write_only';
+  valueType: 'boolean' | 'string' | 'number' | 'integer' | 'object';
+  displayName?: string;
+  deviceClass?: string;
+  enum?: unknown[];
+}
+
+/** Canonical Core command journal view including unknown outcome and typed error metadata. */
+export interface CoreCommandViewContract extends TuyaCommandViewErrorMetadata {
+  id: string;
+  deviceId: string;
+  requestId: string;
+  capability: string;
+  endpoint?: string;
+  value: unknown;
+  status: 'accepted' | 'dispatched' | 'confirmed' | 'failed' | 'timeout' | 'unknown';
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  idempotentReplay?: boolean;
+  principal?: string;
+}
