@@ -140,6 +140,17 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                   : widget.type === 'button'
                     ? Power
                     : Sparkles;
+            const isWritable = Boolean(
+              pin && (pin.direction === 'output' || pin.direction === 'bidirectional')
+            );
+            const canToggle = Boolean(mcu && pin && widget.type === 'toggle' && isWritable && pin.dataType === 'boolean');
+            const canSlide = Boolean(
+              mcu && pin && widget.type === 'slider' && isWritable && (pin.dataType === 'integer' || pin.dataType === 'float')
+            );
+            const canPush = Boolean(mcu && pin && widget.type === 'button' && isWritable);
+            const incompatibleControl = Boolean(
+              mcu && pin && (widget.type === 'toggle' || widget.type === 'slider' || widget.type === 'button') && !(canToggle || canSlide || canPush)
+            );
             return (
               <div key={widget.id} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -158,6 +169,10 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                           <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D] text-[9px] font-semibold">
                             Offline
                           </span>
+                        ) : incompatibleControl ? (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] text-[9px] font-semibold">
+                            {pin.direction === 'input' ? 'Read-only' : 'Incompatible'}
+                          </span>
                         ) : null}
                       </div>
                       <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
@@ -168,10 +183,10 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {widget.type === 'toggle' && mcu && pin && (
+                    {canToggle && mcu && pin && (
                       <ToggleSwitch checked={Boolean(val)} disabled={editMode || !mcu.online} onChange={() => { if (!editMode && mcu.online) onUpdateVirtualPin(mcu.id, pin.pin, !val); }} ariaLabel={widget.title} size="sm" />
                     )}
-                    {widget.type === 'button' && mcu && pin && (
+                    {canPush && mcu && pin && (
                       <button
                         type="button"
                         onClick={() => {
@@ -200,7 +215,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                     )}
                   </div>
                 </div>
-                {widget.type === 'slider' && mcu && pin && (
+                {canSlide && mcu && pin && (
                   <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
                     <span className="tabular-nums">{numericMin}</span>
                     <input

@@ -135,4 +135,19 @@ describe('DashboardBottomStrip', () => {
     expect(screen.getByText('No pinned telemetry widgets yet.')).toBeInTheDocument();
     expect(screen.getByText('Morning')).toBeInTheDocument();
   });
+
+  it('never exposes write controls for read-only or incompatible pin bindings', () => {
+    const state = createMockAppState({
+      widgets: [
+        { id: 'ro-toggle', title: 'RO Toggle', type: 'toggle', mcuId: 'mcu-1', virtualPin: 'V2', roomId: 'all', accent: 'emerald' },
+        { id: 'ro-slider', title: 'RO Slider', type: 'slider', mcuId: 'mcu-1', virtualPin: 'V2', roomId: 'all', accent: 'blue' },
+        { id: 'ro-btn', title: 'RO Button', type: 'button', mcuId: 'mcu-1', virtualPin: 'V2', roomId: 'all', accent: 'coral' },
+      ],
+    });
+    renderStrip({ state, visibleWidgets: state.widgets });
+    expect(screen.queryByRole('switch', { name: 'RO Toggle' })).toBeNull();
+    expect(screen.queryByRole('slider', { name: 'RO Slider level' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Activate RO Button' })).toBeNull();
+    expect(screen.getAllByText('Read-only')).toHaveLength(3);
+  });
 });

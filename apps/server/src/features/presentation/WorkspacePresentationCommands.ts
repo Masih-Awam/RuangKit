@@ -47,6 +47,49 @@ export function addWorkspaceWidget(state: AppState, data: Record<string, unknown
   }] };
 }
 
+export function updateWorkspaceWidget(state: AppState, data: Record<string, unknown>): AppState {
+  const widgetId = String(data.widgetId ?? '').trim();
+  const existing = state.widgets.find((widget) => widget.id === widgetId);
+  if (!existing) throw new AppError(404, 'Not Found', 'Widget not found.', 'widget-not-found');
+  const title = data.title !== undefined ? String(data.title).trim() : existing.title;
+  if (!title) throw validationError('Widget title required.', { title: 'Widget title required.' });
+  const validAccents = new Set(['blue', 'amber', 'emerald', 'coral', 'purple']);
+  const accent =
+    typeof data.accent === 'string' && validAccents.has(data.accent)
+      ? (data.accent as AppState['widgets'][number]['accent'])
+      : existing.accent;
+  const min =
+    data.min === null
+      ? undefined
+      : typeof data.min === 'number' && Number.isFinite(data.min)
+        ? data.min
+        : existing.min;
+  const max =
+    data.max === null
+      ? undefined
+      : typeof data.max === 'number' && Number.isFinite(data.max)
+        ? data.max
+        : existing.max;
+  if (min !== undefined && max !== undefined && max <= min) {
+    throw validationError('Maximum value must be greater than minimum.', {
+      max: 'Maximum value must be greater than minimum.',
+    });
+  }
+  const unit =
+    data.unit === null
+      ? undefined
+      : typeof data.unit === 'string'
+        ? data.unit.trim() || undefined
+        : existing.unit;
+  const roomId = typeof data.roomId === 'string' && data.roomId.trim() ? data.roomId.trim() : existing.roomId;
+  return {
+    ...state,
+    widgets: state.widgets.map((widget) =>
+      widget.id === widgetId ? { ...widget, title, accent, unit, min, max, roomId } : widget
+    ),
+  };
+}
+
 export function deleteWorkspaceWidget(state: AppState, widgetId: string): AppState {
   return { ...state, widgets: state.widgets.filter((widget) => widget.id !== widgetId) };
 }
