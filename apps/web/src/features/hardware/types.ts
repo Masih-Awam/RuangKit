@@ -36,6 +36,6 @@ export interface WsCommandResult {
   problem?: ProblemDetail;
 }
 
-export const COMMAND_PENDING_TIMEOUT_MS = 12_000;
+export const COMMAND_PENDING_TIMEOUT_MS = 30_000;
 
 export type { WsConnectionStatus };

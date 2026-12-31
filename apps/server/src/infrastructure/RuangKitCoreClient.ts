@@ -161,8 +161,14 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       this.name = previous.name;
       this.coreKey = previous.coreKey;
       this.transportMode = previous.transportMode;
-      this.httpBaseUrl = this.httpBaseUrl ?? previous.httpBaseUrl;
-      this.token = this.token ?? previous.token;
+      const startupRecovery = previous.status.status === 'unconfigured';
+      if (startupRecovery) {
+        this.httpBaseUrl = this.httpBaseUrl ?? previous.httpBaseUrl;
+        this.token = this.token ?? previous.token;
+      } else {
+        this.httpBaseUrl = previous.httpBaseUrl;
+        this.token = previous.token;
+      }
       const failureStatus = this.status;
       this.status = previous.status.status === 'unconfigured' && failureStatus.status === 'error'
         ? failureStatus
@@ -226,13 +232,11 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
         lastHeartbeatIso: coreOnline ? nowIso() : undefined,
         error: brokerOnline ? undefined : 'Connect Cloud MQTT Broker to communicate with this Core.',
       });
-
       if (brokerOnline) {
         await this.cloudMqtt?.publishCoreCommand(this.coreKey, 'state:sync', {}, traceparent).catch(() => {});
       }
       return undefined;
     }
-
     const check = validateCoreUrl(config.url || '', {
       allowLoopbackForTest: this.allowLoopbackForTest,
     });
@@ -251,7 +255,6 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
         throw validationError(reason, { url: reason });
       }
     }
-
     const token = config.token?.trim() || this.token || '';
     if (!token) {
       const msg = 'RuangKitCore Bearer token required.';
@@ -264,10 +267,8 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       });
       throw validationError(msg, { token: msg });
     }
-
     this.httpBaseUrl = check.httpUrl;
     this.token = token;
-
     this.emitStatus({
       status: 'connecting',
       urlSet: true,

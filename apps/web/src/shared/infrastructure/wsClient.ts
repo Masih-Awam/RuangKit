@@ -22,7 +22,7 @@ type PendingCommand = {
   timeoutId: number;
 };
 
-const COMMAND_TIMEOUT_MS = 15_000;
+const COMMAND_TIMEOUT_MS = 30_000;
 const MAX_PENDING_COMMANDS = 100;
 const RECONNECT_MAX_DELAY_MS = 10_000;
 const RECONNECT_BASE_DELAY_MS = 1_000;
@@ -68,8 +68,12 @@ export class RuangKitWsClient {
 
   connect(token: string): void {
     this.clearTimers();
-    this.detachSocket(this.ws);
+    const oldSocket = this.ws;
+    this.detachSocket(oldSocket);
     this.ws = null;
+    if (oldSocket && (oldSocket.readyState === WebSocket.OPEN || oldSocket.readyState === WebSocket.CONNECTING)) {
+      try { oldSocket.close(1000, 'Reconnecting'); } catch { /* ignore */ }
+    }
     this.rejectAllPending(
       localProblem(409, 'Disconnected', 'Connection was reset before server confirmation.', 'ws-reconnect')
     );

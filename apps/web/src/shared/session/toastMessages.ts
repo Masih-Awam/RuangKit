@@ -8,7 +8,7 @@ export const SUCCESS_TOAST_MAP: Partial<Record<WsClientAction, { title: string; 
   'core:logs:clear': { title: 'Core logs cleared' },
   'cloud-mqtt:configure': { title: 'Cloud Broker saved' },
   'cloud-mqtt:sync': { title: 'Cloud MQTT synced' },
-  'mqtt:publish': { title: 'MQTT sent' },
+  'mqtt:publish': { title: 'MQTT accepted', message: 'Broker accepted the publish request.' },
   'zigbee:permit-join': { title: 'Zigbee pairing', message: 'Join open for 60s' },
   'tuya:cloud:configure': { title: 'Tuya Cloud linked' },
   'tuya:cloud:sync': { title: 'Tuya synced' },

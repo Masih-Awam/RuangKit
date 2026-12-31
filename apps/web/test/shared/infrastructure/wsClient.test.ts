@@ -122,7 +122,7 @@ describe('src/infrastructure/wsClient', () => {
     ws.triggerMessage({ type: 'auth:ok', payload: {} });
 
     const trace = client.sendCommand('device:toggle', { deviceId: 'd1' });
-    vi.advanceTimersByTime(15_000);
+    vi.advanceTimersByTime(30_000);
     expect(onProblem).toHaveBeenCalledWith(
       expect.objectContaining({ errorCode: 'ws-command-timeout', status: 504 }),
       trace,

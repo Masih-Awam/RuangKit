@@ -85,6 +85,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
   };
 
   private readonly activeCoreKeys = new Map<string, boolean>();
+  private subscriptionsReady = false;
   private readonly statusListeners = new Set<(status: CloudMqttBrokerState) => void>();
   private readonly telemetryListeners = new Set<
     (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void
@@ -253,6 +254,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
     this.repo?.save(nextRecord);
 
     this.disconnectClientOnly();
+    this.subscriptionsReady = false;
 
     this.emitStatus({
       status: 'connecting',
@@ -308,6 +310,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
             });
             return;
           }
+          this.subscriptionsReady = true;
           this.emitStatus({
             status: 'connected',
             error: undefined,
@@ -319,11 +322,13 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     client.on('reconnect', () => {
       if (this.client !== client) return;
+      this.subscriptionsReady = false;
       this.emitStatus({ status: 'connecting' });
     });
 
     client.on('offline', () => {
       if (this.client !== client) return;
+      this.subscriptionsReady = false;
       for (const key of this.activeCoreKeys.keys()) {
         this.activeCoreKeys.set(key, false);
       }
@@ -332,6 +337,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     client.on('error', (err) => {
       if (this.client !== client) return;
+      this.subscriptionsReady = false;
       this.emitStatus({
         status: 'error',
         error: err?.message || 'Cloud MQTT Broker connection failed.',
@@ -341,6 +347,11 @@ export class CloudMqttClient implements ICloudMqttBridge {
     client.on('message', (topic, payloadBuf) => {
       if (this.client !== client) return;
       this.handleMessage(topic, payloadBuf);
+    });
+
+    client.on('close', () => {
+      if (this.client !== client) return;
+      this.subscriptionsReady = false;
     });
 
     return this.getStatus();
@@ -384,13 +395,13 @@ export class CloudMqttClient implements ICloudMqttBridge {
     }
 
     if (channel === 'telemetry') {
-      const wasOnline = this.rememberActiveCore(coreKey, true);
-      if (wasOnline !== true) {
-        this.emitStatus({});
-      }
       const batch = parsed as CloudTelemetryBatchEnvelope;
       if (typeof batch.coreKey === 'string' && batch.coreKey !== coreKey) {
         return;
+      }
+      const wasOnline = this.rememberActiveCore(coreKey, true);
+      if (wasOnline !== true) {
+        this.emitStatus({});
       }
       if (Array.isArray(batch.packets)) {
         const boundedBatch = batch.packets.length > MAX_CLOUD_TELEMETRY_PACKETS
@@ -417,7 +428,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
     if (!isValidCoreKey(coreKey)) {
       throw validationError('Invalid coreKey.', { coreKey: 'Invalid coreKey.' });
     }
-    if (!this.client || !this.client.connected) {
+    if (!this.client || !this.client.connected || !this.subscriptionsReady || this.status.status !== 'connected') {
       throw badGatewayError('Cloud MQTT Broker not connected.');
     }
     const signingKey = process.env.CLOUD_MQTT_COMMAND_KEY;
@@ -451,6 +462,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
   }
 
   private disconnectClientOnly(): void {
+    this.subscriptionsReady = false;
     if (this.client) {
       try {
         this.client.removeAllListeners();

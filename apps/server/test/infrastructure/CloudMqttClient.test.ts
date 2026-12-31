@@ -271,6 +271,7 @@ describe('server/infrastructure/CloudMqttClient', () => {
 
     // publishCoreCommand paths
     fakeMqtt.connected = true;
+    fakeMqtt.emit('connect');
     delete process.env.CLOUD_MQTT_COMMAND_KEY;
     await expect(
       bridge.publishCoreCommand('core_2', 'act', {}, createTraceparent())
