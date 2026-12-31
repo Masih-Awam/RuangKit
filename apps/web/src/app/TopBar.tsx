@@ -68,21 +68,22 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isLive = wsStatus === 'open' && brokerConnected;
 
   return (
-    <header className="pb-4 md:pb-5 flex items-center justify-between gap-2.5 sm:gap-4">
+    <header className="pb-4 md:pb-5 flex items-center justify-between gap-1.5 sm:gap-4">
       {/* Left: Brand Lockup */}
       <button
         type="button"
         onClick={() => onSelectTab('dashboard')}
-        className="inline-flex items-center gap-2.5 shrink-0 rounded-2xl py-1 pr-2 hover:opacity-90 transition-opacity"
+        aria-label="RuangKit home"
+        className="inline-flex items-center gap-2 shrink-0 rounded-2xl py-1 pr-0.5 sm:pr-2 hover:opacity-90 transition-opacity"
       >
-        <RuangKitLogo size={34} />
-        <span className="text-[17px] sm:text-lg font-bold tracking-[-0.02em] text-[#142217] dark:text-[#EEF4EF] whitespace-nowrap">
+        <RuangKitLogo size={32} />
+        <span className="hidden sm:inline text-[17px] sm:text-lg font-bold tracking-[-0.02em] text-[#142217] dark:text-[#EEF4EF] whitespace-nowrap">
           RuangKit
         </span>
       </button>
 
       {/* Center: Pill Search Trigger + Core Node Selector Button */}
-      <div className="flex items-center gap-2 flex-1 justify-center max-w-md min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 flex-1 justify-center max-w-md min-w-0">
         <button
           type="button"
           onClick={onOpenSearch}
@@ -101,7 +102,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-expanded={coreMenuOpen}
             aria-label={`Core selector (${coreLabel})`}
             title={`Core: ${coreLabel}`}
-            className="relative h-10 md:h-11 px-3 md:px-3.5 rounded-full bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] hover:bg-[#FAFDFB] dark:hover:bg-[#1E2822] inline-flex items-center gap-2 text-xs font-semibold transition-colors whitespace-nowrap"
+            className="relative h-9 sm:h-10 md:h-11 px-2.5 sm:px-3 md:px-3.5 rounded-full bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] hover:bg-[#FAFDFB] dark:hover:bg-[#1E2822] inline-flex items-center gap-1.5 sm:gap-2 text-xs font-semibold transition-colors whitespace-nowrap"
           >
             <Server className="w-4 h-4 text-[#559129] dark:text-[#8CE63C] shrink-0" />
             <span className="hidden lg:inline max-w-[120px] truncate">{coreLabel}</span>
@@ -194,13 +195,13 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Right: Lime CTA + Utility Pill + Light/Dark Switcher */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {/* Mobile compact Search */}
         <button
           type="button"
           onClick={onOpenSearch}
           aria-label="Search"
-          className="sm:hidden w-9 h-9 rounded-full bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
+          className="sm:hidden w-8 h-8 rounded-full bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
         >
           <Search className="w-4 h-4" />
         </button>
@@ -209,7 +210,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={onOpenProvision}
-          className="h-9 sm:h-10 md:h-11 px-3.5 sm:px-4.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-[0_4px_14px_rgba(132,204,22,0.28)] transition-colors whitespace-nowrap shrink-0"
+          className="h-9 sm:h-10 md:h-11 px-2.5 sm:px-4.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1 sm:gap-1.5 shadow-[0_4px_14px_rgba(132,204,22,0.28)] transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span className="hidden sm:inline">Add Device</span>
