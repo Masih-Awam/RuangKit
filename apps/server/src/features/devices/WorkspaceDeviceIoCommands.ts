@@ -1,9 +1,10 @@
 import { AppError, validationError } from '../../domain/errors.ts';
-import { nowIso } from '@ruangkit/contracts';
+import { nowIso, deviceSupportsPower, deviceSupportsLevel, deviceRemovalKey } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
 import {
   applyTuyaCommandSubmission,
   isTuyaControlDevice,
+  resolveTuyaControlCapability,
   sendTuyaLevelControl,
   type TuyaControlOutcome,
 } from '../../domain/tuyaCanonicalControl.ts';
@@ -26,15 +27,16 @@ export async function toggleWorkspaceDevice(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-  const hasCaps = Array.isArray(device.capabilities);
-  const hasWritablePowerCap = hasCaps && device.capabilities!.some((cap) =>
-    (cap.id === 'power' || cap.id === 'switch') && (cap.access === 'read_write' || cap.access === 'write_only')
-  );
-  if (hasCaps) {
-    if (!hasWritablePowerCap && !isTuyaControlDevice(device)) {
-      throw validationError('This device does not support remote switching.', { deviceId: 'Device has no writable power capability.' });
+  if (!isTuyaControlDevice(device) && !deviceSupportsPower(device)) {
+    throw validationError('This device does not support remote switching.', { deviceId: 'Device has no writable power capability.' });
+  }
+  const powerDispatchable = isTuyaControlDevice(device)
+    ? resolveTuyaControlCapability(device, 'switch') !== null
+    : (device.protocol === 'zigbee2mqtt' ? Boolean(device.ieeeAddress || device.name || device.commandTopic) : Boolean(device.commandTopic));
+  if (!powerDispatchable) {
+    if (isTuyaControlDevice(device)) {
+      throw new AppError(409, 'Conflict', 'Tuya control requires a verified writable capability from Core.', 'tuya-control-unmapped');
     }
-  } else if (!isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
     throw validationError('This device does not support remote switching.', { deviceId: 'Device has no command path.' });
   }
   const nextOn = !device.isOn;
@@ -60,15 +62,16 @@ export async function setWorkspaceDeviceLevel(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-  const hasCaps2 = Array.isArray(device.capabilities);
-  const hasWritableLevelCap = hasCaps2 && device.capabilities!.some((cap) =>
-    (cap.id === 'brightness' || cap.id === 'level') && (cap.access === 'read_write' || cap.access === 'write_only')
-  );
-  if (hasCaps2) {
-    if (!hasWritableLevelCap && !isTuyaControlDevice(device)) {
-      throw validationError('This device does not support level control.', { level: 'Device has no writable level capability.' });
+  if (!isTuyaControlDevice(device) && !deviceSupportsLevel(device)) {
+    throw validationError('This device does not support level control.', { level: 'Device has no writable level capability.' });
+  }
+  const levelDispatchable = isTuyaControlDevice(device)
+    ? resolveTuyaControlCapability(device, 'level') !== null
+    : (device.protocol === 'zigbee2mqtt' ? Boolean(device.ieeeAddress || device.name || device.commandTopic) : Boolean(device.commandTopic));
+  if (!levelDispatchable) {
+    if (isTuyaControlDevice(device)) {
+      throw new AppError(409, 'Conflict', 'Tuya control requires a verified writable capability from Core.', 'tuya-control-unmapped');
     }
-  } else if (!isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
     throw validationError('This device does not support level control.', { level: 'Device has no command path.' });
   }
   if (isTuyaControlDevice(device)) {
@@ -80,12 +83,7 @@ export async function setWorkspaceDeviceLevel(
   } else if (device.commandTopic) {
     await core.publishMqtt(device.commandTopic, { [device.commandKey || 'level']: level }, traceparent);
   }
-  return {
-    ...state,
-    devices: state.devices.map((item) => item.id === deviceId
-      ? { ...item, level, isOn: level > 0, lastSeen: nowIso(), traceparent }
-      : item),
-  };
+  return state;
 }
 
 export async function provisionWorkspaceDevice(
@@ -116,7 +114,7 @@ export async function provisionWorkspaceDevice(
     signalStrength: 0, lastSeen: '',
     mqttTopic, commandTopic, coreId: core.id, coreManaged: true, traceparent,
   };
-  const deviceKey = `${core.id}:${protocol}:${mqttTopic || commandTopic || name}`;
+  const deviceKey = deviceRemovalKey({ coreId: core.id, protocol, mqttTopic, commandTopic });
   const removedKeys = new Set(state.removedDeviceKeys || []);
   if (removedKeys.has(deviceKey) && data.forceReimport !== true) {
     throw validationError('Device was previously removed. Use explicit reimport to add it again.', { deviceId: 'Previously removed device.' });
@@ -231,15 +229,25 @@ export async function toggleWorkspaceDeviceGroup(
 ): Promise<AppState> {
   const group = state.deviceGroups.find((item) => item.id === groupId);
   if (!group) return state;
-  const targetOn = !state.devices.filter((device) => group.deviceIds.includes(device.id)).some((device) => device.isOn);
-  for (const deviceId of group.deviceIds) {
-    const device = state.devices.find((item) => item.id === deviceId);
-    if (!device) continue;
+  const members = group.deviceIds
+    .map((id) => state.devices.find((device) => device.id === id))
+    .filter((device): device is NonNullable<typeof device> => Boolean(device));
+  const targetOn = !members.some((device) => device.isOn);
+  for (const device of members) {
+    if (!deviceSupportsPower(device)) continue;
+    const powerDispatchable = isTuyaControlDevice(device)
+      ? resolveTuyaControlCapability(device, 'switch') !== null
+      : (device.protocol === 'zigbee2mqtt' ? Boolean(device.ieeeAddress || device.name || device.commandTopic) : Boolean(device.commandTopic));
+    if (!powerDispatchable) continue;
     const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-    const outcome = await context.dispatchDeviceSwitch(core, device, targetOn, traceparent);
-    state = outcome
-      ? applyTuyaCommandSubmission(state, device.id, 'switch', targetOn, outcome)
-      : context.applyDevicePower(state, device, targetOn, 'Group', traceparent);
+    try {
+      const outcome = await context.dispatchDeviceSwitch(core, device, targetOn, traceparent);
+      state = outcome
+        ? applyTuyaCommandSubmission(state, device.id, 'switch', targetOn, outcome)
+        : context.applyDevicePower(state, device, targetOn, 'Group', traceparent);
+    } catch {
+      // Preserve partial failure honestly; continue with remaining eligible members.
+    }
   }
   return state;
 }

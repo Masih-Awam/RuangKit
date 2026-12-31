@@ -1,5 +1,6 @@
 import { AppError, validationError } from '../../domain/errors.ts';
-import type { AppState } from '@ruangkit/contracts';
+import { deviceRemovalKey } from '@ruangkit/contracts';
+import type { AppState, Device } from '@ruangkit/contracts';
 
 export function toggleWorkspaceDeviceFavorite(state: AppState, deviceId: string): AppState {
   return { ...state, devices: state.devices.map((device) => device.id === deviceId ? { ...device, isFavorite: !device.isFavorite } : device) };
@@ -7,7 +8,7 @@ export function toggleWorkspaceDeviceFavorite(state: AppState, deviceId: string)
 
 export function removeWorkspaceDevice(state: AppState, deviceId: string): AppState {
   const target = state.devices.find((d) => d.id === deviceId);
-  const removedKey = target ? `${target.coreId || ''}:${target.protocol}:${target.tuyaDeviceId || target.mqttTopic || target.commandTopic || target.id}` : '';
+  const removedKey = target ? deviceRemovalKey(target as Device) : '';
   return {
     ...state,
     devices: state.devices.filter((device) => device.id !== deviceId),
@@ -72,10 +73,19 @@ export function updateWorkspaceDevice(state: AppState, data: Record<string, unkn
   if (roomId && roomId !== 'all' && !state.rooms.some((room) => room.id === roomId)) {
     throw validationError('Invalid room.', { roomId: 'Select a valid room.' });
   }
+  const nextRoomId = roomId || device.roomId;
+  if (nextRoomId !== device.roomId) {
+    for (const group of state.deviceGroups) {
+      if (!group.deviceIds.includes(deviceId)) continue;
+      if (group.roomId !== 'all' && group.roomId !== nextRoomId) {
+        throw validationError('Room change would invalidate group scope.', { roomId: 'Remove the device from the room-scoped group first or update the group.' });
+      }
+    }
+  }
   return {
     ...state,
     devices: state.devices.map((item) =>
-      item.id === deviceId ? { ...item, name, roomId: roomId || item.roomId } : item
+      item.id === deviceId ? { ...item, name, roomId: nextRoomId } : item
     ),
   };
 }

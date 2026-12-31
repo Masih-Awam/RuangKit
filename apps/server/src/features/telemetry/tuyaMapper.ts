@@ -16,7 +16,7 @@ import type {
   TuyaLocalDataEvent,
 } from '../../domain/ports.ts';
 import { ingestMqttPacketIntoState } from './telemetryMappers.ts';
-
+import { deviceRemovalKey } from '@ruangkit/contracts';
 const CATEGORY_MAP: Record<string, DeviceCategory> = {
   dj: 'lighting',
   dd: 'lighting',
@@ -37,7 +37,6 @@ const CATEGORY_MAP: Record<string, DeviceCategory> = {
   pm25: 'sensors',
   dlq: 'meters',
 };
-
 const SWITCH_CODE_PRIORITY = ['switch_1', 'switch_led', 'switch', 'power', 'switch_all'];
 
 function verifiedCanonicalId(value: unknown): string | undefined {
@@ -208,7 +207,7 @@ export function upsertTuyaCloudDevices(
     if (!snap || typeof snap !== 'object' || typeof snap.id !== 'string' || !snap.id.trim()) {
       continue;
     }
-    const cloudKey = `${coreId}:tuya_cloud:${snap.id}`;
+    const cloudKey = deviceRemovalKey({ coreId, protocol: 'tuya_cloud', tuyaMode: 'cloud', tuyaDeviceId: snap.id });
     if (removedKeys.has(cloudKey)) {
       continue;
     }
@@ -245,7 +244,7 @@ export function upsertTuyaCloudDevices(
       isOn: parsed.isOn ?? prev?.isOn ?? false,
       isFavorite: prev?.isFavorite ?? true,
       online: Boolean(snap.online),
-      wattage: parsed.wattage ?? prev?.wattage ?? (parsed.isOn ? 10 : 0),
+      wattage: parsed.wattage ?? prev?.wattage ?? 0,
       level: parsed.level ?? prev?.level,
       signalStrength: prev?.signalStrength ?? -48,
       lastSeen: observedTs,
@@ -402,7 +401,7 @@ export function applyTuyaLocalDataToState(
   }
   const coreId = event.coreId;
   if (coreId) {
-    const localKey = `${coreId}:tuya_local:${event.deviceId}`;
+    const localKey = deviceRemovalKey({ coreId, protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: event.deviceId });
     if ((state.removedDeviceKeys || []).includes(localKey)) {
       return { nextState: state, eventLog: { id: `tuya-loc-${crypto.randomUUID()}`, coreId, topic: `tuya/local/${event.deviceId}`, deviceId: `tuya-${event.deviceId}`, summary: 'Removed device ignored.', metrics: {}, traceparent, timestamp: ts } };
     }
@@ -456,7 +455,7 @@ export function applyTuyaLocalDataToState(
       isOn: parsed.isOn ?? false,
       isFavorite: true,
       online: Boolean(event.online),
-      wattage: parsed.wattage ?? (parsed.isOn ? 10 : 0),
+      wattage: parsed.wattage ?? 0,
       signalStrength: -40,
       lastSeen: ts,
       tuyaDeviceId: event.deviceId,
@@ -562,6 +561,20 @@ export function applyCoreZigbeeDataToState(
 
   const ts = event.receivedAtIso || nowIso();
   const coreId = event.coreId || state.activeCoreId || 'core-primary';
+  const zigbeeKey = deviceRemovalKey({ coreId, protocol: 'zigbee2mqtt', ieeeAddress: event.ieeeAddress });
+  if ((state.removedDeviceKeys || []).includes(zigbeeKey)) {
+    const eventLog: MqttPacketLog = {
+      id: `zigbee-${crypto.randomUUID()}`,
+      coreId,
+      topic: `zigbee/${event.ieeeAddress}`,
+      deviceId: `core-zb-${event.ieeeAddress}`,
+      summary: 'Removed device ignored.',
+      metrics: {},
+      traceparent,
+      timestamp: ts,
+    };
+    return { nextState: state, eventLog };
+  }
   const id = `core-zb-${event.ieeeAddress}`;
   const idx = state.devices.findIndex(
     (d) => d.id === id || (d.ieeeAddress && d.ieeeAddress === event.ieeeAddress)
@@ -633,7 +646,7 @@ export function applyCoreZigbeeDataToState(
     const prev = devices[idx];
     devices[idx] = {
       ...prev,
-      name: event.friendlyName || prev.name,
+      name: prev.name || event.friendlyName,
       protocol: 'zigbee2mqtt',
       online: Boolean(event.online),
       isOn: isOnVal ?? prev.isOn,

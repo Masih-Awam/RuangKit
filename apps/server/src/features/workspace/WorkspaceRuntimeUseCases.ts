@@ -33,6 +33,7 @@ import type {
   TuyaLocalDataEvent,
 } from '../../domain/ports.ts';
 import { isValidCoreKey } from '../../infrastructure/envConfig.ts';
+import { deviceSupportsPower } from '@ruangkit/contracts';
 import type {
   ActivityBadgeTone,
   ActivityLog,
@@ -663,9 +664,7 @@ export class WorkspaceRuntimeUseCases {
     const ts = nowIso();
     return {
       ...state,
-      devices: state.devices.map((d) =>
-        d.id === dev.id ? { ...d, isOn, lastSeen: ts, traceparent } : d
-      ),
+      devices: state.devices,
       microcontrollers: state.microcontrollers.map((m) =>
         m.id !== dev.mcuId
           ? m
@@ -763,7 +762,7 @@ export class WorkspaceRuntimeUseCases {
     if (!isSafeAutomationRule(rule)) return state;
     if (rule.action.type === 'device') {
       const dev = state.devices.find((d) => d.id === rule.action.targetId);
-      if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value) {
+      if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value && deviceSupportsPower(dev)) {
         const core = this.getOwnedCoreClient(userId, dev.coreId || state.activeCoreId);
         let outcome: TuyaControlOutcome | null = null;
         if (core) {

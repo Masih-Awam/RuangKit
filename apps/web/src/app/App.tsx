@@ -400,6 +400,7 @@ export default function App() {
                   onSetDeviceLevel={actions.setDeviceLevel}
                   onToggleFavorite={actions.toggleFavoriteDevice}
                   onDeleteDevice={actions.deleteDevice}
+                  onEditDevice={actions.updateDevice}
                   onToggleGroup={actions.toggleGroup}
                   onRefreshCloudDevice={actions.refreshCloudDevice}
                   onSyncCloud={actions.syncCloud}

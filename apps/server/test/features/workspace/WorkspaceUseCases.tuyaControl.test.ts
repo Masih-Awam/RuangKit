@@ -286,7 +286,7 @@ describe('server/application/WorkspaceUseCases - I1 observed state authority', (
     expect(current.local.lastSeen).toBe(observedLocalAt);
     expect(current.local.command?.status).toBe('accepted');
     const repeated = uc.getOrCreateWorkspace('u1');
-    expect(repeated.devices.find((d) => d.id === mqttId)?.isOn).toBe(true);
+    expect(repeated.devices.find((d) => d.id === mqttId)?.isOn).toBe(false);
     expect(core.publishMqtt).toHaveBeenCalledWith('plain/set', { state: true }, expect.any(String));
 
     // Rule/test automation path shares the same non-optimistic Tuya behavior.
