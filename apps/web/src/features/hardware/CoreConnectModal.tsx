@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, RefreshCw, Server, Trash2, X } from 'lucide-react';
-import type { CoreNode } from '@ruangkit/contracts';
+import type { ActivityLog, CoreNode } from '@ruangkit/contracts';
 import { validateCoreUrl } from '../../shared/utils/secureUrls.ts';
 
 interface CoreConnectModalProps {
   open: boolean;
   mode: 'add' | 'edit';
   coreNode?: CoreNode;
+  cores?: readonly CoreNode[];
+  activityLogs?: readonly ActivityLog[];
   canRemove: boolean;
   onClose: () => void;
   onAdd: (payload: {
@@ -29,10 +31,24 @@ interface CoreConnectModalProps {
   onNotifyError: (title: string, message?: string) => void;
 }
 
+type CoreSubmitFeedback =
+  | { kind: 'idle' }
+  | {
+      kind: 'pending';
+      targetName: string;
+      prevCoreCount: number;
+      prevError?: string;
+      prevStatus?: string;
+      prevLogId?: string;
+    }
+  | { kind: 'saved'; message: string; tone: 'success' | 'warning' | 'error' };
+
 export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   open,
   mode,
   coreNode,
+  cores = [],
+  activityLogs = [],
   canRemove,
   onClose,
   onAdd,
@@ -49,12 +65,16 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   const [transportTouched, setTransportTouched] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [submitState, setSubmitState] = useState<CoreSubmitFeedback>({ kind: 'idle' });
+
+  const latestLogId = activityLogs[0]?.id;
 
   useEffect(() => {
     if (!open) return;
     setFieldErrors({});
     setShowToken(false);
     setTransportTouched(false);
+    setSubmitState({ kind: 'idle' });
     if (mode === 'add') {
       setName('');
       setUrl('');
@@ -69,6 +89,57 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       setSelectedTransport(coreNode.transportMode);
     }
   }, [open, mode, coreNode?.id]);
+
+  useEffect(() => {
+    if (!open || submitState.kind !== 'pending') return;
+    if (mode === 'add' && cores.length > submitState.prevCoreCount) {
+      const added = cores.find((item) => item.name === submitState.targetName) ?? cores[cores.length - 1];
+      if (added?.error) {
+        setSubmitState({ kind: 'saved', message: added.error, tone: 'error' });
+      } else if (added?.status === 'connected') {
+        setSubmitState({ kind: 'saved', message: `${added.name} connected.`, tone: 'success' });
+      } else {
+        setSubmitState({
+          kind: 'saved',
+          message: `Core added. Live status: ${added?.status || 'disconnected'}.`,
+          tone: 'success',
+        });
+      }
+      return;
+    }
+    if (mode === 'edit' && coreNode) {
+      if (coreNode.error && coreNode.error !== submitState.prevError) {
+        setSubmitState({ kind: 'saved', message: coreNode.error, tone: 'error' });
+        return;
+      }
+      if (coreNode.status !== submitState.prevStatus || (latestLogId && latestLogId !== submitState.prevLogId)) {
+        const latestMatching = activityLogs.find(
+          (entry) =>
+            entry.deviceOrPlace === coreNode.name ||
+            entry.source === coreNode.name ||
+            entry.deviceOrPlace === 'RuangKitCore'
+        );
+        if (latestMatching && latestMatching.id !== submitState.prevLogId) {
+          if (latestMatching.badgeTone === 'red') {
+            setSubmitState({ kind: 'saved', message: latestMatching.statusLabel, tone: 'error' });
+            return;
+          }
+          if (latestMatching.badgeTone === 'yellow') {
+            setSubmitState({ kind: 'saved', message: latestMatching.statusLabel, tone: 'warning' });
+            return;
+          }
+        }
+        setSubmitState({
+          kind: 'saved',
+          message:
+            coreNode.status === 'connected'
+              ? `${coreNode.name} connected.`
+              : `Settings saved. Live status: ${coreNode.status}.`,
+          tone: 'success',
+        });
+      }
+    }
+  }, [activityLogs, coreNode, cores, latestLogId, mode, open, submitState]);
 
   useEffect(() => {
     if (!open) return;
@@ -128,6 +199,14 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     }
 
     setFieldErrors({});
+    setSubmitState({
+      kind: 'pending',
+      targetName: cleanName || coreNode?.name || '',
+      prevCoreCount: cores.length,
+      prevError: coreNode?.error,
+      prevStatus: coreNode?.status,
+      prevLogId: latestLogId,
+    });
     if (mode === 'add') {
       onAdd({
         name: cleanName,
@@ -147,7 +226,6 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       });
     }
     setToken('');
-    onClose();
   };
 
   const coreUrlValidation = url.trim() ? validateCoreUrl(url) : null;
@@ -363,7 +441,30 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
             </div>
           )}
 
-          {mode === 'edit' && coreNode?.error && (
+          {submitState.kind === 'pending' && (
+            <p
+              role="status"
+              className="rounded-xl bg-[#EFF4F0] dark:bg-[#232F28] px-3 py-2 text-xs text-[#142217] dark:text-[#EEF4EF] font-medium"
+            >
+              Saving Core settings… Waiting for server response.
+            </p>
+          )}
+          {submitState.kind === 'saved' && (
+            <p
+              role={submitState.tone === 'error' ? 'alert' : 'status'}
+              className={`rounded-xl px-3 py-2 text-xs font-medium break-words ${
+                submitState.tone === 'error'
+                  ? 'bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5]'
+                  : submitState.tone === 'warning'
+                    ? 'bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D]'
+                    : 'bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635]'
+              }`}
+            >
+              {submitState.message}
+            </p>
+          )}
+
+          {mode === 'edit' && submitState.kind === 'idle' && coreNode?.error && (
             <p role="alert" className="text-xs text-[#D9482B] break-words">
               {coreNode.error}
             </p>
@@ -396,10 +497,24 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
           )}
           <button
             type="submit"
-            className="flex-1 min-w-[120px] py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors"
+            disabled={submitState.kind === 'pending'}
+            className="flex-1 min-w-[120px] py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold transition-colors disabled:opacity-50"
           >
-            {mode === 'add' ? 'Add Core' : 'Save Core'}
+            {submitState.kind === 'pending'
+              ? 'Saving…'
+              : mode === 'add'
+                ? 'Add Core'
+                : 'Save Core'}
           </button>
+          {submitState.kind === 'saved' && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+            >
+              Done
+            </button>
+          )}
         </div>
       </form>
     </div>

@@ -78,7 +78,8 @@ describe('src/components/modals/CoreConnectModal', () => {
       token: 'rkc_123',
       coreKey: 'rkc-custom-01',
     });
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).toHaveTextContent(/Saving Core settings/i);
   });
 
   it('handles edit mode across transportModes, sync, remove, and optional fields', () => {
