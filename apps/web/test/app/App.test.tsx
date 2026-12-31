@@ -120,17 +120,13 @@ vi.mock('../../src/features/dashboard/DashboardView.tsx', () => ({
   DashboardView: (props: {
     customizeMode: boolean;
     onToggleCustomize: () => void;
-    onOpenRoomManager: () => void;
     onOpenAddWidget: () => void;
     onAdjustThermostat: (d: number) => void;
-    onOpenMqttConnect: () => void;
   }) => (
     <div data-testid="dashboard-view" data-custom={String(props.customizeMode)}>
       <button onClick={props.onToggleCustomize}>DashCustomize</button>
-      <button onClick={props.onOpenRoomManager}>DashRoomMgr</button>
       <button onClick={props.onOpenAddWidget}>DashWidget</button>
       <button onClick={() => props.onAdjustThermostat(1)}>DashTherm</button>
-      <button onClick={props.onOpenMqttConnect}>DashMqtt</button>
     </div>
   ),
 }));
@@ -285,14 +281,10 @@ describe('src/App', () => {
     // Dashboard controls + modals + customize toggle
     fireEvent.click(await screen.findByText('DashCustomize'));
     expect(await screen.findByTestId('dashboard-view')).toHaveAttribute('data-custom', 'true');
-    fireEvent.click(await screen.findByText('DashRoomMgr'));
-    fireEvent.click(await screen.findByText('CloseRoomMgr'));
     fireEvent.click(await screen.findByText('DashWidget'));
     fireEvent.click(await screen.findByText('CloseWidget'));
     fireEvent.click(await screen.findByText('DashTherm'));
     expect(mockStoreState.actions.adjustThermostat).toHaveBeenCalledWith(1, false);
-    fireEvent.click(await screen.findByText('DashMqtt'));
-    fireEvent.click(await screen.findByText('CloseMqtt'));
 
     // TopBar modals & localStorage setItem error resilience
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

@@ -247,8 +247,6 @@ export default function App() {
                   state={state}
                   accountId={user.id}
                   selectedRoomId={selectedRoomId}
-                  onSelectRoom={setSelectedRoomId}
-                  onOpenRoomManager={openRoomManager}
                   customizeMode={customizeMode}
                   onToggleCustomize={handleToggleCustomize}
                   onOpenAddWidget={openWidgetBuilder}
@@ -259,8 +257,6 @@ export default function App() {
                   onToggleThermostat={actions.toggleThermostat}
                   onUpdateVirtualPin={actions.updateVirtualPin}
                   onRunScene={actions.runScene}
-                  onOpenMqttConnect={openMqttModal}
-                  onSyncCore={actions.syncCore}
                   onNavigate={handleSelectTab}
                 />
               )}
