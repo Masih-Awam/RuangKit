@@ -43,11 +43,13 @@ describe('dashboardLayoutModel defaults', () => {
       'telemetry_trend',
       'air_co2',
     ]);
+    expect(DEFAULT_VISIBLE_CARDS).toEqual([]);
+    expect(createDefaultPreferences().visibleCards).toEqual([]);
     const layouts = createDefaultLayouts();
     for (const breakpoint of ['lg', 'md', 'sm'] as const) {
       const ids = layouts[breakpoint].map((item) => item.i);
       expect(new Set(ids).size).toBe(9);
-      expect(ids).toEqual(DEFAULT_VISIBLE_CARDS);
+      expect(ids).toEqual(DASHBOARD_CARDS.map((card) => card.id));
       expect(layoutHasOverlap(layouts[breakpoint])).toBe(false);
       expect(isLayoutWithinBounds(layouts[breakpoint], breakpoint)).toBe(true);
     }
@@ -130,7 +132,7 @@ describe('dashboardLayoutModel normalization', () => {
 
     const allVisible = normalizePreferences({
       version: 2,
-      visibleCards: DEFAULT_VISIBLE_CARDS,
+      visibleCards: DASHBOARD_CARDS.map((card) => card.id),
       layouts: { lg: layoutInput, md: layoutInput, sm: layoutInput },
     });
     for (const breakpoint of ['lg', 'md', 'sm'] as const) {
@@ -282,6 +284,8 @@ describe('dashboardLayoutModel move and size helpers', () => {
   });
 
   it('only reports move and resize controls as enabled when geometry actually changes', () => {
+    expect(DEFAULT_VISIBLE_CARDS).toEqual([]);
+    expect(createDefaultPreferences().visibleCards).toEqual([]);
     const layouts = createDefaultLayouts();
     for (const breakpoint of ['lg', 'md', 'sm'] as const) {
       const base = layouts[breakpoint];

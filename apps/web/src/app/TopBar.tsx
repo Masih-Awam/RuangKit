@@ -1,17 +1,21 @@
 import React, { useState } from 'react';
 import {
   Bell,
+  Check,
   ChevronDown,
   Cloud,
   Download,
   MapPin,
   Moon,
+  Pencil,
   Plus,
+  RotateCcw,
   Search,
   Server,
   Settings,
   SlidersHorizontal,
   Sun,
+  X,
 } from 'lucide-react';
 import type { WsConnectionStatus } from '../shared/infrastructure/wsClient.ts';
 import {
@@ -42,6 +46,13 @@ interface TopBarProps {
   onOpenNotifications: () => void;
   onSelectTab: (tab: NavTab) => void;
   activeTab: NavTab;
+  dashboardEditing?: boolean;
+  dashboardDirty?: boolean;
+  onOpenAddCard?: () => void;
+  onStartDashboardEdit?: () => void;
+  onDoneDashboardEdit?: () => void;
+  onCancelDashboardEdit?: () => void;
+  onResetDashboard?: () => void;
   profileAvatar: HouseholdMember['avatarVariant'];
   theme: 'light' | 'dark';
   onChangeTheme: (theme: 'light' | 'dark') => void;
@@ -66,6 +77,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenNotifications,
   onSelectTab,
   activeTab,
+  dashboardEditing = false,
+  dashboardDirty = false,
+  onOpenAddCard,
+  onStartDashboardEdit,
+  onDoneDashboardEdit,
+  onCancelDashboardEdit,
+  onResetDashboard,
   profileAvatar,
   theme,
   onChangeTheme,
@@ -83,7 +101,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isLive = wsStatus === 'open' && brokerConnected;
 
   return (
-    <header className="pb-4 md:pb-5 flex items-center justify-between gap-1.5 sm:gap-4">
+    <header className="pb-4 md:pb-5 flex flex-wrap items-center justify-between gap-1.5 sm:gap-4">
       {/* Left: Brand Lockup */}
       <button
         type="button"
@@ -295,8 +313,76 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Right: Lime CTA + Utility Pill + Light/Dark Switcher */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      {/* Right: Dashboard actions + Lime CTA + Utility Pill + Light/Dark Switcher */}
+      <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0">
+        {activeTab === 'dashboard' && onOpenAddCard && (
+          <div
+            data-testid="topbar-dashboard-actions"
+            className="inline-flex items-center bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full h-9 md:h-11 px-0.5 md:px-1 gap-0.5"
+          >
+            <button
+              type="button"
+              onClick={onOpenAddCard}
+              aria-label="Add Card"
+              title="Add Card"
+              className="h-8 md:h-9 px-2 md:px-2.5 rounded-full flex items-center gap-1.5 text-[#142217] dark:text-[#EEF4EF] hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822] text-xs font-semibold transition-colors"
+            >
+              <Plus className="w-4 h-4 text-[#559129] dark:text-[#8CE63C] shrink-0" />
+              <span className="hidden md:inline">Add Card</span>
+            </button>
+            {dashboardEditing ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onResetDashboard}
+                  aria-label="Reset Dashboard"
+                  title="Reset Dashboard (clear all cards)"
+                  className="h-8 md:h-9 px-2 md:px-2.5 rounded-full flex items-center gap-1.5 text-[#C94127] dark:text-[#FCA5A5] hover:bg-[#FDE8E4] dark:hover:bg-[#3B1B16] text-xs font-semibold transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden lg:inline">Reset</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancelDashboardEdit}
+                  aria-label="Cancel dashboard edits"
+                  title="Cancel"
+                  className="h-8 md:h-9 px-2 md:px-2.5 rounded-full flex items-center gap-1.5 text-[#556358] dark:text-[#98A69B] hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822] text-xs font-semibold transition-colors"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden lg:inline">Cancel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onDoneDashboardEdit}
+                  aria-label="Done editing dashboard"
+                  title="Done"
+                  className="relative h-8 md:h-9 px-2.5 md:px-3 rounded-full flex items-center gap-1.5 bg-[#559129] dark:bg-[#66AA35] text-white text-xs font-semibold"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden lg:inline">Done</span>
+                  {dashboardDirty && (
+                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#A3E635] ring-2 ring-white dark:ring-[#161E1A]" />
+                  )}
+                </button>
+              </>
+            ) : (
+              onStartDashboardEdit && (
+                <button
+                  type="button"
+                  onClick={onStartDashboardEdit}
+                  aria-label="Edit Dashboard"
+                  title="Edit Dashboard"
+                  className="h-8 md:h-9 px-2 md:px-2.5 rounded-full flex items-center gap-1.5 text-[#556358] dark:text-[#98A69B] hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822] text-xs font-semibold transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden lg:inline">Edit</span>
+                </button>
+              )
+            )}
+          </div>
+        )}
+
         {/* Mobile compact Search */}
         <button
           type="button"

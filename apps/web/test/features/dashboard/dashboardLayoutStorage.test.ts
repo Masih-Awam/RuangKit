@@ -247,11 +247,11 @@ describe('dashboardLayoutStorage legacy opt-in import', () => {
     });
 
     // A later load of the owning account retries cleanup without re-importing.
-    expect(loadDashboardPreferences(scopeA, storage).visibleCards).toHaveLength(9);
+    expect(loadDashboardPreferences(scopeA, storage).visibleCards).toEqual([]);
     expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBe('user-a:home-1');
 
     storage.failRemoveKeys.clear();
-    expect(loadDashboardPreferences(scopeA, storage).visibleCards).toHaveLength(9);
+    expect(loadDashboardPreferences(scopeA, storage).visibleCards).toEqual([]);
     expect(storage.getItem(LEGACY_CARDS_STORAGE_KEY)).toBeNull();
     expect(storage.getItem(LEGACY_CLAIM_STORAGE_KEY)).toBeNull();
   });
@@ -269,17 +269,7 @@ describe('dashboardLayoutStorage legacy opt-in import', () => {
 
     storage.values.set(LEGACY_CARDS_STORAGE_KEY, JSON.stringify(['nope']));
     expect(getLegacyDashboardPreferences(scopeA, storage)).toEqual({
-      visibleCards: [
-        'hero',
-        'power_load',
-        'power_consumption',
-        'indoor_climate',
-        'air_moisture',
-        'active_nodes',
-        'grid_voltage',
-        'telemetry_trend',
-        'air_co2',
-      ],
+      visibleCards: [],
     });
 
     const stored = createDefaultPreferences();

@@ -118,7 +118,7 @@ export const DASHBOARD_BREAKPOINT_KEYS: readonly DashboardBreakpoint[] = ['lg', 
 const CARD_BY_ID = new Map<BuiltinDashboardCardId, DashboardCardMeta>(
   DASHBOARD_CARDS.map((card) => [card.id as BuiltinDashboardCardId, card])
 );
-export const DEFAULT_VISIBLE_CARDS: DashboardCardId[] = DASHBOARD_CARDS.map((card) => card.id);
+export const DEFAULT_VISIBLE_CARDS: DashboardCardId[] = [];
 
 type DefaultGeometry = Omit<DashboardLayoutItem, 'i'>;
 
@@ -462,8 +462,7 @@ export function normalizeLayoutForBreakpoint(
 }
 
 export function normalizeVisibleCards(raw: unknown): DashboardCardId[] {
-  if (!Array.isArray(raw)) return [...DEFAULT_VISIBLE_CARDS];
-  const hasEntries = raw.length > 0;
+  if (!Array.isArray(raw)) return [];
   const seen = new Set<DashboardCardId>();
   const dynamicOrder: DashboardCardId[] = [];
   for (const entry of raw) {
@@ -472,7 +471,6 @@ export function normalizeVisibleCards(raw: unknown): DashboardCardId[] {
       if (!isBuiltinCardId(entry)) dynamicOrder.push(entry);
     }
   }
-  if (hasEntries && seen.size === 0) return [...DEFAULT_VISIBLE_CARDS];
   const builtins = DASHBOARD_CARDS.filter((card) => seen.has(card.id)).map((card) => card.id);
   return [...builtins, ...dynamicOrder];
 }

@@ -235,9 +235,9 @@ export function useDashboardLayout({ accountId, homeId, entities }: UseDashboard
   );
 
   const resetLayout = useCallback(() => {
-    updateDraft((prev) => createResetPreferencesWithEntities(prev.heroImage, entities));
+    updateDraft((prev) => createResetPreferencesWithEntities(prev.heroImage));
     setSaveError(null);
-  }, [entities, updateDraft]);
+  }, [updateDraft]);
 
   const updateLayout = useCallback(
     (breakpoint: DashboardBreakpoint, layout: DashboardLayout) => {
@@ -362,3 +362,5 @@ export function useDashboardLayout({ accountId, homeId, entities }: UseDashboard
     resetHeroImage,
   };
 }
+
+export type DashboardLayoutController = ReturnType<typeof useDashboardLayout>;
