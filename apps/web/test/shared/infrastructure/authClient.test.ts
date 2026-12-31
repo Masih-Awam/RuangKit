@@ -232,7 +232,7 @@ describe('authClient Tuya IR proxy requests', () => {
     );
     await expect(
       remediateTuyaIrOperationRequest('tok', 'core-1', 'op-1')
-    ).rejects.toThrow(/IR cleanup remediation required/);
+    ).rejects.toThrow(/pending/);
     expect(String(fetchSpy.mock.calls[1]?.[0])).toBe('/api/cores/core-1/tuya/ir/operations/op-1/remediate');
     fetchSpy.mockRestore();
   });
