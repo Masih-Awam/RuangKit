@@ -246,7 +246,9 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
     const resolvedMode: 'http' | 'cloud-mqtt' | 'hybrid' =
       resolvedUrl && resolvedCoreKey
-        ? 'hybrid'
+        ? (input.transportMode === 'http' || input.transportMode === 'cloud-mqtt' || input.transportMode === 'hybrid'
+            ? input.transportMode
+            : 'hybrid')
         : resolvedUrl
           ? 'http'
           : input.transportMode === 'cloud-mqtt' || resolvedCoreKey

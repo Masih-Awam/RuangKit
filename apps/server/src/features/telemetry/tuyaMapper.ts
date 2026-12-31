@@ -220,6 +220,9 @@ export function upsertTuyaCloudDevices(
     const observedTs = typeof snap.updatedAtIso === 'string' && snap.updatedAtIso
       ? snap.updatedAtIso
       : (prev?.lastSeen ?? '');
+    if (prev?.lastSeen && observedTs && observedTs < prev.lastSeen) {
+      continue;
+    }
     const hadIdConflict = idx === -1 && devices.some((d) => d.id === id);
     const nextId = hadIdConflict ? `${id}-cloud` : (prev?.id ?? id);
     const fallbackName =
@@ -399,6 +402,24 @@ export function applyTuyaLocalDataToState(
       d.tuyaMode === 'local' &&
       d.protocol === 'tuya_local'
   );
+  if (idx >= 0) {
+    const prevLastSeen = state.devices[idx]?.lastSeen;
+    if (ts && prevLastSeen && ts < prevLastSeen) {
+      return {
+        nextState: state,
+        eventLog: {
+          id: `tuya-loc-${crypto.randomUUID()}`,
+          coreId,
+          topic: `tuya/local/${event.deviceId}`,
+          deviceId: `tuya-${event.deviceId}`,
+          summary: 'Stale Tuya Local observation ignored.',
+          metrics: parsed.metrics,
+          traceparent,
+          timestamp: ts,
+        },
+      };
+    }
+  }
   const metaHasCanonical = meta?.canonicalDeviceId !== undefined || meta?.canonicalCoreId !== undefined;
   const metaHasProfile = meta?.irProfile !== undefined;
   const metaHasCapabilities = meta?.capabilities !== undefined;
@@ -529,6 +550,24 @@ export function applyCoreZigbeeDataToState(
   const idx = state.devices.findIndex(
     (d) => d.id === id || (d.ieeeAddress && d.ieeeAddress === event.ieeeAddress)
   );
+  if (idx >= 0) {
+    const prevLastSeen = state.devices[idx]?.lastSeen;
+    if (ts && prevLastSeen && ts < prevLastSeen) {
+      return {
+        nextState: state,
+        eventLog: {
+          id: `zigbee-${crypto.randomUUID()}`,
+          coreId,
+          topic: `zigbee/${event.ieeeAddress}`,
+          deviceId: id,
+          summary: 'Stale Zigbee observation ignored.',
+          metrics: safeMetrics,
+          traceparent,
+          timestamp: ts,
+        },
+      };
+    }
+  }
   const devices = [...state.devices];
 
   const isOnVal =
