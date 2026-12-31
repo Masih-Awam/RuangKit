@@ -160,6 +160,22 @@ export class WorkspaceUseCases {
     return this.runtime.reconcilePendingTuyaCommands(userId, coreId, traceparent);
   }
 
+  private async verifyIrActionReferences(
+    state: AppState,
+    userId: string,
+    actions: ReadonlyArray<{ type?: string; targetType?: string; targetId: string; remoteId?: string; codeId?: string }>,
+    traceparent: string
+  ): Promise<void> {
+    for (const action of actions) {
+      if ((action.type ?? action.targetType) !== 'ir') continue;
+      const device = state.devices.find((d) => d.id === action.targetId);
+      if (!device) throw new AppError(422, 'Unprocessable Content', 'Saved IR blaster not found.', 'ir-blaster-not-found');
+      const core = this.runtime.getOwnedCoreClient(userId, device.coreId || state.activeCoreId);
+      if (!core) throw new AppError(409, 'Conflict', 'Core unavailable for IR blaster.', 'core-missing');
+      await this.runtime.verifyIrSavedCode(core, device, action.remoteId!, action.codeId!, traceparent);
+    }
+  }
+
   private async executeCommandSerial(
     userId: string,
     action: WsClientAction,
@@ -340,12 +356,17 @@ export class WorkspaceUseCases {
       }
 
       case 'scene:add': {
-        state = addWorkspaceScene(state, data);
+        const candidate = addWorkspaceScene(state, data);
+        await this.verifyIrActionReferences(candidate, userId, candidate.scenes[candidate.scenes.length - 1]!.actions, traceparent);
+        state = candidate;
         break;
       }
 
       case 'scene:update': {
-        state = updateWorkspaceScene(state, data);
+        const candidate = updateWorkspaceScene(state, data);
+        const sceneId = typeof data.sceneId === 'string' ? data.sceneId.trim() : String(data.id ?? '').trim();
+        await this.verifyIrActionReferences(candidate, userId, candidate.scenes.find((s) => s.id === sceneId)?.actions ?? [], traceparent);
+        state = candidate;
         break;
       }
 
@@ -383,12 +404,18 @@ export class WorkspaceUseCases {
       }
 
       case 'automation:add': {
-        state = addWorkspaceAutomation(state, data);
+        const candidate = addWorkspaceAutomation(state, data);
+        await this.verifyIrActionReferences(candidate, userId, candidate.automations[candidate.automations.length - 1]!.actions ?? [candidate.automations[candidate.automations.length - 1]!.action], traceparent);
+        state = candidate;
         break;
       }
 
       case 'automation:update': {
-        state = updateWorkspaceAutomation(state, data);
+        const candidate = updateWorkspaceAutomation(state, data);
+        const ruleId = typeof data.ruleId === 'string' ? data.ruleId.trim() : String(data.id ?? '').trim();
+        const rule = candidate.automations.find((a) => a.id === ruleId);
+        await this.verifyIrActionReferences(candidate, userId, rule?.actions ?? [rule!.action], traceparent);
+        state = candidate;
         break;
       }
 
