@@ -171,3 +171,91 @@ fn local_stale_generation_cannot_corrupt_raw_cache_and_cloud_partial_merge_prese
         source: "test".into(),
     };
 }
+
+#[test]
+fn unchanged_online_liveness_refreshes_availability_at_without_property_or_revision_changes() {
+    use crate::registry;
+    let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    let db =
+        crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
+    let core_id = registry::ensure_core_id(&db).unwrap();
+    let ts = |offset: i64| {
+        (chrono::Utc::now() + chrono::Duration::seconds(offset))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    db.execute("INSERT INTO devices(id,name,availability,revision,state_json,observed_at,removed,created_at,updated_at) VALUES('d_stateless','IR','unknown',0,'{}','2020-01-01T00:00:00.000Z',0,?1,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_stateless','tuya_local','native-s','',10,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO tuya_local_devices(device_id,local_key,ip,version,enabled,online,dps_json,updated_at,ir_profile) VALUES('native-s','enc','192.168.1.3','3.3',1,1,'{}',?1,'wifi_system_dp201_202_v1')", [ts(0)]).unwrap();
+    let t1 = ts(1);
+    observe_local_availability_locked(
+        &db,
+        &core_id,
+        "native-s",
+        Availability::Online,
+        &t1,
+        Some(1),
+        "heartbeat_liveness",
+    )
+    .unwrap();
+    let first: (Option<String>, Option<String>, i64) = db
+        .query_row(
+            "SELECT availability_at,observed_at,revision FROM devices WHERE id='d_stateless'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(first.0.as_deref(), Some(t1.as_str()));
+    assert_eq!(first.1.as_deref(), Some("2020-01-01T00:00:00.000Z"));
+    let t2 = ts(2);
+    let events = observe_local_availability_locked(
+        &db,
+        &core_id,
+        "native-s",
+        Availability::Online,
+        &t2,
+        Some(1),
+        "heartbeat_liveness",
+    )
+    .unwrap();
+    assert!(events.is_empty());
+    let second: (Option<String>, Option<String>, i64) = db
+        .query_row(
+            "SELECT availability_at,observed_at,revision FROM devices WHERE id='d_stateless'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(second.0.as_deref(), Some(t2.as_str()));
+    assert_eq!(second.1, first.1);
+    assert_eq!(second.2, first.2);
+    // Older stale availability evidence cannot overwrite newer liveness/offline.
+    let t3 = ts(3);
+    observe_local_availability_locked(
+        &db,
+        &core_id,
+        "native-s",
+        Availability::Offline,
+        &t3,
+        Some(1),
+        "session_state",
+    )
+    .unwrap();
+    observe_local_availability_locked(
+        &db,
+        &core_id,
+        "native-s",
+        Availability::Online,
+        &t2,
+        Some(1),
+        "heartbeat_liveness",
+    )
+    .unwrap();
+    let availability: String = db
+        .query_row(
+            "SELECT availability FROM devices WHERE id='d_stateless'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(availability, "offline");
+}

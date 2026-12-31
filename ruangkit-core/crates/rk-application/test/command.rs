@@ -105,6 +105,7 @@ impl CommandRepository for StorageRepository {
         error_stage: Option<&'a str>,
         error_kind: Option<&'a str>,
         dispatch_generation: Option<u64>,
+        sent_at: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
         let db = self.db.clone();
         Box::pin(async move {
@@ -117,6 +118,7 @@ impl CommandRepository for StorageRepository {
                 error_stage,
                 error_kind,
                 dispatch_generation,
+                sent_at,
             )
         })
     }
@@ -226,12 +228,14 @@ impl CommandDispatcher for TestDispatcher {
         _device_id: &'a str,
         _capability: &'a Capability,
         _value: &'a Value,
+        _expires_at: &'a str,
     ) -> BoxFuture<'a, Result<DispatchReceipt, DispatchFailure>> {
         Box::pin(async { Ok(DispatchReceipt::default()) })
     }
 
     fn confirm<'a>(
         &'a self,
+        _command_id: &'a str,
         _device_id: &'a str,
         _binding: &'a DispatchBinding,
     ) -> BoxFuture<'a, ()> {

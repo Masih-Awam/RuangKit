@@ -10,7 +10,7 @@ use super::{
 use crate::error::{TuyaLocalError, TuyaLocalErrorCode};
 use crate::session_transport::{
     control_command, decode_query_stateless_exception, extract_dps_from_frame, query_command,
-    read_raw_frame, send_raw, Connected, Disconnect,
+    read_raw_frame, send_raw, send_raw_with_timeout, Connected, Disconnect,
 };
 use crate::tuya::{
     decode_frame, encode_application_payload, encode_frame, TuyaFrameDecoder, TuyaProtocolVersion,
@@ -183,6 +183,7 @@ pub(crate) async fn run_connected(
             reply: None,
             set_reply: None,
             receipt: None,
+            cancel: None,
         }),
         Err(error) => {
             let error = error.into_error();
@@ -210,7 +211,26 @@ pub(crate) async fn run_connected(
             (None, Some(b)) => b,
             (None, None) => Instant::now() + std::time::Duration::from_secs(3600),
         };
+        let pending_cancel = pending.as_ref().and_then(|item| item.cancel.clone());
         tokio::select! {
+            _ = async {
+                if let Some(token) = pending_cancel {
+                    token.cancelled().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                if let Some(item) = pending.take() {
+                    let error = TuyaLocalError::new(
+                        TuyaLocalErrorCode::Cancelled,
+                        "cancelled_awaiting_ack",
+                        "Tuya write was cancelled while awaiting acknowledgement",
+                    )
+                    .with_write_uncertain();
+                    item.fail(error);
+                }
+                break Disconnect { last_error_code: Some("TUYA_UNKNOWN_OUTCOME".into()) };
+            }
             _ = shutdown.cancelled() => {
                 if let Some(item) = pending.take() {
                     let error = TuyaLocalError::new(TuyaLocalErrorCode::Cancelled, "session", "session shutdown");
@@ -253,6 +273,7 @@ pub(crate) async fn run_connected(
                                     reply: Some(reply),
                                     set_reply: None,
                                     receipt: None,
+                                    cancel: None,
                                 });
                             }
                             Err(error) => {
@@ -320,9 +341,49 @@ pub(crate) async fn run_connected(
                         };
                         let request_sequence = sequence;
                         sequence = sequence.wrapping_add(1);
-                        let write_result = send_raw(&mut writer, config, packet).await;
+                        let remaining_io = options
+                            .deadline
+                            .map(|deadline| {
+                                deadline.saturating_duration_since(Instant::now())
+                            })
+                            .unwrap_or(config.request_timeout);
+                        if remaining_io.is_zero() {
+                            let _ = reply.send(Err(TuyaLocalError::new(
+                                TuyaLocalErrorCode::LanTimeout,
+                                "deadline_before_send",
+                                "Queued Tuya write exceeded its deadline before I/O",
+                            )));
+                            continue;
+                        }
+                        let send_future = send_raw_with_timeout(&mut writer, packet, remaining_io);
+                        let cancel_future = async {
+                            if let Some(token) = &options.cancel {
+                                token.cancelled().await;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                        };
+                        let write_result = tokio::select! {
+                            _ = cancel_future => {
+                                let _ = reply.send(Err(TuyaLocalError::new(
+                                    TuyaLocalErrorCode::Cancelled,
+                                    "cancelled_during_write",
+                                    "Queued Tuya write was cancelled while transmitting",
+                                ).with_write_uncertain()));
+                                break Disconnect { last_error_code: Some("TUYA_UNKNOWN_OUTCOME".into()) };
+                            }
+                            result = send_future => result,
+                        };
                         if let Err(error) = write_result {
                             let _ = reply.send(Err(error.with_write_uncertain()));
+                            break Disconnect { last_error_code: Some("TUYA_UNKNOWN_OUTCOME".into()) };
+                        }
+                        if options.cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+                            let _ = reply.send(Err(TuyaLocalError::new(
+                                TuyaLocalErrorCode::Cancelled,
+                                "cancelled_after_write",
+                                "Tuya write completed after cancellation; stream closed to avoid stale reuse",
+                            ).with_write_uncertain()));
                             break Disconnect { last_error_code: Some("TUYA_UNKNOWN_OUTCOME".into()) };
                         }
                         let sent_at = now_iso();
@@ -350,6 +411,7 @@ pub(crate) async fn run_connected(
                                 boundary_sequence,
                                 sent_at,
                             }),
+                            cancel: options.cancel,
                         });
                     }
                 }
@@ -519,6 +581,7 @@ pub(crate) async fn run_connected(
                             reply: None,
                             set_reply: None,
                             receipt: None,
+                            cancel: None,
                         });
                     }
                     Err(error) => {

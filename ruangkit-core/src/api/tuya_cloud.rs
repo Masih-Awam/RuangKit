@@ -87,6 +87,24 @@ pub(crate) async fn tuya_cloud_configure(
     };
     let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true) as i64;
     let db = state.db.lock().await;
+    let previous: Option<(String, String, String, String)> = db
+        .query_row(
+            "SELECT region,client_id,client_secret,uid FROM tuya_cloud_config WHERE id='default'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let account_changed = match previous {
+        Some((old_region, old_client, old_secret, old_uid)) => {
+            old_region != region
+                || old_client != client_id
+                || old_uid != body.get("uid").and_then(Value::as_str).unwrap_or("")
+                || state.secrets.decrypt(&old_secret).ok().as_deref() != Some(client_secret)
+        }
+        None => true,
+    };
     if db
         .execute(
             "INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default',?1,?2,?3,?4,?5,'configured',1,?6) ON CONFLICT(id) DO UPDATE SET region=excluded.region,client_id=excluded.client_id,client_secret=excluded.client_secret,uid=excluded.uid,enabled=excluded.enabled,last_sync_status=CASE WHEN tuya_cloud_config.last_sync_status='ready' THEN 'ready' ELSE 'configured' END,last_error_code=NULL,last_error_message=NULL,config_revision=COALESCE(tuya_cloud_config.config_revision,0)+1,updated_at=excluded.updated_at",
@@ -109,6 +127,17 @@ pub(crate) async fn tuya_cloud_configure(
             "TUYA_STORAGE_ERROR",
             "configure",
             false,
+        );
+    }
+    if account_changed {
+        let _ = db.execute(
+            "UPDATE tuya_cloud_devices SET online=0,status_json='[]' WHERE 1=1",
+            [],
+        );
+        let _ = db.execute("UPDATE tuya_cloud_specifications SET stale=1 WHERE 1=1", []);
+        let _ = db.execute(
+            "UPDATE tuya_cloud_config SET last_sync_at=NULL,last_sync_status='configured',last_error_code=NULL,last_error_message=NULL,last_command_at=NULL,last_command_status='',last_command_error_code=NULL WHERE id='default'",
+            [],
         );
     }
     Json(json!({
@@ -371,7 +400,26 @@ pub(crate) async fn tuya_cloud_command(
                 false,
             );
         }
-        crate::registry::cloud_config_revision(&db).ok().flatten()
+        let revision = crate::registry::cloud_config_revision(&db).ok().flatten();
+        let synced: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM tuya_cloud_devices WHERE id=?1 AND account_revision=COALESCE(?2,0)",
+                rusqlite::params![device_id, revision],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if synced == 0 {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Tuya Cloud inventory stale",
+                "Cloud inventory has not been synchronized for the active account configuration",
+                &traceparent,
+                "TUYA_CLOUD_INVENTORY_STALE",
+                "validate_inventory",
+                false,
+            );
+        }
+        revision
     };
     let (client, _, _) = match tuya_cloud_client(&state).await {
         Ok(value) => value,

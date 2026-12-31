@@ -100,7 +100,7 @@ pub fn observe_state_with_evidence(
 ) -> Result<ObservationOutcome, String> {
     let row = db
         .query_row(
-            "SELECT availability,revision,state_json,observed_at,removed,observation_adapter,observation_generation FROM devices WHERE id=?1",
+            "SELECT availability,revision,state_json,observed_at,removed,observation_adapter,observation_generation,availability_at FROM devices WHERE id=?1",
             [device_id],
             |row| {
                 Ok((
@@ -111,6 +111,7 @@ pub fn observe_state_with_evidence(
                     row.get::<_, i64>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             },
         )
@@ -124,6 +125,7 @@ pub fn observe_state_with_evidence(
         removed,
         _stored_adapter,
         stored_generation,
+        stored_availability_at,
     )) = row
     else {
         return Err("Unknown device".into());
@@ -158,6 +160,20 @@ pub fn observe_state_with_evidence(
                     events: Vec::new(),
                     confirmed_commands: Vec::new(),
                 });
+            }
+        }
+        if availability.is_some() {
+            if let Some(stored_at) = stored_availability_at.as_deref().and_then(parse_iso) {
+                if let Some(incoming_at) = parse_iso(observed_at) {
+                    if incoming_at < stored_at {
+                        return Ok(ObservationOutcome {
+                            changed: false,
+                            revision: revision.max(0) as u64,
+                            events: Vec::new(),
+                            confirmed_commands: Vec::new(),
+                        });
+                    }
+                }
             }
         }
     }
@@ -202,6 +218,7 @@ pub fn observe_state_with_evidence(
     }
     let mut new_availability = stored_availability.clone();
     let mut availability_changed = false;
+    let availability_provided = availability.is_some();
     if let Some(av) = availability {
         if Availability::parse(&stored_availability) != Some(av) {
             new_availability = av.as_str().to_owned();
@@ -209,7 +226,7 @@ pub fn observe_state_with_evidence(
             changed = true;
         }
     }
-    if !processed_data && !availability_changed {
+    if !processed_data && !availability_changed && !availability_provided {
         return Ok(ObservationOutcome {
             changed: false,
             revision: revision.max(0) as u64,
@@ -477,4 +494,87 @@ fn confirm_matching_commands(
     }
     let _ = confirmed_keys;
     Ok(confirmed)
+}
+
+/// Confirm a just-dispatched command from a genuinely fresh stored state
+/// observation (for example a device push that arrived before the control ACK).
+/// Requires both dispatch and verification evidence to carry matching
+/// generation and post-send timestamps; otherwise leaves status unchanged.
+pub fn confirm_command_from_fresh_state(
+    db: &Connection,
+    _core_id: &str,
+    command_id: &str,
+) -> Result<Option<CommandView>, String> {
+    let Some(command) = get_command(db, command_id)? else {
+        return Ok(None);
+    };
+    if command.status != CommandStatus::Dispatched {
+        return Ok(Some(command));
+    }
+    let Some(dispatched_at) = db
+        .query_row(
+            "SELECT dispatched_at FROM command_journal WHERE id=?1",
+            [command_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten()
+    else {
+        return Ok(Some(command));
+    };
+    let row: Option<(String, Option<String>, Option<i64>)> = db
+        .query_row(
+            "SELECT state_json,observed_at,observation_generation FROM devices WHERE id=?1 AND removed=0",
+            [&command.device_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((state_json, observed_at, observation_generation)) = row else {
+        return Ok(Some(command));
+    };
+    let Some(observed_at) = observed_at else {
+        return Ok(Some(command));
+    };
+    if parse_iso(&observed_at) < parse_iso(&dispatched_at) {
+        return Ok(Some(command));
+    }
+    let dispatch_generation: Option<i64> = db
+        .query_row(
+            "SELECT dispatch_generation FROM command_journal WHERE id=?1",
+            [command_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten();
+    if let Some(expected) = dispatch_generation {
+        if observation_generation != Some(expected) {
+            return Ok(Some(command));
+        }
+    }
+    let Ok(state) = serde_json::from_str::<Map<String, Value>>(&state_json) else {
+        return Ok(Some(command));
+    };
+    let key = state_key(
+        command.endpoint.as_deref().unwrap_or(""),
+        &command.capability,
+    );
+    let Some(observed_value) = state.get(&key) else {
+        return Ok(Some(command));
+    };
+    if !values_equal(observed_value, &command.value) {
+        return Ok(Some(command));
+    }
+    let changed = db
+        .execute(
+            "UPDATE command_journal SET status='confirmed', updated_at=?2 WHERE id=?1 AND status='dispatched'",
+            params![command_id, now_iso()],
+        )
+        .map_err(|error| error.to_string())?;
+    if changed == 0 {
+        return get_command(db, command_id);
+    }
+    get_command(db, command_id)
 }

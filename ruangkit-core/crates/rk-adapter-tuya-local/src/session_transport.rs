@@ -221,24 +221,35 @@ pub(crate) async fn send_raw(
     config: &SessionConfig,
     packet: Vec<u8>,
 ) -> Result<(), TuyaLocalError> {
-    timeout(config.request_timeout, writer.write_all(&packet))
-        .await
-        .map_err(|_| {
-            TuyaLocalError::new(
-                TuyaLocalErrorCode::LanTimeout,
-                "write",
-                "Tuya write timed out",
-            )
-            .with_write_uncertain()
-        })?
-        .map_err(|error| {
-            TuyaLocalError::new(
-                TuyaLocalErrorCode::LanUnreachable,
-                "write",
-                error.to_string(),
-            )
-            .with_write_uncertain()
-        })
+    send_raw_with_timeout(writer, packet, config.request_timeout).await
+}
+
+pub(crate) async fn send_raw_with_timeout(
+    writer: &mut WriteHalf<TcpStream>,
+    packet: Vec<u8>,
+    io_timeout: std::time::Duration,
+) -> Result<(), TuyaLocalError> {
+    timeout(
+        io_timeout.max(std::time::Duration::from_millis(1)),
+        writer.write_all(&packet),
+    )
+    .await
+    .map_err(|_| {
+        TuyaLocalError::new(
+            TuyaLocalErrorCode::LanTimeout,
+            "write",
+            "Tuya write timed out",
+        )
+        .with_write_uncertain()
+    })?
+    .map_err(|error| {
+        TuyaLocalError::new(
+            TuyaLocalErrorCode::LanUnreachable,
+            "write",
+            error.to_string(),
+        )
+        .with_write_uncertain()
+    })
 }
 
 pub(crate) fn query_command(version: TuyaProtocolVersion) -> u32 {

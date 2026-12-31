@@ -524,6 +524,9 @@ async fn bridge_tuya_session(
                         &state.core_id,
                         &native_id,
                         crate::domain::Availability::Online,
+                        &event.timestamp,
+                        Some(event.generation),
+                        "heartbeat_liveness",
                     ) {
                         canonical.extend(list);
                     }
@@ -568,6 +571,9 @@ async fn bridge_tuya_session(
                             &state.core_id,
                             &native_id,
                             availability,
+                            &event.timestamp,
+                            Some(event.generation),
+                            "session_state",
                         ) {
                             canonical.extend(list);
                         }
