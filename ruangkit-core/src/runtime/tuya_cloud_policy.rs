@@ -6,12 +6,12 @@ pub(crate) use super::tuya_cloud_failure::CloudFailure;
 use crate::registry::{self, CloudPolicyStateRow};
 use crate::tuya_cloud::{TuyaCloudClient, TuyaCloudError};
 use crate::AppState;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
+use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
 #[derive(Clone)]
@@ -35,13 +35,13 @@ pub(super) struct RuntimeState {
     pub(super) daily_budget: Option<u64>,
     pub(super) daily_attempts: u64,
     pub(super) cooldown_seconds: u64,
-    pub(super) retry_after_until: Option<DateTime<Utc>>,
+    pub(super) retry_after_until: Option<OffsetDateTime>,
     pub(super) exhausted_code: Option<&'static str>,
     pub(super) blocked_reason: Option<&'static str>,
-    pub(super) last_refresh_at: Option<DateTime<Utc>>,
-    pub(super) last_successful_refresh_at: Option<DateTime<Utc>>,
+    pub(super) last_refresh_at: Option<OffsetDateTime>,
+    pub(super) last_successful_refresh_at: Option<OffsetDateTime>,
     pub(super) last_refresh_error_code: Option<String>,
-    pub(super) last_refresh_error_at: Option<DateTime<Utc>>,
+    pub(super) last_refresh_error_at: Option<OffsetDateTime>,
     pub(super) pending: Vec<PendingUsage>,
     inflight: InflightMap,
     active_scopes: std::collections::HashSet<String>,
@@ -50,7 +50,7 @@ pub(super) struct RuntimeState {
 
 impl Default for RuntimeState {
     fn default() -> Self {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         Self {
             identity: String::new(),
             active_revision: None,
@@ -75,7 +75,7 @@ impl Default for RuntimeState {
 }
 
 impl RuntimeState {
-    pub(super) fn tick(&mut self, now: DateTime<Utc>) {
+    pub(super) fn tick(&mut self, now: OffsetDateTime) {
         let day = day_key(now);
         let month = month_key(now);
         if day != self.day {
@@ -99,7 +99,7 @@ impl RuntimeState {
         failed: bool,
         blocked: bool,
         coalesced: bool,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) {
         self.pending.push(PendingUsage {
             identity: identity.to_owned(),
@@ -108,7 +108,7 @@ impl RuntimeState {
             failed,
             blocked,
             coalesced,
-            at: now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            at: crate::time_util::format_iso_millis(now),
         });
     }
 }
@@ -154,12 +154,17 @@ pub(crate) struct CloudClientHandle {
     pub cooldown_seconds: u64,
 }
 
-pub(super) fn day_key(now: DateTime<Utc>) -> String {
-    format!("{:04}-{:02}-{:02}", now.year(), now.month(), now.day())
+pub(super) fn day_key(now: OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day()
+    )
 }
 
-pub(super) fn month_key(now: DateTime<Utc>) -> String {
-    format!("{:04}-{:02}", now.year(), now.month())
+pub(super) fn month_key(now: OffsetDateTime) -> String {
+    format!("{:04}-{:02}", now.year(), u8::from(now.month()))
 }
 
 pub(crate) fn config_identity(region: &str, client_id: &str, uid: &str) -> String {
@@ -188,14 +193,12 @@ fn static_exhausted_code(value: &str) -> &'static str {
     }
 }
 
-pub(super) fn parse_time(value: Option<&str>) -> Option<DateTime<Utc>> {
-    value
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .map(|time| time.with_timezone(&Utc))
+pub(super) fn parse_time(value: Option<&str>) -> Option<OffsetDateTime> {
+    value.and_then(crate::time_util::parse_rfc3339)
 }
 
-fn iso(time: Option<DateTime<Utc>>) -> Option<String> {
-    time.map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+fn iso(time: Option<OffsetDateTime>) -> Option<String> {
+    time.map(crate::time_util::format_iso_millis)
 }
 
 pub(super) fn state_row(runtime: &RuntimeState) -> CloudPolicyStateRow {
@@ -271,7 +274,7 @@ impl CloudPolicy {
             .secrets
             .decrypt(&encrypted_secret)
             .map_err(|_| "Tuya Cloud credential cannot be decrypted".to_owned())?;
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let day = day_key(now);
         let month = month_key(now);
         let budget = local_budget
@@ -425,10 +428,10 @@ impl CloudPolicy {
         let Ok(mut runtime) = self.inner.runtime.lock() else {
             return Ok(());
         };
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         runtime.tick(now);
         if let Some(last) = runtime.last_refresh_at {
-            let next = last + ChronoDuration::seconds(handle.cooldown_seconds as i64);
+            let next = last + TimeDuration::seconds(handle.cooldown_seconds as i64);
             if next > now {
                 runtime.push(&handle.identity, "status", false, false, true, false, now);
                 return Err(CloudFailure::cooldown(next));
@@ -445,7 +448,7 @@ impl CloudPolicy {
         error: Option<&CloudFailure>,
     ) {
         if let Ok(mut runtime) = self.inner.runtime.lock() {
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             runtime.tick(now);
             if runtime.identity == identity && runtime.active_revision == Some(revision) {
                 runtime.last_refresh_at = Some(now);
@@ -481,7 +484,7 @@ impl CloudPolicy {
         handle: &CloudClientHandle,
         error: &TuyaCloudError,
     ) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         if let Ok(mut runtime) = self.inner.runtime.lock() {
             runtime.tick(now);
             if runtime.identity == handle.identity
@@ -504,7 +507,15 @@ impl CloudPolicy {
             return Err(CloudFailure::cancelled());
         };
         if !runtime.active_scopes.insert(key.to_owned()) {
-            runtime.push(identity, category, false, false, true, false, Utc::now());
+            runtime.push(
+                identity,
+                category,
+                false,
+                false,
+                true,
+                false,
+                OffsetDateTime::now_utc(),
+            );
             let mut failure = CloudFailure::new(
                 429,
                 "Tuya Cloud operation already in progress",
@@ -514,10 +525,9 @@ impl CloudPolicy {
                 true,
             );
             failure.retry_after_seconds = Some(5);
-            failure.next_allowed_at = Some(
-                (Utc::now() + ChronoDuration::seconds(5))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            );
+            failure.next_allowed_at = Some(crate::time_util::format_iso_millis(
+                OffsetDateTime::now_utc() + TimeDuration::seconds(5),
+            ));
             return Err(failure);
         }
         Ok(PolicyScopeGuard {
@@ -546,7 +556,15 @@ impl CloudPolicy {
             if let Some((_, tx)) = runtime.inflight.get(&key) {
                 let rx = tx.subscribe();
                 rx_waiter = Some(rx);
-                runtime.push(&identity, category, false, false, false, true, Utc::now());
+                runtime.push(
+                    &identity,
+                    category,
+                    false,
+                    false,
+                    false,
+                    true,
+                    OffsetDateTime::now_utc(),
+                );
             } else {
                 let id = runtime.next_inflight;
                 runtime.next_inflight = runtime.next_inflight.wrapping_add(1);

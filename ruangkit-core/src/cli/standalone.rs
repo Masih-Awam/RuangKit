@@ -57,6 +57,7 @@ pub(crate) async fn api_request(
 ) -> CliResult<(u16, Value)> {
     let config = config()?;
     let base = local_api_base(&config)?;
+    ruangkit_core::ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))

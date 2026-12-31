@@ -364,10 +364,8 @@ pub enum TlsConfiguration {
 }
 
 #[cfg(feature = "use-rustls-no-provider")]
-pub(crate) fn client_config_builder() -> tokio_rustls::rustls::ConfigBuilder<
-    ClientConfig,
-    tokio_rustls::rustls::WantsVerifier,
-> {
+pub(crate) fn client_config_builder(
+) -> tokio_rustls::rustls::ConfigBuilder<ClientConfig, tokio_rustls::rustls::WantsVerifier> {
     #[cfg(feature = "use-rustls")]
     #[allow(deprecated)]
     let provider = tokio_rustls::rustls::crypto::CryptoProvider::get_default()

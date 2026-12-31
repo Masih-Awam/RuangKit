@@ -110,7 +110,7 @@ fn topics_keep_contract_and_signed_commands_reject_replay() {
     let guard = CommandReplayGuard::new(SecretString::new(
         "test command key at least 32 bytes".into(),
     ));
-    let sent_at = chrono::Utc::now().to_rfc3339();
+    let sent_at = crate::time_util::now_iso();
     let signature = guard.sign(
         "request-1",
         "core_0123456789abcdef0123456789abcdef",
@@ -169,7 +169,7 @@ fn signed_node_style_envelope_is_verified_and_replay_is_rejected() {
     let key = SecretString::new("command secret at least 32 bytes long".into());
     let guard = CommandReplayGuard::new(key.clone());
     let payload = serde_json::json!({"topic":"sensors/a","payload":{"value":3}});
-    let sent_at = chrono::Utc::now().to_rfc3339();
+    let sent_at = crate::time_util::now_iso();
     let signature = sign_cloud_command(&key, "r1", core_key, "mqtt:publish", &payload, &sent_at);
     let envelope = command_envelope(
         "r1",
@@ -230,7 +230,7 @@ fn rejects_bad_signature_stale_timestamp_and_wrong_core_key() {
     let guard = CommandReplayGuard::new(SecretString::new(
         "command secret at least 32 bytes long".into(),
     ));
-    let current = chrono::Utc::now().to_rfc3339();
+    let current = crate::time_util::now_iso();
     let base = command_envelope(
         "r2",
         core_key,
@@ -277,7 +277,7 @@ fn unsigned_commands_fail_closed_when_key_is_missing_or_configured() {
         key,
         "state:sync",
         serde_json::json!({}),
-        &chrono::Utc::now().to_rfc3339(),
+        &crate::time_util::now_iso(),
         "",
     );
     assert_eq!(

@@ -3,11 +3,11 @@
 use super::tuya_cloud_policy::{config_identity, day_key, month_key, parse_time};
 use crate::registry::{self, CloudUsageEvent};
 use crate::AppState;
-use chrono::Utc;
 use serde_json::{json, Value};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 #[cfg(test)]
 static FAIL_USAGE_WRITES: AtomicBool = AtomicBool::new(false);
@@ -43,7 +43,7 @@ pub(crate) async fn flush_usage(state: &AppState) -> Result<(), String> {
     let events: Vec<CloudUsageEvent> = pending
         .iter()
         .map(|item| {
-            let parsed = parse_time(Some(&item.at)).unwrap_or_else(Utc::now);
+            let parsed = parse_time(Some(&item.at)).unwrap_or_else(OffsetDateTime::now_utc);
             CloudUsageEvent {
                 identity: item.identity.clone(),
                 day: day_key(parsed),
@@ -107,7 +107,7 @@ pub(crate) fn usage_summary_locked(db: &rusqlite::Connection) -> Result<Value, S
         }));
     };
     let identity = config_identity(&region, &client_id, &uid);
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let day = day_key(now);
     let month = month_key(now);
     let (today, monthly) = registry::cloud_usage_window(db, &identity, &day, &month)?;

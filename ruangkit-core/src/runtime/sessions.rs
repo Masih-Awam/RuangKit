@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::time_util::now_iso()
 }
 
 pub(crate) async fn start_local_telemetry(

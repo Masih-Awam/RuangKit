@@ -69,7 +69,10 @@ pub fn artifact_digest(manifest: &str, filename: &str) -> Result<String, UpdateE
 
 pub fn verify_artifact(manifest: &str, filename: &str, bytes: &[u8]) -> Result<(), UpdateError> {
     let expected = artifact_digest(manifest, filename)?;
-    let actual = format!("{:x}", Sha256::digest(bytes));
+    let actual: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     if expected != actual {
         return Err(UpdateError::Checksum);
     }
@@ -152,6 +155,7 @@ pub fn artifact_name() -> Result<&'static str, UpdateError> {
 pub async fn check_release_update(api_url: Option<&str>) -> Result<ReleaseUpdate, UpdateError> {
     let url = api_url.unwrap_or("https://api.github.com/repos/farismnrr/RuangKit/releases/latest");
     require_https_url(url)?;
+    crate::ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .redirect(github_release_redirect_policy())
@@ -234,6 +238,7 @@ pub async fn install_release_update(update: &ReleaseUpdate) -> Result<String, Up
             update.current
         ));
     }
+    crate::ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .redirect(github_release_redirect_policy())

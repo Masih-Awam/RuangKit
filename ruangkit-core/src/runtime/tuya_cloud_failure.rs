@@ -1,7 +1,7 @@
 //! Typed Cloud failure mapping used by manual-only policy and API handlers.
 
 use crate::tuya_cloud::TuyaCloudError;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use time::{Duration as TimeDuration, OffsetDateTime};
 
 #[derive(Clone, Debug)]
 pub(crate) struct CloudFailure {
@@ -60,8 +60,9 @@ impl CloudFailure {
                 );
                 value.retry_after_seconds = *retry_after_secs;
                 value.next_allowed_at = retry_after_secs.map(|seconds| {
-                    (Utc::now() + ChronoDuration::seconds(seconds as i64))
-                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    crate::time_util::format_iso_millis(
+                        OffsetDateTime::now_utc() + TimeDuration::seconds(seconds as i64),
+                    )
                 });
                 value
             }
@@ -146,11 +147,11 @@ impl CloudFailure {
         failure
     }
 
-    pub(crate) fn cooldown(next: DateTime<Utc>) -> Self {
-        let seconds = (next - Utc::now()).num_seconds().max(1) as u64;
+    pub(crate) fn cooldown(next: OffsetDateTime) -> Self {
+        let seconds = (next - OffsetDateTime::now_utc()).whole_seconds().max(1) as u64;
         let mut failure = Self::new(429, "Tuya Cloud refresh cooldown", "TUYA_CLOUD_REFRESH_COOLDOWN", "A manual refresh already ran recently; wait for the cooldown or use an explicit force action", "policy", true);
         failure.retry_after_seconds = Some(seconds);
-        failure.next_allowed_at = Some(next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        failure.next_allowed_at = Some(crate::time_util::format_iso_millis(next));
         failure
     }
 }

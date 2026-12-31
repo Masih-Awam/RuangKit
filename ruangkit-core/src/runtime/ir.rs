@@ -642,7 +642,7 @@ async fn emit_ir_updated(state: &AppState, device_id: &str) {
         core_id: state.core_id.clone(),
         device_id: device_id.to_owned(),
         payload: serde_json::json!({"irLibrary": true}),
-        timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        timestamp: crate::time_util::now_iso(),
     });
 }
 

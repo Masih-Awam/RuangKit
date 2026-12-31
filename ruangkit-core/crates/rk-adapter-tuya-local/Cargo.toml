@@ -10,18 +10,18 @@ name = "rk_adapter_tuya_local"
 path = "src/lib.rs"
 
 [dependencies]
-aes = "0.8"
+aes = "0.9"
 base64.workspace = true
 aes-gcm.workspace = true
 bytes.workspace = true
-chrono.workspace = true
 crc32fast = "1"
 futures-util.workspace = true
 hmac.workspace = true
-md-5 = "0.10"
+md-5 = "0.11"
 rand.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["codec"] }
 zeroize.workspace = true

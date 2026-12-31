@@ -138,6 +138,7 @@ use cli::tuya::tuya_command;
 
 #[tokio::main]
 async fn main() {
+    ruangkit_core::ensure_rustls_crypto_provider();
     if let Err(error) = run().await {
         eprintln!("Error: {error}");
         let exit_code = if error.downcast_ref::<cli::UsageError>().is_some() {

@@ -152,10 +152,10 @@ pub fn create_ir_operation_with_request(
         );
     }
     let id = opaque_id("iro_");
-    let created = chrono::Utc::now();
-    let deadline = created + chrono::Duration::seconds(timeout_secs as i64);
-    let now = created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let deadline_at = deadline.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let created = crate::time_util::now_utc();
+    let deadline = created + time::Duration::seconds(timeout_secs as i64);
+    let now = crate::time_util::format_iso_millis(created);
+    let deadline_at = crate::time_util::format_iso_millis(deadline);
     let inserted = db.execute(
         "INSERT INTO tuya_ir_operations(id,device_id,remote_name,command_name,state,error_code,cleanup_required,overwrite,request_id,timeout_seconds,created_at,updated_at,deadline_at) VALUES(?1,?2,?3,?4,'queued',NULL,0,?5,?6,?7,?8,?8,?9)",
         params![

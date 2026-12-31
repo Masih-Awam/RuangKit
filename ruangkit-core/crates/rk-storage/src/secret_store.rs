@@ -4,7 +4,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use rusqlite::Connection;
 use std::{env, io};
 use zeroize::Zeroize;
@@ -29,7 +29,7 @@ impl SecretStore {
             }
             Err(_) if ephemeral => {
                 let mut key = [0u8; 32];
-                OsRng
+                SysRng
                     .try_fill_bytes(&mut key)
                     .map_err(|_| "secure secret key generation failed")?;
                 Ok(Self { key })
@@ -47,11 +47,12 @@ impl SecretStore {
         let cipher = Aes256Gcm::new_from_slice(&self.key)
             .map_err(|_| io::Error::other("invalid secret key"))?;
         let mut nonce = [0u8; 12];
-        OsRng
+        SysRng
             .try_fill_bytes(&mut nonce)
             .map_err(|_| io::Error::other("secure random source unavailable"))?;
+        let nonce_array: Nonce<_> = Nonce::from(nonce);
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce), value.as_bytes())
+            .encrypt(&nonce_array, value.as_bytes())
             .map_err(|_| io::Error::other("secret encryption failed"))?;
         Ok(format!(
             "{PREFIX}{}:{}:{}",
@@ -80,9 +81,11 @@ impl SecretStore {
         }
         let mut sealed = body;
         sealed.extend_from_slice(&tag);
+        let nonce_bytes: [u8; 12] = nonce.as_slice().try_into().map_err(|_| invalid_secret())?;
+        let nonce_array: Nonce<_> = Nonce::from(nonce_bytes);
         let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| invalid_secret())?;
         let plaintext = cipher
-            .decrypt(Nonce::from_slice(&nonce), sealed.as_ref())
+            .decrypt(&nonce_array, sealed.as_ref())
             .map_err(|_| invalid_secret())?;
         String::from_utf8(plaintext).map_err(|_| invalid_secret())
     }

@@ -36,7 +36,13 @@ pub fn record_cloud_usage_events(
     if events.is_empty() {
         return Ok(());
     }
-    let prune_before = (chrono::Utc::now().date_naive() - chrono::Duration::days(400)).to_string();
+    let prune_date = crate::time_util::now_utc().date() - time::Duration::days(400);
+    let prune_before = format!(
+        "{:04}-{:02}-{:02}",
+        prune_date.year(),
+        u8::from(prune_date.month()),
+        prune_date.day()
+    );
     db.execute_batch("SAVEPOINT cloud_usage_events")
         .map_err(|error| error.to_string())?;
     let result = (|| -> Result<(), String> {

@@ -118,8 +118,9 @@ async fn configure_broker(state: &AppState, zigbee: bool, url: &str) {
 }
 
 fn deadline_in(ms: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::milliseconds(ms))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::time_util::format_iso_millis(
+        time::OffsetDateTime::now_utc() + time::Duration::milliseconds(ms),
+    )
 }
 
 fn binding_for(adapter: &str) -> rk_application::DispatchBinding {

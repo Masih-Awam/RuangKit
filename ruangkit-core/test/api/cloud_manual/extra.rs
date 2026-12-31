@@ -280,8 +280,9 @@ async fn cloud_manual_command_no_auto_confirm_no_retry_and_terminal_immutable() 
 
     // Lost command ACK: bounded timeout, exactly one command request, no retry.
     mock.knobs.hold_command.store(true, Ordering::SeqCst);
-    let expires_at = (chrono::Utc::now() + chrono::Duration::milliseconds(400))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let expires_at = crate::time_util::format_iso_millis(
+        time::OffsetDateTime::now_utc() + time::Duration::milliseconds(400),
+    );
     let (status, accepted_timeout, _) = call(
         &state,
         Method::POST,

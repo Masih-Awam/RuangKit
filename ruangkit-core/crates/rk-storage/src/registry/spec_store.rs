@@ -122,11 +122,11 @@ pub fn cloud_specification_fresh(
     if !product_id.is_empty() && !stored_product.is_empty() && stored_product != product_id {
         return Ok(false);
     }
-    let Ok(fetched) = chrono::DateTime::parse_from_rfc3339(&fetched_at) else {
+    let Some(fetched) = crate::time_util::parse_rfc3339(&fetched_at) else {
         return Ok(false);
     };
-    let age = chrono::Utc::now().signed_duration_since(fetched.with_timezone(&chrono::Utc));
-    Ok(age.num_seconds() >= 0 && age.num_seconds() <= ttl_seconds.max(0))
+    let age = (crate::time_util::now_utc() - fetched).whole_seconds();
+    Ok(age >= 0 && age <= ttl_seconds.max(0))
 }
 
 /// Fence all Cloud pending work and observation evidence when the active

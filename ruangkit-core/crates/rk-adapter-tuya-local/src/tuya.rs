@@ -5,7 +5,7 @@
 //! negotiated protocol version and key to verify CRC/HMAC/GCM before consuming
 //! any payload.
 
-use aes::cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt};
+use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt};
 use aes::Aes128;
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
@@ -13,7 +13,7 @@ use aes_gcm::{
 };
 use crc32fast::hash as crc32;
 use hmac::{Hmac, Mac};
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use sha2::Sha256;
 use std::io;
 use tokio_util::codec::Decoder;
@@ -385,9 +385,11 @@ pub fn aes128_ecb_encrypt(key: &[u8; 16], input: &mut [u8]) -> io::Result<()> {
     if !input.len().is_multiple_of(16) {
         return Err(invalid_input("AES ECB input must be block aligned"));
     }
-    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let cipher = Aes128::new(&Array::from(*key));
     for block in input.as_chunks_mut::<16>().0 {
-        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        let mut array = Array::from(*block);
+        cipher.encrypt_block(&mut array);
+        *block = array.into();
     }
     Ok(())
 }
@@ -396,9 +398,11 @@ pub fn aes128_ecb_decrypt(key: &[u8; 16], input: &mut [u8]) -> io::Result<()> {
     if input.is_empty() || !input.len().is_multiple_of(16) {
         return Err(invalid_input("AES ECB input must contain complete blocks"));
     }
-    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let cipher = Aes128::new(&Array::from(*key));
     for block in input.as_chunks_mut::<16>().0 {
-        cipher.decrypt_block(GenericArray::from_mut_slice(block));
+        let mut array = Array::from(*block);
+        cipher.decrypt_block(&mut array);
+        *block = array.into();
     }
     Ok(())
 }
@@ -444,9 +448,10 @@ pub fn aes_gcm_encrypt_aad(
     input: &[u8],
     aad: &[u8],
 ) -> io::Result<Vec<u8>> {
+    let nonce: Nonce<_> = Nonce::from(*nonce);
     Aes128Gcm::new_from_slice(key)
         .map_err(|_| invalid_input("invalid AES-GCM key"))?
-        .encrypt(Nonce::from_slice(nonce), Payload { msg: input, aad })
+        .encrypt(&nonce, Payload { msg: input, aad })
         .map_err(|_| invalid_data("AES-GCM encryption failed"))
 }
 
@@ -459,10 +464,11 @@ pub fn aes_gcm_decrypt_aad(
     if input_and_tag.len() < 16 {
         return Err(invalid_data("truncated AES-GCM tag"));
     }
+    let nonce: Nonce<_> = Nonce::from(*nonce);
     Aes128Gcm::new_from_slice(key)
         .map_err(|_| invalid_input("invalid AES-GCM key"))?
         .decrypt(
-            Nonce::from_slice(nonce),
+            &nonce,
             Payload {
                 msg: input_and_tag,
                 aad,
@@ -472,8 +478,8 @@ pub fn aes_gcm_decrypt_aad(
 }
 
 pub fn hmac_sha256(key: &[u8], payload: &[u8]) -> Vec<u8> {
-    let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC-SHA256 accepts keys of every size");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts keys of every size");
     mac.update(payload);
     mac.finalize().into_bytes().to_vec()
 }
@@ -582,7 +588,7 @@ fn decode_55aa(
             }
         }
         TuyaProtocolVersion::V34 => {
-            let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
+            let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
                 .map_err(|_| invalid_input("invalid Tuya HMAC key"))?;
             mac.update(&frame[..integrity_start]);
             mac.verify_slice(&frame[integrity_start..integrity_start + 32])
@@ -681,7 +687,7 @@ fn version_header(version: TuyaProtocolVersion) -> [u8; 15] {
 }
 
 fn verify_hmac(key: &[u8], message: &[u8], expected: &[u8]) -> io::Result<()> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
         .map_err(|_| invalid_input("invalid Tuya HMAC key"))?;
     mac.update(message);
     mac.verify_slice(expected)
@@ -704,7 +710,7 @@ fn invalid_input(message: &'static str) -> io::Error {
 }
 
 fn getrandom_fill(bytes: &mut [u8]) -> io::Result<()> {
-    OsRng
+    SysRng
         .try_fill_bytes(bytes)
         .map_err(|_| io::Error::other("secure random source unavailable"))
 }

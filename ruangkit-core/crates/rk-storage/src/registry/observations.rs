@@ -26,10 +26,8 @@ pub struct ObservationEvidence {
     pub observation_revision: Option<i64>,
 }
 
-fn parse_iso(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|time| time.with_timezone(&chrono::Utc))
+fn parse_iso(value: &str) -> Option<time::OffsetDateTime> {
+    crate::time_util::parse_rfc3339(value)
 }
 
 /// Shared freshness predicate used before any cache mutation by adapters.

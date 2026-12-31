@@ -84,7 +84,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/tuya/cloud/verify", post(cloud_verify))
         .route("/api/v1/tuya/cloud/usage", get(cloud_usage))
         .route(
-            "/api/v1/tuya/cloud/devices/:id/refresh",
+            "/api/v1/tuya/cloud/devices/{id}/refresh",
             post(cloud_refresh_device),
         )
         .route("/api/v1/tuya/cloud/status", get(cloud_status))
@@ -93,21 +93,21 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/tuya/discover", post(discover))
         .route("/api/v1/tuya/connect", post(connect))
         .route("/api/v1/tuya/dps", post(tuya_dps))
-        .route("/api/v1/tuya/devices/:id", delete(disconnect))
+        .route("/api/v1/tuya/devices/{id}", delete(disconnect))
         .route("/api/v1/tuya/local/status", get(local_status))
         .route("/api/v1/tuya/local/diagnostics", get(local_diagnostics))
         .route("/api/v1/tuya/local/discover", post(discover_named))
         .route("/api/v1/tuya/local/connect", post(connect))
         .route("/api/v1/tuya/local/dps", post(tuya_dps))
-        .route("/api/v1/tuya/local/devices/:id", delete(disconnect))
+        .route("/api/v1/tuya/local/devices/{id}", delete(disconnect))
         .route("/api/v1/tuya/local/ir/learn", post(ir_learn))
         .route("/api/v1/tuya/local/ir/operations", get(ir_list_operations))
         .route(
-            "/api/v1/tuya/local/ir/operations/:id",
+            "/api/v1/tuya/local/ir/operations/{id}",
             get(ir_get_operation).delete(ir_cancel),
         )
         .route(
-            "/api/v1/tuya/local/ir/operations/:id/remediate",
+            "/api/v1/tuya/local/ir/operations/{id}/remediate",
             post(ir_remediate),
         )
         .route(
@@ -115,20 +115,20 @@ pub fn router(state: AppState) -> Router {
             get(ir_list_remotes).post(ir_create_remote),
         )
         .route(
-            "/api/v1/tuya/local/ir/remotes/:id",
+            "/api/v1/tuya/local/ir/remotes/{id}",
             get(ir_get_remote)
                 .patch(ir_rename_remote)
                 .delete(ir_delete_remote),
         )
         .route(
-            "/api/v1/tuya/local/ir/remotes/:id/codes",
+            "/api/v1/tuya/local/ir/remotes/{id}/codes",
             get(ir_list_codes).post(ir_create_code),
         )
         .route(
-            "/api/v1/tuya/local/ir/codes/:id",
+            "/api/v1/tuya/local/ir/codes/{id}",
             patch(ir_rename_code).delete(ir_delete_code),
         )
-        .route("/api/v1/tuya/local/ir/codes/:id/send", post(ir_send_code))
+        .route("/api/v1/tuya/local/ir/codes/{id}/send", post(ir_send_code))
         .route("/api/v1/tuya/local/ir/export", post(ir_export))
         .route("/api/v1/tuya/local/ir/import", post(ir_import))
         .route(
@@ -140,27 +140,27 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/zigbee/command", post(zigbee_command))
         .route("/api/v1/devices", get(devices::list_devices))
         .route(
-            "/api/v1/devices/:id",
+            "/api/v1/devices/{id}",
             get(devices::get_device).delete(admin::remove_device),
         )
-        .route("/api/v1/devices/:id/state", get(devices::get_device_state))
+        .route("/api/v1/devices/{id}/state", get(devices::get_device_state))
         .route(
-            "/api/v1/devices/:id/command",
+            "/api/v1/devices/{id}/command",
             post(devices::post_device_command),
         )
-        .route("/api/v1/commands/:id", get(devices::get_command))
+        .route("/api/v1/commands/{id}", get(devices::get_command))
         .route("/api/v1/adapters", get(devices::get_adapters))
         .route("/api/v1/capabilities", get(devices::get_capabilities))
         .route(
-            "/api/v1/admin/devices/:id/profile",
+            "/api/v1/admin/devices/{id}/profile",
             put(admin::put_device_profile),
         )
         .route(
-            "/api/v1/admin/devices/:id/restore",
+            "/api/v1/admin/devices/{id}/restore",
             post(admin::restore_device),
         )
         .route(
-            "/api/v1/admin/devices/:id/ha-export",
+            "/api/v1/admin/devices/{id}/ha-export",
             post(admin::set_ha_export),
         )
         .route(
@@ -184,7 +184,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/tokens",
             get(integrations::list_tokens).post(integrations::create_token),
         )
-        .route("/api/v1/tokens/:id", delete(integrations::delete_token))
+        .route("/api/v1/tokens/{id}", delete(integrations::delete_token))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             trace_and_auth,
@@ -206,7 +206,7 @@ pub fn router(state: AppState) -> Router {
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
         ))
-        .layer(GovernorLayer { config: governor })
+        .layer(GovernorLayer::new(governor))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

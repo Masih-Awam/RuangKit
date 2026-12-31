@@ -8,9 +8,9 @@ use super::tuya_cloud_policy::{
 use super::tuya_cloud_usage::persist_usage_events;
 use crate::registry::{self, CloudUsageEvent};
 use crate::tuya_cloud::{CloudRequestEventKind, CloudRequestHooks, TuyaCloudError};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use rusqlite::OptionalExtension;
 use std::sync::{Arc, Weak};
+use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::Mutex as AsyncMutex;
 
 type CloudConfigSnapshot = (String, String, String, i64, i64);
@@ -18,12 +18,12 @@ type CloudConfigSnapshot = (String, String, String, i64, i64);
 pub(super) fn apply_error_guard(
     runtime: &mut RuntimeState,
     error: &TuyaCloudError,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) {
     match error {
         TuyaCloudError::RateLimited { retry_after_secs } => match retry_after_secs {
             Some(seconds) => {
-                runtime.retry_after_until = Some(now + ChronoDuration::seconds(*seconds as i64));
+                runtime.retry_after_until = Some(now + TimeDuration::seconds(*seconds as i64));
             }
             None => {
                 runtime.exhausted_code = Some("TUYA_CLOUD_RATE_LIMITED");
@@ -42,8 +42,8 @@ pub(super) fn apply_error_guard(
     }
 }
 
-fn event_at(now: DateTime<Utc>) -> String {
-    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+fn event_at(now: OffsetDateTime) -> String {
+    crate::time_util::format_iso_millis(now)
 }
 
 pub(super) fn hooks_for(
@@ -66,7 +66,7 @@ pub(super) fn hooks_for(
                 ));
             };
             let _serial = inner.admission.lock().await;
-            let now = Utc::now();
+            let now = OffsetDateTime::now_utc();
             let event = {
                 let Ok(mut runtime) = inner.runtime.lock() else {
                     return Err(TuyaCloudError::PolicyBlocked(
@@ -170,7 +170,7 @@ pub(super) fn hooks_for(
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                let now = Utc::now();
+                let now = OffsetDateTime::now_utc();
                 let row = {
                     let Ok(mut runtime) = inner.runtime.lock() else {
                         return;

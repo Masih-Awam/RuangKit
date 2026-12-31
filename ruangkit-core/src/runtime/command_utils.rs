@@ -11,22 +11,21 @@ pub(crate) fn dispatch_deadline(expires_at: &str) -> Result<tokio::time::Instant
     if expires_at.trim().is_empty() {
         return Ok(now + std::time::Duration::from_secs(5));
     }
-    let expiry = chrono::DateTime::parse_from_rfc3339(expires_at)
-        .map(|time| time.with_timezone(&chrono::Utc))
-        .map_err(|_| {
-            DispatchFailure::not_sent(
-                "TUYA_INVALID_DEADLINE",
-                "expiry",
-                "Command execution deadline is not valid RFC 3339",
-            )
-        })?;
-    let remaining = (expiry - chrono::Utc::now()).to_std().map_err(|_| {
+    let expiry = crate::time_util::parse_rfc3339(expires_at).ok_or_else(|| {
         DispatchFailure::not_sent(
-            "TUYA_COMMAND_EXPIRED",
+            "TUYA_INVALID_DEADLINE",
             "expiry",
-            "Command execution deadline elapsed before adapter admission",
+            "Command execution deadline is not valid RFC 3339",
         )
     })?;
+    let remaining = std::time::Duration::try_from(expiry - time::OffsetDateTime::now_utc())
+        .map_err(|_| {
+            DispatchFailure::not_sent(
+                "TUYA_COMMAND_EXPIRED",
+                "expiry",
+                "Command execution deadline elapsed before adapter admission",
+            )
+        })?;
     if remaining.is_zero() {
         return Err(DispatchFailure::not_sent(
             "TUYA_COMMAND_EXPIRED",
@@ -96,7 +95,7 @@ pub(crate) async fn lock_cloud_config(state: &AppState) -> tokio::sync::OwnedMut
 }
 
 pub(crate) fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::time_util::now_iso()
 }
 
 pub(crate) fn command_event(state: &AppState, command: &CommandView) -> CanonicalEvent {

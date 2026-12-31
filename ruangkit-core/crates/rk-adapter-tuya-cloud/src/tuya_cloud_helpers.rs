@@ -1,5 +1,5 @@
 use super::*;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 fn parse_spec_items(value: Option<&Value>) -> Result<Vec<TuyaCloudSpecItem>, TuyaCloudError> {
@@ -86,7 +86,10 @@ pub(super) struct SignatureInput<'a> {
 }
 
 pub(super) fn sign_request(client_id: &str, secret: &str, input: SignatureInput<'_>) -> String {
-    let digest = format!("{:x}", Sha256::digest(input.body));
+    let digest: String = Sha256::digest(input.body)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let string_to_sign = format!(
         "{}\n{}\n\n{}",
         input.method.to_ascii_uppercase(),
@@ -101,7 +104,7 @@ pub(super) fn sign_request(client_id: &str, secret: &str, input: SignatureInput<
         input.nonce,
         string_to_sign
     );
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts all key sizes");
     mac.update(message.as_bytes());
     mac.finalize()
@@ -113,7 +116,7 @@ pub(super) fn sign_request(client_id: &str, secret: &str, input: SignatureInput<
 
 pub(super) fn request_clock() -> (String, String) {
     (
-        chrono::Utc::now().timestamp_millis().to_string(),
+        (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).to_string(),
         uuid::Uuid::new_v4().simple().to_string(),
     )
 }

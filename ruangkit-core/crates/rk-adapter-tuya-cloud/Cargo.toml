@@ -10,14 +10,15 @@ name = "rk_adapter_tuya_cloud"
 path = "src/lib.rs"
 
 [dependencies]
-chrono.workspace = true
 hmac.workspace = true
-reqwest = { workspace = true, features = ["json", "rustls-tls"] }
+reqwest = { workspace = true, features = ["json", "rustls-no-provider"] }
+rustls.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror = "2"
+time.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 uuid.workspace = true
 zeroize.workspace = true

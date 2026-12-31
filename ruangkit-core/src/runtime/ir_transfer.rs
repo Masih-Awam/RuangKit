@@ -238,8 +238,8 @@ pub fn parse_library_bytes(bytes: &[u8]) -> Result<IrLibraryDocument, IrTransfer
         ));
     }
     let exported_at = required_string(root, "exportedAt", "IR library")?;
-    chrono::DateTime::parse_from_rfc3339(exported_at)
-        .map_err(|_| IrTransferError::invalid_format("exportedAt must be RFC 3339 UTC"))?;
+    crate::time_util::parse_rfc3339(exported_at)
+        .ok_or_else(|| IrTransferError::invalid_format("exportedAt must be RFC 3339 UTC"))?;
     let remotes_value = root
         .get("remotes")
         .and_then(Value::as_array)

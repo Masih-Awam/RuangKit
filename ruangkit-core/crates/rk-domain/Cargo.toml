@@ -14,8 +14,8 @@ default = []
 schema = ["dep:utoipa"]
 
 [dependencies]
-chrono.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-utoipa = { version = "5", features = ["axum_extras"], optional = true }
+time.workspace = true
+utoipa = { workspace = true, optional = true }
