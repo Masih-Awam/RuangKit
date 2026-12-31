@@ -58,7 +58,7 @@ fn ir_library_crud_is_transactional_stable_and_never_exposes_raw_in_views() {
         .unwrap();
     assert_eq!(capability.kind, CapabilityKind::Action);
     assert_eq!(capability.access, CapabilityAccess::WriteOnly);
-    assert_eq!(capability.display_name.as_deref(), Some("Power"));
+    assert_eq!(capability.display_name.as_deref(), Some("AC Rumah: Power"));
     assert_eq!(capability.device_class, None);
     assert_eq!(
         capability.enum_values,
@@ -99,7 +99,10 @@ fn ir_library_crud_is_transactional_stable_and_never_exposes_raw_in_views() {
     let capability = capability_for(&db, &device_id, "", &ir_capability_id(&code.id))
         .unwrap()
         .unwrap();
-    assert_eq!(capability.display_name.as_deref(), Some("Main Power"));
+    assert_eq!(
+        capability.display_name.as_deref(),
+        Some("AC Rumah: Main Power")
+    );
     let record = resolve_ir_action(
         &db,
         &device_id,

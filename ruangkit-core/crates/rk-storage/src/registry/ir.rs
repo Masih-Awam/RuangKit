@@ -404,15 +404,30 @@ pub fn project_ir_code_action(
     code_id: &str,
     command_name: &str,
 ) -> Result<(), String> {
+    let remote_name: Option<String> = db
+        .query_row(
+            "SELECT r.name FROM tuya_ir_codes c JOIN tuya_ir_remotes r ON r.id=c.remote_id WHERE c.id=?1",
+            [code_id],
+            |row| row.get(0),
+        )
+        .ok()
+        .filter(|name: &String| !name.trim().is_empty());
     let capability_id = ir_capability_id(code_id);
-    let mapping = json!({"irCodeId": code_id, "commandName": command_name});
+    let mapping = match remote_name.as_deref() {
+        Some(name) => json!({"irCodeId": code_id, "remoteName": name, "commandName": command_name}),
+        None => json!({"irCodeId": code_id, "commandName": command_name}),
+    };
+    let label = match remote_name.as_deref() {
+        Some(name) => format!("{name}: {command_name}"),
+        None => command_name.to_owned(),
+    };
     let mut capability = Capability::simple(
         &capability_id,
         CapabilityKind::Action,
         CapabilityAccess::WriteOnly,
         ValueType::String,
     );
-    capability.display_name = Some(command_name.chars().take(64).collect());
+    capability.display_name = Some(label.chars().take(64).collect());
     capability.enum_values = Some(vec![json!("press")]);
     store_capability(
         db,
