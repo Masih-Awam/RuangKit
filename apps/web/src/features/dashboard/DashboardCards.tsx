@@ -16,7 +16,7 @@ import {
 import type { AppState } from '@ruangkit/contracts';
 import type { NavTab } from '../../shared/navigation.ts';
 import type { buildDashboardModel } from './model.ts';
-import type { DashboardCardId } from './dashboardLayoutModel.ts';
+import { DEFAULT_HERO_IMAGE, type DashboardCardId } from './dashboardLayoutModel.ts';
 
 export interface DashboardCardProps {
   cardId: DashboardCardId;
@@ -38,14 +38,21 @@ const HeroCard: React.FC<DashboardCardProps> = ({
   onToggleThermostat,
   onAdjustThermostat,
   heroImage,
-}) => (
+}) => {
+  const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
+  const resolvedHeroSrc = failedSrc === heroImage ? DEFAULT_HERO_IMAGE : heroImage;
+
+  return (
   <section
     aria-label="Home climate overview"
     className="relative h-full w-full rounded-[24px] overflow-hidden flex items-center justify-center p-4 sm:p-6 bg-[#DCE6DD] dark:bg-[#19231D]"
   >
     <img
-      src={heroImage}
+      src={resolvedHeroSrc}
       alt="RuangKit smart living space"
+      onError={() => {
+        if (heroImage !== DEFAULT_HERO_IMAGE) setFailedSrc(heroImage);
+      }}
       className="absolute inset-0 w-full h-full object-cover select-none"
     />
     <div
@@ -145,7 +152,8 @@ const HeroCard: React.FC<DashboardCardProps> = ({
       </div>
     </div>
   </section>
-);
+  );
+};
 
 const PowerLoadCard: React.FC<DashboardCardProps> = ({ state, model: m, interactive, onNavigate }) => (
   <section className="rk-card rk-card-hover p-5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">

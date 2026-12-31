@@ -1,4 +1,5 @@
 import { moveElement, verticalCompactor, type LayoutItem } from 'react-grid-layout';
+import defaultHeroImageUrl from '../../assets/images/living_room_cam_1797130440409.jpg';
 
 export type DashboardCardId =
   | 'hero'
@@ -41,8 +42,9 @@ export interface DashboardCardMeta {
 export type DashboardMoveDirection = 'up' | 'down' | 'left' | 'right';
 export type DashboardSizeDirection = 'smaller' | 'larger';
 
-export const DEFAULT_HERO_IMAGE = '/src/assets/images/living_room_cam_1797130440409.jpg';
+export const DEFAULT_HERO_IMAGE = defaultHeroImageUrl;
 export const MAX_HERO_IMAGE_BYTES = 2 * 1024 * 1024;
+export const ALLOWED_HERO_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 
 export const DASHBOARD_BREAKPOINTS: Record<
   DashboardBreakpoint,

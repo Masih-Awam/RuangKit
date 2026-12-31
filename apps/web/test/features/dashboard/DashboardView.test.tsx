@@ -3,7 +3,10 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DashboardView } from '../../../src/features/dashboard/DashboardView.tsx';
-import { createDefaultPreferences } from '../../../src/features/dashboard/dashboardLayoutModel.ts';
+import {
+  createDefaultPreferences,
+  DEFAULT_HERO_IMAGE,
+} from '../../../src/features/dashboard/dashboardLayoutModel.ts';
 import {
   DASHBOARD_SAVE_ERROR,
   dashboardPreferencesStorageKey,
@@ -13,7 +16,7 @@ import {
 import { createMockAppState } from '../../fixtures/mockAppState.ts';
 
 const STORAGE_KEY = dashboardPreferencesStorageKey({ accountId: 'user-1', homeId: 'home-1' });
-const DEFAULT_IMAGE = '/src/assets/images/living_room_cam_1797130440409.jpg';
+const DEFAULT_IMAGE = DEFAULT_HERO_IMAGE;
 
 function createHandlers() {
   return {

@@ -116,4 +116,12 @@ describe('DashboardCards', () => {
     expect(screen.getByRole('status')).toHaveTextContent('No CO₂ sensor data available.');
     expect(screen.queryByRole('meter', { name: 'Current CO₂ level' })).toBeNull();
   });
+
+  it('falls back to DEFAULT_HERO_IMAGE when a custom hero image fails to load', () => {
+    renderCard('hero', { heroImage: 'https://broken.example.com/missing.jpg' });
+    const img = screen.getByAltText('RuangKit smart living space');
+    expect(img).toHaveAttribute('src', 'https://broken.example.com/missing.jpg');
+    fireEvent.error(img);
+    expect(img).toHaveAttribute('src', DEFAULT_HERO_IMAGE);
+  });
 });
