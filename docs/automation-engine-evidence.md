@@ -45,15 +45,16 @@ Scope: source/unit/mock verification only. No browser E2E, physical devices, aut
 
 Baseline (`c6c3116`): 96 test files / 403 JS tests; 53 script tests; line limit and boundary checks pass.
 Pre-review (`c193ca1`): 105 test files / 448 JS tests.
-Post-review integration fixes: 106 test files / 462 JS tests (+14 focused regression tests); 53 script tests.
+Post-review integration fixes (`730cf61`): 106 test files / 462 JS tests (+14 focused regression tests).
+Final execution corrections: 107 test files / 468 JS tests (+6 integration/executor regression tests); 53 script tests.
 
 Final commands and results:
 
 | Command | Result |
 | --- | --- |
 | `npm run lint` | Pass (contracts build + all TS project/test typechecks) |
-| `npm test` | 106 test files / 462 tests passed (baseline +59 tests; post-review +14 tests) |
-| `npm run test:server` | 47 files / 183 tests passed |
+| `npm test` | 107 test files / 468 tests passed (baseline +65 tests; final corrections +6 tests) |
+| `npm run test:server` | 47 files / 189 tests passed |
 | `npm run test:web` | 55 files / 267 tests passed |
 | `npm run test:contracts` | 3 files / 10 tests passed |
 | `npm run build` | Pass (contracts, web Vite bundle, server tsc) |
@@ -73,6 +74,15 @@ Final commands and results:
 | 5 | Overlapping scheduler ticks and stale captured clock | `AutomationScheduler.ts`: `tickRunning` single-flight, `stopped` guard, due-slot recheck at execution time inside `withUserMutation`, per-rule/per-workspace failure isolation | `AutomationScheduler.test.ts:runs overlapping interval ticks single-flight...`, `isolates a failing workspace...` | Pass; single server process assumption unchanged |
 | 6 | Unknown outcome folded into failed | `CommandFeedbackSummary.unknown`, `domain/commandFeedback.ts`, `domain/automationExecutor.ts` (`timeout` and 5xx/network transport errors → unknown, 4xx → failed), `AutomationEvaluator.ts`, `WorkspacePresentationCommands.ts`, `App.tsx` banner; no retry | `AutomationEvaluator.test.ts:reports ambiguous timeout submissions as unknown...`; `WorkspacePresentationCommands.scene.test.ts:reports ambiguous timeout submissions as unknown...`; `AutomationScheduler.test.ts` offline target | Pass; ambiguous submissions never reported as confirmed failure or success |
 | 7 | Same-native-property collisions, unsupported capabilities, accidental first-function selection | `ambiguousZigbeeProperties` in both catalogs rejects duplicate native property on non-canonical Zigbee routes; structured/action/string functions hidden; `AutomationActionEditor.tsx` removes `selectedFn` first-function fallback and requires explicit function choice | `automationCatalog.test.ts:rejects same-native-property multi-endpoint collisions...`; `AutomationActionEditor.ir.test.tsx:preserves numeric and boolean enum scalar types...` | Pass; canonical Core `endpoint` routing for distinct bindings remains supported |
+
+## Review 730cf61 — final execution corrections
+
+| # | Finding | Implementation | Behavioral regression tests | Result / limitation |
+| --- | --- | --- | --- | --- |
+| 1 | Invented `/endpoint` path in Zigbee dispatch and assumed on/off mapping labels | `domain/automationExecutor.ts:executeDeviceFunction/nativeZigbeeValue`: bare IEEE target + verified `mapping.property`; boolean string conversion only when Core mapping defines `onValue` (default `offValue` `'OFF'`), otherwise canonical boolean — mirrors Core `convert_to_device` | `domain/automationExecutor.test.ts:routes distinct Zigbee gang native properties...`, `matches derive_zigbee_capabilities boolean mapping...` | Pass; target `0x0011223344556677` with `state_l1`/`state_l2`, no slash path |
+| 2 | `Boolean(undefined)` baseline corruption; unrelated Core/source ingress advancing fences; late repo read and single final-state cloud batch evaluation | `AutomationEvaluator.ts`: skip unrelated/stale/unknown without touching `conditionMet` (preserves `undefined`), exact source + Core + ingress timestamp fence; `WorkspaceRuntimeUseCases.ts`: exact mapped `before`/`after` passed to queued evaluation (merging only rule/feedback metadata onto latest state), cloud telemetry batch evaluates each observation packet in ingress order within the same mutation | `WorkspaceUseCases.observations.test.ts` (3 actual ingress-path tests: two Cores/unrelated sources with earlier timestamp, cloud batch baseline→crossing, cached startup), `AutomationEvaluator.test.ts` | Pass; no new event bus; first fresh observation establishes baseline without dispatch |
+| 3 | Scene actions 17–32 silently truncated at 16; IR timeout classified failed | `domain/automationExecutor.ts`: execution ceiling aligned with `MAX_SCENE_ACTIONS` (32; rules still bounded to 16 at save), IR status `'timeout'`/`'unknown'` recorded as `unknown` | `domain/automationExecutor.test.ts:executes all 32 validated scene actions...`, `reports IR timeout status as unknown...` | Pass; no silent truncation or ambiguous failure claim |
+| 4 | Raw native `'ON'`/`'OFF'` strings compared against boolean capability thresholds | `domain/automationCatalog.ts` & web `automationCatalog.ts`: verified `mapping.onValue`/`offValue` stored on readable sources; `observeAutomationSource` normalizes only verified boolean mappings (Core `convert_from_device` semantics), unknown strings remain unknown; UI catalog mirrors normalization | `automationCatalog.test.ts:reads endpoint-specific observed properties...`, `WorkspaceUseCases.observations.test.ts:never dispatches on cached startup state and normalizes real Core-derived ON/OFF native metrics` | Pass; no fabricated endpoint state |
 
 ## Explicit non-goals / limitations
 

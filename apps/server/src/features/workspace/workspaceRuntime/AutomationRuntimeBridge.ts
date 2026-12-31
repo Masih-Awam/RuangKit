@@ -104,7 +104,8 @@ export class AutomationRuntimeBridge {
     before: AppState,
     after: AppState,
     traceparent: string,
-    observedAtIso?: string
+    observedAtIso?: string,
+    coreId?: string
   ): Promise<AppState> {
     return evaluateObservationRules(before, after, userId, traceparent, {
       allowAutomationRun: (id, ruleId) => this.runtime.allowAutomationRun(id, ruleId),
@@ -112,14 +113,28 @@ export class AutomationRuntimeBridge {
       context: this.context,
       executeActions: async (state, id, rule, trace, manual, context) =>
         this.executeRule(id, state, rule, trace, manual, context),
-    }, observedAtIso);
+    }, observedAtIso, coreId);
   }
 
-  queueObservationEvaluation(userId: string, before: AppState, traceparent: string, observedAtIso?: string): Promise<void> {
+  /** Evaluates the exact mapped before/after pair, merging only rule/feedback metadata onto latest state. */
+  queueObservationEvaluation(
+    userId: string,
+    before: AppState,
+    after: AppState,
+    traceparent: string,
+    observedAtIso?: string,
+    coreId?: string
+  ): Promise<void> {
     return this.runtime.withUserMutation(userId, async () => {
-      const after = this.runtime.workspaceRepo.get(userId);
-      if (!after) return;
-      const next = await this.evaluateObservations(userId, before, after, traceparent, observedAtIso);
+      const evaluated = await this.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId);
+      const latest = this.runtime.workspaceRepo.get(userId);
+      if (!latest) return;
+      const next: AppState = {
+        ...latest,
+        automations: evaluated.automations,
+        activityLogs: evaluated.activityLogs,
+        lastCommandFeedback: evaluated.lastCommandFeedback,
+      };
       this.runtime.workspaceRepo.set(userId, next);
       this.runtime.hub?.broadcastWorkspaceState(userId, next, traceparent);
     });

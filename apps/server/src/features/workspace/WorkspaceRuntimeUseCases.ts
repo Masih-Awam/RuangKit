@@ -201,8 +201,15 @@ export class WorkspaceRuntimeUseCases {
     return this.automation.verifyIrSavedCode(core, device, remoteId, codeId, traceparent);
   }
 
-  queueObservationEvaluation(userId: string, before: AppState, traceparent: string, observedAtIso?: string): Promise<void> {
-    return this.automation.queueObservationEvaluation(userId, before, traceparent, observedAtIso);
+  queueObservationEvaluation(
+    userId: string,
+    before: AppState,
+    after: AppState,
+    traceparent: string,
+    observedAtIso?: string,
+    coreId?: string
+  ): Promise<void> {
+    return this.automation.queueObservationEvaluation(userId, before, after, traceparent, observedAtIso, coreId);
   }
 
   async evaluateObservations(
@@ -210,9 +217,10 @@ export class WorkspaceRuntimeUseCases {
     before: AppState,
     after: AppState,
     traceparent: string,
-    observedAtIso?: string
+    observedAtIso?: string,
+    coreId?: string
   ): Promise<AppState> {
-    return this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso);
+    return this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId);
   }
 
   async runAutomationActions(
@@ -396,14 +404,20 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, coreId)) continue;
       const before = this.workspaceRepo.get(userId);
       if (!before) continue;
+      let mappedAfter: AppState | undefined;
       this.updateWorkspaceNowOrQueue(
         userId,
         (state) => this.syncCoreMirrors(
           applyCoreSnapshotToState(state, snapshot, traceparent, coreId), userId
         ),
-        (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
+        (after) => {
+          mappedAfter = after;
+          this.hub?.broadcastWorkspaceState(userId, after, traceparent);
+        }
       );
-      void this.queueObservationEvaluation(userId, before, traceparent, observedAtIso).catch(() => undefined);
+      if (mappedAfter) {
+        void this.queueObservationEvaluation(userId, before, mappedAfter, traceparent, observedAtIso, coreId).catch(() => undefined);
+      }
     }
   }
 
@@ -413,15 +427,18 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, coreId)) continue;
       const before = this.workspaceRepo.get(userId);
       if (!before) continue;
+      let mappedAfter: AppState | undefined;
       this.updateWorkspaceNowOrQueue(userId, (state) => {
         const { nextState, eventLog } = applyCoreZigbeeDataToState(
           state, { ...event, coreId }, traceparent
         );
-        const next = this.syncCoreMirrors(nextState, userId);
-        this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
-        return next;
+        mappedAfter = this.syncCoreMirrors(nextState, userId);
+        this.hub?.broadcastTelemetryDelta(userId, eventLog, mappedAfter);
+        return mappedAfter;
       });
-      void this.queueObservationEvaluation(userId, before, traceparent, event.receivedAtIso).catch(() => undefined);
+      if (mappedAfter) {
+        void this.queueObservationEvaluation(userId, before, mappedAfter, traceparent, event.receivedAtIso, coreId).catch(() => undefined);
+      }
     }
   }
 
@@ -431,15 +448,18 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, coreId)) continue;
       const before = this.workspaceRepo.get(userId);
       if (!before) continue;
+      let mappedAfter: AppState | undefined;
       this.updateWorkspaceNowOrQueue(userId, (state) => {
         const { nextState, eventLog } = applyTuyaLocalDataToState(
           state, { ...event, coreId }, undefined, traceparent
         );
-        const next = this.syncCoreMirrors(nextState, userId);
-        this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
-        return next;
+        mappedAfter = this.syncCoreMirrors(nextState, userId);
+        this.hub?.broadcastTelemetryDelta(userId, eventLog, mappedAfter);
+        return mappedAfter;
       });
-      void this.queueObservationEvaluation(userId, before, traceparent, event.receivedAtIso).catch(() => undefined);
+      if (mappedAfter) {
+        void this.queueObservationEvaluation(userId, before, mappedAfter, traceparent, event.receivedAtIso, coreId).catch(() => undefined);
+      }
     }
   }
 
@@ -499,15 +519,21 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, client.id)) continue;
       const before = this.workspaceRepo.get(userId);
       if (!before) continue;
+      let mappedAfter: AppState | undefined;
       this.updateWorkspaceNowOrQueue(
         userId,
         (state) => this.syncCoreMirrors(
           snapshot ? applyCoreSnapshotToState(state, snapshot, traceparent, client.id) : state,
           userId
         ),
-        (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
+        (after) => {
+          mappedAfter = after;
+          this.hub?.broadcastWorkspaceState(userId, after, traceparent);
+        }
       );
-      void this.queueObservationEvaluation(userId, before, traceparent, observedAtIso).catch(() => undefined);
+      if (mappedAfter) {
+        void this.queueObservationEvaluation(userId, before, mappedAfter, traceparent, observedAtIso, client.id).catch(() => undefined);
+      }
     }
   }
 
@@ -534,19 +560,23 @@ export class WorkspaceRuntimeUseCases {
       for (const pkt of batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS)) {
         const receivedAtIso = pkt.receivedAtIso || batch.sentAtIso || nowIso();
         if (pkt.kind === 'mqtt' && pkt.topic && pkt.payloadText !== undefined) {
-          const result = ingestMqttPacketIntoState(currentState, {
+          const prior = currentState;
+          const result = ingestMqttPacketIntoState(prior, {
             coreId: client.id,
             topic: pkt.topic,
             payloadText: pkt.payloadText,
             receivedAtIso,
           });
           if (!result) continue;
-          currentState = result.nextState;
+          const mapped = this.syncCoreMirrors(result.nextState, userId);
+          currentState = await this.evaluateObservations(userId, prior, mapped, result.traceparent, receivedAtIso, client.id);
           lastDeltaLog = result.packetLog;
           mutated = true;
         } else if (pkt.kind === 'zigbee' && pkt.ieeeAddress) {
+          const prior = currentState;
+          const trace = createTraceparent();
           const res = applyCoreZigbeeDataToState(
-            currentState,
+            prior,
             {
               coreId: client.id,
               ieeeAddress: pkt.ieeeAddress,
@@ -556,14 +586,17 @@ export class WorkspaceRuntimeUseCases {
               model: pkt.model,
               receivedAtIso,
             },
-            createTraceparent()
+            trace
           );
-          currentState = res.nextState;
+          const mapped = this.syncCoreMirrors(res.nextState, userId);
+          currentState = await this.evaluateObservations(userId, prior, mapped, trace, receivedAtIso, client.id);
           lastDeltaLog = res.eventLog;
           mutated = true;
         } else if (pkt.kind === 'tuya_local' && pkt.deviceId) {
+          const prior = currentState;
+          const trace = createTraceparent();
           const res = applyTuyaLocalDataToState(
-            currentState,
+            prior,
             {
               coreId: client.id,
               deviceId: pkt.deviceId,
@@ -572,9 +605,10 @@ export class WorkspaceRuntimeUseCases {
               receivedAtIso,
             },
             undefined,
-            createTraceparent()
+            trace
           );
-          currentState = res.nextState;
+          const mapped = this.syncCoreMirrors(res.nextState, userId);
+          currentState = await this.evaluateObservations(userId, prior, mapped, trace, receivedAtIso, client.id);
           lastDeltaLog = res.eventLog;
           mutated = true;
         } else if (pkt.kind === 'tuya_conn' && pkt.deviceId) {
@@ -623,8 +657,7 @@ export class WorkspaceRuntimeUseCases {
       }
 
       if (!mutated) return;
-      const observed = this.syncCoreMirrors(currentState, userId);
-      const finalized = await this.evaluateObservations(userId, initialState, observed, lastDeltaLog?.traceparent ?? createTraceparent(), lastDeltaLog?.timestamp ?? batch.sentAtIso ?? nowIso());
+      const finalized = currentState;
       this.workspaceRepo.set(userId, finalized);
       if (lastDeltaLog) {
         this.hub?.broadcastTelemetryDelta(userId, lastDeltaLog, finalized);
@@ -645,7 +678,7 @@ export class WorkspaceRuntimeUseCases {
       const result = ingestMqttPacketIntoState(state, { ...packet, coreId });
       if (!result) return;
       const observed = this.syncCoreMirrors(result.nextState, userId);
-      const nextState = await this.evaluateObservations(userId, state, observed, result.traceparent, packet.receivedAtIso || nowIso());
+      const nextState = await this.evaluateObservations(userId, state, observed, result.traceparent, packet.receivedAtIso || nowIso(), coreId);
 
       this.workspaceRepo.set(userId, nextState);
       this.hub?.broadcastTelemetryDelta(userId, result.packetLog, nextState);
