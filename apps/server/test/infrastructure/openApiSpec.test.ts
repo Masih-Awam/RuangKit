@@ -33,7 +33,7 @@ describe('server/infrastructure/openApiSpec', () => {
     ].map((relative) => fs.readFileSync(new URL(relative, import.meta.url), 'utf8'));
     const runtimeRoutes = [...routeSources.join('\n').matchAll(/app\.(get|post|put|patch|delete)\(\s*['"]([^'"]+)['"]/g)]
       .map(([, method, route]) => `${method.toUpperCase()} ${route.replace(/:([A-Za-z][A-Za-z0-9_]*)/g, '{$1}')}`)
-      .filter((entry) => !entry.endsWith(' *'))
+      .filter((entry) => !entry.endsWith(' *') && !entry.endsWith(' /{*splat}'))
       .sort();
     expect(runtimeRoutes).toEqual([...CLOUD_REST_ENDPOINTS].sort());
 
