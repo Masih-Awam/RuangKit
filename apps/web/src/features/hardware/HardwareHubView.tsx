@@ -46,10 +46,10 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
       <div>
-        <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
+        <h1 className="text-[22px] font-semibold text-ink tracking-[-0.015em]">
           Hardware Hub
         </h1>
-        <p className="text-xs text-[#6B7A6E] dark:text-[#96A69B] font-mono">
+        <p className="text-xs text-ink-muted font-mono">
           {hub.activeCore ? `${hub.activeCore.name} · ${state.coreStatus.status}` : 'No Core'} · Cloud MQTT{' '}
           {state.cloudMqtt?.status || 'unconfigured'}
         </p>
@@ -74,8 +74,8 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               onClick={() => hub.setSubTab(tab.id)}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                 active
-                  ? 'bg-[#559129] text-white'
-                  : 'bg-white dark:bg-[#161E1A] text-[#5B6B5E] dark:text-[#96A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] border border-[#DCE5DD]/60 dark:border-[#2A362F]'
+                  ? 'border border-selected-border bg-selected text-ink'
+                  : 'bg-surface text-ink-muted hover:text-ink border border-border-strong'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -90,11 +90,11 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <section className="lg:col-span-5 rk-card p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">Publish</h2>
+              <h2 className="text-sm font-semibold text-ink">Publish</h2>
               <button
                 type="button"
                 onClick={() => onStartPermitJoin(state.activeCoreId)}
-                className="text-xs font-semibold text-[#559129] dark:text-[#8CE63C] hover:underline"
+                className="text-xs font-semibold text-accent hover:underline"
               >
                 Zigbee Join
               </button>
@@ -102,7 +102,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
 
             <form onSubmit={hub.handlePublish} className="space-y-3" noValidate>
               <div>
-                <label htmlFor="pub-topic" className="block text-[11px] font-semibold text-[#6B7A6E] dark:text-[#96A69B] mb-1">
+                <label htmlFor="pub-topic" className="block text-[11px] font-semibold text-ink-muted mb-1">
                   Topic
                 </label>
                 <input
@@ -112,18 +112,18 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   value={hub.pubTopic}
                   onChange={(e) => hub.setPubTopic(e.target.value)}
                   placeholder="topic/set"
-                  className={`w-full px-3 py-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF] placeholder:text-[#8D9C90] border text-xs font-mono focus:outline-none focus:border-[#559129] ${
-                    hub.pubErrors.topic ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                  className={`w-full px-3 py-2 rounded-xl bg-surface-subtle text-ink placeholder:text-ink-subtle border text-xs font-mono focus:border-focus focus:ring-2 focus:ring-focus ${
+                    hub.pubErrors.topic ? 'border-error' : 'border-border-strong'
                   }`}
                 />
                 {hub.pubErrors.topic && (
-                  <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+                  <p role="alert" className="mt-1 text-[11px] text-error font-medium">
                     {hub.pubErrors.topic}
                   </p>
                 )}
               </div>
               <div>
-                <label htmlFor="pub-payload" className="block text-[11px] font-semibold text-[#6B7A6E] dark:text-[#96A69B] mb-1">
+                <label htmlFor="pub-payload" className="block text-[11px] font-semibold text-ink-muted mb-1">
                   JSON
                 </label>
                 <textarea
@@ -133,34 +133,34 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   value={hub.pubPayload}
                   onChange={(e) => hub.setPubPayload(e.target.value)}
                   placeholder='{"state": true}'
-                  className={`w-full px-3 py-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF] placeholder:text-[#8D9C90] border text-xs font-mono focus:outline-none focus:border-[#559129] ${
-                    hub.pubErrors.payload ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                  className={`w-full px-3 py-2 rounded-xl bg-surface-subtle text-ink placeholder:text-ink-subtle border text-xs font-mono focus:border-focus focus:ring-2 focus:ring-focus ${
+                    hub.pubErrors.payload ? 'border-error' : 'border-border-strong'
                   }`}
                 />
                 {hub.pubErrors.payload && (
-                  <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+                  <p role="alert" className="mt-1 text-[11px] text-error font-medium">
                     {hub.pubErrors.payload}
                   </p>
                 )}
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="w-full py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Send className="w-3.5 h-3.5" /> Send MQTT
               </button>
             </form>
 
-            <div className="pt-3 border-t border-[#E6ECE7] dark:border-[#243029] text-xs text-[#6B7A6E] dark:text-[#96A69B] space-y-1">
+            <div className="pt-3 border-t border-border text-xs text-ink-muted space-y-1">
               <div className="flex justify-between">
                 <span>Topics</span>
-                <span className="font-semibold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+                <span className="font-semibold text-ink tabular-nums">
                   {state.mqttStatus.topicsSeen.length}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span>Messages</span>
-                <span className="font-semibold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+                <span className="font-semibold text-ink tabular-nums">
                   {state.mqttStatus.messageCount}
                 </span>
               </div>
@@ -168,9 +168,9 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           </section>
 
           <section className="lg:col-span-7 rk-card p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">Live Stream</h2>
+            <h2 className="text-sm font-semibold text-ink">Live Stream</h2>
             {hub.scopedPackets.length === 0 ? (
-              <div className="py-12 text-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
+              <div className="py-12 text-center text-xs text-ink-muted">
                 Waiting for {hub.activeCore?.name || 'Core'} telemetry...
               </div>
             ) : (
@@ -178,17 +178,17 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 {hub.scopedPackets.map((pkt) => (
                   <div
                     key={pkt.id}
-                    className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-mono font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                      <div className="text-xs font-mono font-semibold text-ink truncate">
                         {pkt.topic}
                       </div>
-                      <div className="text-[11px] text-[#5B6B5E] dark:text-[#96A69B] truncate">{pkt.summary}</div>
+                      <div className="text-[11px] text-ink-muted truncate">{pkt.summary}</div>
                     </div>
                     <div className="text-right shrink-0 font-mono">
-                      <div className="text-[11px] text-[#142217] dark:text-[#EEF4EF]">{formatIsoTime(pkt.timestamp)}</div>
-                      <div className="text-[10px] text-[#6B7A6E] dark:text-[#96A69B]">
+                      <div className="text-[11px] text-ink">{formatIsoTime(pkt.timestamp)}</div>
+                      <div className="text-[10px] text-ink-muted">
                         {extractTraceId(pkt.traceparent)}
                       </div>
                     </div>
@@ -208,25 +208,25 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               <div className="flex items-center gap-2">
                 <span
                   className={`w-2.5 h-2.5 rounded-full ${
-                    state.coreStatus.status === 'connected' ? 'bg-[#559129]' : 'bg-[#D9482B]'
+                    state.coreStatus.status === 'connected' ? 'bg-accent' : 'bg-error-solid'
                   }`}
                 />
-                <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
+                <h2 className="text-sm font-semibold text-ink">
                   {hub.activeCore?.name || 'RuangKitCore'} · {state.coreStatus.status}
                 </h2>
                 {state.coreStatus.latencyMs !== undefined && (
-                  <span className="text-[11px] font-mono text-[#6B7A6E] dark:text-[#96A69B]">
+                  <span className="text-[11px] font-mono text-ink-muted">
                     {state.coreStatus.latencyMs}ms
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[#6B7A6E] dark:text-[#96A69B] font-mono truncate mt-0.5">
+              <p className="text-[11px] text-ink-muted font-mono truncate mt-0.5">
                 {state.coreStatus.urlDisplay || 'Connect RuangKitCore URL'}
               </p>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="inline-flex rounded-full bg-[#EFF4F0] dark:bg-[#232F28] p-0.5">
+              <div className="inline-flex rounded-full bg-secondary p-0.5">
                 {(
                   [
                     { id: 'logs', label: 'Logs' },
@@ -245,8 +245,8 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     }}
                     className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                       hub.corePane === pane.id
-                        ? 'bg-[#559129] text-white'
-                        : 'text-[#5B6B5E] dark:text-[#96A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF]'
+                        ? 'bg-selected text-ink'
+                        : 'text-ink-muted hover:text-ink'
                     }`}
                   >
                     {pane.label}
@@ -258,7 +258,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onSyncCore(state.activeCoreId)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold hover:bg-[#E1EBE3] dark:hover:bg-[#2A3830] transition-colors"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary text-ink text-xs font-semibold hover:bg-secondary-hover transition-colors"
                   >
                     <RefreshCw className="w-3.5 h-3.5" /> Sync
                   </button>
@@ -266,7 +266,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onClearCoreLogs(state.activeCoreId)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#5B6B5E] dark:text-[#96A69B] text-xs font-semibold hover:text-[#142217] dark:hover:text-[#EEF4EF] transition-colors"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary text-ink-muted text-xs font-semibold hover:text-ink transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" /> Clear
                     </button>
@@ -276,7 +276,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               <button
                 type="button"
                 onClick={() => (hub.activeCore ? onConfigureCore(hub.activeCore.id) : onAddCore())}
-                className="px-3.5 py-1.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold transition-colors"
+                className="px-3.5 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold transition-colors"
               >
                 {hub.activeCore ? 'Core Setup' : 'Add Core'}
               </button>
@@ -293,8 +293,8 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     onClick={() => hub.setCoreModuleFilter(mod)}
                     className={`px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-colors ${
                       hub.coreModuleFilter === mod
-                        ? 'bg-[#559129] text-white'
-                        : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#5B6B5E] dark:text-[#96A69B]'
+                        ? 'border border-selected-border bg-selected text-ink'
+                        : 'bg-secondary text-ink-muted hover:text-ink'
                     }`}
                   >
                     {mod}
@@ -303,7 +303,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               </div>
 
               {hub.scopedLogs.length === 0 ? (
-                <div className="py-12 text-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
+                <div className="py-12 text-center text-xs text-ink-muted">
                   {state.coreStatus.status === 'connected'
                     ? 'No Core logs yet.'
                     : 'Connect RuangKitCore to manage MQTT, Tuya, and Zigbee.'}
@@ -313,35 +313,35 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   {hub.scopedLogs.map((entry) => (
                     <div
                       key={entry.id}
-                      className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 flex items-center justify-between gap-3"
+                      className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               entry.level === 'error'
-                                ? 'bg-[#FCECE8] dark:bg-[#3A1D18] text-[#D9482B] dark:text-[#FF8D78]'
+                                ? 'border border-error-border bg-error-bg text-error'
                                 : entry.level === 'warn'
-                                ? 'bg-[#FFF3E6] dark:bg-[#352616] text-[#C86416] dark:text-[#FFB37B]'
-                                : 'bg-[#E9F4DF] dark:bg-[#1E2E1E] text-[#457A20] dark:text-[#8CE63C]'
+                                ? 'border border-warning-border bg-warning-bg text-warning'
+                                : 'border border-success-border bg-success-bg text-success'
                             }`}
                           >
                             {entry.level}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full bg-white dark:bg-[#161E1A] text-[10px] font-mono font-semibold text-[#142217] dark:text-[#EEF4EF]">
+                          <span className="px-2 py-0.5 rounded-full bg-surface text-[10px] font-mono font-semibold text-ink">
                             {entry.module}
                           </span>
                           {entry.deviceId && (
-                            <span className="text-[11px] font-mono text-[#559129] dark:text-[#8CE63C] truncate">
+                            <span className="text-[11px] font-mono text-accent truncate">
                               {entry.deviceId}
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-[#142217] dark:text-[#EEF4EF] mt-1 break-words">{entry.message}</div>
+                        <div className="text-xs text-ink mt-1 break-words">{entry.message}</div>
                       </div>
                       <div className="text-right shrink-0 font-mono">
-                        <div className="text-[11px] text-[#142217] dark:text-[#EEF4EF]">{formatIsoTime(entry.timestamp)}</div>
-                        <div className="text-[10px] text-[#6B7A6E] dark:text-[#96A69B]">
+                        <div className="text-[11px] text-ink">{formatIsoTime(entry.timestamp)}</div>
+                        <div className="text-[10px] text-ink-muted">
                           {extractTraceId(entry.traceparent)}
                         </div>
                       </div>
@@ -364,7 +364,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                       hub.setConsoleCmd(preset);
                       await hub.runConsole(preset);
                     }}
-                    className="px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[11px] font-mono font-semibold text-[#142217] dark:text-[#EEF4EF] hover:bg-[#E1EBE3] dark:hover:bg-[#2A3830] disabled:opacity-40 transition-colors"
+                    className="px-2.5 py-1 rounded-full bg-secondary text-[11px] font-mono font-semibold text-ink hover:bg-secondary-hover disabled:opacity-40 transition-colors"
                   >
                     {preset}
                   </button>
@@ -391,12 +391,12 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     onChange={(e) => hub.setConsoleCmd(e.target.value)}
                     aria-invalid={Boolean(hub.consoleError)}
                     placeholder="help | status | db tables | db read core_logs 20"
-                    className={`w-full px-3.5 py-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF] placeholder:text-[#8D9C90] border text-xs font-mono focus:outline-none focus:border-[#559129] ${
-                      hub.consoleError ? 'border-[#D9482B]' : 'border-[#DCE5DD] dark:border-[#2A362F]'
+                    className={`w-full px-3.5 py-2 rounded-xl bg-surface-subtle text-ink placeholder:text-ink-subtle border text-xs font-mono focus:border-focus focus:ring-2 focus:ring-focus ${
+                      hub.consoleError ? 'border-error' : 'border-border-strong'
                     }`}
                   />
                   {hub.consoleError && (
-                    <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
+                    <p role="alert" className="mt-1 text-[11px] text-error font-medium">
                       {hub.consoleError}
                     </p>
                   )}
@@ -404,12 +404,13 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 <button
                   type="submit"
                   disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.consoleRunning}
-                  className="px-4 py-2 rounded-xl bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold disabled:opacity-40 shrink-0 transition-colors"
+                  className="px-4 py-2 rounded-xl bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-40 shrink-0 transition-colors"
                 >
                   {hub.consoleRunning ? '...' : 'Run'}
                 </button>
               </form>
 
+              {/* Intentionally dark terminal surface remains fixed in both themes for console legibility. */}
               <div className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-xs max-h-[380px] overflow-y-auto space-y-3 border border-[#24322A]">
                 {hub.consoleHistory.length === 0 ? (
                   <div className="text-[#889B8E]">
@@ -423,7 +424,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   hub.consoleHistory.map((item) => (
                     <div key={item.traceId} className="space-y-1 border-b border-white/10 pb-2.5 last:border-b-0 last:pb-0">
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[#889B8E]">
-                        <span className="text-[#A3E635] min-w-0 truncate">$ {item.command}</span>
+                        <span className="text-primary min-w-0 truncate">$ {item.command}</span>
                         <span className="shrink-0">{item.traceId}</span>
                       </div>
                       <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
@@ -452,15 +453,15 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                         }}
                         className={`px-3 py-1 rounded-full text-[11px] font-mono font-semibold disabled:opacity-40 transition-colors ${
                           hub.dbTable === tbl.name
-                            ? 'bg-[#559129] text-white'
-                            : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#5B6B5E] dark:text-[#96A69B]'
+                            ? 'border border-selected-border bg-selected text-ink'
+                            : 'bg-secondary text-ink-muted hover:text-ink'
                         }`}
                       >
                         {tbl.name} ({tbl.rowCount})
                       </button>
                     ))
                   ) : (
-                    <span className="text-[11px] text-[#6B7A6E] dark:text-[#96A69B]">
+                    <span className="text-[11px] text-ink-muted">
                       Load live Core SQLite schema with Refresh.
                     </span>
                   )}
@@ -470,7 +471,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   type="button"
                   disabled={!state.activeCoreId || state.coreStatus.status !== 'connected' || hub.dbLoading}
                   onClick={() => void hub.inspectDb(hub.dbTable)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] disabled:opacity-40 transition-colors"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary text-xs font-semibold text-ink disabled:opacity-40 transition-colors"
                 >
                   <Database className="w-3.5 h-3.5" /> {hub.dbLoading ? '...' : 'Refresh'}
                 </button>
@@ -478,7 +479,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
 
               {hub.dbSnapshot ? (
                 <div className="space-y-2">
-                  <div className="text-[11px] font-mono text-[#6B7A6E] dark:text-[#96A69B]">
+                  <div className="text-[11px] font-mono text-ink-muted">
                     {hub.dbSnapshot.dbPath} · {(hub.dbSnapshot.sizeBytes / 1024).toFixed(1)} KB · {hub.dbSnapshot.rows.length} row(s)
                   </div>
                   <pre className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-[11px] leading-relaxed max-h-[360px] overflow-auto border border-[#24322A]">
@@ -486,7 +487,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   </pre>
                 </div>
               ) : (
-                <div className="py-10 text-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
+                <div className="py-10 text-center text-xs text-ink-muted">
                   {!hub.activeCore?.urlSet
                     ? 'Direct HTTP Core URL required to inspect remote SQLite tables.'
                     : state.coreStatus.status === 'connected'
@@ -504,7 +505,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="lg:col-span-4 space-y-2.5">
             {hub.scopedMcus.length === 0 ? (
-              <div className="rk-card p-6 text-xs text-[#6B7A6E] dark:text-[#96A69B]">No active nodes yet.</div>
+              <div className="rk-card p-6 text-xs text-ink-muted">No active nodes yet.</div>
             ) : (
               hub.scopedMcus.map((mcu) => (
                 <button
@@ -512,16 +513,16 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   type="button"
                   onClick={() => hub.setSelectedMcuId(mcu.id)}
                   className={`w-full rk-card p-4 text-left transition-all ${
-                    hub.selectedMcu?.id === mcu.id ? 'ring-2 ring-[#559129]' : ''
+                    hub.selectedMcu?.id === mcu.id ? 'ring-2 ring-focus' : ''
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">{mcu.name}</span>
-                    <span className="text-[11px] font-semibold text-[#559129] dark:text-[#8CE63C]">
+                    <span className="text-sm font-semibold text-ink">{mcu.name}</span>
+                    <span className="text-[11px] font-semibold text-accent">
                       {mcu.pins.length} pins
                     </span>
                   </div>
-                  <div className="text-[11px] text-[#6B7A6E] dark:text-[#96A69B] font-mono truncate mt-0.5">
+                  <div className="text-[11px] text-ink-muted font-mono truncate mt-0.5">
                     {mcu.mqttTopic || mcu.boardModel}
                   </div>
                 </button>
@@ -534,22 +535,22 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               <div className="rk-card p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{hub.selectedMcu.name}</h2>
-                    <div className="text-xs text-[#6B7A6E] dark:text-[#96A69B] font-mono truncate">{hub.selectedMcu.mqttTopic}</div>
+                    <h2 className="text-base font-semibold text-ink truncate">{hub.selectedMcu.name}</h2>
+                    <div className="text-xs text-ink-muted font-mono truncate">{hub.selectedMcu.mqttTopic}</div>
                   </div>
-                  <span className="px-3 py-1 rounded-full bg-[#E9F4DF] dark:bg-[#1E2E1E] text-[#457A20] dark:text-[#8CE63C] text-xs font-semibold shrink-0">
+                  <span className="px-3 py-1 rounded-full bg-success-bg text-success text-xs font-semibold shrink-0">
                     {hub.selectedMcu.firmware}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {hub.selectedMcu.pins.map((pin) => (
-                    <div key={pin.pin} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 flex items-center justify-between gap-2">
+                    <div key={pin.pin} className="rounded-2xl bg-surface-subtle p-3.5 flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                        <div className="text-xs font-semibold text-ink truncate">
                           {pin.pin} · {pin.label}
                         </div>
-                        <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums mt-0.5">
+                        <div className="text-sm font-bold text-ink tabular-nums mt-0.5">
                           {typeof pin.value === 'boolean'
                             ? pin.value
                               ? 'ON'
@@ -570,7 +571,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="rk-card p-10 text-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
+              <div className="rk-card p-10 text-center text-xs text-ink-muted">
                 Select a node.
               </div>
             )}
@@ -581,14 +582,14 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
       {/* TAB 4: Spatial Floorplan Map */}
       {hub.subTab === 'map' && (
         <section className="rk-card overflow-hidden">
-          <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] min-h-[300px] max-h-[460px] bg-[#E8F0EA] dark:bg-[#111814] overflow-hidden">
+          <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] min-h-[300px] max-h-[460px] bg-canvas overflow-hidden">
             <svg
               viewBox="0 0 1000 560"
               preserveAspectRatio="none"
               className="absolute inset-0 w-full h-full pointer-events-none"
               aria-hidden="true"
             >
-              <rect width="1000" height="560" className="fill-[#E8F0EA] dark:fill-[#111814]" />
+              <rect width="1000" height="560" className="fill-canvas" />
               <rect
                 x="40"
                 y="40"
@@ -596,7 +597,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 height="480"
                 rx="28"
                 strokeWidth="3"
-                className="fill-white dark:fill-[#161E1A] stroke-[#DCE5DD] dark:stroke-[#2A362F]"
+                className="fill-surface stroke-border-strong"
               />
               <line
                 x1="40"
@@ -605,7 +606,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 y2="280"
                 strokeWidth="2"
                 strokeDasharray="8 8"
-                className="stroke-[#E6ECE7] dark:stroke-[#243029]"
+                className="stroke-border"
               />
               <line
                 x1="500"
@@ -614,7 +615,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                 y2="520"
                 strokeWidth="2"
                 strokeDasharray="8 8"
-                className="stroke-[#E6ECE7] dark:stroke-[#243029]"
+                className="stroke-border"
               />
             </svg>
 
@@ -628,7 +629,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                     style={{ left: `${left}%`, top: `${top}%` }}
                     className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                   >
-                    <span className="px-2.5 py-1 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] border border-[#DCE5DD] dark:border-[#2A362F] text-[10px] font-bold uppercase tracking-wider text-[#5B6B5E] dark:text-[#96A69B]">
+                    <span className="px-2.5 py-1 rounded-full bg-secondary border border-border-strong text-[10px] font-bold uppercase tracking-wider text-ink-muted">
                       {room.name}
                     </span>
                   </div>
@@ -636,7 +637,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               })}
 
               {state.rooms.length === 0 && hub.scopedMcus.length === 0 && state.members.length === 0 && (
-                <div className="absolute inset-0 flex items-center justify-center text-xs text-[#6B7A6E] dark:text-[#96A69B]">
+                <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-muted">
                   No rooms or hardware nodes configured yet.
                 </div>
               )}
@@ -650,13 +651,13 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
                 >
                   <div
-                    className={`w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#1E2822] shadow-md border-2 flex items-center justify-center ${
-                      hub.selectedMapEntity === mcu.id ? 'border-[#559129]' : 'border-[#142217] dark:border-[#8CE63C]'
+                    className={`w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-surface shadow-md border-2 flex items-center justify-center ${
+                      hub.selectedMapEntity === mcu.id ? 'border-accent' : 'border-ink'
                     }`}
                   >
-                    <Cpu className="w-4 h-4 text-[#142217] dark:text-[#EEF4EF]" />
+                    <Cpu className="w-4 h-4 text-ink" />
                   </div>
-                  <span className="mt-1 bg-white/95 dark:bg-[#161E1A]/95 px-2 py-0.5 rounded-full text-[10px] font-semibold text-[#142217] dark:text-[#EEF4EF] whitespace-nowrap">
+                  <span className="mt-1 bg-surface/95 px-2 py-0.5 rounded-full text-[10px] font-semibold text-ink whitespace-nowrap">
                     {mcu.name}
                   </span>
                 </button>
@@ -670,10 +671,10 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   style={{ left: `${member.mapX}%`, top: `${member.mapY}%` }}
                   className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center"
                 >
-                  <div className="p-0.5 rounded-full bg-white dark:bg-[#1E2822] shadow-md border-2 border-[#559129]">
+                  <div className="p-0.5 rounded-full bg-surface shadow-popover border-2 border-accent">
                     <AvatarIllustration variant={member.avatarVariant} size={24} />
                   </div>
-                  <span className="mt-1 bg-[#559129] text-white px-2 py-0.5 rounded-full text-[9px] font-semibold whitespace-nowrap">
+                  <span className="mt-1 border border-selected-border bg-selected px-2 py-0.5 rounded-full text-[9px] font-semibold text-ink whitespace-nowrap">
                     {member.name.split(' ')[0]}
                   </span>
                 </button>

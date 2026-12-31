@@ -105,24 +105,24 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+              <span className="text-xs font-semibold text-ink truncate">
                 {widget.title}
               </span>
               {!mcu || !pin ? (
-                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] text-[9px] font-semibold">
+                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-error-bg text-error text-[9px] font-semibold">
                   Source unavailable
                 </span>
               ) : !mcu.online ? (
-                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D] text-[9px] font-semibold">
+                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-warning-bg text-warning text-[9px] font-semibold">
                   Offline
                 </span>
               ) : incompatibleControl ? (
-                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] text-[9px] font-semibold">
+                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-secondary text-ink-muted text-[9px] font-semibold">
                   {pin.direction === 'input' ? 'Read-only' : 'Incompatible'}
                 </span>
               ) : null}
             </div>
-            <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
+            <div className="text-sm font-bold text-ink tabular-nums truncate">
               {typeof val === 'boolean'
                 ? val
                   ? 'ON'
@@ -156,7 +156,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
               }}
               disabled={!interactive || !mcu.online}
               aria-label={`Activate ${widget.title}`}
-              className="px-2.5 py-1 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold disabled:opacity-50 disabled:cursor-default"
+              className="px-2.5 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[11px] font-semibold disabled:opacity-50 disabled:cursor-default"
             >
               Activate
             </button>
@@ -167,7 +167,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
               onClick={() => onEditWidget(widget.id)}
               aria-label={`Edit ${widget.title}`}
               title={`Edit ${widget.title}`}
-              className="w-7 h-7 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white flex items-center justify-center"
+              className="w-7 h-7 rounded-full bg-secondary text-ink-muted hover:text-ink flex items-center justify-center"
             >
               <Pencil className="w-3 h-3" />
             </button>
@@ -186,7 +186,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
               }}
               aria-label={`Remove ${widget.title}`}
               title={`Delete ${widget.title}`}
-              className="w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
+              className="w-7 h-7 rounded-full bg-error-bg text-error flex items-center justify-center"
             >
               <Trash2 className="w-3 h-3" />
             </button>
@@ -195,7 +195,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
       </div>
 
       {canSlide && mcu && pin && (
-        <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+        <label className="flex items-center gap-2 text-[11px] text-ink-muted">
           <span className="tabular-nums">{numericMin}</span>
           <input
             type="range"
@@ -210,7 +210,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
                 onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value));
               }
             }}
-            className="min-w-0 flex-1 accent-[#559129] disabled:opacity-50"
+            className="min-w-0 flex-1 accent-accent disabled:opacity-50"
           />
           <span className="tabular-nums">
             {numericMax} {widget.unit ?? pin?.unit ?? ''}
@@ -224,10 +224,10 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
           aria-valuemin={numericMin}
           aria-valuemax={numericMax}
           aria-valuenow={numericValue}
-          className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
+          className="h-2.5 rounded-full bg-bar-muted overflow-hidden"
         >
           <div
-            className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C]"
+            className="h-full rounded-full bg-accent"
             style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }}
           />
         </div>
@@ -259,10 +259,10 @@ export const DashboardSceneCard: React.FC<DashboardSceneCardProps> = ({
         </span>
       </span>
       <div className="min-w-0">
-        <div className="text-[10px] font-medium uppercase tracking-wide text-[#6C796F] dark:text-[#98A69B]">
+        <div className="text-[10px] font-medium uppercase tracking-wide text-ink-muted">
           Scene
         </div>
-        <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+        <div className="text-xs font-semibold text-ink truncate">
           {scene.name}
         </div>
       </div>
@@ -274,7 +274,7 @@ export const DashboardSceneCard: React.FC<DashboardSceneCardProps> = ({
         if (interactive) onRunScene(scene.id);
       }}
       aria-label={`Run ${scene.name}`}
-      className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-xs font-semibold shrink-0 disabled:opacity-45 disabled:cursor-default"
+      className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold shrink-0 disabled:opacity-45 disabled:cursor-default"
     >
       Run
     </button>
@@ -305,8 +305,8 @@ export const DashboardDeviceCard: React.FC<DashboardDeviceCardProps> = ({
         <div
           className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
             device.isOn
-              ? 'bg-[#559129] dark:bg-[#66AA35] text-white'
-              : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#6C796F] dark:text-[#98A69B]'
+              ? 'bg-success-bg text-success'
+              : 'bg-secondary text-ink-muted'
           }`}
         >
           <Icon className="w-4 h-4" />
@@ -322,16 +322,16 @@ export const DashboardDeviceCard: React.FC<DashboardDeviceCardProps> = ({
             size="sm"
           />
         ) : (
-          <span className="px-2 py-0.5 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] text-[10px] font-semibold">
+          <span className="px-2 py-0.5 rounded-full bg-success-bg text-success text-[10px] font-semibold">
             Live
           </span>
         )}
       </div>
       <div className="min-w-0">
-        <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+        <div className="text-xs font-semibold text-ink truncate">
           {device.name}
         </div>
-        <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B] tabular-nums truncate mt-0.5">
+        <div className="text-[11px] text-ink-muted tabular-nums truncate mt-0.5">
           {getDeviceSummary(device)}
         </div>
       </div>

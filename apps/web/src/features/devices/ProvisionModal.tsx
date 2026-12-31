@@ -276,7 +276,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
 
   const pending = submission.kind === 'pending';
   const fieldCls =
-    'w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]';
+    'w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink';
 
   const validateCoreReady = (): boolean => {
     if (!selectedCore) {
@@ -427,23 +427,23 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Add Device"
       onClick={onClose}
     >
       <div
-        className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-[#E3EAE4] dark:border-[#2A362F]"
+        className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
-          <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF]">Add Device</h2>
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
+          <h2 className="text-base font-semibold text-ink">Add Device</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-secondary text-ink flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -463,8 +463,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                   onClick={() => chooseIntegration(choice.id)}
                   className={`p-2.5 rounded-2xl border text-left flex items-center gap-2 text-xs font-semibold transition-colors disabled:opacity-60 ${
                     active
-                      ? 'border-[#559129] bg-[#559129] text-white'
-                      : 'border-[#DCE5DD] dark:border-[#2A362F] bg-[#F4F7F4] dark:bg-[#1E2822] text-[#142217] dark:text-[#EEF4EF]'
+                      ? 'border-selected-border bg-selected text-ink'
+                      : 'border-border-strong bg-surface-subtle text-ink'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -475,14 +475,14 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           </div>
 
           {state.cores.length === 0 ? (
-            <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-[#8E5400] dark:text-[#FCD34D]">
+            <div className="rounded-2xl bg-warning-bg border border-warning-border px-3.5 py-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-warning">
                 Add a Core first to connect devices.
               </p>
               <button
                 type="button"
                 onClick={onOpenAddCore}
-                className="px-3 py-1.5 rounded-full bg-[#A3E635] text-[#14260D] text-xs font-semibold shrink-0"
+                className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold shrink-0"
               >
                 Add Core
               </button>
@@ -503,21 +503,21 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                   ))}
                 </select>
               ) : (
-                <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                <p className="text-[11px] text-ink-muted">
                   Core: {selectedCore?.name} · {selectedCore?.status}
                 </p>
               )}
 
               {prerequisite && (
-                <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] px-3.5 py-3 space-y-2">
-                  <p className="text-xs text-[#8E5400] dark:text-[#FCD34D]">
+                <div className="rounded-2xl bg-warning-bg border border-warning-border px-3.5 py-3 space-y-2">
+                  <p className="text-xs text-warning">
                     {prerequisite.message}
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={() => onOpenCoreSettings(resolvedCoreId)}
-                      className="px-3 py-1.5 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-[11px] font-semibold"
+                      className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[11px] font-semibold"
                     >
                       Core settings
                     </button>
@@ -525,7 +525,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                       <button
                         type="button"
                         onClick={onOpenMqttConnect}
-                        className="px-3 py-1.5 rounded-full bg-white dark:bg-[#161E1A] text-[#142217] dark:text-[#EEF4EF] text-[11px] font-semibold"
+                        className="px-3 py-1.5 rounded-full bg-surface text-ink text-[11px] font-semibold"
                       >
                         Cloud Broker
                       </button>
@@ -587,26 +587,26 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           {selectedCore && !prerequisite && integration === 'zigbee' && (
             <div className="space-y-3">
               {!selectedCore.zigbeeOnline ? (
-                <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] px-3.5 py-3 space-y-2">
-                  <p className="text-xs text-[#8E5400] dark:text-[#FCD34D]">
+                <div className="rounded-2xl bg-warning-bg border border-warning-border px-3.5 py-3 space-y-2">
+                  <p className="text-xs text-warning">
                     Zigbee2MQTT is not connected on {selectedCore.name}. Check the bridge in Hardware
                     Hub before pairing.
                   </p>
                   <button
                     type="button"
                     onClick={onOpenHardwareHub}
-                    className="px-3 py-1.5 rounded-full bg-white dark:bg-[#161E1A] text-[#142217] dark:text-[#EEF4EF] text-[11px] font-semibold"
+                    className="px-3 py-1.5 rounded-full bg-surface text-ink text-[11px] font-semibold"
                   >
                     Open Hardware Hub
                   </button>
                 </div>
               ) : (
                 <>
-                  <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
+                  <p className="text-xs text-ink-muted">
                     Put the device in pairing mode, then open a 60-second Zigbee join window.
                   </p>
                   {selectedCore.zigbeePermitJoinSeconds > 0 && (
-                    <p className="text-[11px] font-medium text-[#559129] dark:text-[#8CE63C]">
+                    <p className="text-[11px] font-medium text-accent">
                       Join window currently open: {selectedCore.zigbeePermitJoinSeconds}s
                     </p>
                   )}
@@ -614,11 +614,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     type="button"
                     onClick={handleZigbeeJoin}
                     disabled={pending}
-                    className="w-full py-2.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold disabled:opacity-50"
+                    className="w-full py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
                   >
                     Open Zigbee Join (60s)
                   </button>
-                  <p className="text-[10px] text-[#6C796F] dark:text-[#98A69B]">
+                  <p className="text-[10px] text-ink-muted">
                     Zigbee pairing is separate from manually adding an MQTT device.
                   </p>
                 </>
@@ -635,7 +635,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Device name"
-                className={`${fieldCls} ${error ? 'border-[#D9482B]' : ''}`}
+                className={`${fieldCls} ${error ? 'border-error' : ''}`}
               />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -666,8 +666,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                 </select>
               </div>
 
-              <details className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3">
-                <summary className="cursor-pointer text-[11px] font-semibold text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] select-none">
+              <details className="rounded-2xl bg-surface-subtle p-3">
+                <summary className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink select-none">
                   Advanced MQTT topics (optional)
                 </summary>
                 <div className="mt-2.5 space-y-2">
@@ -676,14 +676,14 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     value={mqttTopic}
                     onChange={(e) => setMqttTopic(e.target.value)}
                     placeholder="Telemetry topic (optional)"
-                    className={`${fieldCls} font-mono bg-white dark:bg-[#161E1A]`}
+                    className={`${fieldCls} font-mono bg-surface`}
                   />
                   <input
                     type="text"
                     value={commandTopic}
                     onChange={(e) => setCommandTopic(e.target.value)}
                     placeholder="Command topic (optional)"
-                    className={`${fieldCls} font-mono bg-white dark:bg-[#161E1A]`}
+                    className={`${fieldCls} font-mono bg-surface`}
                   />
                 </div>
               </details>
@@ -691,7 +691,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               <button
                 type="submit"
                 disabled={pending}
-                className="w-full py-2.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold disabled:opacity-50"
+                className="w-full py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
               >
                 Add MQTT Device
               </button>
@@ -699,7 +699,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           )}
 
           {error && (
-            <p role="alert" className="text-[11px] text-[#D9482B] font-medium">
+            <p role="alert" className="text-[11px] text-error font-medium">
               {error}
             </p>
           )}
@@ -707,7 +707,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           {submission.kind === 'pending' && (
             <p
               role="status"
-              className="rounded-xl bg-[#EFF4F0] dark:bg-[#232F28] px-3 py-2 text-xs font-medium text-[#142217] dark:text-[#EEF4EF]"
+              className="rounded-xl bg-secondary px-3 py-2 text-xs font-medium text-ink"
             >
               Waiting for server confirmation…
             </p>
@@ -717,8 +717,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               role={submission.tone === 'error' ? 'alert' : 'status'}
               className={`rounded-xl px-3 py-2 text-xs font-medium break-words ${
                 submission.tone === 'error'
-                  ? 'bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5]'
-                  : 'bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635]'
+                  ? 'bg-error-bg text-error'
+                  : 'bg-success-bg text-success'
               }`}
             >
               {submission.message}
@@ -726,11 +726,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           )}
         </div>
 
-        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A] flex justify-end">
+        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-border bg-surface flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+            className="px-4 py-2 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
           >
             Close
           </button>

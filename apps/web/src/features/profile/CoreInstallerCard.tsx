@@ -135,14 +135,14 @@ export const CoreInstallerCard: React.FC = () => {
     <section className="rk-card p-5 sm:p-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-full bg-[#E5F4DE] dark:bg-[#1E3317] text-[#457A20] dark:text-[#A3E635] flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-full bg-success-bg text-success flex items-center justify-center shrink-0">
             <Terminal className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+            <h2 className="text-base font-semibold text-ink truncate">
               Core Installer
             </h2>
-            <p className="text-xs text-[#6C796F] dark:text-[#98A69B] truncate">
+            <p className="text-xs text-ink-muted truncate">
               {manifest ? `v${manifest.version}` : 'v1.3.0'} · Auto-generates Auth Token · Opens TUI
             </p>
           </div>
@@ -151,7 +151,7 @@ export const CoreInstallerCard: React.FC = () => {
         <div
           role="tablist"
           aria-label="Target operating system"
-          className="inline-flex items-center rounded-full bg-[#EFF4F0] dark:bg-[#1E2822] p-1 gap-0.5 max-w-full overflow-x-auto no-scrollbar"
+          className="inline-flex items-center rounded-full bg-secondary p-1 gap-0.5 max-w-full overflow-x-auto no-scrollbar"
         >
           {(
             [
@@ -170,8 +170,8 @@ export const CoreInstallerCard: React.FC = () => {
                 onClick={() => setSelectedOS(tab.id)}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${
                   active
-                    ? 'bg-white dark:bg-[#2A362F] text-[#142217] dark:text-[#EEF4EF] shadow-xs'
-                    : 'text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white'
+                    ? 'bg-selected text-ink ring-1 ring-selected-border'
+                    : 'text-ink-muted hover:text-ink'
                 }`}
               >
                 {tab.label}
@@ -182,7 +182,7 @@ export const CoreInstallerCard: React.FC = () => {
       </div>
 
       {error && (
-        <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#FDE8E4] dark:bg-[#3B1B16] px-3.5 py-2.5 text-xs text-[#D9482B] dark:text-[#FCA5A5]">
+        <div className="flex items-center justify-between gap-3 rounded-2xl bg-error-bg px-3.5 py-2.5 text-xs text-error">
           <span className="truncate">{error}</span>
           <button
             type="button"
@@ -196,7 +196,7 @@ export const CoreInstallerCard: React.FC = () => {
 
       <div className="flex flex-wrap items-center gap-2">
         {loading ? (
-          <div className="h-9 w-52 rounded-full bg-[#EFF4F0] dark:bg-[#1E2822] animate-pulse" />
+          <div className="h-9 w-52 rounded-full bg-secondary animate-pulse" />
         ) : osPackages.length > 0 ? (
           osPackages.map((pkg) => (
             <a
@@ -205,14 +205,14 @@ export const CoreInstallerCard: React.FC = () => {
               download={pkg.filename}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 pkg.primary
-                  ? 'bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D]'
-                  : 'bg-[#EFF4F0] dark:bg-[#1E2822] hover:bg-[#E1EAE2] dark:hover:bg-[#26322B] text-[#142217] dark:text-[#EEF4EF]'
+                  ? 'bg-primary hover:bg-primary-hover text-on-primary'
+                  : 'bg-secondary hover:bg-secondary-hover text-ink'
               }`}
             >
-              <Download className={`w-3.5 h-3.5 ${pkg.primary ? 'text-[#14260D]' : 'text-[#556358] dark:text-[#98A69B]'}`} />
+              <Download className={`w-3.5 h-3.5 ${pkg.primary ? 'text-on-primary' : 'text-ink-muted'}`} />
               <span>{pkg.label}</span>
               {pkg.sizeBytes ? (
-                <span className={pkg.primary ? 'text-[#14260D]/75' : 'text-[#6C796F] dark:text-[#98A69B]'}>
+                <span className={pkg.primary ? 'text-on-primary/75' : 'text-ink-muted'}>
                   {formatSizeMb(pkg.sizeBytes)}
                 </span>
               ) : null}
@@ -224,9 +224,9 @@ export const CoreInstallerCard: React.FC = () => {
               <a
                 href={bundleUrl}
                 download={`ruangkit-core-v${manifest.version}.${selectedOS === 'windows' ? 'zip' : 'tar.gz'}`}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D]"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-primary hover:bg-primary-hover text-on-primary"
               >
-                <Download className="w-3.5 h-3.5 text-[#14260D]" />
+                <Download className="w-3.5 h-3.5 text-on-primary" />
                 <span>Source Bundle ({selectedOS === 'windows' ? '.zip' : '.tar.gz'})</span>
               </a>
             )}
@@ -234,9 +234,9 @@ export const CoreInstallerCard: React.FC = () => {
               <a
                 href={scriptUrl}
                 download={selectedOS === 'windows' ? 'install-ruangkit-core.ps1' : 'install-ruangkit-core.sh'}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-[#EFF4F0] dark:bg-[#1E2822] hover:bg-[#E1EAE2] dark:hover:bg-[#26322B] text-[#142217] dark:text-[#EEF4EF]"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors bg-secondary hover:bg-secondary-hover text-ink"
               >
-                <Download className="w-3.5 h-3.5 text-[#556358] dark:text-[#98A69B]" />
+                <Download className="w-3.5 h-3.5 text-ink-muted" />
                 <span>{selectedOS === 'windows' ? 'install.ps1' : 'install.sh'}</span>
               </a>
             )}
@@ -245,36 +245,36 @@ export const CoreInstallerCard: React.FC = () => {
       </div>
 
       {cliCommand && !isCliBlockedByPreview ? (
-        <div className="flex items-center gap-2 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] px-3.5 py-2">
-          <span className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B] shrink-0 hidden sm:inline">
+        <div className="flex items-center gap-2 rounded-2xl bg-surface-subtle border border-border-strong px-3.5 py-2">
+          <span className="text-[11px] font-medium text-ink-muted shrink-0 hidden sm:inline">
             CLI
           </span>
           <div className="flex-1 min-w-0 overflow-x-auto no-scrollbar">
-            <code className="block font-mono text-xs text-[#142217] dark:text-[#EEF4EF] whitespace-nowrap select-all">
+            <code className="block font-mono text-xs text-ink whitespace-nowrap select-all">
               {cliCommand}
             </code>
           </div>
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white dark:bg-[#2A362F] border border-[#DCE5DD] dark:border-[#3A4A40] hover:bg-[#EFF4F0] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface border border-border-strong hover:bg-secondary-hover text-ink text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
           >
             {copied ? (
               <>
-                <Check className="w-3.5 h-3.5 text-[#559129] dark:text-[#8CE63C]" /> Copied
+                <Check className="w-3.5 h-3.5 text-accent" /> Copied
               </>
             ) : (
               <>
-                <Copy className="w-3.5 h-3.5 text-[#556358] dark:text-[#98A69B]" /> Copy
+                <Copy className="w-3.5 h-3.5 text-ink-muted" /> Copy
               </>
             )}
           </button>
         </div>
       ) : isCliBlockedByPreview ? (
-        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] px-3.5 py-2.5 space-y-1.5">
-          <p className="text-[11px] text-[#556358] dark:text-[#98A69B] leading-relaxed">
+        <div className="rounded-2xl bg-surface-subtle border border-border-strong px-3.5 py-2.5 space-y-1.5">
+          <p className="text-[11px] text-ink-muted leading-relaxed">
             Download the Source Bundle above, extract it, and run:{' '}
-            <code className="font-mono text-[#142217] dark:text-[#EEF4EF] select-all">
+            <code className="font-mono text-ink select-all">
               {selectedOS === 'windows'
                 ? 'cargo build --release --bin ruangkit-core; .\\target\\release\\ruangkit-core.exe tui'
                 : 'cargo build --release --bin ruangkit-core; ./target/release/ruangkit-core tui'}
@@ -283,19 +283,19 @@ export const CoreInstallerCard: React.FC = () => {
         </div>
       ) : null}
 
-      <div className="pt-3 border-t border-[#E3EAE4] dark:border-[#2A362F] grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4 text-xs">
+      <div className="pt-3 border-t border-border grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4 text-xs">
         <div className="min-w-0 truncate">
-          <span className="font-semibold text-[#142217] dark:text-[#EEF4EF]">Auto Token</span>
-          <span className="text-[#6C796F] dark:text-[#98A69B]"> · Random on install</span>
+          <span className="font-semibold text-ink">Auto Token</span>
+          <span className="text-ink-muted"> · Random on install</span>
         </div>
         <div className="min-w-0 truncate">
-          <span className="font-semibold text-[#142217] dark:text-[#EEF4EF]">TUI Tab 6</span>
-          <span className="text-[#6C796F] dark:text-[#98A69B]"> · Z2M, Mosquitto, Service</span>
+          <span className="font-semibold text-ink">TUI Tab 6</span>
+          <span className="text-ink-muted"> · Z2M, Mosquitto, Service</span>
         </div>
         <div className="min-w-0 truncate">
-          <span className="font-semibold text-[#142217] dark:text-[#EEF4EF]">Reveal Token</span>
-          <span className="text-[#6C796F] dark:text-[#98A69B]"> · </span>
-          <span className="font-mono text-[#556358] dark:text-[#98A69B]">env get --reveal</span>
+          <span className="font-semibold text-ink">Reveal Token</span>
+          <span className="text-ink-muted"> · </span>
+          <span className="font-mono text-ink-muted">env get --reveal</span>
         </div>
       </div>
     </section>

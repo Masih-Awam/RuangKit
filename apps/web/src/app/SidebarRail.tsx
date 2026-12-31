@@ -55,7 +55,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
         {/* Top Navigation Pill */}
         <nav
           aria-label="Main sections"
-          className="bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full p-2 flex flex-col items-center gap-2"
+          className="bg-surface rk-pill-shadow rounded-full p-2 flex flex-col items-center gap-2"
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -70,8 +70,8 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
                 title={item.label}
                 className={`w-10 h-10 shrink-0 rounded-[15px] flex items-center justify-center transition-all duration-150 ${
                   isActive
-                    ? 'bg-[#559129] dark:bg-[#66AA35] text-white shadow-[0_6px_14px_rgba(85,145,41,0.28)]'
-                    : 'text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822]'
+                    ? 'bg-selected text-accent ring-1 ring-selected-border shadow-selected'
+                    : 'text-ink-muted hover:text-ink hover:bg-surface-subtle'
                 }`}
               >
                 <Icon className="w-[18px] h-[18px]" />
@@ -81,7 +81,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
         </nav>
 
         {/* Bottom Utility Pill: Profile / Settings Avatar */}
-        <div className="bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full p-2 flex flex-col items-center gap-2">
+        <div className="bg-surface rk-pill-shadow rounded-full p-2 flex flex-col items-center gap-2">
           <button
             type="button"
             onClick={() => onSelectTab('profile')}
@@ -89,8 +89,8 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
             title="Profile & Gateway"
             className={`shrink-0 rounded-full p-0.5 transition-all ${
               activeTab === 'profile'
-                ? 'ring-2 ring-[#559129] dark:ring-[#8CE63C]'
-                : 'hover:ring-2 hover:ring-[#C7D4C9] dark:hover:ring-[#3A4A40]'
+                ? 'ring-2 ring-focus'
+                : 'hover:ring-2 hover:ring-border-strong'
             }`}
           >
             <AvatarIllustration variant={profileAvatar} size={36} />
@@ -101,7 +101,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 min-h-16 bg-white/95 dark:bg-[#161E1A]/95 backdrop-blur-md border-t border-[#E3EAE4] dark:border-[#2A362F] px-1.5 sm:px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around gap-0.5 shadow-[0_-6px_24px_rgba(16,28,18,0.06)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 min-h-16 bg-surface/95 backdrop-blur-md border-t border-border px-1.5 sm:px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around gap-0.5 shadow-dock"
       >
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon;
@@ -114,12 +114,12 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
               aria-label={item.label}
               aria-current={isActive ? 'page' : undefined}
               className={`flex-1 min-w-0 max-w-[76px] min-h-[46px] px-1 py-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                isActive ? 'text-[#142217] dark:text-white' : 'text-[#6C796F] dark:text-[#98A69B]'
+                isActive ? 'text-ink' : 'text-ink-muted'
               }`}
             >
               <span
                 className={`px-2.5 sm:px-3 py-1 rounded-full flex items-center justify-center transition-colors ${
-                  isActive ? 'bg-[#559129] dark:bg-[#66AA35] text-white' : ''
+                  isActive ? 'bg-selected text-accent ring-1 ring-selected-border' : ''
                 }`}
               >
                 <Icon className="w-[17px] h-[17px]" />

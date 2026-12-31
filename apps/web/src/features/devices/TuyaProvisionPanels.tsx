@@ -11,7 +11,7 @@ import {
 } from '@ruangkit/contracts';
 
 const FIELD_CLS =
-  'w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]';
+  'w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink';
 
 export interface TuyaLocalPanelProps {
   cloudConfigured: boolean;
@@ -58,22 +58,22 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
 }) => (
   <form onSubmit={onSubmit} className="space-y-3" noValidate>
     <div className="flex items-center justify-between gap-2">
-      <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+      <p className="text-[11px] text-ink-muted">
         Direct LAN control over TCP 6668.
       </p>
       <button
         type="button"
         onClick={onDiscover}
         disabled={pending}
-        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-[11px] font-semibold disabled:opacity-50"
+        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary text-ink text-[11px] font-semibold disabled:opacity-50"
       >
         <RefreshCw className="w-3 h-3" /> Scan LAN
       </button>
     </div>
 
     {discoveryShown && (
-      <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3 space-y-2">
-        <p className="text-[11px] font-semibold text-[#142217] dark:text-[#EEF4EF]">
+      <div className="rounded-2xl bg-surface-subtle p-3 space-y-2">
+        <p className="text-[11px] font-semibold text-ink">
           {discoveredLan.length > 0
             ? `Found ${discoveredLan.length} device${discoveredLan.length === 1 ? '' : 's'}`
             : 'No Tuya Local devices returned. Enter details manually.'}
@@ -83,12 +83,12 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
             key={device.id}
             type="button"
             onClick={() => onSelectDiscovered(device)}
-            className="w-full text-left rounded-xl bg-white dark:bg-[#161E1A] px-3 py-2 flex items-center justify-between gap-2 hover:bg-[#E6EFE7] dark:hover:bg-[#26322B]"
+            className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
           >
-            <span className="text-[11px] font-mono text-[#142217] dark:text-[#EEF4EF] truncate">
+            <span className="text-[11px] font-mono text-ink truncate">
               {device.id}
             </span>
-            <span className="text-[10px] text-[#6C796F] dark:text-[#98A69B] shrink-0">
+            <span className="text-[10px] text-ink-muted shrink-0">
               {device.ip} · v{device.version}
             </span>
           </button>
@@ -146,12 +146,12 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
     />
 
     {cloudConfigured && (
-      <label className="flex items-center gap-2 text-[11px] text-[#556358] dark:text-[#98A69B]">
+      <label className="flex items-center gap-2 text-[11px] text-ink-muted">
         <input
           type="checkbox"
           checked={importCloudKey}
           onChange={(e) => setImportCloudKey(e.target.checked)}
-          className="accent-[#559129]"
+          className="accent-accent"
         />
         Import local key from Tuya Cloud if available (optional)
       </label>
@@ -160,7 +160,7 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
     <button
       type="submit"
       disabled={pending}
-      className="w-full py-2.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold disabled:opacity-50"
+      className="w-full py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
     >
       Connect Local Device
     </button>
@@ -256,7 +256,7 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
             <button
               type="button"
               onClick={() => onEditConfig(false)}
-              className="flex-1 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] text-xs font-semibold"
+              className="flex-1 py-2.5 rounded-full bg-secondary text-ink-muted text-xs font-semibold"
             >
               Cancel
             </button>
@@ -264,7 +264,7 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
           <button
             type="submit"
             disabled={pending}
-            className="flex-1 py-2.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold disabled:opacity-50"
+            className="flex-1 py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
           >
             {configured ? 'Save Credentials' : 'Configure Tuya Cloud'}
           </button>
@@ -275,21 +275,21 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
 
   return (
     <div className="space-y-3">
-      <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-1.5">
+      <div className="rounded-2xl bg-surface-subtle p-3.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
+          <p className="text-xs font-semibold text-ink">
             Tuya Cloud · {status?.region || 'sg'}
           </p>
-          <span className="text-[10px] font-mono text-[#6C796F] dark:text-[#98A69B]">
+          <span className="text-[10px] font-mono text-ink-muted">
             {status?.cloudStatus || 'configured'}
           </span>
         </div>
-        <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+        <p className="text-[11px] text-ink-muted">
           {deviceCount} Tuya Cloud device{deviceCount === 1 ? '' : 's'} available
           {status?.lastSyncIso ? ` · last sync ${status.lastSyncIso}` : ''}
         </p>
         {status?.error && (
-          <p role="alert" className="text-[11px] text-[#C94127] dark:text-[#FCA5A5]">
+          <p role="alert" className="text-[11px] text-error">
             {status.error}
           </p>
         )}
@@ -297,13 +297,13 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
       {guardBlocked && (
         <p
           role="alert"
-          className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] px-3.5 py-2.5 text-[11px] text-[#8E5400] dark:text-[#FCD34D]"
+          className="rounded-2xl bg-warning-bg border border-warning-border px-3.5 py-2.5 text-[11px] text-warning"
         >
           Cloud manual request guard active: {guardReason}.
         </p>
       )}
       {usage && (
-        <p className="text-[10px] text-[#6C796F] dark:text-[#98A69B]">
+        <p className="text-[10px] text-ink-muted">
           Today: {usage.today?.attempts ?? 0} attempts · failures {usage.today?.failures ?? 0}
           {usage.budget ? ` · budget ${usage.budget.used}/${usage.budget.dailyLimit}` : ''}
         </p>
@@ -313,7 +313,7 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
           type="button"
           onClick={onSync}
           disabled={pending || guardBlocked}
-          className="flex-1 py-2.5 rounded-full bg-[#559129] hover:bg-[#487D22] text-white text-xs font-semibold disabled:opacity-50"
+          className="flex-1 py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
         >
           Sync Devices
         </button>
@@ -321,7 +321,7 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
           type="button"
           onClick={() => onEditConfig(true)}
           disabled={pending}
-          className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold disabled:opacity-50"
+          className="px-4 py-2.5 rounded-full bg-secondary text-ink text-xs font-semibold disabled:opacity-50"
         >
           Reconfigure
         </button>

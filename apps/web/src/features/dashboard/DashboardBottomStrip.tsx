@@ -38,19 +38,19 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
     {/* Quick Scenes */}
     <section className="lg:col-span-4 rk-card p-5 space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">Scenes</h2>
+        <h2 className="text-sm font-semibold text-ink">Scenes</h2>
         <button
           type="button"
           onClick={() => onNavigate('automations')}
           disabled={editMode}
-          className="text-xs font-medium text-[#6C796F] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white disabled:opacity-40 disabled:cursor-default"
+          className="text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-40 disabled:cursor-default"
         >
           Manage
         </button>
       </div>
       {state.scenes.length === 0 ? (
-        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-5 text-center">
-          <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">No scenes created yet.</p>
+        <div className="rounded-2xl bg-surface-subtle px-4 py-5 text-center">
+          <p className="text-xs text-ink-muted">No scenes created yet.</p>
         </div>
       ) : (
         <div className="space-y-2">
@@ -62,7 +62,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                 if (!editMode) onRunScene(scene.id);
               }}
               disabled={editMode}
-              className="w-full rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors disabled:opacity-55 disabled:cursor-default"
+              className="w-full rounded-2xl bg-surface-subtle hover:bg-secondary-hover px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors disabled:opacity-55 disabled:cursor-default"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
@@ -74,11 +74,11 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                     {React.createElement(getSceneIcon(scene.icon), { className: 'w-4 h-4' })}
                   </span>
                 </span>
-                <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                <span className="text-xs font-semibold text-ink truncate">
                   {scene.name}
                 </span>
               </div>
-              <span className="text-xs font-semibold text-[#559129] dark:text-[#8CE63C] shrink-0">
+              <span className="text-xs font-semibold text-accent shrink-0">
                 Run
               </span>
             </button>
@@ -90,7 +90,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
     {/* Pinned Virtual Pins */}
     <section className="lg:col-span-8 rk-card p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
+        <h2 className="text-sm font-semibold text-ink">
           Pinned Telemetry
         </h2>
         <button
@@ -100,18 +100,18 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
           }}
           disabled={editMode}
           title={editMode ? 'Exit Edit Dashboard to add or remove pinned widgets.' : undefined}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold disabled:opacity-40 disabled:cursor-default"
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold disabled:opacity-40 disabled:cursor-default"
         >
           <Plus className="w-3.5 h-3.5" /> Pin Control
         </button>
       </div>
       {editMode && (
-        <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+        <p className="text-[11px] text-ink-muted">
           Pinned widgets save immediately to the server. Exit Edit Dashboard to add or remove them.
         </p>
       )}
       {visibleWidgets.length === 0 ? (
-        <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-4 py-6 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
+        <div className="rounded-2xl bg-surface-subtle px-4 py-6 text-center text-xs text-ink-muted">
           No pinned telemetry widgets yet.
         </div>
       ) : (
@@ -152,7 +152,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
               mcu && pin && (widget.type === 'toggle' || widget.type === 'slider' || widget.type === 'button') && !(canToggle || canSlide || canPush)
             );
             return (
-              <div key={widget.id} className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-3">
+              <div key={widget.id} className="rounded-2xl bg-surface-subtle p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${getAccentStyle(widget.accent)}`}>
@@ -160,22 +160,22 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">{widget.title}</div>
+                        <div className="text-xs font-semibold text-ink truncate">{widget.title}</div>
                         {(!mcu || !pin) ? (
-                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] text-[9px] font-semibold">
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-error-bg text-error text-[9px] font-semibold">
                             Source unavailable
                           </span>
                         ) : !mcu.online ? (
-                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#FFF6E8] dark:bg-[#261E12] text-[#8E5400] dark:text-[#FCD34D] text-[9px] font-semibold">
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-warning-bg text-warning text-[9px] font-semibold">
                             Offline
                           </span>
                         ) : incompatibleControl ? (
-                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] text-[9px] font-semibold">
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-secondary text-ink-muted text-[9px] font-semibold">
                             {pin.direction === 'input' ? 'Read-only' : 'Incompatible'}
                           </span>
                         ) : null}
                       </div>
-                      <div className="text-sm font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums truncate">
+                      <div className="text-sm font-bold text-ink tabular-nums truncate">
                         {typeof val === 'boolean'
                           ? val ? 'ON' : 'OFF'
                           : val !== undefined ? `${val} ${widget.unit ?? pin?.unit ?? ''}`.trim() : '--'}
@@ -194,7 +194,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                         }}
                         disabled={editMode || !mcu.online}
                         aria-label={`Activate ${widget.title}`}
-                        className="px-3 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-[11px] font-semibold disabled:opacity-50 disabled:cursor-default"
+                        className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[11px] font-semibold disabled:opacity-50 disabled:cursor-default"
                       >
                         Activate
                       </button>
@@ -208,7 +208,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                           }
                         }}
                         aria-label={`Remove ${widget.title}`}
-                        className="w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center"
+                        className="w-7 h-7 rounded-full bg-error-bg text-error flex items-center justify-center"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -216,7 +216,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                   </div>
                 </div>
                 {canSlide && mcu && pin && (
-                  <label className="flex items-center gap-2 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                  <label className="flex items-center gap-2 text-[11px] text-ink-muted">
                     <span className="tabular-nums">{numericMin}</span>
                     <input
                       type="range"
@@ -229,7 +229,7 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                       onChange={(event) => {
                         if (!editMode && mcu.online) onUpdateVirtualPin(mcu.id, pin.pin, Number(event.target.value));
                       }}
-                      className="min-w-0 flex-1 accent-[#559129] disabled:opacity-50"
+                      className="min-w-0 flex-1 accent-accent disabled:opacity-50"
                     />
                     <span className="tabular-nums">{numericMax} {widget.unit ?? pin?.unit ?? ''}</span>
                   </label>
@@ -241,9 +241,9 @@ export const DashboardBottomStrip: React.FC<DashboardBottomStripProps> = ({
                     aria-valuemin={numericMin}
                     aria-valuemax={numericMax}
                     aria-valuenow={numericValue}
-                    className="h-2.5 rounded-full bg-[#E3EAE4] dark:bg-[#2A362F] overflow-hidden"
+                    className="h-2.5 rounded-full bg-bar-muted overflow-hidden"
                   >
-                    <div className="h-full rounded-full bg-[#559129] dark:bg-[#8CE63C]" style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }} />
+                    <div className="h-full rounded-full bg-accent" style={{ width: `${((numericValue - numericMin) / (numericMax - numericMin)) * 100}%` }} />
                   </div>
                 )}
               </div>

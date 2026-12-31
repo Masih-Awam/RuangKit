@@ -75,6 +75,7 @@ interface PickerWidgetItem {
 
 type PickerItem = PickerCardItem | PickerWidgetItem;
 
+// Fixed widget category palette matching dashboard/helpers getAccentStyle; deliberately not UI theme tokens.
 const ACCENT_DOTS: Record<WidgetAccent, string> = {
   emerald: 'bg-[#559129]',
   blue: 'bg-[#3E764D]',
@@ -106,7 +107,7 @@ const OVERVIEW_ICONS: Record<string, typeof Cpu> = {
 const OVERVIEW_IDS = new Set(OVERVIEW_CARD_CATALOG.map((card) => card.id));
 
 const INPUT_CLS =
-  'w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] focus:outline-none focus:ring-2 focus:ring-[#559129]/40';
+  'w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink focus:outline-none focus:ring-2 focus:ring-focus';
 
 function classifyAvailableCard(
   card: CatalogCardOption,
@@ -347,7 +348,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="widget-builder-title"
@@ -355,13 +356,13 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
     >
       <form
         onSubmit={handleSubmit}
-        className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-[#E3EAE4] dark:border-[#2A362F]"
+        className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-4 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
+        <div className="flex items-center justify-between gap-4 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <h2
             id="widget-builder-title"
-            className="text-base sm:text-lg font-semibold text-[#142217] dark:text-[#EEF4EF] truncate"
+            className="text-base sm:text-lg font-semibold text-ink truncate"
           >
             {step === 'catalog' ? 'Add Card' : `Configure ${selectedMeta.label}`}
           </h2>
@@ -369,7 +370,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close card picker"
-            className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-secondary text-ink flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -378,14 +379,14 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
         {step === 'catalog' ? (
           <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3.5">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#6C796F] dark:text-[#98A69B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search cards..."
                 aria-label="Search card catalog"
-                className="w-full pl-9 pr-3.5 py-2 rounded-full bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] focus:outline-none focus:ring-2 focus:ring-[#559129]/40"
+                className="w-full pl-9 pr-3.5 py-2 rounded-full bg-surface-subtle border border-border-strong text-xs text-ink focus:outline-none focus:ring-2 focus:ring-focus"
               />
             </div>
 
@@ -399,8 +400,8 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                   onClick={() => setCategory(item.id)}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                     category === item.id
-                      ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
-                      : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white'
+                      ? 'bg-selected text-ink ring-1 ring-selected-border'
+                      : 'bg-secondary text-ink-muted hover:text-ink'
                   }`}
                 >
                   {item.label}
@@ -409,7 +410,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
             </div>
 
             {matchingItems.length === 0 ? (
-              <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-4 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
+              <div className="rounded-2xl bg-surface-subtle p-4 text-center text-xs text-ink-muted">
                 {query.trim() ? `No cards matched “${query.trim()}”.` : 'No cards in this category.'}
               </div>
             ) : (
@@ -423,12 +424,12 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                       type="button"
                       title={item.kind === 'widgetType' ? item.description : item.label}
                       onClick={() => handleCatalogItem(item)}
-                      className="text-left rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] p-3 flex flex-col gap-2 transition-colors"
+                      className="text-left rounded-2xl bg-surface-subtle hover:bg-secondary-hover p-3 flex flex-col gap-2 transition-colors"
                     >
-                      <span className="w-9 h-9 rounded-full bg-white dark:bg-[#161E1A] text-[#559129] dark:text-[#8CE63C] flex items-center justify-center shrink-0">
+                      <span className="w-9 h-9 rounded-full bg-surface text-accent flex items-center justify-center shrink-0">
                         <Icon className="w-4 h-4" />
                       </span>
-                      <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] line-clamp-2">
+                      <span className="text-xs font-semibold text-ink line-clamp-2">
                         {item.label}
                       </span>
                     </button>
@@ -445,23 +446,23 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                 setStep('catalog');
                 setError('');
               }}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#559129] dark:text-[#8CE63C] hover:underline"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back
             </button>
 
             {compatibleSources.length === 0 ? (
-              <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] p-3.5 space-y-2 text-xs text-[#8E5400] dark:text-[#FCD34D]">
+              <div className="rounded-2xl bg-warning-bg border border-warning-border p-3.5 space-y-2 text-xs text-warning">
                 <p className="font-semibold">No compatible source available</p>
-                <p className="text-[11px] text-[#8E5400] dark:text-[#FCD34D]/85">
+                <p className="text-[11px] text-warning/85">
                   Requires: {selectedMeta.capabilityHint}.
                 </p>
                 {onNavigate && (
                   <button
                     type="button"
                     onClick={() => goToTab('hardware')}
-                    className="px-3 py-1.5 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-[11px] font-semibold"
+                    className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[11px] font-semibold"
                   >
                     Open Hardware Hub
                   </button>
@@ -471,7 +472,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
               <div>
                 <label
                   htmlFor="wgt-source"
-                  className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                  className="block text-xs font-semibold text-ink mb-1"
                 >
                   Source
                 </label>
@@ -497,7 +498,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
             <div>
               <label
                 htmlFor="wgt-title"
-                className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                className="block text-xs font-semibold text-ink mb-1"
               >
                 Control Name
               </label>
@@ -513,8 +514,8 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
               />
             </div>
 
-            <details className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5">
-              <summary className="cursor-pointer text-xs font-semibold text-[#556358] dark:text-[#98A69B] select-none">
+            <details className="rounded-2xl bg-surface-subtle p-3.5">
+              <summary className="cursor-pointer text-xs font-semibold text-ink-muted select-none">
                 More options
               </summary>
               <div className="mt-3 space-y-3">
@@ -522,7 +523,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                   <div>
                     <label
                       htmlFor="wgt-room"
-                      className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                      className="block text-xs font-semibold text-ink mb-1"
                     >
                       Room Visibility
                     </label>
@@ -544,7 +545,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                     <div>
                       <label
                         htmlFor="wgt-unit"
-                        className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                        className="block text-xs font-semibold text-ink mb-1"
                       >
                         Unit (optional)
                       </label>
@@ -565,7 +566,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                     <div>
                       <label
                         htmlFor="wgt-min"
-                        className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                        className="block text-xs font-semibold text-ink mb-1"
                       >
                         Min (optional)
                       </label>
@@ -584,7 +585,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                     <div>
                       <label
                         htmlFor="wgt-max"
-                        className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                        className="block text-xs font-semibold text-ink mb-1"
                       >
                         Max (optional)
                       </label>
@@ -604,7 +605,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                 )}
 
                 <div>
-                  <span className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-2">
+                  <span className="block text-xs font-semibold text-ink mb-2">
                     Accent Color
                   </span>
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -616,7 +617,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                         aria-label={`Select ${accentId} accent`}
                         className={`w-8 h-8 rounded-full ${ACCENT_DOTS[accentId]} transition-transform ${
                           accent === accentId
-                            ? 'ring-2 ring-offset-2 ring-[#559129] dark:ring-[#A3E635] scale-110'
+                            ? 'ring-2 ring-offset-2 ring-offset-surface ring-focus scale-110'
                             : 'opacity-75 hover:opacity-100'
                         }`}
                       />
@@ -627,18 +628,18 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
             </details>
 
             {error && (
-              <p role="alert" className="text-xs text-[#D9482B]">
+              <p role="alert" className="text-xs text-error">
                 {error}
               </p>
             )}
           </div>
         )}
 
-        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A] flex flex-wrap items-center justify-end gap-2">
+        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-border bg-surface flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2.5 rounded-full text-xs font-semibold text-[#6C796F] dark:text-[#98A69B] hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822]"
+            className="px-4 py-2.5 rounded-full text-xs font-semibold text-ink-muted hover:bg-secondary-hover"
           >
             Cancel
           </button>
@@ -646,7 +647,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
             <button
               type="submit"
               disabled={!selectedSource}
-              className="px-5 py-2.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] text-xs font-semibold disabled:opacity-40"
+              className="px-5 py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-40"
             >
               Add to Dashboard
             </button>

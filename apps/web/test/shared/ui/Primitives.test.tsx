@@ -16,6 +16,9 @@ describe('src/components/ui/Primitives', () => {
 
     const sw = screen.getByRole('switch', { name: 'Lamp switch' });
     expect(sw).toHaveAttribute('aria-checked', 'false');
+    expect(sw.className).toContain('bg-bar-muted');
+    expect(sw.querySelector('span')?.className).toContain('border-border-strong');
+    expect(sw.querySelector('span')?.className).toContain('bg-surface');
     fireEvent.click(sw);
     expect(onChange).toHaveBeenCalledTimes(1);
 
@@ -23,6 +26,7 @@ describe('src/components/ui/Primitives', () => {
       <ToggleSwitch checked={true} onChange={onChange} ariaLabel="Lamp switch" size="sm" />
     );
     expect(sw).toHaveAttribute('aria-checked', 'true');
+    expect(sw.className).toContain('bg-accent');
 
     rerender(
       <ToggleSwitch checked={false} onChange={onChange} ariaLabel="Lamp switch" size="md" />

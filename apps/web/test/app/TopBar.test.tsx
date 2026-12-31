@@ -10,7 +10,6 @@ describe('src/components/TopBar', () => {
     const onOpenAddCore = vi.fn();
     const onOpenCoreSettings = vi.fn();
     const onSelectRoom = vi.fn();
-    const onOpenProvision = vi.fn();
     const onOpenSearch = vi.fn();
     const onOpenRoomManager = vi.fn();
     const onOpenMqttConnect = vi.fn();
@@ -37,7 +36,6 @@ describe('src/components/TopBar', () => {
         rooms={rooms}
         selectedRoomId="room-1"
         onSelectRoom={onSelectRoom}
-        onOpenProvision={onOpenProvision}
         onOpenSearch={onOpenSearch}
         onOpenRoomManager={onOpenRoomManager}
         wsStatus="open"
@@ -114,8 +112,9 @@ describe('src/components/TopBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     expect(onOpenSearch).toHaveBeenCalledTimes(2);
 
-    fireEvent.click(screen.getByRole('button', { name: /Add Device/i }));
-    expect(onOpenProvision).toHaveBeenCalledTimes(1);
+    // Add Device is owned by DevicesView, never by the global TopBar.
+    expect(screen.queryByRole('button', { name: 'Add Device' })).toBeNull();
+    expect(screen.queryByText('Add Device')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Cloud MQTT Broker' }));
     expect(onOpenMqttConnect).toHaveBeenCalledTimes(1);
@@ -151,7 +150,6 @@ describe('src/components/TopBar', () => {
         rooms={rooms}
         selectedRoomId="all"
         onSelectRoom={onSelectRoom}
-        onOpenProvision={onOpenProvision}
         onOpenSearch={onOpenSearch}
         onOpenRoomManager={onOpenRoomManager}
         wsStatus="open"
@@ -186,7 +184,6 @@ describe('src/components/TopBar', () => {
         rooms={[]}
         selectedRoomId="all"
         onSelectRoom={onSelectRoom}
-        onOpenProvision={onOpenProvision}
         onOpenSearch={onOpenSearch}
         onOpenRoomManager={onOpenRoomManager}
         wsStatus="closed"
@@ -230,7 +227,6 @@ describe('src/components/TopBar', () => {
         rooms={[]}
         selectedRoomId="all"
         onSelectRoom={vi.fn()}
-        onOpenProvision={vi.fn()}
         onOpenSearch={vi.fn()}
         onOpenRoomManager={vi.fn()}
         wsStatus="open"
