@@ -104,6 +104,7 @@ describe('DashboardDynamicCards', () => {
       wattage: 0,
       signalStrength: 90,
       lastSeen: new Date().toISOString(),
+      capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean' }],
     };
     const onToggleDevice = vi.fn();
     const { rerender } = render(

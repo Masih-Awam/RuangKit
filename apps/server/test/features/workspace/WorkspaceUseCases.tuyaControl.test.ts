@@ -186,6 +186,12 @@ describe('server/application/WorkspaceUseCases - canonical Tuya control', () => 
     expect(core.sendDeviceCommand).toHaveBeenNthCalledWith(1, localCanonical, 'power', true, expect.any(String));
     expect(core.sendDeviceCommand).toHaveBeenNthCalledWith(2, cloudCanonical, 'power', true, expect.any(String));
     const zb = state.devices.find((d) => d.protocol === 'zigbee2mqtt')!;
+    wsRepo.set('u1', {
+      ...state,
+      devices: state.devices.map((d) => d.id === zb.id
+        ? { ...d, capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean' }] }
+        : d),
+    });
     await uc.executeCommand('u1', 'device:toggle', { deviceId: zb.id });
     expect(core.sendZigbeeCommand).toHaveBeenCalledWith('0xabc', { state: 'OFF' }, expect.any(String));
     await expect(uc.executeCommand('u1', 'device:toggle', { deviceId: legacy.id })).rejects.toMatchObject({ status: 409 });
@@ -276,6 +282,7 @@ describe('server/application/WorkspaceUseCases - I1 observed state authority', (
         id: mqttId, name: 'Plain MQTT', roomId: withGroup.rooms[0]?.id ?? '', category: 'switches',
         protocol: 'mqtt', isOn: false, isFavorite: false, online: true, wattage: 0,
         signalStrength: -40, lastSeen: '2026-01-01T00:00:03.000Z', commandTopic: 'plain/set',
+        commandMapping: { power: 'state' },
         coreId: 'core-1', coreManaged: true,
       }],
       deviceGroups: [{ id: 'grp-1', name: 'Mixed', roomId: 'all', icon: 'lightbulb', deviceIds: [localId, mqttId] }],

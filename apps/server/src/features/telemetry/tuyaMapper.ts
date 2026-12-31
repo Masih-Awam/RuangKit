@@ -242,9 +242,9 @@ export function upsertTuyaCloudDevices(
       isOn: parsed.isOn ?? prev?.isOn ?? false,
       isFavorite: prev?.isFavorite ?? true,
       online: Boolean(snap.online),
-      wattage: parsed.wattage ?? prev?.wattage ?? 0,
+      wattage: parsed.wattage ?? prev?.wattage,
       level: parsed.level ?? prev?.level,
-      signalStrength: prev?.signalStrength ?? -48,
+      signalStrength: prev?.signalStrength,
       lastSeen: observedTs,
       tuyaDeviceId: snap.id,
       tuyaMode: 'cloud',
@@ -453,8 +453,8 @@ export function applyTuyaLocalDataToState(
       isOn: parsed.isOn ?? false,
       isFavorite: true,
       online: Boolean(event.online),
-      wattage: parsed.wattage ?? 0,
-      signalStrength: -40,
+      wattage: parsed.wattage,
+      signalStrength: undefined,
       lastSeen: ts,
       tuyaDeviceId: event.deviceId,
       tuyaMode: 'local',
@@ -541,152 +541,8 @@ export function applyTuyaLocalDataToState(
   };
 }
 
-export function applyCoreZigbeeDataToState(
-  state: AppState,
-  event: CoreZigbeeDeviceEvent,
-  traceparent = createTraceparent()
-): { nextState: AppState; eventLog: MqttPacketLog } {
-  const safeMetrics: Record<string, number | boolean | string> = {};
-  const rawMetrics =
-    event.metrics && typeof event.metrics === 'object' && !Array.isArray(event.metrics)
-      ? event.metrics
-      : {};
-  for (const [k, v] of Object.entries(rawMetrics)) {
-    if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') {
-      safeMetrics[k] = v;
-    }
-  }
-
-  const ts = event.receivedAtIso || nowIso();
-  const coreId = event.coreId || state.activeCoreId || 'core-primary';
-  const zigbeeKey = deviceRemovalKey({ coreId, protocol: 'zigbee2mqtt', ieeeAddress: event.ieeeAddress });
-  if ((state.removedDeviceKeys || []).includes(zigbeeKey)) {
-    const eventLog: MqttPacketLog = {
-      id: `zigbee-${crypto.randomUUID()}`,
-      coreId,
-      topic: `zigbee/${event.ieeeAddress}`,
-      deviceId: `core-zb-${event.ieeeAddress}`,
-      summary: 'Removed device ignored.',
-      metrics: {},
-      traceparent,
-      timestamp: ts,
-    };
-    return { nextState: state, eventLog };
-  }
-  const id = `core-zb-${event.ieeeAddress}`;
-  const idx = state.devices.findIndex(
-    (d) =>
-      (d.coreId === coreId || !d.coreId) &&
-      (d.id === id || (d.ieeeAddress && d.ieeeAddress === event.ieeeAddress))
-  );
-  if (idx >= 0) {
-    const prevLastSeen = state.devices[idx]?.lastSeen;
-    if (ts && prevLastSeen && ts < prevLastSeen) {
-      return {
-        nextState: state,
-        eventLog: {
-          id: `zigbee-${crypto.randomUUID()}`,
-          coreId,
-          topic: `zigbee/${event.ieeeAddress}`,
-          deviceId: id,
-          summary: 'Stale Zigbee observation ignored.',
-          metrics: safeMetrics,
-          traceparent,
-          timestamp: ts,
-        },
-      };
-    }
-  }
-  const devices = [...state.devices];
-
-  const isOnVal =
-    typeof safeMetrics.state === 'string'
-      ? safeMetrics.state.toUpperCase() === 'ON'
-      : typeof safeMetrics.state === 'boolean'
-      ? safeMetrics.state
-      : undefined;
-
-  const wattage =
-    typeof safeMetrics.power === 'number'
-      ? round(safeMetrics.power, 1)
-      : typeof safeMetrics.watt === 'number'
-      ? round(safeMetrics.watt, 1)
-      : undefined;
-
-  const category: DeviceCategory =
-    typeof safeMetrics.temperature === 'number' || typeof safeMetrics.co2 === 'number'
-      ? 'sensors'
-      : typeof safeMetrics.brightness === 'number'
-      ? 'lighting'
-      : 'switches';
-
-  if (idx === -1) {
-    devices.push({
-      id,
-      name: event.friendlyName || `Zigbee ${event.ieeeAddress.slice(-4)}`,
-      roomId: state.rooms[0]?.id ?? '',
-      category,
-      protocol: 'zigbee2mqtt',
-      isOn: isOnVal ?? false,
-      isFavorite: true,
-      online: Boolean(event.online),
-      wattage: wattage ?? 0,
-      signalStrength:
-        typeof safeMetrics.linkquality === 'number' ? -Math.max(30, 100 - Math.round(safeMetrics.linkquality / 3)) : -55,
-      lastSeen: ts,
-      ieeeAddress: event.ieeeAddress,
-      mqttTopic: `core/zigbee/${event.friendlyName || event.ieeeAddress}`,
-      commandTopic: `zigbee2mqtt/${event.friendlyName || event.ieeeAddress}/set`,
-      coreId,
-      coreManaged: true,
-      traceparent,
-      metrics: safeMetrics,
-    });
-  } else {
-    const prev = devices[idx];
-    devices[idx] = {
-      ...prev,
-      name: prev.name || event.friendlyName,
-      protocol: 'zigbee2mqtt',
-      online: Boolean(event.online),
-      isOn: isOnVal ?? prev.isOn,
-      wattage: wattage ?? prev.wattage,
-      ieeeAddress: event.ieeeAddress,
-      commandTopic: prev.commandTopic || `zigbee2mqtt/${event.friendlyName || event.ieeeAddress}/set`,
-      coreId,
-      coreManaged: true,
-      lastSeen: ts,
-      traceparent,
-      metrics: { ...(prev.metrics ?? {}), ...safeMetrics },
-    };
-  }
-
-  const summary =
-    Object.entries(safeMetrics)
-      .slice(0, 2)
-      .map(([k, v]) => `${k}:${String(v)}`)
-      .join(' · ') || 'Zigbee Core';
-
-  const eventLog: MqttPacketLog = {
-    id: `core-zb-evt-${crypto.randomUUID()}`,
-    coreId,
-    topic: `core/zigbee/${event.friendlyName || event.ieeeAddress}`,
-    deviceId: id,
-    summary,
-    metrics: safeMetrics,
-    traceparent,
-    timestamp: ts,
-  };
-
-  return {
-    nextState: {
-      ...state,
-      devices,
-      mqttEvents: [eventLog, ...state.mqttEvents].slice(0, 40),
-    },
-    eventLog,
-  };
-}
+import { applyCoreZigbeeDataToState } from './zigbeeMapper.ts';
+export { applyCoreZigbeeDataToState };
 
 export function applyCoreSnapshotToState(
   state: AppState,

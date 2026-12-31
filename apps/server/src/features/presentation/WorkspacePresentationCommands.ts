@@ -2,9 +2,14 @@ import { validationError } from '../../domain/errors.ts';
 import { AppError } from '../../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
-import { deviceSupportsPower } from '@ruangkit/contracts';
 import type { AppState } from '@ruangkit/contracts';
 import { applyTuyaCommandSubmission, type TuyaControlOutcome } from '../../domain/tuyaCanonicalControl.ts';
+import {
+  publishPowerCommand,
+  requireCommandCore,
+  resolvePowerCommand,
+} from '../../domain/deviceCommandValidation.ts';
+import { applyCommandFeedback } from '../../domain/commandFeedback.ts';
 
 export function addWorkspaceScene(state: AppState, data: Record<string, unknown>): AppState {
   const name = String(data.name ?? '').trim();
@@ -106,20 +111,51 @@ export async function runWorkspaceScene(
 ): Promise<AppState> {
   const scene = state.scenes.find((item) => item.id === sceneId);
   if (!scene) throw new AppError(404, 'Not Found', 'Scene not found.', 'scene-not-found');
+  let submitted = 0;
+  let skipped = 0;
+  let failed = 0;
+  const details: string[] = [];
   for (const action of scene.actions) {
     if (action.targetType !== 'device') continue;
     const device = state.devices.find((item) => item.id === action.targetId);
-    if (!device || typeof action.value !== 'boolean') continue;
-    if (!deviceSupportsPower(device)) continue;
-    const core = requireCoreClient(userId, device.coreId || state.activeCoreId);
+    if (!device || typeof action.value !== 'boolean') {
+      skipped += 1;
+      details.push('stale target');
+      continue;
+    }
+    let command;
     try {
-      const outcome = await dispatchDeviceSwitch(core, device, action.value, traceparent);
-      state = outcome
-        ? applyTuyaCommandSubmission(state, device.id, 'switch', action.value, outcome)
-        : applyDevicePower(state, device, action.value, 'Scene', traceparent);
+      command = resolvePowerCommand(device);
     } catch {
-      // Skip invalid/partial scene targets.
+      skipped += 1;
+      details.push(`${device.name}: unsupported`);
+      continue;
+    }
+    let core;
+    try {
+      core = requireCoreClient(userId, device.coreId || state.activeCoreId);
+      requireCommandCore(device, core);
+    } catch {
+      failed += 1;
+      details.push(`${device.name}: core unavailable`);
+      continue;
+    }
+    try {
+      if (command.kind === 'tuya') {
+        const outcome = await dispatchDeviceSwitch(core, device, action.value, traceparent);
+        state = applyTuyaCommandSubmission(state, device.id, 'switch', action.value, outcome);
+      } else {
+        await publishPowerCommand(core, command, action.value, traceparent);
+        state = applyDevicePower(state, device, action.value, 'Scene', traceparent);
+      }
+      submitted += 1;
+    } catch {
+      failed += 1;
+      details.push(`${device.name}: command failed`);
     }
   }
+  state = applyCommandFeedback(state, {
+    action: 'scene:run', submitted, skipped, failed, traceparent, details,
+  }, scene.name);
   return { ...state, scenes: state.scenes.map((item) => item.id === sceneId ? { ...item, lastTriggered: nowIso() } : item) };
 }

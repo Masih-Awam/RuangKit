@@ -105,15 +105,27 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       name: 'MQTT Switch',
       roomId: studioId,
       protocol: 'mqtt',
+      mqttTopic: 'home/mqtt-switch/data',
+      commandTopic: 'home/mqtt-switch/set',
+      commandMapping: { power: 'state', level: 'brightness' },
     });
     expect(provisioned.devices.find((device) => device.name === 'MQTT Switch')?.id)
       .toMatch(/^dev-core-1-[0-9a-f-]{36}$/i);
-    await uc.executeCommand('u1', 'device:provision', {
-      name: 'Zigbee Bulb',
-      roomId: studioId,
-      protocol: 'zigbee2mqtt',
-      mqttTopic: 'zb/bulb',
-      commandTopic: 'zb/bulb/set',
+    // Verified Core capabilities authorize Zigbee commands; telemetry alone never does.
+    const withZigbee = uc.getOrCreateWorkspace('u1');
+    wsRepo.set('u1', {
+      ...withZigbee,
+      devices: [...withZigbee.devices, {
+        id: 'core-1-zb-bulb', name: 'Zigbee Bulb', roomId: studioId, category: 'lighting',
+        protocol: 'zigbee2mqtt', isOn: false, isFavorite: false, online: true,
+        signalStrength: -50, lastSeen: '2026-01-01T00:00:00Z',
+        ieeeAddress: '0x11223344', mqttTopic: 'zb/bulb', commandTopic: 'zb/bulb/set',
+        coreId: 'core-1', coreManaged: true,
+        capabilities: [
+          { id: 'power', access: 'read_write', valueType: 'boolean' },
+          { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+        ],
+      }],
     });
     await uc.executeCommand('u1', 'tuya:cloud:configure', {
       region: 'sg',

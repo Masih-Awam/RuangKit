@@ -43,15 +43,15 @@ export function applyTuyaCommandSubmission(
   deviceId: string,
   kind: 'switch' | 'level',
   desiredValue: boolean | number,
-  outcome: TuyaControlOutcome,
+  outcome: TuyaControlOutcome | null,
 ): AppState {
-  const command = normalizeSubmission(outcome.command);
+  const command = normalizeSubmission(outcome?.command);
   if (!command || !command.status) return state;
   const status = command.status;
   const nextStatus: TuyaCommandStatus = {
     ...(command.id ? { id: command.id } : {}),
     ...(command.requestId ? { requestId: command.requestId } : {}),
-    capability: outcome.capability,
+    capability: outcome?.capability ?? '',
     kind,
     desiredValue,
     status,

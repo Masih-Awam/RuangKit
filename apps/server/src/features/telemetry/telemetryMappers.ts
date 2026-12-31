@@ -1,5 +1,6 @@
 import {
   createTraceparent,
+  deviceRemovalKey,
   isValidTraceparent,
   nowIso,
 } from '@ruangkit/contracts';
@@ -48,8 +49,17 @@ function upsertDevice(devices: Device[], incoming: Device): Device[] {
   next[idx] = {
     ...prev,
     ...incoming,
+    id: prev.id,
+    name: prev.name || incoming.name,
+    category: prev.category,
     isFavorite: prev.isFavorite,
     roomId: prev.roomId || incoming.roomId,
+    configuredWattage: prev.configuredWattage ?? incoming.configuredWattage,
+    commandTopic: prev.commandTopic || incoming.commandTopic,
+    commandKey: prev.commandKey ?? incoming.commandKey,
+    commandMapping: prev.commandMapping ?? incoming.commandMapping,
+    capabilities: prev.capabilities ?? incoming.capabilities,
+    tuyaCapabilities: prev.tuyaCapabilities ?? incoming.tuyaCapabilities,
     metrics: { ...(prev.metrics ?? {}), ...incoming.metrics },
   };
   return next;
@@ -191,7 +201,7 @@ const ShellyMapper: TelemetryMapperStrategy = {
       level: volt,
       unit: 'V',
       mcuId: `${coreId}-mcu-shelly`,
-      signalStrength: -45,
+      signalStrength: undefined,
       lastSeen: timestamp,
       mqttTopic: topic,
       traceparent,
@@ -288,7 +298,7 @@ const PowerMeterMapper: TelemetryMapperStrategy = {
       level: volt,
       unit: 'V',
       mcuId,
-      signalStrength: -48,
+      signalStrength: undefined,
       lastSeen: timestamp,
       mqttTopic: topic,
       traceparent,
@@ -381,10 +391,10 @@ const PlcControlMapper: TelemetryMapperStrategy = {
         isOn: coilVal,
         isFavorite: ch <= 2,
         online: true,
-        wattage: coilVal ? 12 : 0,
+        wattage: typeof payload.watt === 'number' ? payload.watt : existing?.wattage,
         mcuId: `${coreId}-mcu-plc-control`,
         virtualPin: `P${ch}`,
-        signalStrength: -42,
+        signalStrength: undefined,
         lastSeen: timestamp,
         mqttTopic: topic,
         commandTopic,
@@ -485,7 +495,7 @@ const ZigbeeSensorMapper: TelemetryMapperStrategy = {
       isOn: true,
       isFavorite: true,
       online: true,
-      wattage: 1,
+      wattage: undefined,
       level: temp,
       unit: '°C',
       mcuId,
@@ -568,8 +578,8 @@ const GenericJsonMapper: TelemetryMapperStrategy = {
       isOn: true,
       isFavorite: false,
       online: true,
-      wattage: typeof cleanMetrics.watt === 'number' ? cleanMetrics.watt : 0,
-      signalStrength: -55,
+      wattage: typeof cleanMetrics.watt === 'number' ? cleanMetrics.watt : undefined,
+      signalStrength: undefined,
       lastSeen: timestamp,
       mqttTopic: topic,
       traceparent,
@@ -610,6 +620,14 @@ export function ingestMqttPacketIntoState(
   }
 
   const coreId = packet.coreId || state.activeCoreId || 'core-primary';
+  const removedKeys = new Set(state.removedDeviceKeys || []);
+  if (removedKeys.has(deviceRemovalKey({ coreId, protocol: 'mqtt', mqttTopic: packet.topic }))) {
+    return null;
+  }
+  const ieee = packet.topic.split('/').find((seg) => /^0x[0-9a-f]+$/i.test(seg));
+  if (ieee && removedKeys.has(deviceRemovalKey({ coreId, protocol: 'zigbee2mqtt', ieeeAddress: ieee.toLowerCase() }))) {
+    return null;
+  }
   const traceparent = extractTraceparentFromPayload(parsed);
   const timestamp = packet.receivedAtIso || nowIso();
   const mapper = MAPPERS.find((m) => m.matches(packet.topic, parsed))!;
@@ -622,7 +640,11 @@ export function ingestMqttPacketIntoState(
     coreId
   );
 
-  const taggedDevices = mappedState.devices.map((d) =>
+  const visibleDevices = mappedState.devices.filter((d) => !removedKeys.has(deviceRemovalKey(d)));
+  if (!visibleDevices.some((d) => d.id === deviceId || d.mqttTopic === packet.topic)) {
+    return null;
+  }
+  const taggedDevices = visibleDevices.map((d) =>
     (d.id === deviceId || d.mqttTopic === packet.topic) && (!d.coreId || d.coreId === coreId)
       ? { ...d, id: d.id.startsWith(`${coreId}-`) ? d.id : `${coreId}-${d.id}`, coreId, coreManaged: true }
       : d

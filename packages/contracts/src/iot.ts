@@ -105,6 +105,17 @@ export interface TuyaMappedCapability {
   fields?: string[];
 }
 
+/** Explicit command-specific MQTT key mapping for legacy (non-capability) devices. */
+export interface DeviceCommandMapping {
+  power?: string;
+  level?: string;
+  /** Native maximum for normalized 0..100 level conversion (e.g. 254 for Zigbee2MQTT brightness). */
+  levelScale?: number;
+  min?: number;
+  max?: number;
+  step?: number;
+}
+
 export interface Device {
   id: string;
   name: string;
@@ -114,17 +125,22 @@ export interface Device {
   isOn: boolean;
   isFavorite: boolean;
   online: boolean;
-  wattage: number;
+  /** Observed power in watts; undefined means no observation yet (distinct from measured zero). */
+  wattage?: number;
+  /** Configured wattage estimate, kept separate from observed power. */
+  configuredWattage?: number;
   level?: number;
   unit?: string;
   mcuId?: string;
   virtualPin?: string;
-  signalStrength: number;
+  /** Observed signal strength (dBm or LQI); undefined means no observation yet. */
+  signalStrength?: number;
   lastSeen: string; // ISO 8601
   ieeeAddress?: string;
   mqttTopic?: string;
   commandTopic?: string;
   commandKey?: string;
+  commandMapping?: DeviceCommandMapping;
   tuyaDeviceId?: string;
   tuyaMode?: TuyaMode;
   tuyaLocalIp?: string;
@@ -461,6 +477,15 @@ export interface AuthUser {
   role: (typeof ACCOUNT_ROLES)[number];
 }
 
+export interface CommandFeedbackSummary {
+  action: 'device:toggle' | 'device:level' | 'group:toggle' | 'scene:run' | 'automation:test';
+  submitted: number;
+  skipped: number;
+  failed: number;
+  traceparent: string;
+  details?: string[];
+}
+
 export interface AppState {
   activeHomeId: string;
   homes: HomeSpace[];
@@ -493,6 +518,7 @@ export interface AppState {
   energySeries: EnergyPoint[];
   energyBreakdown: EnergyBreakdownItem[];
   activityLogs: ActivityLog[];
+  lastCommandFeedback?: CommandFeedbackSummary;
   members: HouseholdMember[];
   notifications: NotificationItem[];
   profile: {
@@ -507,58 +533,119 @@ export interface AppState {
 
 export type DeviceRemovalIdentity = Pick<Device, 'id' | 'coreId' | 'protocol' | 'tuyaMode' | 'tuyaDeviceId' | 'mqttTopic' | 'commandTopic' | 'ieeeAddress'>;
 
-export function deviceRemovalKey(input: any = {}): string {
-  const coreId = typeof input.coreId === 'string' ? input.coreId : '';
-  const protocol = typeof input.protocol === 'string' ? input.protocol : '';
-  const mode = typeof input.tuyaMode === 'string' ? input.tuyaMode : '';
+function bindingString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Stable tombstone identity: canonical Core + adapter protocol + Tuya mode +
+ * the single canonical native binding shared by discovery and deletion.
+ * JSON tuple encoding avoids delimiter collisions in topics/IDs.
+ */
+export function deviceRemovalKey(input: Partial<DeviceRemovalIdentity> = {}): string {
+  const coreId = bindingString(input.coreId);
+  const protocol = bindingString(input.protocol);
+  const mode = bindingString(input.tuyaMode);
   const nativeId =
-    typeof input.tuyaDeviceId === 'string' ? input.tuyaDeviceId :
-    typeof input.ieeeAddress === 'string' ? input.ieeeAddress :
-    typeof input.mqttTopic === 'string' ? input.mqttTopic :
-    typeof input.commandTopic === 'string' ? input.commandTopic :
-    typeof input.id === 'string' ? input.id : '';
-  return [coreId, protocol, mode, nativeId].join('\u001f');
+    bindingString(input.tuyaDeviceId) ||
+    bindingString(input.ieeeAddress) ||
+    bindingString(input.mqttTopic) ||
+    bindingString(input.commandTopic) ||
+    bindingString(input.id);
+  return JSON.stringify([coreId, protocol, mode, nativeId]);
+}
+
+export function parseDeviceRemovalKey(key: string): {
+  coreId: string;
+  protocol: string;
+  mode: string;
+  nativeId: string;
+} | null {
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (!Array.isArray(parsed) || parsed.length !== 4 || !parsed.every((v) => typeof v === 'string')) {
+      return null;
+    }
+    return {
+      coreId: parsed[0],
+      protocol: parsed[1],
+      mode: parsed[2],
+      nativeId: parsed[3],
+    };
+  } catch {
+    return null;
+  }
 }
 
 export const removedDeviceKey = deviceRemovalKey;
 export const deviceTombstoneKey = deviceRemovalKey;
 
-function hasWritableCapability(device: Device, ids: readonly string[]): boolean {
-  const candidates = [device.capabilities, device.tuyaCapabilities];
-  const arrays = candidates.filter((value): value is TuyaMappedCapability[] => Array.isArray(value));
-  if (arrays.length > 0) {
-    return arrays.some((caps) =>
-      caps.some((cap) => ids.includes(cap.id) && (cap.access === 'read_write' || cap.access === 'write_only'))
-    );
-  }
-  return false;
+/** Authoritative capability list; an explicit empty array means no advertised capability. */
+export function authoritativeCapabilities(device: Device): TuyaMappedCapability[] | undefined {
+  if (Array.isArray(device.capabilities)) return device.capabilities;
+  if (Array.isArray(device.tuyaCapabilities)) return device.tuyaCapabilities;
+  return undefined;
 }
 
-function legacyPowerSupported(device: Device): boolean {
-  if (device.tuyaDeviceId || device.tuyaMode || device.protocol === 'tuya_local' || device.protocol === 'tuya_cloud') {
-    return false;
-  }
-  return Boolean(device.commandTopic);
+function isWritableProperty(cap: TuyaMappedCapability): boolean {
+  return (
+    (cap.kind === undefined || cap.kind === 'property') &&
+    (cap.access === 'read_write' || cap.access === 'write_only')
+  );
 }
 
-function legacyLevelSupported(device: Device): boolean {
-  if (device.tuyaDeviceId || device.tuyaMode || device.protocol === 'tuya_local' || device.protocol === 'tuya_cloud') {
-    return false;
-  }
-  return Boolean(device.commandTopic);
+function hasPowerCapability(caps: readonly TuyaMappedCapability[]): boolean {
+  return caps.some(
+    (cap) =>
+      isWritableProperty(cap) &&
+      cap.valueType === 'boolean' &&
+      (cap.id === 'power' || /^power_\d+$/.test(cap.id) || cap.deviceClass === 'switch')
+  );
 }
 
+function hasLevelCapability(caps: readonly TuyaMappedCapability[]): boolean {
+  return caps.some(
+    (cap) =>
+      isWritableProperty(cap) &&
+      (cap.valueType === 'number' || cap.valueType === 'integer') &&
+      (cap.id === 'brightness' || cap.id === 'level')
+  );
+}
+
+function isLegacyMqtt(device: Device): boolean {
+  return device.protocol === 'mqtt' && !device.tuyaDeviceId && !device.tuyaMode;
+}
+
+function hasExplicitMqttPowerKey(device: Device): boolean {
+  return Boolean(bindingString(device.commandTopic) && (
+    bindingString(device.commandMapping?.power) || bindingString(device.commandKey)
+  ));
+}
+
+function hasExplicitMqttLevelKey(device: Device): boolean {
+  return Boolean(
+    bindingString(device.commandTopic) && bindingString(device.commandMapping?.level)
+  );
+}
+
+/**
+ * Shared pure power predicate. Core catalog `power` (writable boolean) is authoritative;
+ * legacy MQTT requires an explicit configured power key plus command topic.
+ */
 export function deviceSupportsPower(device: Device): boolean {
-  if (hasWritableCapability(device, ['power', 'switch'])) return true;
-  const capsProvided = Array.isArray(device.capabilities) || Array.isArray(device.tuyaCapabilities);
-  if (capsProvided) return false;
-  return legacyPowerSupported(device);
+  const caps = authoritativeCapabilities(device);
+  if (caps) return hasPowerCapability(caps);
+  return isLegacyMqtt(device) && hasExplicitMqttPowerKey(device);
 }
 
+/**
+ * Shared pure level predicate, independent of the power predicate.
+ * Core catalog `brightness` (writable number) is authoritative; legacy MQTT requires
+ * an explicit level key mapping (a switch topic never implies brightness).
+ */
 export function deviceSupportsLevel(device: Device): boolean {
-  if (hasWritableCapability(device, ['brightness', 'level'])) return true;
-  const capsProvided = Array.isArray(device.capabilities) || Array.isArray(device.tuyaCapabilities);
-  if (capsProvided) return false;
-  return legacyLevelSupported(device);
+  const caps = authoritativeCapabilities(device);
+  if (caps) return hasLevelCapability(caps);
+  return isLegacyMqtt(device) && hasExplicitMqttLevelKey(device);
 }
 

@@ -33,7 +33,11 @@ import type {
   TuyaLocalDataEvent,
 } from '../../domain/ports.ts';
 import { isValidCoreKey } from '../../infrastructure/envConfig.ts';
-import { deviceSupportsPower } from '@ruangkit/contracts';
+import {
+  publishPowerCommand,
+  requireCommandCore,
+  resolvePowerCommand,
+} from '../../domain/deviceCommandValidation.ts';
 import type {
   ActivityBadgeTone,
   ActivityLog,
@@ -60,9 +64,8 @@ import {
   listPendingTuyaCommands,
   readTuyaJournalUpdates,
 } from '../devices/TuyaCommandReconciler.ts';
+import { applyCommandFeedback } from '../../domain/commandFeedback.ts';
 import {
-  makeLog,
-  getRoomName,
   MAX_CLOUD_TELEMETRY_PACKETS,
   capWorkspaceCollections,
   isSafeAutomationRule,
@@ -633,61 +636,24 @@ export class WorkspaceRuntimeUseCases {
     nextOn: boolean,
     traceparent: string
   ): Promise<TuyaControlOutcome | null> {
-    if (isTuyaControlDevice(dev)) {
+    const command = resolvePowerCommand(dev);
+    requireCommandCore(dev, core);
+    if (command.kind === 'tuya') {
       return sendTuyaSwitchControl(core, dev, nextOn, traceparent);
     }
-    if (dev.protocol === 'zigbee2mqtt') {
-      await core.sendZigbeeCommand(
-        dev.ieeeAddress || dev.name,
-        { state: nextOn ? 'ON' : 'OFF' },
-        traceparent
-      );
-      return null;
-    }
-    if (dev.commandTopic) {
-      const payload = dev.commandKey ? { [dev.commandKey]: nextOn } : { state: nextOn };
-      await core.publishMqtt(dev.commandTopic, payload, traceparent);
-    }
+    await publishPowerCommand(core, command, nextOn, traceparent);
     return null;
   }
 
+  /** Broker PubAck is transport acceptance, not device execution; reported state stays authoritative. */
   applyDevicePower(
     state: AppState,
-    dev: Device,
-    isOn: boolean,
-    source: string,
-    traceparent: string
+    _dev: Device,
+    _isOn: boolean,
+    _source: string,
+    _traceparent: string
   ): AppState {
-    if (isTuyaControlDevice(dev)) {
-      return state;
-    }
-    const ts = nowIso();
-    return {
-      ...state,
-      devices: state.devices,
-      microcontrollers: state.microcontrollers.map((m) =>
-        m.id !== dev.mcuId
-          ? m
-          : {
-              ...m,
-              pins: m.pins.map((p) =>
-                p.pin === dev.virtualPin ? { ...p, value: isOn, lastUpdated: ts } : p
-              ),
-            }
-      ),
-      activityLogs: [
-        makeLog({
-          deviceOrPlace: dev.name,
-          roomName: getRoomName(state, dev.roomId),
-          source,
-          sourceDetail: dev.commandTopic || dev.mqttTopic || dev.protocol.toUpperCase(),
-          statusLabel: isOn ? 'On' : 'Off',
-          badgeTone: isOn ? 'green' : 'neutral',
-          traceparent,
-        }),
-        ...state.activityLogs,
-      ].slice(0, 60),
-    };
+    return state;
   }
 
   schedulePendingTuyaReconciliation(userId: string): void {
@@ -762,16 +728,39 @@ export class WorkspaceRuntimeUseCases {
     if (!isSafeAutomationRule(rule)) return state;
     if (rule.action.type === 'device') {
       const dev = state.devices.find((d) => d.id === rule.action.targetId);
-      if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value && deviceSupportsPower(dev)) {
-        const core = this.getOwnedCoreClient(userId, dev.coreId || state.activeCoreId);
-        let outcome: TuyaControlOutcome | null = null;
-        if (core) {
-          outcome = await this.dispatchDeviceSwitch(core, dev, rule.action.value, traceparent).catch(() => null);
+      if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value) {
+        let command;
+        try {
+          command = resolvePowerCommand(dev);
+        } catch {
+          state = applyCommandFeedback(state, {
+            action: 'automation:test', submitted: 0, skipped: 1, failed: 0,
+            traceparent, details: [`${dev.name}: unsupported`],
+          }, dev.name);
+          command = undefined;
         }
-        if (outcome) {
-          state = applyTuyaCommandSubmission(state, dev.id, 'switch', rule.action.value, outcome);
-        } else if (!isTuyaControlDevice(dev)) {
-          state = this.applyDevicePower(state, dev, rule.action.value, 'Rule', traceparent);
+        if (command) {
+          const core = this.getOwnedCoreClient(userId, dev.coreId || state.activeCoreId);
+          let submitted = 0;
+          let failed = 0;
+          try {
+            if (!core) throw new AppError(409, 'Conflict', 'Core unavailable for device.', 'core-missing');
+            requireCommandCore(dev, core);
+            if (command.kind === 'tuya') {
+              const outcome: TuyaControlOutcome = await sendTuyaSwitchControl(core, dev, rule.action.value, traceparent);
+              state = applyTuyaCommandSubmission(state, dev.id, 'switch', rule.action.value, outcome);
+            } else {
+              await publishPowerCommand(core, command, rule.action.value, traceparent);
+              state = this.applyDevicePower(state, dev, rule.action.value, 'Rule', traceparent);
+            }
+            submitted = 1;
+          } catch {
+            failed = 1;
+          }
+          state = applyCommandFeedback(state, {
+            action: 'automation:test', submitted, skipped: 0, failed, traceparent,
+            ...(failed ? { details: [`${dev.name}: command failed`] } : {}),
+          }, dev.name);
         }
       }
     }

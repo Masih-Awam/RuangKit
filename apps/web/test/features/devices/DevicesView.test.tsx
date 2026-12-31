@@ -56,6 +56,7 @@ describe('src/components/views/DevicesView', () => {
           wattage: 12,
           level: 75,
           commandTopic: 'home/ceiling/set',
+          commandMapping: { power: 'state', level: 'brightness' },
           signalStrength: 88,
           lastSeen: '2026-01-10T10:00:00Z',
         },
@@ -204,7 +205,10 @@ describe('src/components/views/DevicesView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Ceiling Light' }));
     expect(onDeleteDevice).toHaveBeenCalledWith('d-light');
 
-    fireEvent.change(screen.getByRole('slider', { name: 'Ceiling Light level' }), { target: { value: '42' } });
+    const slider = screen.getByRole('slider', { name: 'Ceiling Light level' });
+    fireEvent.change(slider, { target: { value: '42' } });
+    expect(onSetDeviceLevel).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider);
     expect(onSetDeviceLevel).toHaveBeenCalledWith('d-light', 42);
 
     // Category filters remain local; global room filtering comes from the navbar prop.

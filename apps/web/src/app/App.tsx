@@ -405,6 +405,7 @@ export default function App() {
                   onRefreshCloudDevice={actions.refreshCloudDevice}
                   onSyncCloud={actions.syncCloud}
                   onOpenProvision={openProvision}
+                  commandResult={commandResult}
                   token={token}
                 />
               )}
@@ -484,6 +485,7 @@ export default function App() {
           onOpenCoreSettings={openEditCoreModal}
           onOpenMqttConnect={openMqttModal}
           onOpenHardwareHub={openHardwareHubFromProvision}
+          onRestoreDevice={actions.reimportDevice}
           onNotifyError={notifyFormError}
         />
         </LazyModal>

@@ -15,6 +15,7 @@ import type {
   Scene,
   VirtualPin,
 } from '@ruangkit/contracts';
+import { deviceSupportsPower } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import {
   getAccentStyle,
@@ -293,11 +294,7 @@ export const DashboardDeviceCard: React.FC<DashboardDeviceCardProps> = ({
   onToggleDevice,
 }) => {
   const Icon = getDeviceIcon(device);
-  const isControllable =
-    device.category === 'switches' ||
-    device.category === 'lighting' ||
-    Boolean(device.commandTopic) ||
-    Boolean(device.tuyaDeviceId);
+  const isControllable = deviceSupportsPower(device);
 
   return (
     <div className="rk-card h-full w-full p-4 flex flex-col justify-between gap-2.5 overflow-hidden">

@@ -6,16 +6,35 @@ export function toggleWorkspaceDeviceFavorite(state: AppState, deviceId: string)
   return { ...state, devices: state.devices.map((device) => device.id === deviceId ? { ...device, isFavorite: !device.isFavorite } : device) };
 }
 
+/** Deterministically disables stale automation/scene references while preserving unrelated refs and history. */
+export function pruneDeviceReferences(state: AppState, deviceId: string): AppState {
+  return {
+    ...state,
+    deviceGroups: state.deviceGroups.map((group) => ({
+      ...group,
+      deviceIds: group.deviceIds.filter((id) => id !== deviceId),
+    })),
+    automations: state.automations.map((rule) =>
+      rule.action?.targetId === deviceId || rule.trigger?.sourceId === deviceId
+        ? { ...rule, enabled: false }
+        : rule
+    ),
+    scenes: state.scenes.map((scene) => ({
+      ...scene,
+      actions: scene.actions.filter((action) =>
+        !(action.targetType === 'device' && action.targetId === deviceId)
+      ),
+    })),
+  };
+}
+
 export function removeWorkspaceDevice(state: AppState, deviceId: string): AppState {
   const target = state.devices.find((d) => d.id === deviceId);
   const removedKey = target ? deviceRemovalKey(target as Device) : '';
+  const pruned = pruneDeviceReferences(state, deviceId);
   return {
-    ...state,
-    devices: state.devices.filter((device) => device.id !== deviceId),
-    deviceGroups: state.deviceGroups.map((group) => ({ ...group, deviceIds: group.deviceIds.filter((id) => id !== deviceId) })),
-    automations: state.automations.map((rule) =>
-      rule.action?.targetId === deviceId ? { ...rule, enabled: false } : rule
-    ),
+    ...pruned,
+    devices: pruned.devices.filter((device) => device.id !== deviceId),
     removedDeviceKeys: removedKey
       ? Array.from(new Set([...(state.removedDeviceKeys || []), removedKey]))
       : state.removedDeviceKeys,
