@@ -64,7 +64,7 @@ describe('DashboardCustomizePanel', () => {
 
   it('validates and applies custom hero image URLs and reset', () => {
     const onSetHeroImage = vi.fn((url: string) =>
-      url.startsWith('https://') ? ({ ok: true } as const) : ({ ok: false, error: 'bad url' } as const)
+      url.startsWith('/') ? ({ ok: true } as const) : ({ ok: false, error: 'bad url' } as const)
     );
     const onResetHeroImage = vi.fn();
     renderPanel({ onSetHeroImage, onResetHeroImage, isCustomHeroImage: true });
@@ -82,14 +82,19 @@ describe('DashboardCustomizePanel', () => {
     fireEvent.change(input, { target: { value: 'https://example.com/room.jpg' } });
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.submit(input.closest('form')!);
-    expect(onSetHeroImage).toHaveBeenLastCalledWith('https://example.com/room.jpg');
+    expect(screen.getByRole('alert')).toHaveTextContent('Content Security Policy');
+    expect(onSetHeroImage).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: '/assets/room.jpg' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(onSetHeroImage).toHaveBeenLastCalledWith('/assets/room.jpg');
     expect(input).toHaveValue('');
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset Photo' }));
     expect(onResetHeroImage).toHaveBeenCalledTimes(1);
   });
 
-  it('validates uploaded hero images before reading them', () => {
+  it('validates uploaded hero images before reading them and rejects undecodable images', () => {
     class MockFileReader {
       result: string | null = null;
       onload: (() => void) | null = null;
@@ -99,7 +104,17 @@ describe('DashboardCustomizePanel', () => {
         this.onload?.();
       }
     }
+    let decodeSucceeds = true;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        if (decodeSucceeds) this.onload?.();
+        else this.onerror?.();
+      }
+    }
     vi.stubGlobal('FileReader', MockFileReader);
+    vi.stubGlobal('Image', MockImage);
     const onSetHeroImage = vi.fn(() => ({ ok: true as const }));
     renderPanel({ onSetHeroImage, heroImage: 'data:image/png;base64,PREV' });
     expect(screen.getByAltText('Hero photo preview')).toHaveAttribute(
@@ -128,6 +143,11 @@ describe('DashboardCustomizePanel', () => {
     fireEvent.change(input, { target: { files: [validFile] } });
     expect(onSetHeroImage).toHaveBeenCalledWith('data:image/png;base64,AAAA');
     expect(screen.queryByRole('alert')).toBeNull();
+
+    decodeSucceeds = false;
+    fireEvent.change(input, { target: { files: [validFile] } });
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not decode');
+    expect(onSetHeroImage).toHaveBeenCalledTimes(1);
   });
 
   it('offers explicit legacy import without auto-applying it', () => {
@@ -165,7 +185,14 @@ describe('DashboardCustomizePanel', () => {
         pending.push(this);
       }
     }
+    class SyncImage {
+      onload: (() => void) | null = null;
+      set src(_value: string) {
+        this.onload?.();
+      }
+    }
     vi.stubGlobal('FileReader', PendingFileReader);
+    vi.stubGlobal('Image', SyncImage);
     const onSetHeroImage = vi.fn(() => ({ ok: true as const }));
     const view = renderPanel({ onSetHeroImage });
     const input = screen.getByLabelText('Upload hero image');
@@ -205,7 +232,14 @@ describe('DashboardCustomizePanel', () => {
         this.onload?.();
       }
     }
+    class SyncImage {
+      onload: (() => void) | null = null;
+      set src(_value: string) {
+        this.onload?.();
+      }
+    }
     vi.stubGlobal('FileReader', MockFileReader);
+    vi.stubGlobal('Image', SyncImage);
     const onSetHeroImage = vi.fn(() => ({ ok: true as const }));
     render(
       <StrictMode>
@@ -251,9 +285,9 @@ describe('DashboardCustomizePanel', () => {
       target: { files: [new File(['image'], 'pending.png', { type: 'image/png' })] },
     });
     expect(screen.getByRole('status')).toHaveTextContent('Reading the selected image');
-    fireEvent.change(urlInput, { target: { value: 'https://example.com/applied.jpg' } });
+    fireEvent.change(urlInput, { target: { value: '/assets/applied.jpg' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply URL' }));
-    expect(onSetHeroImage).toHaveBeenCalledWith('https://example.com/applied.jpg');
+    expect(onSetHeroImage).toHaveBeenCalledWith('/assets/applied.jpg');
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByRole('button', { name: /Save/i })).toBeEnabled();
     act(() => {
