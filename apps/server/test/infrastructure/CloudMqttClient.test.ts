@@ -322,6 +322,26 @@ describe('server/infrastructure/CloudMqttClient', () => {
     u3();
     u4();
     bridge.close();
+    // Regression: telemetry without a valid packets array must not mark core presence
+    const fake2 = new FakeMqttClient();
+    const connectSpy2 = vi.spyOn(mqtt, 'connect').mockReturnValue(fake2 as unknown as mqtt.MqttClient);
+    const bridge2 = new CloudMqttClient({ allowLoopbackForTest: true });
+    await new Promise((r) => setTimeout(r, 10));
+    fake2.subscribeImpl = (_t, _o, cb) => cb?.(null);
+    await bridge2.configure({ brokerUrl: 'mqtts://b.test:8883', useSharedSub: false });
+    fake2.emit('connect');
+    expect(bridge2.getStatus().connectedCoreKeys).not.toContain('ghost_core');
+    fake2.emit('message', 'ruangkit/v1/cores/ghost_core/telemetry', Buffer.from(JSON.stringify({ notPackets: true })));
+    expect(bridge2.getStatus().connectedCoreKeys).not.toContain('ghost_core');
+    // valid empty packets marks presence
+    fake2.emit('message', 'ruangkit/v1/cores/ghost_core/telemetry', Buffer.from(JSON.stringify({ packets: [] })));
+    expect(bridge2.getStatus().connectedCoreKeys).toContain('ghost_core');
+    // close invalidates readiness/presence/status
+    bridge2.close();
+    expect(bridge2.getStatus().status).toBe('disconnected');
+    expect(bridge2.getStatus().connectedCoreKeys).not.toContain('ghost_core');
+    connectSpy2.mockRestore();
+    bridge2.close();
     db.close();
   });
 });

@@ -86,6 +86,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
   private readonly activeCoreKeys = new Map<string, boolean>();
   private subscriptionsReady = false;
+  private connectGeneration = 0;
   private readonly statusListeners = new Set<(status: CloudMqttBrokerState) => void>();
   private readonly telemetryListeners = new Set<
     (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void
@@ -295,9 +296,10 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     client.on('connect', () => {
       if (this.client !== client) return;
+      const generation = ++this.connectGeneration;
       const attemptSubscribe = (topics: string[], allowFallback: boolean): void => {
         client.subscribe(topics, { qos: 1 }, (err, granted) => {
-          if (this.client !== client) return;
+          if (this.client !== client || this.connectGeneration !== generation) return;
           if (subscriptionFailed(err, granted)) {
             if (allowFallback && useSharedSub) {
               const plainSubs = buildCloudMqttSubscriptions(clientGroup, false);
@@ -399,16 +401,17 @@ export class CloudMqttClient implements ICloudMqttBridge {
       if (typeof batch.coreKey === 'string' && batch.coreKey !== coreKey) {
         return;
       }
+      if (!Array.isArray(batch.packets)) {
+        return;
+      }
       const wasOnline = this.rememberActiveCore(coreKey, true);
       if (wasOnline !== true) {
         this.emitStatus({});
       }
-      if (Array.isArray(batch.packets)) {
-        const boundedBatch = batch.packets.length > MAX_CLOUD_TELEMETRY_PACKETS
+      const boundedBatch = batch.packets.length > MAX_CLOUD_TELEMETRY_PACKETS
           ? { ...batch, packets: batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS) }
           : batch;
         for (const l of this.telemetryListeners) l(coreKey, boundedBatch);
-      }
       return;
     }
 
