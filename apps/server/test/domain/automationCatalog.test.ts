@@ -108,6 +108,25 @@ describe('domain/automationCatalog - verified descriptors and validation', () =>
     // Offline devices yield unknown, never a cached/fake baseline.
     const offline = { ...state, devices: state.devices.map((d) => d.id === 'dev-dual' ? { ...d, online: false } : d) };
     expect(observeAutomationSource(offline, findAutomationSource(offline, 'device', 'dev-dual', 'power', '1')!)).toBeUndefined();
+
+    // Native ON/OFF and custom verified mapping labels normalize to boolean; unknown strings stay unknown.
+    const nativeState = {
+      ...state,
+      devices: state.devices.map((d) => d.id === 'dev-dual' ? {
+        ...d,
+        metrics: { ...d.metrics, switch_1: 'ON', switch_2: 'CLOSED' },
+        capabilities: d.capabilities?.map((c) => c.endpoint === '2'
+          ? { ...c, mapping: { property: 'switch_2', onValue: 'OPEN', offValue: 'CLOSED' } }
+          : c),
+      } : d),
+    };
+    expect(observeAutomationSource(nativeState, findAutomationSource(nativeState, 'device', 'dev-dual', 'power', '1')!)).toBe(true);
+    expect(observeAutomationSource(nativeState, findAutomationSource(nativeState, 'device', 'dev-dual', 'power', '2')!)).toBe(false);
+    const unknownNative = {
+      ...nativeState,
+      devices: nativeState.devices.map((d) => d.id === 'dev-dual' ? { ...d, metrics: { ...d.metrics, switch_1: 'FAULT' } } : d),
+    };
+    expect(observeAutomationSource(unknownNative, findAutomationSource(unknownNative, 'device', 'dev-dual', 'power', '1')!)).toBeUndefined();
   });
 
   it('rejects same-native-property multi-endpoint collisions and hides unsupported/structured functions', () => {

@@ -161,8 +161,19 @@ export function listUiSources(state: AppState): UiSource[] {
         const observedKey = observedKeyForCap(device, cap, readable);
         if (!observedKey) continue;
         const valueType = cap.valueType === 'boolean' ? 'boolean' : isNumericCap(cap) ? 'number' : 'string';
-        const currentValue = observedKey === 'isOn' ? device.isOn
+        const rawValue = observedKey === 'isOn' ? device.isOn
           : observedKey === 'level' ? device.level : scalarMetric(device.metrics, observedKey);
+        const on = typeof cap.mapping?.onValue === 'string' ? cap.mapping.onValue : 'ON';
+        const off = typeof cap.mapping?.offValue === 'string' ? cap.mapping.offValue : 'OFF';
+        let currentValue: Scalar | undefined = rawValue;
+        if (valueType === 'boolean' && rawValue !== undefined) {
+          if (typeof rawValue === 'string') {
+            currentValue = rawValue === 'true' || rawValue === '1' || rawValue === on
+              ? true : rawValue === 'false' || rawValue === '0' || rawValue === off ? false : undefined;
+          } else if (typeof rawValue === 'number') {
+            currentValue = rawValue !== 0;
+          }
+        }
         if (currentValue === undefined) continue;
         sources.push({
           id: `device:${device.id}:${cap.id}:${cap.endpoint ?? ''}`,

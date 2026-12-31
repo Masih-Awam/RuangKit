@@ -50,10 +50,11 @@ export async function evaluateObservationRules(
   userId: string,
   traceparent: string,
   deps: EvaluationDeps,
-  observedAtIso = nowIso()
+  observedAtIso = nowIso(),
+  coreId?: string
 ): Promise<AppState> {
   let state = after;
-  const evaluated: Array<{ id: string; conditionMet: boolean }> = [];
+  const evaluated: Array<{ id: string; conditionMet: boolean | undefined }> = [];
   for (const original of state.automations) {
     if (!original.enabled || !original.trigger || original.trigger.type === 'schedule') continue;
     const source = findAutomationSource(
@@ -61,18 +62,17 @@ export async function evaluateObservationRules(
       original.trigger.property ?? original.trigger.pin ?? '',
       original.trigger.endpoint
     );
-    if (!source || !original.trigger.operator || !deps.acceptFreshObservation(`${userId}:${original.id}:${source.id}`, observedAtIso)) {
-      // Unknown source or stale/replayed ingress must never establish a fake baseline or fire.
-      evaluated.push({ id: original.id, conditionMet: Boolean(original.conditionMet) });
-      continue;
-    }
+    // Only this exact source on the ingress Core may establish a baseline or advance its timestamp fence.
+    if (!source || !original.trigger.operator || (coreId && source.coreId !== coreId)) continue;
     const priorValue = observeAutomationSource(before, source);
     const currentValue = observeAutomationSource(state, source);
-    if (currentValue === undefined) continue; // Offline/unknown observation: no baseline, no dispatch.
+    if (currentValue === undefined) continue; // Offline/unknown observation: preserve baseline, no dispatch.
+    if (!deps.acceptFreshObservation(`${userId}:${original.id}:${source.id}`, observedAtIso)) continue;
     const met = compareCondition(currentValue, original.trigger.operator, original.trigger.threshold);
     const wasMet = original.conditionMet;
     evaluated.push({ id: original.id, conditionMet: met });
-    // First fresh observation after create/edit/enable/restart establishes baseline without dispatch.
+    // First fresh observation after create/edit/enable/restart establishes baseline without dispatch,
+    // even when the cached state already shows the same value.
     if (wasMet === undefined) continue;
     if (priorValue === undefined || priorValue === currentValue || wasMet === true || !met) continue;
     if (describeDefinitionIssue(state, original)) continue;

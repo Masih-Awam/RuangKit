@@ -13,7 +13,7 @@ import {
   findAutomationFunction,
   isIrBlasterDevice,
   isScalarValue,
-  MAX_AUTOMATION_ACTIONS,
+  MAX_SCENE_ACTIONS,
   type AutomationFunction,
   type ScalarValue,
   validateAutomationAction,
@@ -158,12 +158,12 @@ async function executeIrAction(
       { value: 'press', requestId }, traceparent
     );
     const status = response.data?.status;
-    if (status === 'failed' || status === 'timeout') {
+    if (status === 'failed') {
       outcome.failed += 1;
-      outcome.details.push(`${label}: ${status}`);
-    } else if (status === 'unknown') {
+      outcome.details.push(`${label}: failed`);
+    } else if (status === 'timeout' || status === 'unknown') {
       outcome.unknown += 1;
-      outcome.details.push(`${label}: unknown`);
+      outcome.details.push(`${label}: ${status}`);
     } else if (status) {
       outcome.submitted += 1;
     } else {
@@ -186,10 +186,12 @@ async function executeIrAction(
   return state;
 }
 
+/** Mirrors Core convert_to_device for Zigbee binary/numeric mappings; no invented on/off strings. */
 function nativeZigbeeValue(cap: TuyaMappedCapability, value: ScalarValue): unknown {
   if (typeof value === 'boolean') {
-    if (typeof cap.mapping?.onValue === 'string' && typeof cap.mapping?.offValue === 'string') {
-      return value ? cap.mapping.onValue : cap.mapping.offValue;
+    if (typeof cap.mapping?.onValue === 'string') {
+      const off = typeof cap.mapping?.offValue === 'string' ? cap.mapping.offValue : 'OFF';
+      return value ? cap.mapping.onValue : off;
     }
     return value;
   }
@@ -250,8 +252,9 @@ async function executeDeviceFunction(
         outcome.details.push(`${label}: no verified native property`);
         return state;
       }
-      const target = fn.endpoint ? `${device.ieeeAddress}/${fn.endpoint}` : device.ieeeAddress;
-      await core.sendZigbeeCommand(target, { [property]: nativeZigbeeValue(cap!, value) }, traceparent);
+      // Core Z2M dispatch uses bare IEEE + verified native mapping.property (e.g. state_l1),
+      // never an invented /endpoint path.
+      await core.sendZigbeeCommand(device.ieeeAddress, { [property]: nativeZigbeeValue(cap!, value) }, traceparent);
       outcome.submitted += 1;
       return state;
     }
@@ -312,7 +315,8 @@ export async function executeActionList(
     outcome.details.push('Recursive scene invocation blocked');
     return outcome;
   }
-  const actions = rawActions.slice(0, MAX_AUTOMATION_ACTIONS);
+  // Runtime ceiling matches the validated scene action limit (rules are bounded to 16 at save).
+  const actions = rawActions.slice(0, MAX_SCENE_ACTIONS);
   outcome.skipped += Math.max(0, rawActions.length - actions.length);
   let state = initialState;
   for (const raw of actions) {

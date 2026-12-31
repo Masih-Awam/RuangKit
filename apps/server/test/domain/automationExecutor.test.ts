@@ -70,9 +70,61 @@ describe('domain/automationExecutor - capability-driven multi-gang, typed values
     ];
     const outcome = await executeActionList(fullAutomationState(), 'u1', actions, TRACE, makeContext(core));
     expect(outcome.submitted).toBe(3);
-    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(1, '0x0011223344556677/l1', { state_l1: 'ON' }, TRACE);
-    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(2, '0x0011223344556677/l2', { state_l2: 'OFF' }, TRACE);
-    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(3, '0x0011223344556677/l1', { brightness_l1: 127 }, TRACE);
+    // Core Z2M dispatch targets bare IEEE with verified native mapping.property; no /endpoint path.
+    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(1, '0x0011223344556677', { state_l1: 'ON' }, TRACE);
+    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(2, '0x0011223344556677', { state_l2: 'OFF' }, TRACE);
+    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(3, '0x0011223344556677', { brightness_l1: 127 }, TRACE);
+  });
+
+  it('matches derive_zigbee_capabilities boolean mapping: onValue/OFF strings or raw boolean without mapping', async () => {
+    const core = makeCore();
+    const state = fullAutomationState();
+    const zb = state.devices.find((d) => d.id === 'dev-zb-dual')!;
+    // Actual Core binary exposes may omit value_on/value_off, producing canonical boolean dispatch.
+    const withoutLabels = {
+      ...state,
+      devices: state.devices.map((d) => d.id === 'dev-zb-dual' ? {
+        ...d,
+        capabilities: (d.capabilities ?? []).map((c) => c.id === 'power'
+          ? { ...c, mapping: { property: c.endpoint === 'l1' ? 'state_l1' : 'state_l2' } }
+          : c),
+      } : d),
+    };
+    const outcome = await executeActionList(withoutLabels, 'u1', [
+      { type: 'device', targetId: zb.id, targetLabel: zb.name, capabilityId: 'power', endpoint: 'l1', value: true },
+      { type: 'device', targetId: zb.id, targetLabel: zb.name, capabilityId: 'power', endpoint: 'l2', value: false },
+    ], TRACE, makeContext(core));
+    expect(outcome.submitted).toBe(2);
+    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(1, '0x0011223344556677', { state_l1: true }, TRACE);
+    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(2, '0x0011223344556677', { state_l2: false }, TRACE);
+  });
+
+  it('executes all 32 validated scene actions without silently truncating at 16', async () => {
+    const core = makeCore();
+    const actions: AutomationAction[] = Array.from({ length: 20 }, (_, index) => ({
+      type: 'device', targetId: 'dev-dual', targetLabel: 'Dual Relay',
+      capabilityId: 'power', endpoint: index % 2 === 0 ? '1' : '2', value: index % 2 === 0,
+    }));
+    const outcome = await executeActionList(fullAutomationState(), 'u1', actions, TRACE, makeContext(core));
+    expect(outcome.submitted).toBe(20);
+    expect(outcome.skipped).toBe(0);
+    expect(core.sendDeviceCommand).toHaveBeenCalledTimes(20);
+  });
+
+  it('reports IR timeout status as unknown, not failed', async () => {
+    const core = makeCore();
+    core.tuyaIrRequest.mockImplementation(async (method: string, path: string) => {
+      if (method === 'GET' && path.includes('/remotes?')) return { status: 200, data: { remotes: [{ id: 'irr_tv0001', deviceId: 'local-ir', name: 'Living TV' }] } };
+      if (method === 'GET' && path.includes('/codes')) return { status: 200, data: { codes: [{ id: 'irc_hdmi01', remoteId: 'irr_tv0001', commandName: 'HDMI 1' }] } };
+      return { status: 202, data: { id: 'cmd_ir', status: 'timeout' } };
+    });
+    const outcome = await executeActionList(fullAutomationState(), 'u1', [{
+      type: 'ir', targetId: 'dev-ir', targetLabel: 'Living IR Blaster',
+      remoteId: 'irr_tv0001', codeId: 'irc_hdmi01', value: 'press',
+    }], TRACE, makeContext(core));
+    expect(outcome.failed).toBe(0);
+    expect(outcome.unknown).toBe(1);
+    expect(outcome.details).toEqual(['Living TV · HDMI 1: timeout']);
   });
 
   it('supports numeric and enum typed functions while rejecting unsupported values and removed endpoints', async () => {

@@ -36,6 +36,9 @@ export interface AutomationSource {
   valueType: 'boolean' | 'number' | 'string';
   /** Exact observed field backing this endpoint/capability; undefined means unknown, never aggregated. */
   observedKey?: string;
+  /** Verified native on/off labels from Core mapping, used only to normalize observed values. */
+  onValue?: string;
+  offValue?: string;
   unit?: string;
   endpoint?: string;
   coreId?: string;
@@ -159,6 +162,8 @@ export function listAutomationSources(state: AppState): AutomationSource[] {
           secondaryLabel: secondaryDeviceLabel(device), roomId: device.roomId,
           property: cap.id, propertyLabel: functionLabel(cap, device), valueType,
           observedKey,
+          ...(typeof cap.mapping?.onValue === 'string' ? { onValue: cap.mapping.onValue } : {}),
+          ...(typeof cap.mapping?.offValue === 'string' ? { offValue: cap.mapping.offValue } : {}),
           ...(cap.unit ? { unit: cap.unit } : {}),
           ...(cap.endpoint ? { endpoint: cap.endpoint } : {}),
           coreId: device.coreId,
@@ -355,6 +360,20 @@ export function findAutomationSource(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** Normalizes a verified boolean capability's observed native value (Core convert_from_device semantics). */
+function normalizeObservedBoolean(
+  value: unknown,
+  onValue = 'ON',
+  offValue = 'OFF'
+): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value === 0 ? false : true;
+  if (typeof value !== 'string') return undefined;
+  if (value === 'true' || value === '1' || value === onValue) return true;
+  if (value === 'false' || value === '0' || value === offValue) return false;
+  return undefined;
+}
+
 /** Reads only fresh observed state; offline devices/pins and unknown endpoints yield undefined. */
 export function observeAutomationSource(state: AppState, source: AutomationSource): ScalarValue | undefined {
   if (source.targetType === 'virtualPin') {
@@ -370,6 +389,13 @@ export function observeAutomationSource(state: AppState, source: AutomationSourc
   if (source.observedKey === 'isOn') return device.isOn;
   if (source.observedKey === 'level') return device.level;
   const value = device.metrics?.[source.observedKey];
+  if (source.valueType === 'boolean') {
+    return normalizeObservedBoolean(value, source.onValue, source.offValue);
+  }
+  if (source.valueType === 'number' && typeof value === 'string' && value.trim() !== '') {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : undefined;
+  }
   return typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string'
     ? value : undefined;
 }
