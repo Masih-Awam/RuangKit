@@ -241,6 +241,7 @@ export default function App() {
               {activeTab === 'dashboard' && (
                 <DashboardView
                   state={state}
+                  accountId={user.id}
                   selectedRoomId={selectedRoomId}
                   onSelectRoom={setSelectedRoomId}
                   onOpenRoomManager={openRoomManager}

@@ -3,6 +3,7 @@ import type { NavTab } from '../../shared/navigation.ts';
 
 export interface DashboardViewProps {
   state: AppState;
+  accountId: string;
   selectedRoomId: string | 'all';
   onSelectRoom: (roomId: string | 'all') => void;
   onOpenRoomManager: () => void;

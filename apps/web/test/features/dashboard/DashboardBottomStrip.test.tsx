@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { DashboardBottomStrip } from '../../../src/features/dashboard/DashboardBottomStrip.tsx';
+import { createMockAppState } from '../../fixtures/mockAppState.ts';
+
+function renderStrip(overrides: Partial<React.ComponentProps<typeof DashboardBottomStrip>> = {}) {
+  const state = overrides.state ?? createMockAppState();
+  const props: React.ComponentProps<typeof DashboardBottomStrip> = {
+    state,
+    visibleWidgets: state.widgets,
+    editMode: false,
+    onNavigate: vi.fn(),
+    onRunScene: vi.fn(),
+    onOpenAddWidget: vi.fn(),
+    onRemoveWidget: vi.fn(),
+    onUpdateVirtualPin: vi.fn(),
+    ...overrides,
+  };
+  return { props, ...render(<DashboardBottomStrip {...props} />) };
+}
+
+describe('DashboardBottomStrip', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('runs scenes and virtual-pin controls in view mode without removal affordances', () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { props } = renderStrip();
+
+    expect(screen.getByText('Morning')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Living Relay' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
+    expect(props.onNavigate).toHaveBeenCalledWith('automations');
+    fireEvent.click(screen.getByRole('button', { name: /Morning/i }));
+    expect(props.onRunScene).toHaveBeenCalledWith('scn-1');
+    fireEvent.click(screen.getByRole('button', { name: /Pin Control/i }));
+    expect(props.onOpenAddWidget).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Living Relay' }));
+    expect(props.onUpdateVirtualPin).toHaveBeenCalledWith('mcu-1', 'V0', false);
+    fireEvent.change(screen.getByRole('slider', { name: 'Dimmer level' }), {
+      target: { value: '80' },
+    });
+    expect(props.onUpdateVirtualPin).toHaveBeenCalledWith('mcu-1', 'V1', 80);
+    fireEvent.click(screen.getByRole('button', { name: 'Activate Pulse Button' }));
+    expect(props.onUpdateVirtualPin).toHaveBeenCalledWith('mcu-1', 'V0', false);
+    expect(screen.getByRole('meter', { name: 'Room Temp' })).toHaveAttribute(
+      'aria-valuenow',
+      '24.5'
+    );
+    expect(screen.getByText('65 %')).toBeInTheDocument();
+    expect(screen.getAllByText('24.5 °C').length).toBeGreaterThan(0);
+  });
+
+  it('disables commands in edit mode while keeping explicit remove-with-confirm and Pin Control', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const { props } = renderStrip({ editMode: true });
+
+    expect(screen.getByRole('button', { name: 'Manage' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Morning/i })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Living Relay' })).toBeDisabled();
+    expect(screen.getByRole('slider', { name: 'Dimmer level' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Activate Pulse Button' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Pin Control/i })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Morning/i }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Living Relay' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Activate Pulse Button' }));
+    expect(props.onRunScene).not.toHaveBeenCalled();
+    expect(props.onUpdateVirtualPin).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dimmer' }));
+    expect(confirm).toHaveBeenCalledWith('Remove widget Dimmer? This action cannot be undone.');
+    expect(props.onRemoveWidget).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dimmer' }));
+    expect(props.onRemoveWidget).toHaveBeenCalledWith('wid-2');
+  });
+
+  it('shows empty states and handles missing MCU pins and missing button/slider bindings', () => {
+    const state = createMockAppState({
+      scenes: [],
+      widgets: [
+        { id: 'missing', title: 'Missing Pin Stat', type: 'value', mcuId: 'missing-mcu', virtualPin: 'V99', roomId: 'all', accent: 'coral' },
+        { id: 'bool-value', title: 'Bool Off', type: 'value', mcuId: 'mcu-1', virtualPin: 'V0', roomId: 'all', accent: 'purple' },
+        { id: 'unbound-slider', title: 'Unbound Slider', type: 'slider', mcuId: 'missing-mcu', virtualPin: 'V1', roomId: 'all', accent: 'blue' },
+        { id: 'unbound-button', title: 'Unbound Button', type: 'button', mcuId: 'missing-mcu', virtualPin: 'V0', roomId: 'all', accent: 'coral' },
+      ],
+    });
+    renderStrip({ state, visibleWidgets: state.widgets });
+    expect(screen.getByText('No scenes created yet.')).toBeInTheDocument();
+    expect(screen.getByText('Missing Pin Stat')).toBeInTheDocument();
+    expect(screen.getAllByText('--').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('slider', { name: 'Unbound Slider level' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Activate Unbound Button' })).toBeNull();
+    expect(screen.getByText('Bool Off')).toBeInTheDocument();
+  });
+
+  it('renders the no-widget empty state', () => {
+    const state = createMockAppState({ widgets: [] });
+    renderStrip({ state, visibleWidgets: [] });
+    expect(screen.getByText('No pinned telemetry widgets yet.')).toBeInTheDocument();
+    expect(screen.getByText('Morning')).toBeInTheDocument();
+  });
+});

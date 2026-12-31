@@ -1,59 +1,65 @@
-import React, { useRef, useState } from 'react';
-import { ImagePlus, Plus, RotateCcw, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ImagePlus, Plus, RotateCcw, Save, X } from 'lucide-react';
 import {
   MAX_HERO_IMAGE_BYTES,
   type DashboardCardId,
   type DashboardCardMeta,
-} from './useDashboardLayout.ts';
-
-interface RemoveCardButtonProps {
-  label: string;
-  onRemove: () => void;
-  className?: string;
-}
-
-export const RemoveCardButton: React.FC<RemoveCardButtonProps> = ({
-  label,
-  onRemove,
-  className = '',
-}) => (
-  <button
-    type="button"
-    onClick={(event) => {
-      event.stopPropagation();
-      onRemove();
-    }}
-    aria-label={`Remove ${label} card`}
-    title={`Remove ${label}`}
-    className={`w-7 h-7 rounded-full bg-[#FDE8E4] dark:bg-[#3B1B16] hover:bg-[#FAD2CB] text-[#C94127] dark:text-[#FCA5A5] flex items-center justify-center shrink-0 transition-colors z-20 ${className}`}
-  >
-    <X className="w-3.5 h-3.5" />
-  </button>
-);
+} from './dashboardLayoutModel.ts';
 
 interface DashboardCustomizePanelProps {
   hiddenCards: readonly DashboardCardMeta[];
   onShowCard: (cardId: DashboardCardId) => void;
-  onResetCards: () => void;
-  heroImage: string;
+  onResetLayout: () => void;
+  onAddWidget: () => void;
+  onSave: () => void;
+  onCancel: () => void;
+  isDirty: boolean;
+  saveError: string | null;
   isCustomHeroImage: boolean;
   onSetHeroImage: (url: string) => { ok: true } | { ok: false; error: string };
   onResetHeroImage: () => void;
-  onDone: () => void;
+  layoutControls?: React.ReactNode;
+  legacyImportAvailable?: boolean;
+  onImportLegacy?: () => void;
+  onDismissLegacy?: () => void;
 }
 
 export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = ({
   hiddenCards,
   onShowCard,
-  onResetCards,
+  onResetLayout,
+  onAddWidget,
+  onSave,
+  onCancel,
+  isDirty,
+  saveError,
   isCustomHeroImage,
   onSetHeroImage,
   onResetHeroImage,
-  onDone,
+  layoutControls,
+  legacyImportAvailable = false,
+  onImportLegacy,
+  onDismissLegacy,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const readGenerationRef = useRef(0);
+  const mountedRef = useRef(true);
   const [urlDraft, setUrlDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [isReading, setIsReading] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readGenerationRef.current += 1;
+    };
+  }, []);
+
+  const cancelPendingRead = () => {
+    readGenerationRef.current += 1;
+    setIsReading(false);
+  };
 
   const handleApplyUrl = (event: React.FormEvent) => {
     event.preventDefault();
@@ -62,6 +68,7 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
       setError(res.error);
       return;
     }
+    cancelPendingRead();
     setError(null);
     setUrlDraft('');
   };
@@ -70,6 +77,9 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    const generation = readGenerationRef.current + 1;
+    readGenerationRef.current = generation;
+    setIsReading(false);
     if (!file.type.startsWith('image/')) {
       setError('Please select a valid image file (PNG, JPG, or WebP).');
       return;
@@ -78,8 +88,11 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
       setError('Image must be 2 MB or smaller.');
       return;
     }
+    setIsReading(true);
     const reader = new FileReader();
     reader.onload = () => {
+      if (!mountedRef.current || generation !== readGenerationRef.current) return;
+      setIsReading(false);
       if (typeof reader.result !== 'string') {
         setError('Could not read the selected image.');
         return;
@@ -87,28 +100,40 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
       const res = onSetHeroImage(reader.result);
       setError(res.ok ? null : res.error);
     };
-    reader.onerror = () => setError('Could not read the selected image.');
+    reader.onerror = () => {
+      if (!mountedRef.current || generation !== readGenerationRef.current) return;
+      setIsReading(false);
+      setError('Could not read the selected image.');
+    };
     reader.readAsDataURL(file);
   };
 
   return (
     <section
-      aria-label="Customize dashboard layout"
+      aria-label="Edit dashboard"
       className="rk-card p-4 sm:p-5 space-y-4 border border-[#559129]/25 dark:border-[#8CE63C]/25"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
-            Customize Dashboard
-          </h2>
-          <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
-            Attach or remove cards and set a custom living space photo.
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
+              Edit Dashboard
+            </h2>
+            {isDirty && (
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-[#8E5400] dark:text-[#FCD34D]">
+                Unsaved changes
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[#6C796F] dark:text-[#98A69B] mt-0.5">
+            Drag cards by their handle, resize from the corner, or use the card controls. Changes
+            are kept as a draft until you press Save.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={onResetCards}
+            onClick={onResetLayout}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831]"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -116,13 +141,63 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
           </button>
           <button
             type="button"
-            onClick={onDone}
-            className="px-3.5 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-xs font-semibold"
+            onClick={onCancel}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#A8B8AC] text-xs font-semibold rk-pill-shadow hover:text-[#142217] dark:hover:text-white"
           >
-            Finish
+            <X className="w-3.5 h-3.5" />
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={isReading}
+            title={isReading ? 'Reading the selected image…' : undefined}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#559129] dark:bg-[#66AA35] text-white text-xs font-semibold hover:bg-[#487A23] dark:hover:bg-[#74B93E] disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Save className="w-3.5 h-3.5" />
+            Save
           </button>
         </div>
       </div>
+
+      {saveError && (
+        <p
+          role="alert"
+          className="rounded-2xl bg-[#FDE8E4] dark:bg-[#3B1B16] px-3.5 py-2.5 text-xs font-medium text-[#C94127] dark:text-[#FCA5A5]"
+        >
+          {saveError}
+        </p>
+      )}
+
+      {legacyImportAvailable && (
+        <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] p-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-[#8E5400] dark:text-[#FCD34D]">
+              Legacy dashboard settings found
+            </p>
+            <p className="text-[11px] text-[#8E5400] dark:text-[#FCD34D]/85">
+              This browser has older dashboard settings that are not linked to an account. Import
+              them for this account?
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onDismissLegacy}
+              className="px-3 py-1.5 rounded-full bg-white dark:bg-[#161E1A] text-[#556358] dark:text-[#A8B8AC] text-xs font-semibold rk-pill-shadow"
+            >
+              Not now
+            </button>
+            <button
+              type="button"
+              onClick={onImportLegacy}
+              className="px-3 py-1.5 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-xs font-semibold"
+            >
+              Import legacy settings
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Custom Hero Photo Controls */}
       <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-2.5">
@@ -151,6 +226,7 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
               <button
                 type="button"
                 onClick={() => {
+                  cancelPendingRead();
                   setError(null);
                   onResetHeroImage();
                 }}
@@ -181,6 +257,11 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
             Apply URL
           </button>
         </form>
+        {isReading && (
+          <p role="status" className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B]">
+            Reading the selected image…
+          </p>
+        )}
         {error && (
           <p role="alert" className="text-[11px] font-medium text-[#C94127] dark:text-[#FCA5A5]">
             {error}
@@ -188,14 +269,26 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
         )}
       </div>
 
-      {/* Add Back Hidden Cards */}
+      {layoutControls}
+
+      {/* Add Cards / Widgets */}
       <div className="space-y-2">
-        <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
-          Hidden Cards ({hiddenCards.length})
-        </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
+            Add Card ({hiddenCards.length} hidden)
+          </span>
+          <button
+            type="button"
+            onClick={onAddWidget}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] hover:bg-[#DDE6DF] dark:hover:bg-[#2C3831] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5 text-[#559129] dark:text-[#8CE63C]" />
+            Add Widget
+          </button>
+        </div>
         {hiddenCards.length === 0 ? (
           <p className="text-xs text-[#6C796F] dark:text-[#98A69B]">
-            All cards are currently visible. Click the × button on any card to detach it.
+            All cards are currently visible. Use the remove button on a card to hide it.
           </p>
         ) : (
           <div className="flex flex-wrap gap-2">
