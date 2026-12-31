@@ -1,33 +1,55 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Cloud, Eye, EyeOff, Lock, Server, User, X } from 'lucide-react';
 import type { ActivityLog, CloudMqttBrokerState } from '@ruangkit/contracts';
 import { validateBrokerUrl } from '../../shared/utils/secureUrls.ts';
+import {
+  COMMAND_PENDING_TIMEOUT_MS,
+  type WsCommandResult,
+  type WsConnectionStatus,
+} from './types.ts';
+
+type CloudMqttPayload = {
+  brokerUrl: string;
+  username?: string;
+  password?: string;
+  clearCredentials?: boolean;
+  clientGroup?: string;
+  useSharedSub?: boolean;
+};
 
 interface MqttConnectModalProps {
   open: boolean;
   cloudMqtt?: CloudMqttBrokerState;
   activityLogs?: readonly ActivityLog[];
+  commandResult?: WsCommandResult | null;
+  wsStatus?: WsConnectionStatus;
   onClose: () => void;
-  onConfigureCloud: (payload: {
-    brokerUrl: string;
-    username?: string;
-    password?: string;
-    clearCredentials?: boolean;
-    clientGroup?: string;
-    useSharedSub?: boolean;
-  }) => void;
+  onConfigureCloud: (payload: CloudMqttPayload) => string | undefined;
   onNotifyError: (title: string, message?: string) => void;
 }
 
 type SubmitFeedback =
   | { kind: 'idle' }
-  | { kind: 'pending'; prevLogId?: string; prevError?: string; submittedAt: number }
-  | { kind: 'saved'; message: string; tone: 'success' | 'warning' | 'error' };
+  | {
+      kind: 'pending';
+      payload: CloudMqttPayload;
+      traceparent?: string;
+      prevResultSeq: number;
+      submittedAt: number;
+    }
+  | {
+      kind: 'saved';
+      message: string;
+      tone: 'success' | 'warning' | 'error';
+      canRetry: boolean;
+    };
 
 export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
   open,
   cloudMqtt,
   activityLogs = [],
+  commandResult = null,
+  wsStatus = 'open',
   onClose,
   onConfigureCloud,
   onNotifyError,
@@ -41,13 +63,17 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
   const [useSharedSub, setUseSharedSub] = useState(true);
   const [error, setError] = useState('');
   const [submitState, setSubmitState] = useState<SubmitFeedback>({ kind: 'idle' });
-
-  const latestBrokerLog = activityLogs.find(
-    (entry) => entry.deviceOrPlace === 'Cloud MQTT Broker'
-  );
+  const initializedRef = useRef(false);
+  const lastPayloadRef = useRef<CloudMqttPayload | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedRef.current = false;
+      return;
+    }
+    if (initializedRef.current) return;
+    initializedRef.current = true;
+    lastPayloadRef.current = null;
     setCloudUrl(cloudMqtt?.brokerUrl || '');
     setClientGroup(cloudMqtt?.clientGroup || 'ruangkit-cloud');
     setUseSharedSub(cloudMqtt?.useSharedSub ?? true);
@@ -56,43 +82,138 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
     setClearCredentials(false);
     setShowPass(false);
     setSubmitState({ kind: 'idle' });
-  }, [open, cloudMqtt?.brokerUrl, cloudMqtt?.clientGroup, cloudMqtt?.useSharedSub]);
+  }, [open, cloudMqtt]);
 
   useEffect(() => {
-    if (!open || submitState.kind !== 'pending') return;
-    if (cloudMqtt?.error && cloudMqtt.error !== submitState.prevError) {
-      setSubmitState({ kind: 'saved', message: cloudMqtt.error, tone: 'error' });
+    if (!open) return;
+    setCloudUrl(cloudMqtt?.brokerUrl || '');
+    setClientGroup(cloudMqtt?.clientGroup || 'ruangkit-cloud');
+    setUseSharedSub(cloudMqtt?.useSharedSub ?? true);
+  }, [open, cloudMqtt?.brokerUrl, cloudMqtt?.clientGroup, cloudMqtt?.useSharedSub]);
+
+  const pendingSubmittedAt =
+    submitState.kind === 'pending' ? submitState.submittedAt : null;
+
+  useEffect(() => {
+    if (pendingSubmittedAt === null) return;
+    const timer = window.setTimeout(() => {
+      setSubmitState((prev) =>
+        prev.kind === 'pending' && prev.submittedAt === pendingSubmittedAt
+          ? {
+              kind: 'saved',
+              message:
+                'Request timed out before the server confirmed. Broker settings may not have been saved. Retry or refresh before trying again.',
+              tone: 'error',
+              canRetry: true,
+            }
+          : prev
+      );
+    }, COMMAND_PENDING_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [pendingSubmittedAt]);
+
+  useEffect(() => {
+    if (wsStatus === 'open') return;
+    setSubmitState((prev) =>
+      prev.kind === 'pending'
+        ? {
+            kind: 'saved',
+            message:
+              'Connection lost before the server confirmed the broker change. Reconnect and retry.',
+            tone: 'error',
+            canRetry: true,
+          }
+        : prev
+    );
+  }, [wsStatus]);
+
+  useEffect(() => {
+    if (!open || submitState.kind !== 'pending' || !commandResult) return;
+    const pending = submitState;
+    const matches =
+      commandResult.seq > pending.prevResultSeq &&
+      commandResult.action === 'cloud-mqtt:configure' &&
+      (!pending.traceparent || commandResult.traceparent === pending.traceparent);
+    if (!matches) return;
+
+    if (!commandResult.ok) {
+      setSubmitState({
+        kind: 'saved',
+        message:
+          commandResult.problem?.detail ||
+          commandResult.problem?.title ||
+          'Server rejected broker settings.',
+        tone: 'error',
+        canRetry: true,
+      });
       return;
     }
-    if (latestBrokerLog && latestBrokerLog.id !== submitState.prevLogId) {
-      if (latestBrokerLog.badgeTone === 'red') {
+
+    const matchedLog = pending.traceparent
+      ? activityLogs.find(
+          (entry) =>
+            entry.traceparent === pending.traceparent &&
+            entry.deviceOrPlace === 'Cloud MQTT Broker'
+        )
+      : undefined;
+    if (matchedLog) {
+      if (matchedLog.badgeTone === 'red') {
         setSubmitState({
           kind: 'saved',
-          message: latestBrokerLog.statusLabel,
+          message: matchedLog.statusLabel,
           tone: 'error',
+          canRetry: true,
         });
-      } else if (latestBrokerLog.badgeTone === 'yellow') {
+        return;
+      }
+      if (matchedLog.badgeTone === 'yellow') {
         setSubmitState({
           kind: 'saved',
-          message: `${latestBrokerLog.statusLabel}. Broker config saved, but some Cores failed to sync.`,
+          message: `${matchedLog.statusLabel}. Broker config saved, but some Cores failed to sync.`,
           tone: 'warning',
+          canRetry: false,
         });
-      } else if (cloudMqtt?.status === 'connected') {
+        return;
+      }
+      if (cloudMqtt?.status === 'connected') {
         setSubmitState({
           kind: 'saved',
           message: 'Broker connected.',
           tone: 'success',
+          canRetry: false,
         });
-      } else {
-        const liveStatus = cloudMqtt?.status || 'unconfigured';
-        setSubmitState({
-          kind: 'saved',
-          message: `Settings saved (${latestBrokerLog.statusLabel}). Live status: ${liveStatus}.`,
-          tone: 'success',
-        });
+        return;
       }
+      const liveStatus = cloudMqtt?.status || 'unconfigured';
+      setSubmitState({
+        kind: 'saved',
+        message: `Settings saved (${matchedLog.statusLabel}). Live status: ${liveStatus}.`,
+        tone: 'success',
+        canRetry: false,
+      });
+      return;
     }
-  }, [cloudMqtt?.error, cloudMqtt?.status, latestBrokerLog, open, submitState]);
+
+    if (cloudMqtt?.status === 'error') {
+      setSubmitState({
+        kind: 'saved',
+        message: cloudMqtt.error || 'Broker error.',
+        tone: 'error',
+        canRetry: true,
+      });
+      return;
+    }
+    const liveStatus = cloudMqtt?.status || 'unconfigured';
+    setSubmitState({
+      kind: 'saved',
+      message:
+        liveStatus === 'connected'
+          ? 'Broker connected.'
+          : `Settings saved. Live status: ${liveStatus}.`,
+      tone: 'success',
+      canRetry: false,
+    });
+  }, [activityLogs, cloudMqtt?.error, cloudMqtt?.status, commandResult, open, submitState]);
 
   useEffect(() => {
     if (!open) return;
@@ -105,8 +226,35 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
 
   if (!open) return null;
 
+  const submitPayload = (payload: CloudMqttPayload) => {
+    lastPayloadRef.current = payload;
+    if (wsStatus !== 'open') {
+      setSubmitState({
+        kind: 'saved',
+        message: 'Not connected to server. Reconnect before saving broker settings, then retry.',
+        tone: 'error',
+        canRetry: true,
+      });
+      return;
+    }
+    const prevResultSeq = commandResult?.seq ?? 0;
+    const traceparent = onConfigureCloud(payload);
+    setSubmitState({
+      kind: 'pending',
+      payload,
+      traceparent,
+      prevResultSeq,
+      submittedAt: Date.now(),
+    });
+  };
+
+  const retryLastPayload = () => {
+    if (lastPayloadRef.current) submitPayload(lastPayloadRef.current);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitState.kind === 'pending') return;
     const clean = cloudUrl.trim();
     if (!clean) {
       setError('Cloud Broker URL required.');
@@ -124,13 +272,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
       return;
     }
     setError('');
-    setSubmitState({
-      kind: 'pending',
-      prevLogId: latestBrokerLog?.id,
-      prevError: cloudMqtt?.error,
-      submittedAt: Date.now(),
-    });
-    onConfigureCloud({
+    submitPayload({
       brokerUrl: validation.url,
       username: clearCredentials ? undefined : cloudUser.trim() || undefined,
       password: clearCredentials ? undefined : cloudPass || undefined,
@@ -374,6 +516,15 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
           >
             {submitState.kind === 'pending' ? 'Saving…' : 'Save Cloud Broker'}
           </button>
+          {submitState.kind === 'saved' && submitState.canRetry && lastPayloadRef.current && (
+            <button
+              type="button"
+              onClick={retryLastPayload}
+              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+            >
+              Retry
+            </button>
+          )}
           {submitState.kind === 'saved' && (
             <button
               type="button"

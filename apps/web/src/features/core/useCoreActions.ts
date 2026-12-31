@@ -8,7 +8,7 @@ import {
 import type { ToastItem } from '../../shared/ui/ToastContainer.tsx';
 
 export interface CoreActionDeps {
-  send: (action: WsClientAction, data?: Record<string, unknown>) => void;
+  send: (action: WsClientAction, data?: Record<string, unknown>) => string | undefined;
   tokenRef: { current: string | null };
   handleUnauthorized: () => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;

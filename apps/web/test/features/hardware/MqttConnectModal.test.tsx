@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { MqttConnectModal } from '../../../src/features/hardware/MqttConnectModal.tsx';
+import { COMMAND_PENDING_TIMEOUT_MS } from '../../../src/features/hardware/types.ts';
 
 describe('src/components/modals/MqttConnectModal', () => {
   it('validates broker URL, toggles password visibility, and submits configuration', () => {
@@ -91,6 +92,32 @@ describe('src/components/modals/MqttConnectModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('status')).toHaveTextContent(/Saving broker settings/i);
 
+    // Resolve the first pending submit so the form can submit again.
+    rerender(
+      <MqttConnectModal
+        open={true}
+        cloudMqtt={{
+          status: 'error',
+          brokerUrl: '',
+          usernameSet: false,
+          clientGroup: '',
+          useSharedSub: false,
+          connectedCoreKeys: ['k1'],
+          messageCount: 0,
+          error: 'Broker auth failed',
+        }}
+        commandResult={{
+          seq: 1,
+          action: 'cloud-mqtt:configure',
+          traceparent: '',
+          ok: true,
+        }}
+        onClose={onClose}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={onNotifyError}
+      />
+    );
+
     // Submit with blank optional user/pass/group
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('$share Group'), { target: { value: '' } });
@@ -104,21 +131,22 @@ describe('src/components/modals/MqttConnectModal', () => {
     });
   });
 
-  it('shows propagation warning when server logs yellow badge after saving broker settings', () => {
+  it('shows propagation warning only for the matching broker command acknowledgement', () => {
     const onClose = vi.fn();
-    const onConfigureCloud = vi.fn();
+    const onConfigureCloud = vi.fn().mockReturnValue('tp-mqtt-warn-1');
+    const cloudMqtt = {
+      status: 'disconnected' as const,
+      brokerUrl: 'mqtts://broker.emqx.io:8883',
+      usernameSet: false,
+      clientGroup: 'ruangkit-cloud',
+      useSharedSub: true,
+      connectedCoreKeys: [],
+      messageCount: 0,
+    };
     const { rerender } = render(
       <MqttConnectModal
         open
-        cloudMqtt={{
-          status: 'disconnected',
-          brokerUrl: 'mqtts://broker.emqx.io:8883',
-          usernameSet: false,
-          clientGroup: 'ruangkit-cloud',
-          useSharedSub: true,
-          connectedCoreKeys: [],
-          messageCount: 0,
-        }}
+        cloudMqtt={cloudMqtt}
         activityLogs={[]}
         onClose={onClose}
         onConfigureCloud={onConfigureCloud}
@@ -129,30 +157,42 @@ describe('src/components/modals/MqttConnectModal', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server response/i);
     expect(onClose).not.toHaveBeenCalled();
 
+    const yellowLog = {
+      id: 'log-warn-1',
+      timestamp: new Date().toISOString(),
+      deviceOrPlace: 'Cloud MQTT Broker',
+      roomName: 'System',
+      source: 'Admin',
+      sourceDetail: 'mqtts://broker.emqx.io:8883',
+      statusLabel: 'Configured (1 Core sync failed)',
+      badgeTone: 'yellow' as const,
+      traceparent: 'tp-mqtt-warn-1',
+    };
+
+    // Unrelated activity must not resolve a pending broker submit.
     rerender(
       <MqttConnectModal
         open
-        cloudMqtt={{
-          status: 'disconnected',
-          brokerUrl: 'mqtts://broker.emqx.io:8883',
-          usernameSet: false,
-          clientGroup: 'ruangkit-cloud',
-          useSharedSub: true,
-          connectedCoreKeys: [],
-          messageCount: 0,
+        cloudMqtt={cloudMqtt}
+        activityLogs={[{ ...yellowLog, id: 'log-unrelated', traceparent: 'tp-other' }]}
+        onClose={onClose}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server response/i);
+
+    rerender(
+      <MqttConnectModal
+        open
+        cloudMqtt={cloudMqtt}
+        activityLogs={[yellowLog]}
+        commandResult={{
+          seq: 1,
+          action: 'cloud-mqtt:configure',
+          traceparent: 'tp-mqtt-warn-1',
+          ok: true,
         }}
-        activityLogs={[
-          {
-            id: 'log-warn-1',
-            timestamp: new Date().toISOString(),
-            deviceOrPlace: 'Cloud MQTT Broker',
-            roomName: 'System',
-            source: 'Admin',
-            sourceDetail: 'mqtts://broker.emqx.io:8883',
-            statusLabel: 'Configured (1 Core sync failed)',
-            badgeTone: 'yellow',
-          },
-        ]}
         onClose={onClose}
         onConfigureCloud={onConfigureCloud}
         onNotifyError={vi.fn()}
@@ -162,6 +202,180 @@ describe('src/components/modals/MqttConnectModal', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/some Cores failed to sync/i);
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores unrelated activity and keeps pending/result across broker settings updates', () => {
+    const onConfigureCloud = vi.fn().mockReturnValue('tp-mqtt-a');
+    const cloudMqtt = {
+      status: 'disconnected' as const,
+      brokerUrl: 'mqtts://broker.emqx.io:8883',
+      usernameSet: false,
+      clientGroup: 'ruangkit-cloud',
+      useSharedSub: true,
+      connectedCoreKeys: [],
+      messageCount: 0,
+    };
+    const unrelatedLog = {
+      id: 'log-unrelated',
+      timestamp: new Date().toISOString(),
+      deviceOrPlace: 'Cloud MQTT Broker',
+      roomName: 'System',
+      source: 'Admin',
+      sourceDetail: 'mqtts://other.example.com:8883',
+      statusLabel: 'Broker Error',
+      badgeTone: 'red' as const,
+      traceparent: 'tp-unrelated',
+    };
+    const { rerender } = render(
+      <MqttConnectModal
+        open
+        cloudMqtt={cloudMqtt}
+        activityLogs={[]}
+        onClose={vi.fn()}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    fireEvent.submit(screen.getByRole('button', { name: 'Save Cloud Broker' }).closest('form')!);
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server response/i);
+
+    rerender(
+      <MqttConnectModal
+        open
+        cloudMqtt={{ ...cloudMqtt, brokerUrl: 'mqtts://changed.example.com:8883' }}
+        activityLogs={[unrelatedLog]}
+        onClose={vi.fn()}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server response/i);
+    expect(screen.queryByText('Broker Error')).toBeNull();
+
+    rerender(
+      <MqttConnectModal
+        open
+        cloudMqtt={{ ...cloudMqtt, brokerUrl: 'mqtts://changed.example.com:8883' }}
+        activityLogs={[
+          {
+            ...unrelatedLog,
+            id: 'log-ok',
+            traceparent: 'tp-mqtt-a',
+            statusLabel: 'Configured',
+            badgeTone: 'green',
+          },
+        ]}
+        commandResult={{
+          seq: 1,
+          action: 'cloud-mqtt:configure',
+          traceparent: 'tp-mqtt-a',
+          ok: true,
+        }}
+        onClose={vi.fn()}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Settings saved/i);
+
+    rerender(
+      <MqttConnectModal
+        open
+        cloudMqtt={{
+          ...cloudMqtt,
+          brokerUrl: 'mqtts://third.example.com:8883',
+          clientGroup: 'third-group',
+          useSharedSub: false,
+        }}
+        activityLogs={[
+          {
+            ...unrelatedLog,
+            id: 'log-related',
+            traceparent: 'tp-mqtt-a',
+            statusLabel: 'Configured',
+            badgeTone: 'green',
+          },
+        ]}
+        commandResult={{
+          seq: 1,
+          action: 'cloud-mqtt:configure',
+          traceparent: 'tp-mqtt-a',
+          ok: true,
+        }}
+        onClose={vi.fn()}
+        onConfigureCloud={onConfigureCloud}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Settings saved/i);
+    expect(screen.queryByRole('status')).not.toHaveTextContent(/Waiting for server response/i);
+  });
+
+  it('bounds pending submits with timeout, retry, disconnect, and server rejection feedback', () => {
+    vi.useFakeTimers();
+    const onConfigureCloud = vi
+      .fn()
+      .mockReturnValueOnce('tp-mqtt-1')
+      .mockReturnValueOnce('tp-mqtt-2')
+      .mockReturnValueOnce('tp-mqtt-3');
+    const baseProps = {
+      open: true,
+      cloudMqtt: {
+        status: 'unconfigured' as const,
+        brokerUrl: '',
+        usernameSet: false,
+        clientGroup: 'ruangkit-cloud',
+        useSharedSub: true,
+        connectedCoreKeys: [],
+        messageCount: 0,
+      },
+      onClose: vi.fn(),
+      onConfigureCloud,
+      onNotifyError: vi.fn(),
+    };
+    const { rerender } = render(<MqttConnectModal {...baseProps} wsStatus="open" />);
+    fireEvent.change(screen.getByLabelText('Cloud Broker URL'), {
+      target: { value: 'mqtts://broker.emqx.io:8883' },
+    });
+    fireEvent.submit(screen.getByRole('button', { name: 'Save Cloud Broker' }).closest('form')!);
+    expect(onConfigureCloud).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server response/i);
+
+    act(() => {
+      vi.advanceTimersByTime(COMMAND_PENDING_TIMEOUT_MS);
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/timed out/i);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onConfigureCloud).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server response/i);
+
+    rerender(<MqttConnectModal {...baseProps} wsStatus="closed" />);
+    expect(screen.getByRole('alert')).toHaveTextContent(/Connection lost/i);
+
+    rerender(<MqttConnectModal {...baseProps} wsStatus="open" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onConfigureCloud).toHaveBeenCalledTimes(3);
+    rerender(
+      <MqttConnectModal
+        {...baseProps}
+        wsStatus="open"
+        commandResult={{
+          seq: 1,
+          action: 'cloud-mqtt:configure',
+          traceparent: 'tp-mqtt-3',
+          ok: false,
+          problem: {
+            type: 'https://ruangkit.io/problems/validation-error',
+            title: 'Validation',
+            status: 422,
+            detail: 'Broker URL rejected by server.',
+          },
+        }}
+      />
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Broker URL rejected by server.');
+    vi.useRealTimers();
   });
 
   it('warns and requires explicit confirmation before sending credentials over cleartext MQTT', () => {
