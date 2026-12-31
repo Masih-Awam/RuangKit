@@ -7,7 +7,7 @@ permissions: {}
 
 jobs:
   home-assistant:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -16,18 +16,18 @@ jobs:
       RUANGKIT_CORE_PROVENANCE: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core.provenance.json
       RUANGKIT_CORE_PROFILE: debug
       RUANGKIT_CORE_FEATURES: ""
-      RUANGKIT_MOSQUITTO_IMAGE: docker.io/library/eclipse-mosquitto@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+      RUANGKIT_MOSQUITTO_IMAGE: docker.io/library/eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
       RUANGKIT_HOMEASSISTANT_IMAGE: ghcr.io/home-assistant/home-assistant@sha256:5501371073e240d0577c82c5558e1020849de6b9d33547cdffd06983b68d5bdc
     steps:
       - name: Checkout source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: "22"
+          node-version: "26"
           cache: npm
 
       - name: Install Rust stable

@@ -15,12 +15,12 @@ env:
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
       - name: Checkout tagged source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           persist-credentials: false
@@ -31,9 +31,9 @@ jobs:
           rustup default stable
 
       - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: "22"
+          node-version: "26"
           cache: npm
 
       - name: Install Node dependencies
@@ -59,12 +59,12 @@ jobs:
           cargo audit
 
   verify-windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     permissions:
       contents: read
     steps:
       - name: Checkout tagged source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           persist-credentials: false
@@ -84,7 +84,7 @@ jobs:
 
   trust-anchor:
     needs: [verify, verify-windows]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     outputs:
@@ -96,7 +96,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - name: Checkout tagged source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.release_tag || github.ref }}
           persist-credentials: false
@@ -140,32 +140,32 @@ jobs:
           - os: linux
             arch: amd64
             target: x86_64-unknown-linux-musl
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             binary: ruangkit-core-linux-amd64
           - os: linux
             arch: arm64
             target: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             binary: ruangkit-core-linux-arm64
           - os: darwin
             arch: amd64
             target: x86_64-apple-darwin
-            runner: macos-14
+            runner: macos-26
             binary: ruangkit-core-darwin-amd64
           - os: darwin
             arch: arm64
             target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-26
             binary: ruangkit-core-darwin-arm64
           - os: windows
             arch: amd64
             target: x86_64-pc-windows-msvc
-            runner: windows-latest
+            runner: windows-2025
             binary: ruangkit-core-windows-amd64.exe
           - os: windows
             arch: arm64
             target: aarch64-pc-windows-msvc
-            runner: windows-latest
+            runner: windows-2025
             binary: ruangkit-core-windows-arm64.exe
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -174,7 +174,7 @@ jobs:
       CORE_SIGNING_PUBLIC_KEY: ${{ needs.trust-anchor.outputs.public_key }}
     steps:
       - name: Checkout tagged source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.trust-anchor.outputs.release_tag }}
           persist-credentials: false
@@ -230,7 +230,7 @@ jobs:
           rm -rf "$PACKAGE_ROOT"
 
       - name: Upload platform artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: core-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
@@ -239,7 +239,7 @@ jobs:
 
   publish:
     needs: [trust-anchor, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       id-token: write
@@ -249,13 +249,13 @@ jobs:
       RELEASE_TAG: ${{ needs.trust-anchor.outputs.release_tag }}
     steps:
       - name: Checkout tagged source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.trust-anchor.outputs.release_tag }}
           persist-credentials: false
 
       - name: Download matrix artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: core-*
           path: dist
@@ -292,13 +292,13 @@ jobs:
           sha256sum --check SHA256SUMS
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@fb28c2b6339dcd94da6e4cbcbc5e888961f6f8c3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
 
       - name: Sign checksums with Cosign
         run: cosign sign-blob --yes --bundle dist/SHA256SUMS.cosign.bundle dist/SHA256SUMS
 
       - name: Attest release provenance
-        uses: actions/attest-build-provenance@db473fddc028af60658334401dc6fa3ffd8669fd
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: dist/*
 
