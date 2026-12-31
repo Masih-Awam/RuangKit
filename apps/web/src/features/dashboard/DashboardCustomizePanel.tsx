@@ -65,8 +65,26 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
     setIsReading(false);
   };
 
+  const isExternalHttpUrl = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('data:image/')) return false;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      return typeof window !== 'undefined' && parsed.origin !== window.location.origin;
+    } catch {
+      return false;
+    }
+  };
+
   const handleApplyUrl = (event: React.FormEvent) => {
     event.preventDefault();
+    if (isExternalHttpUrl(urlDraft)) {
+      setError(
+        'External image URLs are blocked by Content Security Policy. Upload a JPG, PNG, or WebP file, or use a local path (/...).'
+      );
+      return;
+    }
     const res = onSetHeroImage(urlDraft);
     if (!res.ok) {
       setError(res.error);
@@ -94,13 +112,25 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
     const reader = new FileReader();
     reader.onload = () => {
       if (!mountedRef.current || generation !== readGenerationRef.current) return;
-      setIsReading(false);
       if (typeof reader.result !== 'string') {
+        setIsReading(false);
         setError('Could not read the selected image.');
         return;
       }
-      const res = onSetHeroImage(reader.result);
-      setError(res.ok ? null : res.error);
+      const dataUrl = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        if (!mountedRef.current || generation !== readGenerationRef.current) return;
+        setIsReading(false);
+        const res = onSetHeroImage(dataUrl);
+        setError(res.ok ? null : res.error);
+      };
+      img.onerror = () => {
+        if (!mountedRef.current || generation !== readGenerationRef.current) return;
+        setIsReading(false);
+        setError('Could not decode the selected image. Your previous photo was kept.');
+      };
+      img.src = dataUrl;
     };
     reader.onerror = () => {
       if (!mountedRef.current || generation !== readGenerationRef.current) return;

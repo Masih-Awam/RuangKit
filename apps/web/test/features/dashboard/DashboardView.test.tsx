@@ -315,12 +315,12 @@ describe('DashboardView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Increase Home Climate Hero size' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove Air CO₂ card' }));
     fireEvent.change(screen.getByLabelText('Custom hero image URL'), {
-      target: { value: 'https://example.com/my-hero.jpg' },
+      target: { value: '/assets/my-hero.jpg' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Apply URL' }));
     expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute(
       'src',
-      'https://example.com/my-hero.jpg'
+      '/assets/my-hero.jpg'
     );
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
@@ -338,7 +338,7 @@ describe('DashboardView', () => {
       layouts: { lg: Array<{ i: string; x: number; y: number; w: number; h: number }> };
     };
     expect(saved.visibleCards).not.toContain('air_co2');
-    expect(saved.heroImage).toBe('https://example.com/my-hero.jpg');
+    expect(saved.heroImage).toBe('/assets/my-hero.jpg');
     const savedHero = saved.layouts.lg.find((item) => item.i === 'hero')!;
     expect(savedHero.x).toBeGreaterThan(0);
     expect(savedHero.h).toBeGreaterThan(10);
@@ -352,7 +352,7 @@ describe('DashboardView', () => {
     expect(reload.container.querySelector('[data-dashboard-card="air_co2"]')).toBeNull();
     expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute(
       'src',
-      'https://example.com/my-hero.jpg'
+      '/assets/my-hero.jpg'
     );
     const reloadedHero = reload.container.querySelector(
       '[data-dashboard-card="hero"]'
@@ -370,12 +370,12 @@ describe('DashboardView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Grid Voltage card' }));
     fireEvent.click(screen.getByRole('button', { name: 'Move Home Climate Hero right' }));
     fireEvent.change(screen.getByLabelText('Custom hero image URL'), {
-      target: { value: 'https://example.com/discard-me.jpg' },
+      target: { value: '/assets/discard-me.jpg' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Apply URL' }));
     expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute(
       'src',
-      'https://example.com/discard-me.jpg'
+      '/assets/discard-me.jpg'
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -392,7 +392,7 @@ describe('DashboardView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Power Consumption card' }));
     fireEvent.click(screen.getByRole('button', { name: 'Move Home Climate Hero right' }));
     fireEvent.change(screen.getByLabelText('Custom hero image URL'), {
-      target: { value: 'https://example.com/keep-photo.jpg' },
+      target: { value: '/assets/keep-photo.jpg' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Apply URL' }));
     fireEvent.click(screen.getByRole('button', { name: 'Reset Layout' }));
@@ -412,7 +412,7 @@ describe('DashboardView', () => {
       layouts: { lg: Array<{ i: string; x: number; y: number; w: number; h: number }> };
     };
     expect(saved.visibleCards).toHaveLength(9);
-    expect(saved.heroImage).toBe('https://example.com/keep-photo.jpg');
+    expect(saved.heroImage).toBe('/assets/keep-photo.jpg');
     expect(saved.layouts.lg.find((item) => item.i === 'hero')).toMatchObject({
       x: 0,
       y: 0,
