@@ -53,7 +53,7 @@ import { getRoomName, makeLog } from './workspaceRuntime/helpers.ts';
 import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from '../settings/WorkspaceProfileCommands.ts';
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
 import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from '../automations/WorkspaceAutomationCommands.ts';
-import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from '../devices/WorkspaceDeviceCommands.ts';
+import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite, updateWorkspaceDevice } from '../devices/WorkspaceDeviceCommands.ts';
 import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene, updateWorkspaceWidget } from '../presentation/WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from '../settings/WorkspaceSettingsCommands.ts';
 import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from '../devices/WorkspaceDeviceIoCommands.ts';
@@ -251,6 +251,11 @@ export class WorkspaceUseCases {
           await core?.disconnectTuyaLocal(target.tuyaDeviceId, traceparent).catch(() => {});
         }
         state = removeWorkspaceDevice(state, deviceId);
+        break;
+      }
+
+      case 'device:update': {
+        state = updateWorkspaceDevice(state, data);
         break;
       }
 

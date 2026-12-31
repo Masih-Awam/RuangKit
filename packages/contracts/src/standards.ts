@@ -105,6 +105,7 @@ export const WS_CLIENT_ACTIONS = [
   'device:level',
   'device:favorite',
   'device:delete',
+  'device:update',
   'device:provision',
   'group:toggle',
   'group:add',

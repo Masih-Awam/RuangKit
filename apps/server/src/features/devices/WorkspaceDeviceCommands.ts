@@ -1,4 +1,4 @@
-import { validationError } from '../../domain/errors.ts';
+import { AppError, validationError } from '../../domain/errors.ts';
 import type { AppState } from '@ruangkit/contracts';
 
 export function toggleWorkspaceDeviceFavorite(state: AppState, deviceId: string): AppState {
@@ -47,4 +47,23 @@ export function addWorkspaceDeviceGroup(state: AppState, data: Record<string, un
 
 export function deleteWorkspaceDeviceGroup(state: AppState, groupId: string): AppState {
   return { ...state, deviceGroups: state.deviceGroups.filter((group) => group.id !== groupId) };
+}
+
+export function updateWorkspaceDevice(state: AppState, data: Record<string, unknown>): AppState {
+  const deviceId = String(data.deviceId ?? '').trim();
+  if (!deviceId) throw validationError('Device ID required.', { deviceId: 'Device ID required.' });
+  const device = state.devices.find((item) => item.id === deviceId);
+  if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
+  const name = typeof data.name === 'string' ? data.name.trim() : device.name;
+  if (name.length < 2) throw validationError('Device name min 2 characters.', { name: 'Device name min 2 characters.' });
+  const roomId = typeof data.roomId === 'string' ? data.roomId.trim() : device.roomId;
+  if (roomId && roomId !== 'all' && !state.rooms.some((room) => room.id === roomId)) {
+    throw validationError('Invalid room.', { roomId: 'Select a valid room.' });
+  }
+  return {
+    ...state,
+    devices: state.devices.map((item) =>
+      item.id === deviceId ? { ...item, name, roomId: roomId || item.roomId } : item
+    ),
+  };
 }
