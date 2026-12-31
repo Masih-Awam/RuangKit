@@ -226,20 +226,33 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
             </select>
           </div>
 
-          <input
-            type="text"
-            value={mqttTopic}
-            onChange={(e) => setMqttTopic(e.target.value)}
-            placeholder="Telemetry topic (optional)"
-            className={`${fieldCls} font-mono`}
-          />
-          <input
-            type="text"
-            value={commandTopic}
-            onChange={(e) => setCommandTopic(e.target.value)}
-            placeholder="Command topic (optional)"
-            className={`${fieldCls} font-mono`}
-          />
+          {state.cores.length === 0 && (
+            <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] px-3.5 py-2.5 text-[11px] text-[#8E5400] dark:text-[#FCD34D]">
+              No RuangKitCore added yet. Connect a Core first to sync devices or route commands.
+            </div>
+          )}
+
+          <details className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3">
+            <summary className="cursor-pointer text-[11px] font-semibold text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] select-none">
+              Advanced MQTT topics (optional)
+            </summary>
+            <div className="mt-2.5 space-y-2">
+              <input
+                type="text"
+                value={mqttTopic}
+                onChange={(e) => setMqttTopic(e.target.value)}
+                placeholder="Telemetry topic (optional)"
+                className={`${fieldCls} font-mono bg-white dark:bg-[#161E1A]`}
+              />
+              <input
+                type="text"
+                value={commandTopic}
+                onChange={(e) => setCommandTopic(e.target.value)}
+                placeholder="Command topic (optional)"
+                className={`${fieldCls} font-mono bg-white dark:bg-[#161E1A]`}
+              />
+            </div>
+          </details>
         </div>
 
         <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-[#E3EAE4] dark:border-[#2A362F] bg-white dark:bg-[#161E1A]">
