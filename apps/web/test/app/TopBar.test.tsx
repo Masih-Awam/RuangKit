@@ -2,12 +2,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { TopBar } from '../../src/app/TopBar.tsx';
-import { createMockCoreNode } from '../fixtures/mockAppState.ts';
+import { createMockAppState, createMockCoreNode } from '../fixtures/mockAppState.ts';
 
 describe('src/components/TopBar', () => {
-  it('handles core dropdown menu, empty cores, live/offline states, theme toggle, and notifications', () => {
+  it('handles room dropdown, core dropdown menu, live/offline states, theme toggle, and notifications', () => {
     const onSelectCore = vi.fn();
     const onOpenAddCore = vi.fn();
+    const onOpenCoreSettings = vi.fn();
     const onSelectRoom = vi.fn();
     const onOpenProvision = vi.fn();
     const onOpenSearch = vi.fn();
@@ -17,6 +18,7 @@ describe('src/components/TopBar', () => {
     const onSelectTab = vi.fn();
     const onChangeTheme = vi.fn();
 
+    const rooms = createMockAppState().rooms;
     const core1 = createMockCoreNode({ id: 'c1', name: 'Alpha', status: 'connected', urlDisplay: 'https://alpha' });
     const core2 = createMockCoreNode({ id: 'c2', name: 'Beta', status: 'disconnected', urlDisplay: '' });
 
@@ -26,6 +28,9 @@ describe('src/components/TopBar', () => {
         activeCoreId="c1"
         onSelectCore={onSelectCore}
         onOpenAddCore={onOpenAddCore}
+        onOpenCoreSettings={onOpenCoreSettings}
+        rooms={rooms}
+        selectedRoomId="room-1"
         onSelectRoom={onSelectRoom}
         onOpenProvision={onOpenProvision}
         onOpenSearch={onOpenSearch}
@@ -54,6 +59,21 @@ describe('src/components/TopBar', () => {
     fireEvent.click(screen.getByText('RuangKit'));
     expect(onSelectTab).toHaveBeenCalledWith('dashboard');
 
+    // Room dropdown shows current room, switches rooms, and opens room manager.
+    const roomSelector = screen.getByRole('button', { name: 'Room selector (Living Room)' });
+    expect(roomSelector).toHaveTextContent('Living Room');
+    fireEvent.click(roomSelector);
+    expect(screen.getByRole('menu', { name: 'Room selector menu' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'All Rooms' }));
+    expect(onSelectRoom).toHaveBeenCalledWith('all');
+    expect(screen.queryByRole('menu', { name: 'Room selector menu' })).toBeNull();
+    fireEvent.click(roomSelector);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Kitchen' }));
+    expect(onSelectRoom).toHaveBeenCalledWith('room-2');
+    fireEvent.click(roomSelector);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Rooms & Groups/i }));
+    expect(onOpenRoomManager).toHaveBeenCalledTimes(1);
+
     // Open & close via backdrop
     const selectorBtn = screen.getByRole('button', { name: 'Core selector (Alpha)' });
     fireEvent.click(selectorBtn);
@@ -67,15 +87,15 @@ describe('src/components/TopBar', () => {
     expect(onSelectCore).toHaveBeenCalledWith('c2');
     expect(onSelectRoom).toHaveBeenCalledWith('all');
 
+    // Open & click Core settings
+    fireEvent.click(selectorBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Core settings/i }));
+    expect(onOpenCoreSettings).toHaveBeenCalledWith('c1');
+
     // Open & click Add Core
     fireEvent.click(selectorBtn);
     fireEvent.click(screen.getByRole('menuitem', { name: /Add Core/i }));
     expect(onOpenAddCore).toHaveBeenCalledTimes(1);
-
-    // Open & click Rooms & Groups
-    fireEvent.click(selectorBtn);
-    fireEvent.click(screen.getByRole('menuitem', { name: /Rooms & Groups/i }));
-    expect(onOpenRoomManager).toHaveBeenCalledTimes(1);
 
     // Action buttons
     fireEvent.click(screen.getByRole('button', { name: 'Search devices, nodes, and scenes' }));
@@ -109,6 +129,8 @@ describe('src/components/TopBar', () => {
         activeCoreId="c2"
         onSelectCore={onSelectCore}
         onOpenAddCore={onOpenAddCore}
+        rooms={rooms}
+        selectedRoomId="all"
         onSelectRoom={onSelectRoom}
         onOpenProvision={onOpenProvision}
         onOpenSearch={onOpenSearch}
@@ -133,6 +155,7 @@ describe('src/components/TopBar', () => {
         onChangeTheme={onChangeTheme}
       />
     );
+    expect(screen.getByRole('button', { name: 'Room selector (All Rooms)' })).toBeInTheDocument();
 
     rerender(
       <TopBar
@@ -140,6 +163,8 @@ describe('src/components/TopBar', () => {
         activeCoreId="none"
         onSelectCore={onSelectCore}
         onOpenAddCore={onOpenAddCore}
+        rooms={[]}
+        selectedRoomId="all"
         onSelectRoom={onSelectRoom}
         onOpenProvision={onOpenProvision}
         onOpenSearch={onOpenSearch}
