@@ -1,0 +1,119 @@
+import type { AppState, AutomationRule } from '@ruangkit/contracts';
+import { AppError } from '../../../domain/errors.ts';
+import type { IRuangKitCoreClient } from '../../../domain/ports.ts';
+import {
+  executeActionList,
+  type ActionOutcome,
+  type AutomationExecutionContext,
+  type IrCodeVerification,
+} from '../../../domain/automationExecutor.ts';
+import {
+  evaluateObservationRules,
+  executeAutomationActions,
+} from '../../automations/AutomationEvaluator.ts';
+import { AutomationScheduler } from '../../automations/AutomationScheduler.ts';
+import { isSafeAutomationRule } from './helpers.ts';
+import { runWorkspaceSceneWithOutcome } from '../../presentation/WorkspacePresentationCommands.ts';
+import type { WorkspaceRuntimeUseCases } from '../WorkspaceRuntimeUseCases.ts';
+
+/** Wires shared automation validation/evaluation/execution to the workspace runtime without feature cycles. */
+export class AutomationRuntimeBridge {
+  readonly scheduler: AutomationScheduler;
+  readonly context: AutomationExecutionContext;
+
+  constructor(private readonly runtime: WorkspaceRuntimeUseCases) {
+    this.context = {
+      getOwnedCoreClient: (userId, coreId) => runtime.getOwnedCoreClient(userId, coreId ?? ''),
+      requireCoreClient: (userId, coreId) => runtime.requireCoreClient(userId, coreId),
+      verifyIrSavedCode: (core, device, remoteId, codeId, traceparent) =>
+        this.verifyIrSavedCode(core, device, remoteId, codeId, traceparent),
+      runScene: async (state, userId, sceneId, traceparent, depth) =>
+        (await runWorkspaceSceneWithOutcome(state, userId, sceneId, traceparent, this.context, depth)).outcome,
+    };
+    this.scheduler = new AutomationScheduler({
+      entries: () => runtime.workspaceRepo.entries(),
+      withUserMutation: (userId, operation) => runtime.withUserMutation(userId, operation),
+      getState: (userId) => runtime.workspaceRepo.get(userId),
+      setState: (userId, state) => runtime.workspaceRepo.set(userId, state),
+      executeDueRule: (state, userId, rule, traceparent) =>
+        this.executeRule(userId, state, rule, traceparent, false).then((res) => res.state),
+      onState: (userId, state) => runtime.hub?.broadcastWorkspaceState(userId, state),
+    });
+  }
+
+  /** Authorized local Core library lookup; never contacts vendor cloud. */
+  async verifyIrSavedCode(
+    core: IRuangKitCoreClient,
+    device: AppState['devices'][number],
+    remoteId: string,
+    codeId: string,
+    traceparent: string
+  ): Promise<IrCodeVerification> {
+    const remotesResponse = await core.tuyaIrRequest<{
+      remotes?: Array<{ id: string; deviceId?: string; name?: string }>;
+    }>('GET', `/api/v1/tuya/local/ir/remotes?deviceId=${encodeURIComponent(device.tuyaDeviceId!)}`, undefined, traceparent);
+    const remote = remotesResponse.data?.remotes?.find((entry) =>
+      entry.id === remoteId && (entry.deviceId === undefined || entry.deviceId === device.tuyaDeviceId)
+    );
+    if (!remote) throw new AppError(404, 'Not Found', 'Saved IR remote not found.', 'ir-remote-not-found');
+    const codesResponse = await core.tuyaIrRequest<{
+      codes?: Array<{ id: string; remoteId?: string; commandName?: string }>;
+    }>('GET', `/api/v1/tuya/local/ir/remotes/${encodeURIComponent(remoteId)}/codes`, undefined, traceparent);
+    const code = codesResponse.data?.codes?.find((entry) =>
+      entry.id === codeId && (entry.remoteId === undefined || entry.remoteId === remoteId)
+    );
+    if (!code) throw new AppError(404, 'Not Found', 'Saved IR command not found.', 'ir-code-not-found');
+    return { remoteLabel: remote.name, codeLabel: code.commandName };
+  }
+
+  evaluateObservations(
+    userId: string,
+    before: AppState,
+    after: AppState,
+    traceparent: string
+  ): Promise<AppState> {
+    return evaluateObservationRules(before, after, userId, traceparent, {
+      allowAutomationRun: (id, ruleId) => this.runtime.allowAutomationRun(id, ruleId),
+      context: this.context,
+      executeActions: async (state, id, rule, trace, manual, context) =>
+        this.executeRule(id, state, rule, trace, manual, context),
+    });
+  }
+
+  queueObservationEvaluation(userId: string, before: AppState, traceparent: string): Promise<void> {
+    return this.runtime.withUserMutation(userId, async () => {
+      const after = this.runtime.workspaceRepo.get(userId);
+      if (!after) return;
+      const next = await this.evaluateObservations(userId, before, after, traceparent);
+      this.runtime.workspaceRepo.set(userId, next);
+      this.runtime.hub?.broadcastWorkspaceState(userId, next, traceparent);
+    });
+  }
+
+  runActions(
+    state: AppState,
+    userId: string,
+    actions: Parameters<typeof executeActionList>[2],
+    traceparent: string,
+    context: AutomationExecutionContext = this.context
+  ): Promise<ActionOutcome> {
+    return executeActionList(state, userId, actions, traceparent, context);
+  }
+
+  executeRule(
+    userId: string,
+    state: AppState,
+    rule: AutomationRule,
+    traceparent: string,
+    manual = true,
+    context: AutomationExecutionContext = this.context
+  ): Promise<{ state: AppState; outcome: ActionOutcome }> {
+    if (!isSafeAutomationRule(rule)) return Promise.resolve({
+      state,
+      outcome: { state, submitted: 0, skipped: 1, failed: 0, unknown: 0, details: ['Invalid rule'] },
+    });
+    return executeAutomationActions(state, userId, rule, traceparent, manual, context,
+      (current, id, actions, trace, ctx) => this.runActions(current, id, actions, trace, ctx)
+    );
+  }
+}

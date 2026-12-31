@@ -118,74 +118,91 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
     await uc.executeCommand('u1', 'device:provision', {
       name: 'Alarm Fan',
       commandTopic: 'gw/fan/set',
+      powerContract: 'state',
     });
     const fanId = uc.getOrCreateWorkspace('u1').devices.find((d) => d.name === 'Alarm Fan')!.id;
+    // Shelly observation creates the exact Core-scoped source and readable pins.
+    uc.handleCoreSnapshot('core-1', {
+      version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [], tuyaDevices: [],
+      zigbeeOnline: true, zigbeePermitJoinSeconds: 0,
+      mqttPackets: [{
+        coreId: 'core-1', topic: 'gw/shelly/data',
+        payloadText: JSON.stringify({ Voltage_A: 220, total_act_power: 100 }),
+        receivedAtIso: '2026-01-01T00:00:00Z',
+      }],
+      zigbeeDevices: [], logs: [],
+    });
+    const mcuId = uc.getOrCreateWorkspace('u1').microcontrollers.find((m) => m.id.includes('mcu-shelly'))!.id;
 
     await uc.executeCommand('u1', 'automation:add', {
       name: 'High Volt',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'V',
+        property: 'V',
         operator: '>',
         threshold: 200,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: true },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: true },
     });
     await uc.executeCommand('u1', 'automation:add', {
       name: 'Low Volt',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'V',
+        property: 'V',
         operator: '<',
         threshold: 250,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: false },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: false },
     });
     await uc.executeCommand('u1', 'automation:add', {
       name: 'Exact Watt',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'W',
+        property: 'W',
         operator: '==',
         threshold: 150,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: true },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: true },
     });
     await uc.executeCommand('u1', 'automation:add', {
       name: 'Disabled Rule',
       enabled: false,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'W',
+        property: 'W',
         operator: '>',
         threshold: 0,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: false },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: false },
     });
-    await uc.executeCommand('u1', 'automation:add', {
+    await expect(uc.executeCommand('u1', 'automation:add', {
       name: 'Missing Pin Rule',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'MISSING_PIN',
         operator: '>',
         threshold: 0,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: false },
-    });
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: false },
+    })).rejects.toThrow(/source or property/);
 
     await uc.handleCloudTelemetryBatch('core_one', {
       coreKey: 'core_one',

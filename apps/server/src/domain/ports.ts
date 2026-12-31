@@ -273,7 +273,8 @@ export interface IRuangKitCoreClient {
     canonicalDeviceId: string,
     capabilityId: string,
     value: unknown,
-    traceparent: string
+    traceparent: string,
+    endpoint?: string
   ): Promise<import('@ruangkit/contracts').CoreCommandSubmission>;
   getCommandStatus(
     commandId: string,

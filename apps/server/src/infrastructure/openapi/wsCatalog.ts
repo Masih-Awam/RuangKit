@@ -235,6 +235,20 @@ const WS_ACTION_DESCRIPTIONS: Record<
       },
     },
   },
+  'scene:update': {
+    summary: 'Edit a saved scene while preserving its ID',
+    dataSchema: {
+      type: 'object',
+      required: ['sceneId'],
+      properties: {
+        sceneId: { type: 'string' },
+        name: { type: 'string' },
+        accent: { type: 'string', enum: [...WIDGET_ACCENTS] },
+        icon: { type: 'string', enum: [...SCENE_ICONS] },
+        actions: { type: 'array' },
+      },
+    },
+  },
   'scene:delete': {
     summary: 'Delete a saved scene',
     dataSchema: { type: 'object', required: ['sceneId'], properties: { sceneId: { type: 'string' } } },
@@ -250,6 +264,10 @@ const WS_ACTION_DESCRIPTIONS: Record<
   'automation:add': {
     summary: 'Create an automation rule',
     dataSchema: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
+  },
+  'automation:update': {
+    summary: 'Edit an automation rule while preserving its ID',
+    dataSchema: { type: 'object', required: ['ruleId'], properties: { ruleId: { type: 'string' } } },
   },
   'automation:delete': {
     summary: 'Delete an automation rule',

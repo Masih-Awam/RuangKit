@@ -52,9 +52,9 @@ import { WorkspaceRuntimeUseCases } from './WorkspaceRuntimeUseCases.ts';
 import { getRoomName, makeLog } from './workspaceRuntime/helpers.ts';
 import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from '../settings/WorkspaceProfileCommands.ts';
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
-import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from '../automations/WorkspaceAutomationCommands.ts';
+import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation, updateWorkspaceAutomation } from '../automations/WorkspaceAutomationCommands.ts';
 import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite, updateWorkspaceDevice } from '../devices/WorkspaceDeviceCommands.ts';
-import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene, updateWorkspaceWidget } from '../presentation/WorkspacePresentationCommands.ts';
+import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene, updateWorkspaceScene, updateWorkspaceWidget } from '../presentation/WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from '../settings/WorkspaceSettingsCommands.ts';
 import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from '../devices/WorkspaceDeviceIoCommands.ts';
 import { restoreWorkspaceDevice } from '../devices/WorkspaceDeviceReimport.ts';
@@ -81,6 +81,14 @@ export class WorkspaceUseCases {
 
   attachRealtimeHub(hub: IRealtimeHub): void {
     this.runtime.attachRealtimeHub(hub);
+  }
+
+  startScheduler(): void {
+    this.runtime.scheduler.start();
+  }
+
+  stopScheduler(): void {
+    this.runtime.scheduler.stop();
   }
 
   getOrCreateWorkspace(userId: string): AppState {
@@ -327,14 +335,17 @@ export class WorkspaceUseCases {
 
       case 'scene:run': {
         state = await runWorkspaceScene(state, userId, String(data.sceneId ?? ''), traceparent,
-          (owner, id) => this.runtime.requireCoreClient(owner, id),
-          (core, device, nextOn, trace) => this.runtime.dispatchDeviceSwitch(core, device, nextOn, trace),
-          (current, device, isOn, eventSource, trace) => this.runtime.applyDevicePower(current, device, isOn, eventSource, trace));
+          this.runtime.automationContext);
         break;
       }
 
       case 'scene:add': {
         state = addWorkspaceScene(state, data);
+        break;
+      }
+
+      case 'scene:update': {
+        state = updateWorkspaceScene(state, data);
         break;
       }
 
@@ -366,14 +377,18 @@ export class WorkspaceUseCases {
       case 'automation:test': {
         const ruleId = String(data.ruleId ?? '');
         const rule = state.automations.find((a) => a.id === ruleId);
-        if (rule) {
-          state = await this.runtime.executeAutomationRule(userId, state, rule, traceparent);
-        }
+        if (!rule) throw new AppError(404, 'Not Found', 'Automation rule not found.', 'automation-not-found');
+        state = (await this.runtime.executeAutomationRule(userId, state, rule, traceparent, true)).state;
         break;
       }
 
       case 'automation:add': {
         state = addWorkspaceAutomation(state, data);
+        break;
+      }
+
+      case 'automation:update': {
+        state = updateWorkspaceAutomation(state, data);
         break;
       }
 

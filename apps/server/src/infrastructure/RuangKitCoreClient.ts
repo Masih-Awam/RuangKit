@@ -730,8 +730,8 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
-  async sendDeviceCommand(canonicalDeviceId: string, capabilityId: string, value: unknown, traceparent = createTraceparent()): Promise<CoreCommandSubmission> {
-    return sendCanonicalDeviceCommand((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), canonicalDeviceId, capabilityId, value, traceparent);
+  async sendDeviceCommand(canonicalDeviceId: string, capabilityId: string, value: unknown, traceparent = createTraceparent(), endpoint?: string): Promise<CoreCommandSubmission> {
+    return sendCanonicalDeviceCommand((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), canonicalDeviceId, capabilityId, value, traceparent, endpoint);
   }
 
   async getCommandStatus(commandId: string, traceparent = createTraceparent()): Promise<CoreCommandSubmission> {

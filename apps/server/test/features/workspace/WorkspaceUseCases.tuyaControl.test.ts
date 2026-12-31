@@ -302,8 +302,8 @@ describe('server/application/WorkspaceUseCases - I1 observed state authority', (
       ...ruleState,
       automations: [{
         id: 'rule-1', name: 'Cloud On', enabled: true, icon: 'zap',
-        trigger: { type: 'virtualPin', sourceId: 'mcu', sourceLabel: 'MCU', threshold: 1 },
-        action: { type: 'device', targetId: cloudId, targetLabel: 'Cloud', value: true },
+        trigger: { type: 'device', sourceId: localId, sourceLabel: 'Local', property: 'power', operator: 'is', threshold: false },
+        action: { type: 'device', targetId: cloudId, targetLabel: 'Cloud', capabilityId: 'power', value: true },
       }],
     });
     await uc.executeCommand('u1', 'automation:test', { ruleId: 'rule-1' });

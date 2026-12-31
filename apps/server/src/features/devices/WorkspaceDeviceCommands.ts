@@ -2,6 +2,7 @@ import { AppError, validationError } from '../../domain/errors.ts';
 import { deviceRemovalKey, findMatchingRemovedKey } from '@ruangkit/contracts';
 import type { AppState, Device } from '@ruangkit/contracts';
 import { captureRemovedBinding } from '../../domain/tombstones.ts';
+import { normalizeRuleActions } from '../../domain/automationCatalog.ts';
 
 export function toggleWorkspaceDeviceFavorite(state: AppState, deviceId: string): AppState {
   return { ...state, devices: state.devices.map((device) => device.id === deviceId ? { ...device, isFavorite: !device.isFavorite } : device) };
@@ -16,15 +17,14 @@ export function pruneDeviceReferences(state: AppState, deviceId: string): AppSta
       deviceIds: group.deviceIds.filter((id) => id !== deviceId),
     })),
     automations: state.automations.map((rule) =>
-      rule.action?.targetId === deviceId || rule.trigger?.sourceId === deviceId
-        ? { ...rule, enabled: false }
+      rule.trigger?.sourceId === deviceId ||
+      normalizeRuleActions(rule).some((action) => action.targetId === deviceId)
+        ? { ...rule, enabled: false, disabledReason: 'A device used by this rule was removed.' }
         : rule
     ),
     scenes: state.scenes.map((scene) => ({
       ...scene,
-      actions: scene.actions.filter((action) =>
-        !(action.targetType === 'device' && action.targetId === deviceId)
-      ),
+      actions: scene.actions.filter((action) => action.targetId !== deviceId),
     })),
     // Widgets reference MCU pins, not device IDs; drop only MCU references that no
     // longer have any owner (temporary offline devices keep their dashboard layout).

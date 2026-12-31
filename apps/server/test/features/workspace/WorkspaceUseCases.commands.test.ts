@@ -239,8 +239,8 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       accent: 'purple',
       icon: 'moon',
       actions: [
-        { targetType: 'device', targetId: mqttDev.id, value: true },
-        { targetType: 'virtualPin', targetId: 'core-1-mcu-plc-control', virtualPin: 'P1' },
+        { targetType: 'device', targetId: mqttDev.id, capabilityId: 'power', value: true },
+        { targetType: 'virtualPin', targetId: 'core-1-mcu-plc-control', virtualPin: 'P1', capabilityId: 'P1', value: true },
       ],
     });
     const sceneId = sScene.scenes[0].id;
@@ -265,13 +265,14 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'm',
-        sourceLabel: 'm',
+        sourceId: 'core-1-mcu-plc-control',
+        sourceLabel: 'PLC',
         pin: 'P1',
-        operator: '>',
-        threshold: 1,
+        property: 'P1',
+        operator: 'is',
+        threshold: false,
       },
-      action: { type: 'device', targetId: mqttDev.id, targetLabel: 'MQTT Switch', value: false },
+      action: { type: 'device', targetId: mqttDev.id, targetLabel: 'MQTT Switch', capabilityId: 'power', value: false },
     });
     const ruleId = sAuto.automations[0].id;
     await uc.executeCommand('u1', 'automation:toggle', { ruleId });

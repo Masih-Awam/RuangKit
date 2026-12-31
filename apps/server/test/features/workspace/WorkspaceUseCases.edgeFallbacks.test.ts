@@ -414,13 +414,22 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     const errAutoRes = await s2.uc.executeCommand('u1', 'automation:add', {
       name: 'Trigger Dispatch Fail',
       enabled: true,
-      trigger: { type: 'virtualPin', sourceId: 'm', sourceLabel: 'm', pin: 'P', operator: '>', threshold: 1 },
-      action: { type: 'device', targetId: autoErrId, targetLabel: 'AutoErrDev', value: true },
+      trigger: {
+        type: 'virtualPin', sourceId: 'mcu-nopins', sourceLabel: 'Empty MCU',
+        pin: 'OTHER', property: 'OTHER', operator: '>', threshold: 0,
+      },
+      action: { type: 'device', targetId: autoErrId, targetLabel: 'AutoErrDev', capabilityId: 'power', value: true },
     });
     await s2.uc.executeCommand('u1', 'automation:test', {
       ruleId: errAutoRes.automations[errAutoRes.automations.length - 1].id,
     });
-    await s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'missing-rule' });
+    await expect(s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'missing-rule' })).rejects.toThrow(/not found/i);
+    await expect(s2.uc.executeCommand('u1', 'automation:add', {
+      name: 'Missing Source',
+      enabled: true,
+      trigger: { type: 'virtualPin', sourceId: 'm', sourceLabel: 'm', pin: 'P', operator: '>', threshold: 1 },
+      action: { type: 'device', targetId: autoErrId, targetLabel: 'AutoErrDev', capabilityId: 'power', value: true },
+    })).rejects.toThrow(/source or property/);
     await s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'a-non-dev' });
     await s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'a-no-core' });
 
@@ -460,22 +469,21 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await expect(s2.uc.executeCommand('u1', 'mqtt:publish', { topic: 't', payload: '{invalid' })).rejects.toThrow();
     await s2.uc.executeCommand('u1', 'security:set', { mode: 'Armed Home' });
     await expect(s2.uc.executeCommand('u1', 'scene:run', {})).rejects.toThrow();
-    const sBareScene = await s2.uc.executeCommand('u1', 'scene:add', {
+    await expect(s2.uc.executeCommand('u1', 'scene:add', {
       name: 'InvalidStyleScene',
       accent: 'bad',
       icon: 'bad',
       actions: [null, { targetType: 'virtualPin', targetId: 'm1', value: {} }],
-    });
-    await s2.uc.executeCommand('u1', 'scene:run', { sceneId: sBareScene.scenes[sBareScene.scenes.length - 1].id });
-    await s2.uc.executeCommand('u1', 'scene:delete', {});
+    })).rejects.toThrow();
+    await expect(s2.uc.executeCommand('u1', 'scene:delete', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'scene:add', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'widget:add', {})).rejects.toThrow();
     await s2.uc.executeCommand('u1', 'widget:add', { title: 'DefaultWidget' });
     await s2.uc.executeCommand('u1', 'widget:delete', {});
-    await s2.uc.executeCommand('u1', 'automation:toggle', {});
-    await s2.uc.executeCommand('u1', 'automation:test', {});
+    await expect(s2.uc.executeCommand('u1', 'automation:toggle', {})).rejects.toThrow();
+    await expect(s2.uc.executeCommand('u1', 'automation:test', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'automation:add', {})).rejects.toThrow();
-    await s2.uc.executeCommand('u1', 'automation:delete', {});
+    await expect(s2.uc.executeCommand('u1', 'automation:delete', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'room:add', {})).rejects.toThrow();
     await s2.uc.executeCommand('u1', 'room:delete', {});
     await expect(s2.uc.executeCommand('u1', 'group:add', {})).rejects.toThrow();
@@ -597,7 +605,18 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           wattage: 0,
           signalStrength: -50,
           lastSeen: '2026',
+          commandTopic: 'nocore/set',
+          commandMapping: { power: 'state' },
           coreId: 'missing-core-id',
+        },
+      ],
+      microcontrollers: [
+        {
+          id: 'mcu-edge', name: 'Edge MCU', boardModel: 'ESP32-S3', roomId: 'rm-keep',
+          firmware: '1', ipAddress: '10.0.0.1', macAddress: 'aa', authToken: 't', online: true,
+          rssi: -50, uptime: '1h', freeHeapKb: 100, commandTopic: '', mapX: 1, mapY: 1,
+          coreId: 'core-edge',
+          pins: [{ pin: 'T', label: 'Temp', dataType: 'float', direction: 'input', value: 10, lastUpdated: '2026' }],
         },
       ],
       deviceGroups: [
@@ -633,14 +652,14 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           name: 'Auto No Core',
           enabled: true,
           icon: 'sun',
-          trigger: { type: 'virtualPin', sourceId: 'm', sourceLabel: 'm', pin: 'P', operator: '>', threshold: 1 },
-          action: { type: 'device', targetId: 'dev-auto-nocore', targetLabel: 'AutoNoCore', value: true },
+          trigger: { type: 'virtualPin', sourceId: 'mcu-edge', sourceLabel: 'Edge MCU', pin: 'T', property: 'T', operator: '>', threshold: 1 },
+          action: { type: 'device', targetId: 'dev-auto-nocore', targetLabel: 'AutoNoCore', capabilityId: 'power', value: true },
         },
       ],
     });
     await s3.uc.executeCommand('u1', 'device:delete', { deviceId: 'dev-tl-del' });
     await s3.uc.executeCommand('u1', 'scene:run', { sceneId: 'sc-edge' });
-    await s3.uc.executeCommand('u1', 'scene:add', { name: 'NoActionsScene' });
+    await expect(s3.uc.executeCommand('u1', 'scene:add', { name: 'NoActionsScene' })).rejects.toThrow();
     await s3.uc.executeCommand('u1', 'room:delete', { roomId: 'rm-del' });
     await s3.uc.executeCommand('u1', 'group:toggle', { groupId: 'grp-keep' });
     await s3.uc.executeCommand('u1', 'member:add', { name: 'PlainHome' });
