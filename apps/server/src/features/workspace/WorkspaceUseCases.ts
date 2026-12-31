@@ -54,7 +54,7 @@ import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from '../setti
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
 import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from '../automations/WorkspaceAutomationCommands.ts';
 import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from '../devices/WorkspaceDeviceCommands.ts';
-import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene } from '../presentation/WorkspacePresentationCommands.ts';
+import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene, updateWorkspaceWidget } from '../presentation/WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from '../settings/WorkspaceSettingsCommands.ts';
 import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from '../devices/WorkspaceDeviceIoCommands.ts';
 import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, resetWorkspaceState, selectWorkspaceCore, syncWorkspaceCore } from '../core/WorkspaceCoreCommands.ts';
@@ -331,6 +331,11 @@ export class WorkspaceUseCases {
 
       case 'widget:add': {
         state = addWorkspaceWidget(state, data);
+        break;
+      }
+
+      case 'widget:update': {
+        state = updateWorkspaceWidget(state, data);
         break;
       }
 

@@ -178,6 +178,22 @@ const WS_ACTION_DESCRIPTIONS: Record<
       },
     },
   },
+  'widget:update': {
+    summary: 'Update dashboard telemetry widget metadata and bounds',
+    dataSchema: {
+      type: 'object',
+      required: ['widgetId'],
+      properties: {
+        widgetId: { type: 'string' },
+        title: { type: 'string' },
+        roomId: { type: 'string' },
+        accent: { type: 'string', enum: [...WIDGET_ACCENTS] },
+        unit: { type: ['string', 'null'] },
+        min: { type: ['number', 'null'] },
+        max: { type: ['number', 'null'] },
+      },
+    },
+  },
   'widget:delete': {
     summary: 'Delete dashboard widget',
     dataSchema: { type: 'object', required: ['widgetId'], properties: { widgetId: { type: 'string' } } },

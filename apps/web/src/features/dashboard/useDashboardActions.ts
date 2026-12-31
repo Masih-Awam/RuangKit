@@ -26,6 +26,11 @@ export function useDashboardActions(
       (widget: Omit<DashboardWidget, 'id'>) => send('widget:add', widget),
       [send]
     ),
+    updateWidget: useCallback(
+      (widgetId: string, patch: Partial<Omit<DashboardWidget, 'id' | 'mcuId' | 'virtualPin' | 'type'>>) =>
+        send('widget:update', { widgetId, ...patch }),
+      [send]
+    ),
     removeWidget: useCallback((widgetId: string) => send('widget:delete', { widgetId }), [send]),
     runScene: useCallback((sceneId: string) => send('scene:run', { sceneId }), [send]),
     addScene: useCallback((scene: Omit<Scene, 'id'>) => send('scene:add', scene), [send]),

@@ -114,6 +114,7 @@ export const WS_CLIENT_ACTIONS = [
   'security:set',
   'mcu:pin:set',
   'widget:add',
+  'widget:update',
   'widget:delete',
   'scene:run',
   'scene:add',
