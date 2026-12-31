@@ -102,6 +102,8 @@ function writeBrokerConfig(dir) {
     container([
       'run',
       '--rm',
+      '--user',
+      '1883:1883',
       '-v',
       `${dir}:/mosquitto/config${volumeSuffix}`,
       '--entrypoint',
@@ -158,6 +160,7 @@ async function main() {
   const brokerDir = path.join(tempDir, 'broker');
   const haDir = path.join(tempDir, 'ha');
   fs.mkdirSync(brokerDir, { recursive: true });
+  fs.chmodSync(brokerDir, 0o777);
   fs.mkdirSync(haDir, { recursive: true });
   const suffix = `${process.pid}-${Date.now()}`;
   const network = `rk-ha-net-${suffix}`;
@@ -175,6 +178,8 @@ async function main() {
       'run',
       '-d',
       '--rm',
+      '--user',
+      '1883:1883',
       '--name',
       brokerName,
       '--network',

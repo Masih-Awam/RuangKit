@@ -74,6 +74,7 @@ function setupBroker(dir) {
   ].forEach(([user, pass], index) => {
     container([
       'run', '--rm',
+      '--user', '1883:1883',
       '-v', `${dir}:/mosquitto/config${volumeSuffix}`,
       '--entrypoint', 'mosquitto_passwd',
       brokerImage,
@@ -85,7 +86,7 @@ function setupBroker(dir) {
 
 function startBroker(name, dir, port) {
   container([
-    'run', '-d', '--rm', '--name', name,
+    'run', '-d', '--rm', '--user', '1883:1883', '--name', name,
     '-p', `127.0.0.1:${port}:1883`,
     '-v', `${dir}:/mosquitto/config${volumeSuffix}`,
     brokerImage,
@@ -125,6 +126,7 @@ async function main() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-resource-sim-'));
   const brokerDir = path.join(tempDir, 'broker');
   fs.mkdirSync(brokerDir, { recursive: true });
+  fs.chmodSync(brokerDir, 0o777);
   const suffix = `${process.pid}-${Date.now()}`;
   const brokerName = `rk-sim-broker-${suffix}`;
   const brokerPort = await freePort();
