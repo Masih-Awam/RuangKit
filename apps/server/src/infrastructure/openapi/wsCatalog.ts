@@ -91,6 +91,10 @@ const WS_ACTION_DESCRIPTIONS: Record<
     summary: 'Delete device and disconnect Tuya Local session if active',
     dataSchema: { type: 'object', required: ['deviceId'], properties: { deviceId: { type: 'string' } } },
   },
+  'device:update': {
+    summary: 'Rename device or reassign room without changing identity/bindings',
+    dataSchema: { type: 'object', required: ['deviceId'], properties: { deviceId: { type: 'string' }, name: { type: 'string', minLength: 2 }, roomId: { type: 'string' } } },
+  },
   'device:provision': {
     summary: 'Provision a new managed MQTT or Edge device',
     dataSchema: {
