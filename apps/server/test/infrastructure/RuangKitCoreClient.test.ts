@@ -133,9 +133,10 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     expect(await client.syncTuyaCloud()).toEqual([]);
     await client.sendTuyaCloudCommands('d1', []);
     expect(await client.discoverTuyaLan()).toEqual([]);
-    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'k1', version: '3.3' })).toEqual(
-      {}
-    );
+    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'k1', version: '3.3' })).toEqual({
+      deviceId: 'd1',
+      dps: {},
+    });
     await client.disconnectTuyaLocal('d1');
     await client.setTuyaLocalDps('d1', 1, true);
     await client.permitZigbeeJoin(60);
@@ -537,12 +538,65 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     ).toEqual([]);
     expect(await client.syncTuyaCloud()).toEqual([]);
     expect(await client.discoverTuyaLan()).toEqual([]);
-    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'lk', version: '3.3' })).toEqual(
-      {}
-    );
+    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'lk', version: '3.3' })).toEqual({
+      deviceId: 'd1',
+      dps: {},
+    });
 
     client.clearCachedLogs();
     client.disconnect();
     expect(client.getStatus().status).toBe('unconfigured');
+  });
+});
+
+describe('RuangKitCoreClient Tuya IR proxy transport', () => {
+  it('preserves Core 202 status and typed error code/stage/retryable from real HTTP responses', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+        zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    );
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 'op-1', state: 'waiting' }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    expect(await client.tuyaIrRequest('POST', '/api/v1/tuya/local/ir/learn', {}, 'tp')).toEqual({
+      status: 202,
+      data: { id: 'op-1', state: 'waiting' },
+      latencyMs: expect.any(Number),
+    });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        type: 'https://ruangkit.io/problems/ir-operation-conflict',
+        title: 'IR operation conflict',
+        status: 409,
+        detail: 'TUYA_IR_SESSION_BUSY',
+        errorCode: 'TUYA_IR_SESSION_BUSY',
+        stage: 'arbiter',
+        retryable: true,
+        traceId: 'abcd1234',
+      }), { status: 409, headers: { 'content-type': 'application/problem+json' } })
+    );
+    let thrown: unknown;
+    try {
+      await client.tuyaIrRequest('POST', '/api/v1/tuya/local/ir/learn', {});
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toMatchObject({
+      status: 409,
+      title: 'IR operation conflict',
+      detail: 'TUYA_IR_SESSION_BUSY',
+      slug: 'core-tuya-ir-session-busy',
+      errorCode: 'TUYA_IR_SESSION_BUSY',
+      stage: 'arbiter',
+      retryable: true,
+    });
   });
 });

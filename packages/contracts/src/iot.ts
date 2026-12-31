@@ -60,6 +60,11 @@ export interface Device {
   tuyaDpCode?: string;
   tuyaLocalDpIndex?: number;
   tuyaLocalKeySet?: boolean;
+  tuyaSource?: TuyaMode;
+  tuyaCanonicalDeviceId?: string;
+  tuyaCanonicalCoreId?: string;
+  tuyaIrProfile?: string;
+  tuyaIrCapable?: boolean;
   coreId?: string;
   coreManaged?: boolean;
   traceparent?: string;

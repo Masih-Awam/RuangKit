@@ -309,6 +309,8 @@ pub struct CommandView {
     pub updated_at: String,
     pub expires_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_expires_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotent_replay: Option<bool>,
     #[serde(skip)]
     #[cfg_attr(feature = "schema", schema(ignore))]

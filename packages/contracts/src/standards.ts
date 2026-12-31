@@ -63,6 +63,9 @@ export interface ProblemDetail {
   detail: string;
   instance?: string;
   traceId?: string;
+  errorCode?: string;
+  stage?: string;
+  retryable?: boolean;
   fieldErrors?: Record<string, string>;
 }
 

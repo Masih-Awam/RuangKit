@@ -485,7 +485,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'tuya:local:connect', { deviceId: 'tl-def' });
     await expect(s2.uc.executeCommand('u1', 'tuya:mode:switch', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'dev-mqtt-bare' })).rejects.toThrow();
-    await s2.uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'dev-tc-nodefault', mode: 'local' });
+    await expect(s2.uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'dev-tc-nodefault', mode: 'local' })).rejects.toThrow(/cannot be switched/i);
 
     // Remove remaining rooms so rooms=[] fallback branches trigger on provision, tuya:local:connect, security:set, member:add
     const preEmptyRooms = s2.uc.getOrCreateWorkspace('u1');

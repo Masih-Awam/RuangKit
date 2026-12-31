@@ -144,6 +144,7 @@ pub trait CommandRepository: Send + Sync {
         endpoint: &'a str,
         value: &'a Value,
         ttl_seconds: i64,
+        execution_expires_at: Option<&'a str>,
     ) -> BoxFuture<'a, Result<CommandView, String>>;
     fn update_command_status<'a>(
         &'a self,
@@ -162,6 +163,7 @@ pub trait CommandRepository: Send + Sync {
         error_kind: Option<&'a str>,
         dispatch_generation: Option<u64>,
         sent_at: Option<&'a str>,
+        dispatch_config_revision: Option<i64>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>>;
     fn get_command<'a>(
         &'a self,
@@ -172,13 +174,6 @@ pub trait CommandRepository: Send + Sync {
         _command_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
         Box::pin(async { Ok(None) })
-    }
-    fn record_dispatch_config_revision<'a>(
-        &'a self,
-        _command_id: &'a str,
-        _revision: i64,
-    ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -366,6 +361,7 @@ impl CommandService {
                 &endpoint,
                 &value,
                 ttl,
+                request.expires_at.as_deref(),
             )
             .await
             .map_err(CommandError::BadRequest)?;
@@ -414,7 +410,11 @@ impl CommandService {
         if command_row.status != CommandStatus::Accepted {
             return;
         }
-        if rk_domain::parse_expiry(&command_row.expires_at).is_err() {
+        if command_row
+            .execution_expires_at
+            .as_deref()
+            .is_some_and(|expires| rk_domain::parse_expiry(expires).is_err())
+        {
             self.fail_command_code(
                 &command_id,
                 "TUYA_COMMAND_EXPIRED",
@@ -452,7 +452,11 @@ impl CommandService {
                 return;
             }
         };
-        if rk_domain::parse_expiry(&command_row.expires_at).is_err() {
+        if command_row
+            .execution_expires_at
+            .as_deref()
+            .is_some_and(|expires| rk_domain::parse_expiry(expires).is_err())
+        {
             self.fail_command_code(
                 &command_id,
                 "TUYA_COMMAND_EXPIRED",
@@ -463,15 +467,10 @@ impl CommandService {
             .await;
             return;
         }
+        let execution_expiry = command_row.execution_expires_at.clone().unwrap_or_default();
         let result = self
             .dispatcher
-            .dispatch(
-                &binding,
-                &device_id,
-                &capability,
-                &value,
-                &command_row.expires_at,
-            )
+            .dispatch(&binding, &device_id, &capability, &value, &execution_expiry)
             .await;
         match result {
             Ok(receipt) => {
@@ -490,6 +489,7 @@ impl CommandService {
                             None,
                             receipt.generation,
                             receipt.sent_at.as_deref(),
+                            receipt.config_revision,
                         )
                         .await
                     {
@@ -510,18 +510,13 @@ impl CommandService {
                         None,
                         receipt.generation,
                         receipt.sent_at.as_deref(),
+                        receipt.config_revision,
                     )
                     .await
                 {
                     if updated.status == CommandStatus::Dispatched {
                         self.emit_command_event(&updated);
                     }
-                }
-                if let Some(revision) = receipt.config_revision {
-                    let _ = self
-                        .repository
-                        .record_dispatch_config_revision(&command_id, revision)
-                        .await;
                 }
                 if let Ok(Some(confirmed)) =
                     self.repository.confirm_from_fresh_state(&command_id).await
@@ -552,6 +547,7 @@ impl CommandService {
                         Some(&failure.code),
                         Some(&failure.stage),
                         Some(failure.kind_str()),
+                        None,
                         None,
                         None,
                     )
@@ -596,6 +592,7 @@ impl CommandService {
                 Some(kind),
                 None,
                 None,
+                None,
             )
             .await
         {
@@ -623,6 +620,7 @@ impl CommandService {
                         &command_id,
                         CommandStatus::Timeout,
                         Some("Device confirmation was not observed before the command timeout"),
+                        None,
                         None,
                         None,
                         None,

@@ -104,7 +104,10 @@ type IrProxyMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 function coreIrPath(raw: string): string {
   // Only fixed IR route suffixes built by this router are forwarded.
-  if (!raw.startsWith('/api/v1/tuya/local/ir/') || raw.includes('..')) {
+  if (
+    !(raw.startsWith('/api/v1/tuya/local/ir/') || raw.startsWith('/api/v1/commands/')) ||
+    raw.includes('..')
+  ) {
     throw new Error('Invalid Core IR proxy path');
   }
   return raw;
@@ -147,13 +150,13 @@ function registerIrProxy(
       if (!owned) return;
       const traced = req as TracedRequest;
       const path = coreIrPath(corePath(traced));
-      const data = await owned.client.tuyaIrRequest(
+      const result = await owned.client.tuyaIrRequest(
         method,
         path,
         method === 'GET' || method === 'DELETE' ? undefined : bodyOf(traced),
         traced.traceparent!
       );
-      res.status(200).json(data);
+      res.status(result.status).json(result.data);
     } catch (err) {
       next(err);
     }
@@ -279,5 +282,13 @@ export function registerTuyaIrRoutes(app: Express, deps: CoreRouteDeps): void {
     '/api/cores/:coreId/tuya/ir/operations/:operationId/remediate',
     (r) => `/api/v1/tuya/local/ir/operations/${req(r, 'operationId')}/remediate`,
     (r) => r.body ?? {}
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/commands/:commandId',
+    (r) => `/api/v1/commands/${req(r, 'commandId')}`,
+    () => undefined
   );
 }

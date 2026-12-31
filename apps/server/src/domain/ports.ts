@@ -152,6 +152,8 @@ export interface CoreZigbeeDeviceEvent {
 
 export interface CoreTuyaLocalSnapshot {
   deviceId: string;
+  canonicalDeviceId?: string;
+  irProfile?: string;
   name?: string;
   ip?: string;
   version: TuyaLocalVersion;
@@ -159,6 +161,14 @@ export interface CoreTuyaLocalSnapshot {
   dpCode?: string;
   online: boolean;
   dps: Record<string, unknown>;
+}
+
+export interface TuyaLocalConnectResult {
+  deviceId: string;
+  canonicalDeviceId?: string;
+  dps: Record<string, unknown>;
+  version?: string;
+  connectionState?: string;
 }
 
 export interface CoreStateSnapshot {
@@ -252,14 +262,14 @@ export interface IRuangKitCoreClient {
   connectTuyaLocal(
     config: TuyaLocalDeviceConfig,
     traceparent: string
-  ): Promise<Record<string, unknown>>;
+  ): Promise<TuyaLocalConnectResult>;
   disconnectTuyaLocal(deviceId: string, traceparent: string): Promise<void>;
   tuyaIrRequest<T>(
     method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     traceparent: string
-  ): Promise<T>;
+  ): Promise<{ status: number; data: T }>;
   setTuyaLocalDps(
     deviceId: string,
     dpIndex: number,

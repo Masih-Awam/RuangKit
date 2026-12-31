@@ -259,3 +259,197 @@ fn unchanged_online_liveness_refreshes_availability_at_without_property_or_revis
         .unwrap();
     assert_eq!(availability, "offline");
 }
+
+#[test]
+fn cached_power_and_unrelated_delta_do_not_confirm_but_matching_delta_confirms_once() {
+    use crate::registry;
+    let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    let db =
+        crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
+    let core_id = registry::ensure_core_id(&db).unwrap();
+    let ts = |offset_ms: i64| {
+        (chrono::Utc::now() + chrono::Duration::milliseconds(offset_ms))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_c','C','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_c','tuya_local','native-c','',10,?1)", [ts(0)]).unwrap();
+    for (id, dp) in [("power", 1), ("temperature", 2)] {
+        db.execute("INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type) VALUES('d_c','',?1,'property','read_write',?2)", rusqlite::params![id, if id == "power" { "boolean" } else { "number" }]).unwrap();
+        db.execute("INSERT INTO capability_mappings(device_id,endpoint,capability_id,adapter,mapping_json) VALUES('d_c','',?1,'tuya_local',?2)", rusqlite::params![id, format!("{{\"dp\":{dp}}}")]).unwrap();
+    }
+    db.execute("INSERT INTO tuya_local_devices(device_id,local_key,ip,version,enabled,online,dps_json,updated_at,ir_profile) VALUES('native-c','enc','192.168.1.9','3.3',1,1,'{}',?1,'')", [ts(0)]).unwrap();
+    let power = serde_json::json!({"1": true}).as_object().unwrap().clone();
+    let temp = serde_json::json!({"2": 25}).as_object().unwrap().clone();
+    observe_local_dps_locked(
+        &db,
+        &core_id,
+        "native-c",
+        &power,
+        Some(1),
+        "test",
+        &ts(-1000),
+    )
+    .unwrap();
+    let command = registry::insert_command(
+        &db,
+        "d_c",
+        "tester",
+        "req-evidence",
+        "power",
+        "",
+        &Value::Bool(true),
+        3600,
+        None,
+    )
+    .unwrap();
+    registry::update_command_outcome(
+        &db,
+        &command.id,
+        crate::domain::CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        Some(1),
+        Some(&ts(-100)),
+        None,
+    )
+    .unwrap();
+    // Unrelated temperature delta after dispatch must not confirm cached power.
+    observe_local_dps_locked(&db, &core_id, "native-c", &temp, Some(1), "test", &ts(10)).unwrap();
+    let still = registry::confirm_command_from_fresh_state(&db, &core_id, &command.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(still.status, crate::domain::CommandStatus::Dispatched);
+    // Actual post-send power delta confirms exactly once.
+    observe_local_dps_locked(&db, &core_id, "native-c", &power, Some(1), "test", &ts(20)).unwrap();
+    let confirmed = registry::confirm_command_from_fresh_state(&db, &core_id, &command.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(confirmed.status, crate::domain::CommandStatus::Confirmed);
+    // Evidence is consumed; a later matching pending command needs a fresh delta.
+    let second = registry::insert_command(
+        &db,
+        "d_c",
+        "tester",
+        "req-evidence-2",
+        "power",
+        "",
+        &Value::Bool(true),
+        3600,
+        None,
+    )
+    .unwrap();
+    registry::update_command_outcome(
+        &db,
+        &second.id,
+        crate::domain::CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        Some(1),
+        Some(&ts(15)),
+        None,
+    )
+    .unwrap();
+    let second_after = registry::confirm_command_from_fresh_state(&db, &core_id, &second.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        second_after.status,
+        crate::domain::CommandStatus::Dispatched
+    );
+}
+
+#[test]
+fn cloud_observation_confirmation_requires_matching_config_revision() {
+    use crate::registry;
+    let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    let db =
+        crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
+    let core_id = registry::ensure_core_id(&db).unwrap();
+    let ts = |offset_ms: i64| {
+        (chrono::Utc::now() + chrono::Duration::milliseconds(offset_ms))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    db.execute("INSERT INTO tuya_cloud_config(id,region,client_id,client_secret,uid,enabled,last_sync_status,config_revision,updated_at) VALUES('default','sg','c','s','u',1,'ready',1,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO devices(id,name,availability,revision,state_json,removed,created_at,updated_at) VALUES('d_cl','Cloud','unknown',0,'{}',0,?1,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES('d_cl','tuya_cloud','cloud-rev','',10,?1)", [ts(0)]).unwrap();
+    db.execute("INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type) VALUES('d_cl','','power','property','read_write','boolean')", []).unwrap();
+    db.execute("INSERT INTO capability_mappings(device_id,endpoint,capability_id,adapter,mapping_json) VALUES('d_cl','','power','tuya_cloud','{\"code\":\"switch_1\"}')", []).unwrap();
+    db.execute("INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,status_json,account_revision,updated_at) VALUES('cloud-rev','C','cz','p',1,'[]',2,?1)", [ts(0)]).unwrap();
+    let old_cmd = registry::insert_command(
+        &db,
+        "d_cl",
+        "tester",
+        "old-rev",
+        "power",
+        "",
+        &Value::Bool(true),
+        3600,
+        None,
+    )
+    .unwrap();
+    registry::update_command_outcome(
+        &db,
+        &old_cmd.id,
+        crate::domain::CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&ts(-50)),
+        Some(1),
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE tuya_cloud_config SET config_revision=2 WHERE id='default'",
+        [],
+    )
+    .unwrap();
+    let new_cmd = registry::insert_command(
+        &db,
+        "d_cl",
+        "tester",
+        "new-rev",
+        "power",
+        "",
+        &Value::Bool(false),
+        3600,
+        None,
+    )
+    .unwrap();
+    registry::update_command_outcome(
+        &db,
+        &new_cmd.id,
+        crate::domain::CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&ts(-10)),
+        Some(2),
+    )
+    .unwrap();
+    let status = vec![TuyaCloudStatusItem {
+        code: "switch_1".into(),
+        value: Value::Bool(false),
+    }];
+    observe_cloud_status_locked(
+        &db,
+        &core_id,
+        "cloud-rev",
+        &status,
+        Some(Availability::Online),
+        &ts(10),
+        "cloud_sync",
+    )
+    .unwrap();
+    let old_after = registry::get_command(&db, &old_cmd.id).unwrap().unwrap();
+    let new_after = registry::get_command(&db, &new_cmd.id).unwrap().unwrap();
+    assert_eq!(old_after.status, crate::domain::CommandStatus::Dispatched);
+    assert_eq!(new_after.status, crate::domain::CommandStatus::Confirmed);
+}

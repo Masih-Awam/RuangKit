@@ -44,20 +44,25 @@ export function sendProblem(
   title: string,
   detail: string,
   slug: string,
-  fieldErrors?: Record<string, string>
+  fieldErrors?: Record<string, string>,
+  metadata?: { errorCode?: string; stage?: string; retryable?: boolean }
 ): void {
+  const problem = createProblem(
+    status,
+    title,
+    detail,
+    slug,
+    req.originalUrl,
+    req.traceparent,
+    fieldErrors
+  );
   res
     .status(status)
     .type('application/problem+json')
-    .json(
-      createProblem(
-        status,
-        title,
-        detail,
-        slug,
-        req.originalUrl,
-        req.traceparent,
-        fieldErrors
-      )
-    );
+    .json({
+      ...problem,
+      ...(metadata?.errorCode ? { errorCode: metadata.errorCode } : {}),
+      ...(metadata?.stage ? { stage: metadata.stage } : {}),
+      ...(typeof metadata?.retryable === 'boolean' ? { retryable: metadata.retryable } : {}),
+    });
 }

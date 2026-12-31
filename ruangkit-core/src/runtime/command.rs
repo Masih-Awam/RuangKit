@@ -59,6 +59,7 @@ impl CommandRepository for AppState {
         endpoint: &'a str,
         value: &'a Value,
         ttl_seconds: i64,
+        execution_expires_at: Option<&'a str>,
     ) -> BoxFuture<'a, Result<CommandView, String>> {
         Box::pin(async move {
             let db = self.db.lock().await;
@@ -71,6 +72,7 @@ impl CommandRepository for AppState {
                 endpoint,
                 value,
                 ttl_seconds,
+                execution_expires_at,
             )
         })
     }
@@ -97,6 +99,7 @@ impl CommandRepository for AppState {
         error_kind: Option<&'a str>,
         dispatch_generation: Option<u64>,
         sent_at: Option<&'a str>,
+        dispatch_config_revision: Option<i64>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
         Box::pin(async move {
             let db = self.db.lock().await;
@@ -110,18 +113,8 @@ impl CommandRepository for AppState {
                 error_kind,
                 dispatch_generation,
                 sent_at,
+                dispatch_config_revision,
             )
-        })
-    }
-
-    fn record_dispatch_config_revision<'a>(
-        &'a self,
-        command_id: &'a str,
-        revision: i64,
-    ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let db = self.db.lock().await;
-            crate::registry::set_command_dispatch_config_revision(&db, command_id, revision)
         })
     }
 
