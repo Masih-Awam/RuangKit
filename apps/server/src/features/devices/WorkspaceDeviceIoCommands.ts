@@ -26,12 +26,15 @@ export async function toggleWorkspaceDevice(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-  const hasCaps = Array.isArray(device.capabilities) && device.capabilities.length > 0;
-  const hasWritableCap = hasCaps && device.capabilities!.some((cap) => cap.access === 'read_write' || cap.access === 'write_only');
-  if (hasCaps && !hasWritableCap && !isTuyaControlDevice(device)) {
-    throw validationError('This device does not support remote switching.', { deviceId: 'Device has no writable capability.' });
-  }
-  if (!hasCaps && !isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
+  const hasCaps = Array.isArray(device.capabilities);
+  const hasWritablePowerCap = hasCaps && device.capabilities!.some((cap) =>
+    (cap.id === 'power' || cap.id === 'switch') && (cap.access === 'read_write' || cap.access === 'write_only')
+  );
+  if (hasCaps) {
+    if (!hasWritablePowerCap && !isTuyaControlDevice(device)) {
+      throw validationError('This device does not support remote switching.', { deviceId: 'Device has no writable power capability.' });
+    }
+  } else if (!isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
     throw validationError('This device does not support remote switching.', { deviceId: 'Device has no command path.' });
   }
   const nextOn = !device.isOn;
@@ -57,12 +60,15 @@ export async function setWorkspaceDeviceLevel(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
-  const hasCaps2 = Array.isArray(device.capabilities) && device.capabilities.length > 0;
-  const hasWritableCap2 = hasCaps2 && device.capabilities!.some((cap) => (cap.access === 'read_write' || cap.access === 'write_only') && (cap.id === 'level' || cap.id === 'brightness'));
-  if (hasCaps2 && !hasWritableCap2 && !isTuyaControlDevice(device)) {
-    throw validationError('This device does not support level control.', { level: 'Device has no writable level capability.' });
-  }
-  if (!hasCaps2 && !isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
+  const hasCaps2 = Array.isArray(device.capabilities);
+  const hasWritableLevelCap = hasCaps2 && device.capabilities!.some((cap) =>
+    (cap.id === 'brightness' || cap.id === 'level') && (cap.access === 'read_write' || cap.access === 'write_only')
+  );
+  if (hasCaps2) {
+    if (!hasWritableLevelCap && !isTuyaControlDevice(device)) {
+      throw validationError('This device does not support level control.', { level: 'Device has no writable level capability.' });
+    }
+  } else if (!isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
     throw validationError('This device does not support level control.', { level: 'Device has no command path.' });
   }
   if (isTuyaControlDevice(device)) {
@@ -112,16 +118,19 @@ export async function provisionWorkspaceDevice(
   };
   const existingIdx = state.devices.findIndex((item) =>
     item.coreId === core.id &&
+    item.protocol === protocol &&
     (item.mqttTopic || '') === mqttTopic &&
-    (item.commandTopic || '') === commandTopic &&
-    item.name === name
+    (item.commandTopic || '') === commandTopic
   );
   const devices = [...state.devices];
   if (existingIdx >= 0) {
+    const existing = devices[existingIdx]!;
     devices[existingIdx] = {
-      ...devices[existingIdx],
-      roomId,
-      category,
+      ...existing,
+      // Preserve user-facing metadata on repeated import/sync.
+      name: existing.name,
+      roomId: existing.roomId,
+      isFavorite: existing.isFavorite,
       protocol,
       mqttTopic,
       commandTopic,

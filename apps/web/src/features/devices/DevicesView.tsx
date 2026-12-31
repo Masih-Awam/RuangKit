@@ -298,18 +298,19 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           {visibleDevices.map((device) => {
             const Icon = getIcon(device.category);
             const roomName = roomNameById.get(device.roomId) ?? 'Unassigned';
-            const caps = Array.isArray(device.capabilities) && device.capabilities.length > 0
-              ? device.capabilities
-              : (Array.isArray(device.tuyaCapabilities) ? device.tuyaCapabilities : []);
-            const hasWritableCapability = caps.some((cap) => cap.access === 'read_write' || cap.access === 'write_only');
+            const capsProvided = Array.isArray(device.capabilities);
+            const caps = capsProvided
+              ? (device.capabilities as NonNullable<typeof device.capabilities>)
+              : (Array.isArray(device.tuyaCapabilities) ? device.tuyaCapabilities : undefined);
+            const hasWritablePowerCap = Array.isArray(caps) && caps.some((cap) => (cap.id === 'power' || cap.id === 'switch') && (cap.access === 'read_write' || cap.access === 'write_only'));
             const hasWritableTuyaControl = Boolean(
               device.tuyaDeviceId &&
               Array.isArray(device.tuyaCapabilities) &&
-              device.tuyaCapabilities.some((cap) => cap.access === 'read_write' || cap.access === 'write_only')
+              device.tuyaCapabilities.some((cap) => (cap.id === 'power' || cap.id === 'switch') && (cap.access === 'read_write' || cap.access === 'write_only'))
             );
             const isControllable =
-              caps.length > 0
-                ? hasWritableCapability
+              capsProvided
+                ? hasWritablePowerCap
                 : (device.category === 'switches' ||
                     device.category === 'lighting' ||
                     Boolean(device.commandTopic) ||
@@ -390,7 +391,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   </button>
                 )}
 
-                {isControllable && typeof device.level === 'number' && (
+                {isControllable && (capsProvided ? (Array.isArray(caps) && caps.some((cap) => (cap.id === 'brightness' || cap.id === 'level') && (cap.access === 'read_write' || cap.access === 'write_only'))) : true) && typeof device.level === 'number' && (
                   <label className="flex items-center gap-2 text-[11px] text-ink-muted">
                     <span className="shrink-0">Level</span>
                     <input

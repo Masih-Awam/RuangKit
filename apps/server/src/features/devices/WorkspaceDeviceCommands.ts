@@ -24,14 +24,18 @@ export function addWorkspaceDeviceGroup(state: AppState, data: Record<string, un
     throw validationError('Invalid room.', { roomId: 'Select a valid room.' });
   }
   const requestedIds = Array.isArray(data.deviceIds) ? data.deviceIds.map((id) => String(id)) : [];
-  const knownIds = new Set(state.devices.map((device) => device.id));
+  const deviceById = new Map(state.devices.map((device) => [device.id, device]));
   const seen = new Set<string>();
   for (const id of requestedIds) {
-    if (!knownIds.has(id)) {
+    const device = deviceById.get(id);
+    if (!device) {
       throw validationError('Invalid group member.', { deviceIds: 'Select valid devices.' });
     }
     if (seen.has(id)) {
       throw validationError('Duplicate group member.', { deviceIds: 'Remove duplicate devices.' });
+    }
+    if (roomId !== 'all' && device.roomId !== roomId) {
+      throw validationError('Group member outside selected room.', { deviceIds: 'Select devices in the selected room.' });
     }
     seen.add(id);
   }
