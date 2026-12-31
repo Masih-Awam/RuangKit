@@ -92,6 +92,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <img
               src="/src/assets/images/auth_smart_home_1797130434545.jpg"
               alt="RuangKit smart home interior"
+              width={896}
+              height={1200}
+              loading="eager"
+              fetchPriority="high"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setHeroImgFailed(true)}
               className="absolute inset-0 w-full h-full object-cover select-none"

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   Cpu,
   Gauge,
@@ -13,7 +13,11 @@ import {
 import { AppState, Device, DeviceCategory } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
-import { TuyaIrModal } from './TuyaIrModal.tsx';
+import { ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
+
+const TuyaIrModal = lazy(() =>
+  import('./TuyaIrModal.tsx').then((module) => ({ default: module.TuyaIrModal }))
+);
 
 interface DevicesViewProps {
   state: AppState;
@@ -411,19 +415,21 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       )}
       {irDevice && (
-        <TuyaIrModal
-          token={token}
-          coreId={irDevice.coreId || state.activeCoreId}
-          device={{
-            id: irDevice.tuyaCanonicalDeviceId || '',
-            name: irDevice.name,
-            coreId: irDevice.tuyaCanonicalCoreId,
-            tuyaMode: irDevice.tuyaMode,
-            irProfile: irDevice.tuyaIrProfile,
-            online: irDevice.online,
-          }}
-          onClose={() => setIrDeviceId(null)}
-        />
+        <Suspense fallback={<ModalSkeleton label="Loading Local IR" />}>
+          <TuyaIrModal
+            token={token}
+            coreId={irDevice.coreId || state.activeCoreId}
+            device={{
+              id: irDevice.tuyaCanonicalDeviceId || '',
+              name: irDevice.name,
+              coreId: irDevice.tuyaCanonicalCoreId,
+              tuyaMode: irDevice.tuyaMode,
+              irProfile: irDevice.tuyaIrProfile,
+              online: irDevice.online,
+            }}
+            onClose={() => setIrDeviceId(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

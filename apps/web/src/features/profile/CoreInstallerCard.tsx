@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, RefreshCw, Terminal } from 'lucide-react';
 import { getSafeDownloadUrl } from '../../shared/utils/secureUrls.ts';
+import { Skeleton } from '../../shared/ui/Skeleton.tsx';
 
 type TargetOS = 'windows' | 'darwin' | 'linux';
 
@@ -196,7 +197,9 @@ export const CoreInstallerCard: React.FC = () => {
 
       <div className="flex flex-wrap items-center gap-2">
         {loading ? (
-          <div className="h-9 w-52 rounded-full bg-secondary animate-pulse" />
+          <div role="status" aria-busy="true" aria-label="Loading installer options">
+            <Skeleton className="h-9 w-52 rounded-full" />
+          </div>
         ) : osPackages.length > 0 ? (
           osPackages.map((pkg) => (
             <a
