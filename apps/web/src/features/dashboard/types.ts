@@ -1,4 +1,4 @@
-import type { AppState } from '@ruangkit/contracts';
+import type { AppState, DashboardWidget } from '@ruangkit/contracts';
 import type { NavTab } from '../../shared/navigation.ts';
 
 export interface DashboardViewProps {
@@ -10,6 +10,10 @@ export interface DashboardViewProps {
   customizeMode: boolean;
   onToggleCustomize: () => void;
   onOpenAddWidget: () => void;
+  onUpdateWidget?: (
+    widgetId: string,
+    patch: Partial<Omit<DashboardWidget, 'id' | 'mcuId' | 'virtualPin' | 'type'>>
+  ) => void;
   onRemoveWidget: (widgetId: string) => void;
   onToggleDevice: (deviceId: string, source?: string) => void;
   onAdjustThermostat: (delta: number) => void;

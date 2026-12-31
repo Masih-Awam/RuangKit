@@ -6,6 +6,7 @@ import {
   getCardMeta,
   type DashboardBreakpoint,
   type DashboardCardId,
+  type DashboardCardLabels,
   type DashboardLayout,
   type DashboardMoveDirection,
   type DashboardSizeDirection,
@@ -17,6 +18,7 @@ interface DashboardCardLayoutControlsProps {
   onSelectCard: (cardId: DashboardCardId) => void;
   breakpoint: DashboardBreakpoint;
   layout: DashboardLayout;
+  cardLabels?: DashboardCardLabels;
   onMoveCard: (
     cardId: DashboardCardId,
     direction: DashboardMoveDirection,
@@ -38,6 +40,7 @@ export const DashboardCardLayoutControls: React.FC<DashboardCardLayoutControlsPr
   onSelectCard,
   breakpoint,
   layout,
+  cardLabels,
   onMoveCard,
   onResizeCard,
 }) => {
@@ -46,7 +49,7 @@ export const DashboardCardLayoutControls: React.FC<DashboardCardLayoutControlsPr
     selectedCardId && visibleCards.includes(selectedCardId)
       ? selectedCardId
       : visibleCards[0];
-  const meta = getCardMeta(activeId);
+  const meta = getCardMeta(activeId, cardLabels);
   const visibleLayout = layout.filter((entry) => visibleCards.includes(entry.i));
   const item = visibleLayout.find((entry) => entry.i === activeId);
 
@@ -85,7 +88,7 @@ export const DashboardCardLayoutControls: React.FC<DashboardCardLayoutControlsPr
         >
           {visibleCards.map((cardId) => (
             <option key={cardId} value={cardId}>
-              {getCardMeta(cardId).label}
+              {getCardMeta(cardId, cardLabels).label}
             </option>
           ))}
         </select>

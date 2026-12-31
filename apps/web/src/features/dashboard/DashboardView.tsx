@@ -1,20 +1,29 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutGrid,
   Pencil,
+  Plus,
   SlidersHorizontal,
 } from 'lucide-react';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
-import { DashboardBottomStrip } from './DashboardBottomStrip.tsx';
 import { DashboardCardLayoutControls } from './DashboardCardLayoutControls.tsx';
 import { DashboardCustomizePanel } from './DashboardCustomizePanel.tsx';
+import {
+  DashboardDeviceCard,
+  DashboardSceneCard,
+  DashboardWidgetCard,
+} from './DashboardDynamicCards.tsx';
 import { DashboardGrid } from './DashboardGrid.tsx';
 import { renderDashboardCard } from './DashboardCards.tsx';
 import { getDeviceIcon, getDeviceSummary } from './helpers.ts';
 import { buildDashboardModel } from './model.ts';
 import type { DashboardViewProps } from './types.ts';
 import { useDashboardLayout } from './useDashboardLayout.ts';
-import type { DashboardBreakpoint, DashboardCardId } from './dashboardLayoutModel.ts';
+import {
+  parseDynamicCardId,
+  type DashboardBreakpoint,
+  type DashboardCardId,
+} from './dashboardLayoutModel.ts';
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   state,
@@ -25,6 +34,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   customizeMode,
   onToggleCustomize,
   onOpenAddWidget,
+  onUpdateWidget,
   onRemoveWidget,
   onToggleDevice,
   onAdjustThermostat,
@@ -36,7 +46,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
 }) => {
   const m = buildDashboardModel(state, selectedRoomId);
-  const layout = useDashboardLayout({ accountId, homeId: state.activeHomeId });
+  const entities = useMemo(
+    () => ({
+      widgets: state.widgets,
+      scenes: state.scenes,
+      devices: state.devices,
+    }),
+    [state.devices, state.scenes, state.widgets]
+  );
+  const layout = useDashboardLayout({ accountId, homeId: state.activeHomeId, entities });
   const editing = customizeMode && layout.isEditing;
   const wasCustomizeModeRef = useRef(false);
   const [selectedCardId, setSelectedCardId] = useState<DashboardCardId | null>(null);
@@ -72,8 +90,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     onToggleCustomize();
   };
 
-  const renderCard = (cardId: Parameters<typeof renderDashboardCard>[0]) =>
-    renderDashboardCard(cardId, {
+  const renderCard = (cardId: DashboardCardId) => {
+    const parsed = parseDynamicCardId(cardId);
+    if (parsed) {
+      if (parsed.kind === 'widget') {
+        const widget = state.widgets.find((item) => item.id === parsed.entityId);
+        if (!widget) return null;
+        return (
+          <DashboardWidgetCard
+            widget={widget}
+            state={state}
+            interactive={!editing}
+            onUpdateVirtualPin={onUpdateVirtualPin}
+            onUpdateWidget={onUpdateWidget}
+            onRemoveWidget={onRemoveWidget}
+          />
+        );
+      }
+      if (parsed.kind === 'scene') {
+        const scene = state.scenes.find((item) => item.id === parsed.entityId);
+        if (!scene) return null;
+        return (
+          <DashboardSceneCard
+            scene={scene}
+            interactive={!editing}
+            onRunScene={onRunScene}
+          />
+        );
+      }
+      const device = state.devices.find((item) => item.id === parsed.entityId);
+      if (!device) return null;
+      return (
+        <DashboardDeviceCard
+          device={device}
+          interactive={!editing}
+          onToggleDevice={onToggleDevice}
+        />
+      );
+    }
+    return renderDashboardCard(cardId, {
       state,
       model: m,
       interactive: !editing,
@@ -82,6 +137,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       onNavigate,
       heroImage: layout.heroImage,
     });
+  };
 
   const showQuickStart =
     !editing && !onboardingDismissed && state.cores.length === 0 && state.devices.length === 0;
@@ -150,14 +206,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onSelectCard={setSelectedCardId}
               breakpoint={breakpoint}
               layout={layout.layouts[breakpoint]}
+              cardLabels={layout.cardLabels}
               onMoveCard={layout.moveCard}
               onResizeCard={layout.resizeCard}
             />
           }
         />
       ) : (
-        layout.visibleCards.length > 0 && (
-          <div className="flex items-center justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onOpenAddWidget}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] hover:bg-[#E1EAE2] dark:hover:bg-[#2C3831] text-xs font-semibold transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Pin Control
+          </button>
+          {layout.visibleCards.length > 0 && (
             <button
               type="button"
               onClick={onToggleCustomize}
@@ -167,8 +232,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Pencil className="w-3.5 h-3.5" />
               Edit Dashboard
             </button>
-          </div>
-        )
+          )}
+        </div>
       )}
 
       {layout.visibleCards.length > 0 ? (
@@ -176,6 +241,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           visibleCards={layout.visibleCards}
           layouts={layout.layouts}
           editing={editing}
+          cardLabels={layout.cardLabels}
           renderCard={renderCard}
           onLayoutChange={layout.updateLayout}
           onHideCard={layout.hideCard}
@@ -351,18 +417,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         )}
       </section>
-
-      {/* Bottom Strip: Quick Scenes + Pinned Controls */}
-      <DashboardBottomStrip
-        state={state}
-        visibleWidgets={m.visibleWidgets}
-        editMode={editing}
-        onNavigate={onNavigate}
-        onRunScene={onRunScene}
-        onOpenAddWidget={onOpenAddWidget}
-        onRemoveWidget={onRemoveWidget}
-        onUpdateVirtualPin={onUpdateVirtualPin}
-      />
     </div>
   );
 };
