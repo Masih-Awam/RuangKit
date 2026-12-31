@@ -26,7 +26,6 @@ const DEFAULT_IMAGE = DEFAULT_HERO_IMAGE;
 
 function createHandlers() {
   return {
-    onOpenAddCard: vi.fn(),
     onUpdateWidget: vi.fn(),
     onRemoveWidget: vi.fn(),
     onToggleDevice: vi.fn(),
@@ -226,9 +225,8 @@ describe('DashboardView', () => {
     expect(screen.queryByText(/Connect Cloud Broker or Core node/i)).toBeNull();
     expect(screen.queryByText('Editing dashboard')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Layout actions' })).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Add Card' }));
-    expect(handlers.onOpenAddCard).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Add Card' })).toBeNull();
+    expect(screen.getByText(/Use Add Card in the navbar/i)).toBeInTheDocument();
   });
 
   it('preserves an existing saved layout and keeps view-mode card actions interactive', () => {

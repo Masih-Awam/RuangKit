@@ -7,7 +7,6 @@ export interface DashboardViewProps {
   selectedRoomId: string | 'all';
   customizeMode: boolean;
   layout: DashboardLayoutController;
-  onOpenAddCard: () => void;
   onUpdateWidget?: (
     widgetId: string,
     patch: Partial<Omit<DashboardWidget, 'id' | 'mcuId' | 'virtualPin' | 'type'>>

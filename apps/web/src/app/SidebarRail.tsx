@@ -4,7 +4,6 @@ import {
   Cpu,
   Grid2x2,
   Home,
-  Settings,
   Sparkles,
   Zap,
 } from 'lucide-react';
@@ -15,7 +14,6 @@ import { AvatarIllustration } from '../shared/ui/Primitives.tsx';
 interface SidebarRailProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  onOpenSettings: () => void;
   profileAvatar: HouseholdMember['avatarVariant'];
 }
 
@@ -45,7 +43,6 @@ const MOBILE_TABS: Array<{
 export const SidebarRail: React.FC<SidebarRailProps> = ({
   activeTab,
   onSelectTab,
-  onOpenSettings,
   profileAvatar,
 }) => {
   return (
@@ -83,22 +80,8 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
           })}
         </nav>
 
-        {/* Bottom Utility Pill: Settings + Profile Avatar */}
+        {/* Bottom Utility Pill: Profile / Settings Avatar */}
         <div className="bg-white dark:bg-[#161E1A] rk-pill-shadow rounded-full p-2 flex flex-col items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            aria-label="Settings and Connection Config"
-            title="Settings"
-            className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-colors ${
-              activeTab === 'profile'
-                ? 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-white'
-                : 'text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white hover:bg-[#EFF4F0] dark:hover:bg-[#1E2822]'
-            }`}
-          >
-            <Settings className="w-[18px] h-[18px]" />
-          </button>
-
           <button
             type="button"
             onClick={() => onSelectTab('profile')}
