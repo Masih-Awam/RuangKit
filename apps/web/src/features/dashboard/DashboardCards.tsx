@@ -180,13 +180,17 @@ const PowerLoadCard: React.FC<DashboardCardProps> = ({ state, model: m, interact
       )}
     </div>
 
-    <div className="mt-2 flex items-baseline justify-between gap-2">
-      <div className="text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-        {m.activeWatts}{' '}
+    <div className="mt-2 flex items-baseline justify-between gap-2 flex-wrap">
+      <div className="text-[26px] sm:text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
+        {m.hasPowerSource ? m.activeWatts : '--'}{' '}
         <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">W</span>
       </div>
       <span className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B] tabular-nums">
-        Grid {m.liveVolt} V
+        {m.meterOffline
+          ? 'Offline'
+          : m.meterStale
+            ? `Stale · ${m.liveVolt} V`
+            : `Grid ${m.liveVolt} V`}
       </span>
     </div>
 
@@ -240,7 +244,7 @@ const PowerConsumptionCard: React.FC<DashboardCardProps> = ({
 
     <div className="mt-1.5 flex items-baseline justify-between gap-x-2 gap-y-0.5 flex-wrap">
       <div className="text-[24px] sm:text-[26px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-        {m.energySummary.latestKwh}{' '}
+        {m.hasEnergySeries ? m.energySummary.latestKwh : '--'}{' '}
         <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">kWh</span>
       </div>
       <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B] tabular-nums">
@@ -252,34 +256,45 @@ const PowerConsumptionCard: React.FC<DashboardCardProps> = ({
         <strong className="font-semibold text-[#142217] dark:text-[#EEF4EF]">
           {m.activeDevicesCount}
         </strong>
-        {state.energySeries.length === 0 ? ' · Waiting for data' : ''}
       </div>
     </div>
 
-    <div className="mt-2 grid grid-cols-7 gap-1 sm:gap-2 items-end flex-1 min-h-0">
-      {m.energyBuckets.map((bucket, idx) => (
-        <div key={`${bucket.label}-${idx}`} className="flex flex-col items-center gap-1 h-full min-h-0 justify-end">
-          <div className="flex-1 min-h-0 max-h-10 w-full flex items-end justify-center gap-[2px]">
-            {bucket.heights.map((h, bIdx) => (
-              <span
-                key={bIdx}
-                style={{ height: `${h}%` }}
-                className={`w-[3px] rounded-full ${
-                  bucket.tone === 'peak'
-                    ? 'bg-[#D9482B]'
-                    : bucket.tone === 'active'
-                    ? 'bg-[#559129] dark:bg-[#66AA35]'
-                    : 'bg-[#D7DFD8] dark:bg-[#2C3831]'
-                }`}
-              />
-            ))}
+    {!m.hasEnergySeries ? (
+      <p
+        role="status"
+        className="mt-2 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-2.5 text-[11px] text-[#6C796F] dark:text-[#98A69B]"
+      >
+        Waiting for data — no measured energy readings yet.
+      </p>
+    ) : (
+      <div
+        className="mt-2 grid gap-1 sm:gap-2 items-end flex-1 min-h-0"
+        style={{ gridTemplateColumns: `repeat(${m.energyBuckets.length}, minmax(0, 1fr))` }}
+      >
+        {m.energyBuckets.map((bucket, idx) => (
+          <div key={`${bucket.label}-${idx}`} className="flex flex-col items-center gap-1 h-full min-h-0 justify-end">
+            <div className="flex-1 min-h-0 max-h-10 w-full flex items-end justify-center">
+              {bucket.heights.map((h, bIdx) => (
+                <span
+                  key={bIdx}
+                  style={{ height: `${h}%` }}
+                  className={`w-2 max-w-full rounded-full ${
+                    bucket.tone === 'peak'
+                      ? 'bg-[#D9482B]'
+                      : bucket.tone === 'active'
+                      ? 'bg-[#559129] dark:bg-[#66AA35]'
+                      : 'bg-[#D7DFD8] dark:bg-[#2C3831]'
+                  }`}
+                />
+              ))}
+            </div>
+            <span className="shrink-0 text-[10px] leading-tight text-[#6C796F] dark:text-[#98A69B] font-mono truncate max-w-full">
+              {bucket.label}
+            </span>
           </div>
-          <span className="shrink-0 text-[10px] leading-tight text-[#6C796F] dark:text-[#98A69B] font-mono truncate max-w-full">
-            {bucket.label}
-          </span>
-        </div>
-      ))}
-    </div>
+        ))}
+      </div>
+    )}
   </section>
 );
 
@@ -393,37 +408,48 @@ const TelemetryTrendCard: React.FC<DashboardCardProps> = ({ state, model: m, int
 
       <div className="mt-2 flex items-baseline gap-x-2 gap-y-0.5 flex-wrap">
         <span className="text-[26px] sm:text-[28px] leading-tight font-bold text-[#142217] dark:text-[#EEF4EF] tabular-nums">
-          {m.energySummary.latestWatt}
+          {m.hasEnergySeries ? m.energySummary.latestWatt : '--'}
         </span>
         <span className="text-sm font-medium text-[#6C796F] dark:text-[#98A69B]">
           W latest · {state.mqttEvents.length} packets
-          {state.energySeries.length === 0 ? ' · Waiting for data' : ''}
         </span>
       </div>
     </div>
 
-    <div className="mt-3 grid grid-cols-7 gap-1.5 sm:gap-2.5 items-end pt-1 flex-1 min-h-0">
-      {m.trendGroups.map((grp, idx) => (
-        <div key={`${grp.label}-${idx}`} className="flex flex-col items-center gap-1.5 h-full min-h-0 justify-end">
-          <div className="flex-1 min-h-[4rem] max-h-32 w-full flex items-end justify-center gap-[3px]">
-            {grp.bars.map((val, bIdx) => (
-              <span
-                key={bIdx}
-                style={{ height: `${val}%` }}
-                className={`w-[4px] rounded-full rk-bar-animate ${
-                  grp.highlight
-                    ? 'bg-[#559129] dark:bg-[#66AA35]'
-                    : 'bg-[#DCE3DD] dark:bg-[#2C3831]'
-                }`}
-              />
-            ))}
+    {!m.hasEnergySeries ? (
+      <p
+        role="status"
+        className="mt-3 rounded-xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3 py-4 text-xs text-[#6C796F] dark:text-[#98A69B]"
+      >
+        Waiting for data — no measured telemetry samples yet.
+      </p>
+    ) : (
+      <div
+        className="mt-3 grid gap-1.5 sm:gap-2.5 items-end pt-1 flex-1 min-h-0"
+        style={{ gridTemplateColumns: `repeat(${m.trendGroups.length}, minmax(0, 1fr))` }}
+      >
+        {m.trendGroups.map((grp, idx) => (
+          <div key={`${grp.label}-${idx}`} className="flex flex-col items-center gap-1.5 h-full min-h-0 justify-end">
+            <div className="flex-1 min-h-[4rem] max-h-32 w-full flex items-end justify-center">
+              {grp.bars.map((val, bIdx) => (
+                <span
+                  key={bIdx}
+                  style={{ height: `${val}%` }}
+                  className={`w-2.5 max-w-full rounded-full rk-bar-animate ${
+                    grp.highlight
+                      ? 'bg-[#559129] dark:bg-[#66AA35]'
+                      : 'bg-[#DCE3DD] dark:bg-[#2C3831]'
+                  }`}
+                />
+              ))}
+            </div>
+            <span className="text-[10px] leading-none text-[#6C796F] dark:text-[#98A69B] font-medium truncate max-w-full">
+              {grp.label}
+            </span>
           </div>
-          <span className="text-[10px] leading-none text-[#6C796F] dark:text-[#98A69B] font-medium truncate max-w-full">
-            {grp.label}
-          </span>
-        </div>
-      ))}
-    </div>
+        ))}
+      </div>
+    )}
   </section>
 );
 
