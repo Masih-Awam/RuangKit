@@ -33,12 +33,12 @@ const dualRelay: Device = {
   coreId: 'core-1', tuyaMode: 'local', tuyaSource: 'local', tuyaDeviceId: 'local-dual',
   tuyaCanonicalDeviceId: 'd_dual00000000000000000001', tuyaCanonicalCoreId: 'core-1',
   capabilities: [
-    { id: 'power', endpoint: '1', access: 'read_write', valueType: 'boolean', displayName: 'Gang 1 Power' },
-    { id: 'power', endpoint: '2', access: 'read_write', valueType: 'boolean', displayName: 'Gang 2 Power' },
+    { id: 'power', endpoint: '1', access: 'read_write', valueType: 'boolean', displayName: 'Gang 1 Power', mapping: { property: 'switch_1' } },
+    { id: 'power', endpoint: '2', access: 'read_write', valueType: 'boolean', displayName: 'Gang 2 Power', mapping: { property: 'switch_2' } },
     { id: 'brightness', endpoint: '0', access: 'read_write', valueType: 'integer', min: 10, max: 100, step: 10, unit: '%' },
     { id: 'temperature', endpoint: '0', access: 'read_only', valueType: 'number', unit: '°C' },
   ],
-  metrics: { temperature: 27 },
+  metrics: { temperature: 27, switch_1: false, switch_2: true },
 };
 
 const irBlaster: Device = {

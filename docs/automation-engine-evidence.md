@@ -44,21 +44,35 @@ Scope: source/unit/mock verification only. No browser E2E, physical devices, aut
 ## Local verification (final gate)
 
 Baseline (`c6c3116`): 96 test files / 403 JS tests; 53 script tests; line limit and boundary checks pass.
+Pre-review (`c193ca1`): 105 test files / 448 JS tests.
+Post-review integration fixes: 106 test files / 462 JS tests (+14 focused regression tests); 53 script tests.
 
 Final commands and results:
 
 | Command | Result |
 | --- | --- |
 | `npm run lint` | Pass (contracts build + all TS project/test typechecks) |
-| `npm test` | 105 test files / 448 tests passed (baseline +45 tests; 9 new/updated test files) |
-| `npm run test:server` | 47 files / 174 tests passed |
-| `npm run test:web` | 54 files / 262 tests passed |
-| `npm run test:contracts` | 4 files / 12 tests passed |
+| `npm test` | 106 test files / 462 tests passed (baseline +59 tests; post-review +14 tests) |
+| `npm run test:server` | 47 files / 183 tests passed |
+| `npm run test:web` | 55 files / 267 tests passed |
+| `npm run test:contracts` | 3 files / 10 tests passed |
 | `npm run build` | Pass (contracts, web Vite bundle, server tsc) |
 | `npm run check:lines` | Pass (all first-party files <= 800 lines) |
 | `npm run check:boundaries` | Pass (Cargo/TS edges and acyclic graphs) |
 | `npm run test:scripts` | 53/53 passed |
 | Rust `cargo fmt/clippy/test` | Not run: no Rust Core source was modified in this issue |
+
+## Review c193ca1 — focused integration fixes
+
+| # | Finding | Implementation | Behavioral regression tests | Result / limitation |
+| --- | --- | --- | --- | --- |
+| 1 | IR-only workspace disabled Add Action; stale library responses | `AutomationActionEditor.tsx`: enable when any control target, IR blaster or scene exists; `irRequestSeq` generation guard around `listTuyaIrRemotesRequest`/`listTuyaIrCodesRequest`; explicit library loading unchanged | `apps/web/test/features/automations/AutomationActionEditor.ir.test.tsx`: rule & scene IR-only workspace, explicit load, stale response ignored | Pass; local IR library only |
+| 2 | Numeric/boolean enum stringification | `AutomationActionEditor.tsx` select by option index preserving actual scalar; `automationCatalog.ts` (server & web) classifies `cap.enum` before boolean/numeric | `AutomationActionEditor.ir.test.tsx:preserves numeric and boolean enum scalar types...`; `apps/server/test/domain/automationCatalog.test.ts` strict enum scalar equality (`2` accepted, `'2'` rejected) | Pass; enum values are typed scalars end to end |
+| 3 | Endpoint-specific observation collapsed to aggregate | `domain/automationCatalog.ts` and `apps/web/src/features/automations/automationCatalog.ts`: exact `cap.id` + `endpoint`, `observedKey` from Core mapping, hide unmapped endpoints, reject ambiguous omitted endpoint, remove raw metric shortcut, offline → unknown | `automationCatalog.test.ts:reads endpoint-specific observed properties...`; `AutomationEvaluator.test.ts:evaluates two distinct gang endpoints independently...`; `AutomationActionEditor.ir.test.tsx:keeps frontend catalog endpoint-specific...` | Pass; endpoints without projected observation are hidden rather than faked |
+| 4 | First observation / re-enable / edit baseline and client metadata injection | `WorkspaceAutomationCommands.ts` definition-field whitelist; reset `conditionMet` on trigger/action change or re-enable (not rename); `AutomationEvaluator.ts` + `AutomationRuntimeBridge.acceptFreshObservation` require strictly newer ingress timestamps and persistence-backed baseline | `WorkspaceAutomationCommands.test.ts:ignores client-injected runtime metadata...`; `AutomationEvaluator.test.ts:treats cached prior values as first-observation baseline...`; `WorkspaceUseCases.telemetry.test.ts` | Pass; `lastScheduleSlot` retained across edits for at-most-once slot safety |
+| 5 | Overlapping scheduler ticks and stale captured clock | `AutomationScheduler.ts`: `tickRunning` single-flight, `stopped` guard, due-slot recheck at execution time inside `withUserMutation`, per-rule/per-workspace failure isolation | `AutomationScheduler.test.ts:runs overlapping interval ticks single-flight...`, `isolates a failing workspace...` | Pass; single server process assumption unchanged |
+| 6 | Unknown outcome folded into failed | `CommandFeedbackSummary.unknown`, `domain/commandFeedback.ts`, `domain/automationExecutor.ts` (`timeout` and 5xx/network transport errors → unknown, 4xx → failed), `AutomationEvaluator.ts`, `WorkspacePresentationCommands.ts`, `App.tsx` banner; no retry | `AutomationEvaluator.test.ts:reports ambiguous timeout submissions as unknown...`; `WorkspacePresentationCommands.scene.test.ts:reports ambiguous timeout submissions as unknown...`; `AutomationScheduler.test.ts` offline target | Pass; ambiguous submissions never reported as confirmed failure or success |
+| 7 | Same-native-property collisions, unsupported capabilities, accidental first-function selection | `ambiguousZigbeeProperties` in both catalogs rejects duplicate native property on non-canonical Zigbee routes; structured/action/string functions hidden; `AutomationActionEditor.tsx` removes `selectedFn` first-function fallback and requires explicit function choice | `automationCatalog.test.ts:rejects same-native-property multi-endpoint collisions...`; `AutomationActionEditor.ir.test.tsx:preserves numeric and boolean enum scalar types...` | Pass; canonical Core `endpoint` routing for distinct bindings remains supported |
 
 ## Explicit non-goals / limitations
 

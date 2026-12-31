@@ -101,7 +101,8 @@ describe('domain/automationExecutor - capability-driven multi-gang, typed values
     ];
     const outcome = await executeActionList(fullAutomationState(), 'u1', actions, TRACE, makeContext(core));
     expect(outcome.submitted).toBe(2);
-    expect(outcome.failed).toBe(1);
+    expect(outcome.failed).toBe(0);
+    expect(outcome.unknown).toBe(1);
     expect(outcome.details).toEqual(expect.arrayContaining([expect.stringContaining('broker refused')]));
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
     expect(core.sendZigbeeCommand).toHaveBeenCalledTimes(1);

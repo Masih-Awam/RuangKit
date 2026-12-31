@@ -110,13 +110,74 @@ describe('features/automations/AutomationScheduler - timezone, at-most-once slot
 
     const offline = makeHarness({ ...fullAutomationState(), automations: [scheduleRule()] }, new Date('2026-01-01T11:00:00Z'), core);
     await offline.scheduler.tick();
-    expect(offline.getState().automations[0]!.lastResult).toBe('failed');
+    expect(offline.getState().automations[0]!.lastResult).toBe('unknown');
     expect(offline.getState().automations[0]!.lastRun).toBeUndefined();
     expect(offline.getState().automations[0]!.lastScheduleSlot).toBe('2026-01-01T18:00');
 
     // Clock jumps past the slot: no catch-up burst.
     const missed = makeHarness(offline.getState(), new Date('2026-01-02T11:05:00Z'), core);
     await missed.scheduler.tick();
+    expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs overlapping interval ticks single-flight and never replays a delayed missed slot', async () => {
+    const core = { id: 'core-a', sendDeviceCommand: vi.fn(async () => ({ id: 'cmd_1', status: 'accepted' })) };
+    const rule = scheduleRule();
+    const initial = { ...fullAutomationState(), automations: [rule] };
+    let releaseSlow!: () => void;
+    const slow = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    let calls = 0;
+    let now = new Date('2026-01-01T11:00:00Z');
+    const scheduler = new AutomationScheduler({
+      entries: () => [{ userId: 'u1', state: initial }],
+      withUserMutation: (_userId, operation) => operation(),
+      getState: () => initial,
+      setState: () => {},
+      executeDueRule: async (state) => {
+        calls += 1;
+        await slow;
+        return state;
+      },
+      now: () => now,
+      intervalMs: 60_000,
+    });
+    const first = scheduler.tick();
+    const overlapping = scheduler.tick();
+    const overlapping2 = scheduler.tick();
+    await Promise.all([overlapping, overlapping2]);
+    expect(calls).toBe(1);
+    // Clock moved past the slot while the first tick was in flight: no missed-window replay.
+    now = new Date('2026-01-01T11:10:00Z');
+    releaseSlow();
+    await first;
+    expect(calls).toBe(1);
+    await scheduler.tick();
+    expect(calls).toBe(1);
+  });
+
+  it('isolates a failing workspace so other workspaces still dispatch and shutdown stops new sends', async () => {
+    const core = { id: 'core-a', sendDeviceCommand: vi.fn(async (..._args: unknown[]) => ({ id: 'cmd_1', status: 'accepted' })) };
+    const rule = scheduleRule();
+    const okState = { ...fullAutomationState(), automations: [rule] };
+    const failingState = { ...fullAutomationState(), automations: [{ ...rule, id: 'fail-rule' }] };
+    const now = new Date('2026-01-01T11:00:00Z');
+    const scheduler = new AutomationScheduler({
+      entries: () => [{ userId: 'u-bad', state: failingState }, { userId: 'u-ok', state: okState }],
+      withUserMutation: (_userId, operation) => operation(),
+      getState: (userId) => userId === 'u-ok' ? okState : failingState,
+      setState: () => {},
+      executeDueRule: async (state, userId) => {
+        if (userId === 'u-bad') throw new Error('workspace failure');
+        await core.sendDeviceCommand('d_dual00000000000000000001', 'power', true, '00-11111111111111111111111111111111-2222222222222222-01', '1');
+        return state;
+      },
+      now: () => now,
+      intervalMs: 60_000,
+    });
+    await expect(scheduler.tick()).resolves.toBeUndefined();
+    expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
+    scheduler.stop();
+    await scheduler.tick();
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
   });
 

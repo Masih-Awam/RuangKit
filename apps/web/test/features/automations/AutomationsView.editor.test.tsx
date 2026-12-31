@@ -74,7 +74,7 @@ describe('AutomationsView.editor - unified capability-driven rule builder', () =
     fireEvent.click(within(dialog).getByRole('button', { name: 'Living Room Temperature — Living Room' }));
     expect(within(dialog).getByLabelText('Condition')).toHaveValue('>');
     fireEvent.change(within(dialog).getByLabelText('Threshold'), { target: { value: '30' } });
-    addControlAction(dialog, 'Living Room Fan — Living Room', undefined, 'Turn on');
+    addControlAction(dialog, 'Living Room Fan — Living Room', 'Power', 'Turn on');
 
     expect(within(dialog).getByText('When Living Room Temperature rises above 30 °C, then turn on Living Room Fan · Power.'))
       .toBeInTheDocument();
@@ -232,7 +232,7 @@ describe('AutomationsView.editor - unified capability-driven rule builder', () =
     dialog = screen.getByRole('dialog', { name: 'New rule' });
     fireEvent.change(within(dialog).getByLabelText('Rule name'), { target: { value: 'Draft kept' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Living Room Temperature — Living Room' }));
-    addControlAction(dialog, 'Living Room Fan — Living Room', undefined, 'Turn on');
+    addControlAction(dialog, 'Living Room Fan — Living Room', 'Power', 'Turn on');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save rule' }));
     const errResult = {
       seq: 1, action: 'automation:add' as const,

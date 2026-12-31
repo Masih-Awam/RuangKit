@@ -88,6 +88,7 @@ describe('AutomationsView.sceneEditor - independent capability actions', () => {
     fireEvent.click(within(pane).getByRole('button', { name: 'Add Action' }));
     fireEvent.click(within(pane).getByRole('button', { name: 'Control something' }));
     fireEvent.click(within(pane).getByRole('button', { name: 'Living Room Fan — Living Room' }));
+    fireEvent.click(within(pane).getByRole('button', { name: 'Function Power' }));
     fireEvent.click(within(pane).getByRole('button', { name: 'Turn on' }));
     fireEvent.click(within(pane).getByRole('button', { name: 'Add action' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save scene' }));

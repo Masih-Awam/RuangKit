@@ -34,6 +34,8 @@ export interface AutomationSource {
   property: string;
   propertyLabel: string;
   valueType: 'boolean' | 'number' | 'string';
+  /** Exact observed field backing this endpoint/capability; undefined means unknown, never aggregated. */
+  observedKey?: string;
   unit?: string;
   endpoint?: string;
   coreId?: string;
@@ -109,15 +111,45 @@ function secondaryDeviceLabel(device: Device): string {
   return device.coreId || device.protocol || 'Device';
 }
 
-/** Lists only verified readable device capabilities/metrics and MCU pins. */
+function observedMetricKey(metrics: Device['metrics'], key: string | undefined): string | undefined {
+  if (!key || !metrics || typeof metrics !== 'object') return undefined;
+  const value = metrics[key];
+  return typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string'
+    ? key : undefined;
+}
+
+/**
+ * Resolves the exact observed backing field for a readable capability. Multi-endpoint
+ * capabilities never fall back to the aggregate `device.isOn`/`level` unless the Core
+ * catalog/observation explicitly maps their endpoint state.
+ */
+function observedKeyForCap(device: Device, cap: TuyaMappedCapability, readable: TuyaMappedCapability[]): string | undefined {
+  const metrics = device.metrics;
+  const mapped = typeof cap.mapping?.property === 'string' ? cap.mapping.property.trim() : '';
+  const mappedObserved = observedMetricKey(metrics, mapped || cap.id);
+  if (mappedObserved) return mappedObserved;
+  if (isPowerCapability(cap)) {
+    const powerCount = readable.filter(isPowerCapability).length;
+    return powerCount === 1 ? 'isOn' : undefined;
+  }
+  if (cap.id === 'brightness' || cap.id === 'level') {
+    const levelCount = readable.filter((c) => c.id === 'brightness' || c.id === 'level').length;
+    return levelCount === 1 ? 'level' : undefined;
+  }
+  return undefined;
+}
+
+/** Lists only verified readable catalog capabilities and MCU pins; no raw metric shortcuts. */
 export function listAutomationSources(state: AppState): AutomationSource[] {
   const sources: AutomationSource[] = [];
   for (const device of state.devices) {
     const caps = authoritativeCapabilities(device);
     if (caps && caps.length > 0) {
-      for (const cap of caps) {
-        if (!isReadableCapability(cap)) continue;
-        const property = isPowerCapability(cap) ? 'power' : cap.id;
+      const readable = caps.filter(isReadableCapability);
+      for (const cap of readable) {
+        const observedKey = observedKeyForCap(device, cap, readable);
+        // Hide endpoints whose observed state is not projected; never fabricate an aggregate value.
+        if (!observedKey) continue;
         const valueType = cap.valueType === 'boolean'
           ? 'boolean'
           : numericCapabilities(cap) ? 'number' : 'string';
@@ -125,7 +157,8 @@ export function listAutomationSources(state: AppState): AutomationSource[] {
           id: `device:${device.id}:${cap.id}:${cap.endpoint ?? ''}`,
           targetType: 'device', targetId: device.id, targetLabel: device.name,
           secondaryLabel: secondaryDeviceLabel(device), roomId: device.roomId,
-          property, propertyLabel: functionLabel(cap, device), valueType,
+          property: cap.id, propertyLabel: functionLabel(cap, device), valueType,
+          observedKey,
           ...(cap.unit ? { unit: cap.unit } : {}),
           ...(cap.endpoint ? { endpoint: cap.endpoint } : {}),
           coreId: device.coreId,
@@ -138,7 +171,7 @@ export function listAutomationSources(state: AppState): AutomationSource[] {
           targetType: 'device', targetId: device.id, targetLabel: device.name,
           secondaryLabel: secondaryDeviceLabel(device), roomId: device.roomId,
           property: 'power', propertyLabel: 'Power state', valueType: 'boolean',
-          coreId: device.coreId,
+          observedKey: 'isOn', coreId: device.coreId,
         });
       }
       if (deviceSupportsLevel(device)) {
@@ -147,21 +180,7 @@ export function listAutomationSources(state: AppState): AutomationSource[] {
           targetType: 'device', targetId: device.id, targetLabel: device.name,
           secondaryLabel: secondaryDeviceLabel(device), roomId: device.roomId,
           property: 'level', propertyLabel: 'Level', valueType: 'number', unit: '%',
-          coreId: device.coreId,
-        });
-      }
-    }
-    if (device.metrics && typeof device.metrics === 'object') {
-      for (const [key, value] of Object.entries(device.metrics)) {
-        if (typeof value !== 'boolean' && typeof value !== 'number' && typeof value !== 'string') continue;
-        if (sources.some((s) => s.targetType === 'device' && s.targetId === device.id && s.property === key)) continue;
-        sources.push({
-          id: `device:${device.id}:metric:${key}`,
-          targetType: 'device', targetId: device.id, targetLabel: device.name,
-          secondaryLabel: secondaryDeviceLabel(device), roomId: device.roomId,
-          property: key, propertyLabel: humanizeKey(key),
-          valueType: typeof value === 'boolean' ? 'boolean' : typeof value === 'number' ? 'number' : 'string',
-          coreId: device.coreId,
+          observedKey: 'level', coreId: device.coreId,
         });
       }
     }
@@ -188,18 +207,37 @@ function isIrCapability(cap: TuyaMappedCapability): boolean {
   return cap.id.startsWith('ir_') || Boolean(cap.mapping?.irCodeId);
 }
 
-/** Lists verified writable functions only; unsupported functions carry a concise reason. */
+/** Detects Zigbee endpoints whose verified native property is not uniquely addressable. */
+function ambiguousZigbeeProperties(caps: readonly TuyaMappedCapability[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const cap of caps) {
+    if (!isWritableCapability(cap) || isIrCapability(cap)) continue;
+    const property = typeof cap.mapping?.property === 'string' ? cap.mapping.property.trim() : '';
+    if (property) counts.set(property, (counts.get(property) ?? 0) + 1);
+  }
+  const ambiguous = new Set<string>();
+  for (const cap of caps) {
+    const property = typeof cap.mapping?.property === 'string' ? cap.mapping.property.trim() : '';
+    if (property && (counts.get(property) ?? 0) > 1) ambiguous.add(`${cap.id}:${cap.endpoint ?? ''}`);
+  }
+  return ambiguous;
+}
+
+/** Lists verified writable functions only; unsupported/structured/string capabilities are hidden. */
 export function listAutomationFunctions(state: AppState): AutomationFunction[] {
   const functions: AutomationFunction[] = [];
   for (const device of state.devices) {
     const caps = authoritativeCapabilities(device);
     if (caps && caps.length > 0) {
+      const ambiguous = ambiguousZigbeeProperties(caps);
       for (const cap of caps) {
         if (!isWritableCapability(cap) || isIrCapability(cap)) continue;
-        const valueType: AutomationValueType = cap.valueType === 'boolean'
-          ? 'boolean'
-          : numericCapabilities(cap) ? 'number'
-            : Array.isArray(cap.enum) && cap.enum.length > 0 ? 'enum' : 'string';
+        if (cap.kind === 'action' || (Array.isArray(cap.fields) && cap.fields.length > 0)) continue;
+        const valueType: AutomationValueType = Array.isArray(cap.enum) && cap.enum.length > 0
+          ? 'enum'
+          : cap.valueType === 'boolean' ? 'boolean'
+            : numericCapabilities(cap) ? 'number' : 'string';
+        if (valueType === 'string') continue;
         const fn: AutomationFunction = {
           id: `device:${device.id}:${cap.id}:${cap.endpoint ?? ''}`,
           targetType: 'device', targetId: device.id, targetLabel: device.name,
@@ -213,7 +251,7 @@ export function listAutomationFunctions(state: AppState): AutomationFunction[] {
           ...(typeof cap.step === 'number' ? { step: cap.step } : {}),
           ...(Array.isArray(cap.enum) && cap.enum.length > 0 ? { enumValues: cap.enum } : {}),
         };
-        const route = resolveFunctionRoute(device, cap);
+        const route = resolveFunctionRoute(device, cap, ambiguous.has(`${cap.id}:${cap.endpoint ?? ''}`));
         if (route) fn.route = route;
         else fn.unsupportedReason = cap.kind === 'action'
           ? 'This action has no verified device command route.'
@@ -249,6 +287,7 @@ export function listAutomationFunctions(state: AppState): AutomationFunction[] {
       const valueType: AutomationValueType = pin.dataType === 'boolean'
         ? 'boolean' : pin.dataType === 'integer' || pin.dataType === 'float' ? 'number'
           : 'string';
+      if (valueType === 'string') continue;
       functions.push({
         id: `virtualPin:${mcu.id}:${pin.pin}`,
         targetType: 'virtualPin', targetId: mcu.id, targetLabel: mcu.name,
@@ -265,12 +304,17 @@ export function listAutomationFunctions(state: AppState): AutomationFunction[] {
   return functions;
 }
 
-function resolveFunctionRoute(device: Device, cap: TuyaMappedCapability): AutomationFunctionRoute | undefined {
+function resolveFunctionRoute(
+  device: Device,
+  cap: TuyaMappedCapability,
+  nativePropertyAmbiguous = false
+): AutomationFunctionRoute | undefined {
   if (device.tuyaCanonicalDeviceId && device.coreId === device.tuyaCanonicalCoreId &&
       (device.tuyaMode === 'local' || device.tuyaMode === 'cloud')) {
     return 'core';
   }
   if (device.protocol === 'zigbee2mqtt' && device.ieeeAddress &&
+      !nativePropertyAmbiguous &&
       typeof cap.mapping?.property === 'string' && cap.mapping.property.trim()) {
     return 'zigbee';
   }
@@ -302,25 +346,32 @@ export function findAutomationSource(
   property: string,
   endpoint?: string
 ): AutomationSource | undefined {
-  return listAutomationSources(state).find((src) =>
+  const matches = listAutomationSources(state).filter((src) =>
     src.targetType === targetType && src.targetId === targetId &&
-    (src.property === property || (src.id === property)) &&
+    (src.property === property || src.id === property) &&
     (endpoint === undefined || (src.endpoint ?? '') === endpoint)
   );
+  // Never silently pick the first endpoint of an ambiguous source.
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** Reads only observed state; never returns desired/submitted values. */
+/** Reads only fresh observed state; offline devices/pins and unknown endpoints yield undefined. */
 export function observeAutomationSource(state: AppState, source: AutomationSource): ScalarValue | undefined {
   if (source.targetType === 'virtualPin') {
     const mcu: Microcontroller | undefined = state.microcontrollers.find((m) => m.id === source.targetId);
-    const pin: VirtualPin | undefined = mcu?.pins.find((p) => p.pin === source.property);
-    return pin?.value;
+    if (!mcu || mcu.online === false) return undefined;
+    const pin: VirtualPin | undefined = mcu.pins.find((p) => p.pin === source.property);
+    const value = pin?.value;
+    return typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string'
+      ? value : undefined;
   }
   const device: Device | undefined = state.devices.find((d) => d.id === source.targetId);
-  if (!device) return undefined;
-  if (source.property === 'power') return device.isOn;
-  if (source.property === 'level') return device.level;
-  return device.metrics?.[source.property];
+  if (!device || device.online === false || !source.observedKey) return undefined;
+  if (source.observedKey === 'isOn') return device.isOn;
+  if (source.observedKey === 'level') return device.level;
+  const value = device.metrics?.[source.observedKey];
+  return typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string'
+    ? value : undefined;
 }
 
 export function validateFunctionValue(fn: AutomationFunction, value: unknown): ScalarValue {
