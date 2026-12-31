@@ -481,6 +481,25 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     });
   });
 
+  it('requires explicit confirmation and sends forceReimport for a removed Tuya Local binding', () => {
+    const removedKey = JSON.stringify(['core-1', 'tuya_local', 'local', 'tl-removed']);
+    const props = baseProps(stateWithCore({}, { removedDeviceKeys: [removedKey] }));
+    render(<ProvisionModal {...props} />);
+    fireEvent.change(screen.getByLabelText('Tuya Device ID'), { target: { value: 'tl-removed' } });
+    fireEvent.change(screen.getByLabelText('Local Key'), { target: { value: 'local-key' } });
+    expect(screen.getByLabelText('Confirm explicit Tuya Local reimport')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and Connect Local Device' }));
+    expect(props.onConnectTuyaLocal).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Confirm explicit reimport/);
+
+    fireEvent.click(screen.getByLabelText('Confirm explicit Tuya Local reimport'));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm and Connect Local Device' }));
+    expect(props.onConnectTuyaLocal).toHaveBeenCalledWith(expect.objectContaining({
+      deviceId: 'tl-removed', localKey: 'local-key', forceReimport: true,
+    }));
+  });
+
   it('handles acknowledgement timeout without reporting false success', () => {
     vi.useFakeTimers();
     const props = baseProps();

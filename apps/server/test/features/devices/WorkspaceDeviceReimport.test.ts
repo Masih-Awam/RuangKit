@@ -200,26 +200,90 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
     ctx.db.close();
   });
 
-  it('supports legacy tombstone key formats and rejects MQTT restore without captured/explicit command configuration', async () => {
+  it('restores captured telemetry-only MQTT bindings and authoritative empty/read-only capabilities verbatim', async () => {
+    const core = makeMockCoreClient('core-1');
+    const ctx = setupWorkspace([core]);
+    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const telemetryOnly = baseDevice('mqtt-tl', {
+      name: 'My Custom Name', commandTopic: undefined, commandMapping: undefined,
+      capabilities: [],
+    });
+    const readOnlyCaps = baseDevice('mqtt-ro-cap', {
+      name: 'Read Only Named',
+      capabilities: [{ id: 'temperature', access: 'read_only', valueType: 'number' }],
+    });
+    ctx.wsRepo.set('u1', { ...base, devices: [telemetryOnly, readOnlyCaps] });
+    const keyTl = deviceRemovalKey(telemetryOnly);
+    const keyRo = deviceRemovalKey(readOnlyCaps);
+    await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: telemetryOnly.id });
+    await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: readOnlyCaps.id });
+    expect(ctx.uc.getOrCreateWorkspace('u1').removedDeviceBindings?.[keyTl]?.name).toBe('My Custom Name');
+
+    const r1 = await ctx.uc.executeCommand('u1', 'device:reimport', { key: keyTl, forceReimport: true });
+    const p1 = r1.devices.find((d) => d.mqttTopic === telemetryOnly.mqttTopic)!;
+    expect(p1.name).toBe('My Custom Name');
+    expect(p1.commandTopic).toBeUndefined();
+    expect(p1.commandMapping).toBeUndefined();
+    expect(p1.capabilities).toEqual([]);
+    await expect(ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: p1.id })).rejects.toThrow(/does not support remote switching/);
+
+    const r2 = await ctx.uc.executeCommand('u1', 'device:reimport', { key: keyRo, forceReimport: true });
+    const p2 = r2.devices.find((d) => d.mqttTopic === readOnlyCaps.mqttTopic)!;
+    expect(p2.name).toBe('Read Only Named');
+    expect(p2.capabilities).toEqual([{ id: 'temperature', access: 'read_only', valueType: 'number' }]);
+    await expect(ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: p2.id })).rejects.toThrow(/does not support remote switching/);
+    ctx.db.close();
+  });
+
+  it('supports legacy tombstone key formats for telemetry-only restore and explicit configuration recovery', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
     const base = ctx.uc.getOrCreateWorkspace('u1');
     const legacyKey = ['core-1', 'mqtt', '', 'home/legacy/data'].join('\u001f');
+    const colonKey = 'core-1:mqtt:home/legacy/colon';
     expect(parseDeviceRemovalKey(legacyKey)).toEqual({ coreId: 'core-1', protocol: 'mqtt', mode: '', nativeId: 'home/legacy/data' });
-    ctx.wsRepo.set('u1', { ...base, removedDeviceKeys: [legacyKey] });
+    expect(parseDeviceRemovalKey(colonKey)).toEqual({ coreId: 'core-1', protocol: 'mqtt', mode: '', nativeId: 'home/legacy/colon' });
+    ctx.wsRepo.set('u1', { ...base, removedDeviceKeys: [legacyKey, colonKey] });
 
-    await expect(ctx.uc.executeCommand('u1', 'device:reimport', { key: legacyKey, forceReimport: true }))
-      .rejects.toThrow(/Original MQTT command topic is unavailable/);
-    expect(ctx.uc.getOrCreateWorkspace('u1').removedDeviceKeys).toContain(legacyKey);
+    // Legacy telemetry-only binding restores without inventing a command topic or writable control.
+    const telemetryOnly = await ctx.uc.executeCommand('u1', 'device:reimport', { key: legacyKey, forceReimport: true });
+    expect(telemetryOnly.removedDeviceKeys).not.toContain(legacyKey);
+    const sensor = telemetryOnly.devices.find((d) => d.mqttTopic === 'home/legacy/data')!;
+    expect(sensor.commandTopic).toBeUndefined();
+    expect(sensor.commandMapping).toBeUndefined();
+    await expect(ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: sensor.id })).rejects.toThrow(/does not support remote switching/);
 
+    // Legacy key with explicit configuration from the restore form recovers custom binding.
     const restored = await ctx.uc.executeCommand('u1', 'device:reimport', {
-      key: legacyKey, forceReimport: true, name: 'Legacy Restored',
+      key: colonKey, forceReimport: true, name: 'Legacy Restored',
       commandTopic: 'home/legacy/custom-set', commandMapping: { power: 'relay' },
     });
-    expect(restored.removedDeviceKeys).not.toContain(legacyKey);
-    expect(restored.devices.find((d) => d.mqttTopic === 'home/legacy/data')).toMatchObject({
+    expect(restored.removedDeviceKeys).not.toContain(colonKey);
+    expect(restored.devices.find((d) => d.mqttTopic === 'home/legacy/colon')).toMatchObject({
       commandTopic: 'home/legacy/custom-set', commandMapping: { power: 'relay' },
     });
+    ctx.db.close();
+  });
+
+  it('suppresses MQTT rediscovery for persisted colon and unit-separator tombstones before explicit restore', async () => {
+    const core = makeMockCoreClient('core-1');
+    const ctx = setupWorkspace([core]);
+    const base = ctx.uc.getOrCreateWorkspace('u1');
+    ctx.wsRepo.set('u1', {
+      ...base,
+      removedDeviceKeys: ['core-1:mqtt:home/legacy/colon', ['core-1', 'mqtt', '', 'home/legacy/unit'].join('\u001f')],
+    });
+    await ctx.uc.handleIncomingMqttPacket('core-1', {
+      coreId: 'core-1', topic: 'home/legacy/colon',
+      payloadText: JSON.stringify({ temperature: 22 }),
+      receivedAtIso: '2026-01-01T00:02:00Z',
+    });
+    await ctx.uc.handleIncomingMqttPacket('core-1', {
+      coreId: 'core-1', topic: 'home/legacy/unit',
+      payloadText: JSON.stringify({ temperature: 22 }),
+      receivedAtIso: '2026-01-01T00:02:00Z',
+    });
+    expect(ctx.uc.getOrCreateWorkspace('u1').devices).toEqual([]);
     ctx.db.close();
   });
 

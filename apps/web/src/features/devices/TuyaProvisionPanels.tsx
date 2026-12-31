@@ -32,6 +32,9 @@ export interface TuyaLocalPanelProps {
   name: string;
   setName: (value: string) => void;
   pending: boolean;
+  removedLocalPending?: boolean;
+  confirmLocalReimport?: boolean;
+  setConfirmLocalReimport?: (value: boolean) => void;
   onDiscover: () => void;
   onSelectDiscovered: (device: TuyaDiscoveredLanDevice) => void;
   onSubmit: (e: React.FormEvent) => void;
@@ -54,6 +57,9 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   name,
   setName,
   pending,
+  removedLocalPending = false,
+  confirmLocalReimport = false,
+  setConfirmLocalReimport,
   onDiscover,
   onSelectDiscovered,
   onSubmit,
@@ -191,12 +197,25 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
       </label>
     )}
 
+    {removedLocalPending && (
+      <label className="flex items-start gap-2 rounded-2xl bg-warning-bg px-3 py-2 text-[11px] text-warning">
+        <input
+          type="checkbox"
+          checked={confirmLocalReimport}
+          onChange={(e) => setConfirmLocalReimport?.(e.target.checked)}
+          aria-label="Confirm explicit Tuya Local reimport"
+          className="mt-0.5 accent-accent"
+        />
+        <span>This device was removed from the workspace. Confirm explicit reimport to reconnect its local session (no cloud fallback).</span>
+      </label>
+    )}
+
     <button
       type="submit"
       disabled={pending}
       className="w-full py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
     >
-      Connect Local Device
+      {removedLocalPending ? 'Confirm and Connect Local Device' : 'Connect Local Device'}
     </button>
   </form>
   );

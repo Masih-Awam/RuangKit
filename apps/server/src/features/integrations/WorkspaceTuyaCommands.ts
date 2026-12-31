@@ -1,7 +1,7 @@
 import { applyCoreSnapshotToState, upsertTuyaCloudDevices } from '../telemetry/tuyaMapper.ts';
 import { applyTuyaLocalDataToState } from '../telemetry/tuyaMapper.ts';
 import { validationError, AppError } from '../../domain/errors.ts';
-import { deviceRemovalKey, nowIso } from '@ruangkit/contracts';
+import { deviceRemovalKey, findMatchingRemovedKey, isDeviceRemoved, nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
 import type { ActivityLog, AppState, DeviceCategory, TuyaLocalVersion, TuyaRegion } from '@ruangkit/contracts';
 import { clearRemovedBinding } from '../../domain/tombstones.ts';
@@ -95,7 +95,8 @@ export async function connectWorkspaceTuyaLocal(
   const localTombstone = deviceRemovalKey({
     coreId: core.id, protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: deviceId,
   });
-  const wasTombstoned = (state.removedDeviceKeys || []).includes(localTombstone);
+  const matchingTombstone = findMatchingRemovedKey(state.removedDeviceKeys, localTombstone);
+  const wasTombstoned = Boolean(matchingTombstone);
   const explicitReconnect = data.forceReimport === true;
   if (wasTombstoned && !explicitReconnect) {
     throw new AppError(409, 'Conflict', 'This Tuya Local device was removed from the workspace. Confirm explicit reimport to reconnect it.', 'device-removed');
@@ -111,8 +112,8 @@ export async function connectWorkspaceTuyaLocal(
   const candidateState = wasTombstoned && explicitReconnect
     ? clearRemovedBinding({
         ...state,
-        removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) => item !== localTombstone),
-      }, localTombstone)
+        removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) => item !== matchingTombstone && item !== localTombstone),
+      }, matchingTombstone || localTombstone)
     : state;
   const dps = connected.dps;
   const capabilities = connected.capabilities;

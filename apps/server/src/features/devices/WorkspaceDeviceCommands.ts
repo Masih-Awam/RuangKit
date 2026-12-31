@@ -1,5 +1,5 @@
 import { AppError, validationError } from '../../domain/errors.ts';
-import { deviceRemovalKey } from '@ruangkit/contracts';
+import { deviceRemovalKey, findMatchingRemovedKey } from '@ruangkit/contracts';
 import type { AppState, Device } from '@ruangkit/contracts';
 import { captureRemovedBinding } from '../../domain/tombstones.ts';
 
@@ -39,6 +39,7 @@ export function pruneDeviceReferences(state: AppState, deviceId: string): AppSta
 export function removeWorkspaceDevice(state: AppState, deviceId: string): AppState {
   const target = state.devices.find((d) => d.id === deviceId);
   const removedKey = target ? deviceRemovalKey(target as Device) : '';
+  const existingTombstone = removedKey ? findMatchingRemovedKey(state.removedDeviceKeys, removedKey) : undefined;
   const pruned = pruneDeviceReferences(state, deviceId);
   return {
     ...pruned,
@@ -49,7 +50,7 @@ export function removeWorkspaceDevice(state: AppState, deviceId: string): AppSta
     ...(removedKey && target ? {
       removedDeviceBindings: {
         ...(state.removedDeviceBindings || {}),
-        [removedKey]: captureRemovedBinding(target, removedKey),
+        [existingTombstone || removedKey]: captureRemovedBinding(target, removedKey),
       },
     } : {}),
   };

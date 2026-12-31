@@ -103,6 +103,8 @@ export interface TuyaMappedCapability {
   step?: number;
   enum?: Array<string | number | boolean>;
   fields?: string[];
+  /** Verified native mapping from Core (e.g. Zigbee percent conversion deviceMin/deviceMax). */
+  mapping?: Record<string, unknown>;
 }
 
 /** Explicit command-specific MQTT key mapping for legacy (non-capability) devices. */
@@ -590,11 +592,70 @@ export function parseDeviceRemovalKey(key: string): {
       nativeId: parsed[3],
     };
   } catch {
-    // Earlier tombstone format: [coreId, protocol, mode, nativeId].join('\u001f')
-    const legacy = key.split('\u001f');
-    if (legacy.length !== 4) return null;
-    return { coreId: legacy[0], protocol: legacy[1], mode: legacy[2], nativeId: legacy[3] };
+    // Earlier tombstone formats: [coreId, protocol, mode, nativeId].join('\u001f')
+    // and [coreId, protocol, nativeId] / [coreId, protocol, mode, nativeId].join(':')
+    const separated = key.split('\u001f');
+    if (separated.length === 4) {
+      return { coreId: separated[0], protocol: separated[1], mode: separated[2], nativeId: separated[3] };
+    }
+    const colon = key.split(':');
+    if (colon.length === 3) {
+      return { coreId: colon[0], protocol: colon[1], mode: '', nativeId: colon[2] };
+    }
+    if (colon.length === 4) {
+      return { coreId: colon[0], protocol: colon[1], mode: colon[2], nativeId: colon[3] };
+    }
+    return null;
   }
+}
+
+/** Normalizes legacy JSON/unit-separator/colon tombstones to the canonical key without migrating storage. */
+export function normalizeRemovedDeviceKey(key: string): string {
+  const parsed = parseDeviceRemovalKey(key);
+  if (!parsed || !parsed.coreId || !parsed.protocol || !parsed.nativeId) return key;
+  const nativeField =
+    parsed.protocol === 'tuya_cloud' || parsed.protocol === 'tuya_local'
+      ? { tuyaDeviceId: parsed.nativeId }
+      : parsed.protocol === 'zigbee2mqtt'
+        ? { ieeeAddress: parsed.nativeId }
+        : { mqttTopic: parsed.nativeId };
+  return deviceRemovalKey({
+    coreId: parsed.coreId,
+    protocol: parsed.protocol as IntegrationProtocol,
+    tuyaMode: parsed.mode as 'local' | 'cloud' | undefined,
+    ...nativeField,
+  });
+}
+
+/** Returns the persisted tombstone key matching a candidate, including legacy formats with empty mode. */
+export function findMatchingRemovedKey(
+  keys: readonly string[] | undefined,
+  candidate: string | Partial<DeviceRemovalIdentity>
+): string | undefined {
+  if (!keys || keys.length === 0) return undefined;
+  const targetKey = typeof candidate === 'string' ? candidate : deviceRemovalKey(candidate);
+  const target = parseDeviceRemovalKey(targetKey);
+  for (const key of keys) {
+    if (key === targetKey || normalizeRemovedDeviceKey(key) === targetKey) return key;
+    if (!target) continue;
+    const parsed = parseDeviceRemovalKey(key);
+    // Legacy colon keys had no Tuya mode; match mode-agnostically for the same Core/protocol/native binding.
+    if (
+      parsed &&
+      parsed.coreId === target.coreId &&
+      parsed.protocol === target.protocol &&
+      parsed.nativeId === target.nativeId &&
+      (!parsed.mode || !target.mode || parsed.mode === target.mode)
+    ) return key;
+  }
+  return undefined;
+}
+
+export function isDeviceRemoved(
+  keys: readonly string[] | undefined,
+  candidate: string | Partial<DeviceRemovalIdentity>
+): boolean {
+  return findMatchingRemovedKey(keys, candidate) !== undefined;
 }
 
 export const removedDeviceKey = deviceRemovalKey;

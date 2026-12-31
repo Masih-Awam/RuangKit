@@ -77,6 +77,7 @@ export function useDeviceActions(
         version: TuyaLocalVersion;
         name?: string;
         importCloudKey?: boolean;
+        forceReimport?: true;
       }) => send('tuya:local:connect', payload),
       [send]
     ),

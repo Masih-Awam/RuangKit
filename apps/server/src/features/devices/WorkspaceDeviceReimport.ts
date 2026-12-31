@@ -1,15 +1,21 @@
 import { AppError, validationError } from '../../domain/errors.ts';
-import { deviceRemovalKey, parseDeviceRemovalKey } from '@ruangkit/contracts';
+import {
+  deviceRemovalKey,
+  findMatchingRemovedKey,
+  isDeviceRemoved,
+  parseDeviceRemovalKey,
+} from '@ruangkit/contracts';
 import type { ActivityLog, AppState, DeviceCommandMapping } from '@ruangkit/contracts';
 import type { CoreStateSnapshot, IRuangKitCoreClient } from '../../domain/ports.ts';
-import { provisionWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
+import { sanitizeMappedCapabilities } from '../../domain/capabilities.ts';
 import { clearRemovedBinding } from '../../domain/tombstones.ts';
+import { provisionWorkspaceDevice } from './WorkspaceDeviceIoCommands.ts';
 
 /**
  * Explicit, authorized reimport of a tombstoned binding.
- * MQTT re-provisions the exact captured/configured binding (never guessed topics or keys);
- * Tuya/Zigbee restore only from cached Core inventory fetched via local Core state
- * (never automatic vendor polling) and only when the exact target projection exists.
+ * MQTT re-provisions the exact captured/configured binding (including absent command topics and
+ * authoritative capabilities, never guessed defaults); Tuya/Zigbee restore only from cached Core
+ * inventory via local Core state and only when the exact target projection exists.
  */
 export async function restoreWorkspaceDevice(
   state: AppState,
@@ -29,7 +35,8 @@ export async function restoreWorkspaceDevice(
 ): Promise<AppState> {
   const key = typeof data.key === 'string' ? data.key : '';
   const parsed = parseDeviceRemovalKey(key);
-  if (!parsed || !(state.removedDeviceKeys || []).includes(key)) {
+  const matchingKey = findMatchingRemovedKey(state.removedDeviceKeys, key);
+  if (!parsed || !matchingKey) {
     throw validationError('Removed device binding not found.', { key: 'Select a removed device to restore.' });
   }
   if (!ownsCore(userId, parsed.coreId)) {
@@ -42,9 +49,10 @@ export async function restoreWorkspaceDevice(
   if (data.forceReimport !== true) {
     throw validationError('Explicit restore confirmation required.', { key: 'Confirm restore before clearing the tombstone.' });
   }
-  const binding = state.removedDeviceBindings?.[key];
+  const binding = state.removedDeviceBindings?.[matchingKey];
   const canonicalKey = deviceRemovalKey({
-    coreId: parsed.coreId, protocol: parsed.protocol as 'mqtt',
+    coreId: parsed.coreId,
+    protocol: parsed.protocol as 'mqtt',
     ...(parsed.mode ? { tuyaMode: parsed.mode as 'local' | 'cloud' } : {}),
     ...(parsed.protocol === 'tuya_cloud' || parsed.protocol === 'tuya_local'
       ? { tuyaDeviceId: parsed.nativeId }
@@ -65,33 +73,35 @@ export async function restoreWorkspaceDevice(
     const explicitCommandKey = typeof data.commandKey === 'string' && data.commandKey.trim()
       ? data.commandKey.trim()
       : binding?.commandKey;
-    if (!explicitCommandTopic) {
-      throw new AppError(
-        409,
-        'Conflict',
-        'Original MQTT command topic is unavailable. Provide the exact command topic and command mapping in the provisioning form.',
-        'reimport-binding-missing'
-      );
-    }
+    const explicitCapabilities = data.capabilities !== undefined
+      ? sanitizeMappedCapabilities(data.capabilities)
+      : binding?.capabilities !== undefined
+        ? sanitizeMappedCapabilities(binding.capabilities)
+        : undefined;
     const provisioned = await provisionWorkspaceDevice(state, userId, parsed.coreId, {
       name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : binding?.name || parsed.nativeId,
       roomId: typeof data.roomId === 'string' ? data.roomId : binding?.roomId,
-      category: binding?.category,
+      category: binding?.category || (data.category as AppState['devices'][number]['category'] | undefined),
       protocol: 'mqtt',
       mqttTopic: parsed.nativeId,
-      commandTopic: explicitCommandTopic,
+      // null records intentional absence of a command topic; never guess one from the telemetry topic.
+      commandTopic: explicitCommandTopic === undefined ? null : explicitCommandTopic,
       ...(explicitCommandKey ? { commandKey: explicitCommandKey } : {}),
       ...(explicitMapping ? { commandMapping: explicitMapping } : {}),
+      ...(explicitCapabilities ? { capabilities: explicitCapabilities } : {}),
+      ...(data.powerContract ? { powerContract: data.powerContract } : {}),
       forceReimport: true,
     }, traceparent, requireCoreClient, getRoomName, makeLog);
     const restoredTarget = provisioned.devices.find(matchesRestored);
-    if (!restoredTarget || (provisioned.removedDeviceKeys || []).includes(canonicalKey)) {
+    if (!restoredTarget || isDeviceRemoved(provisioned.removedDeviceKeys, canonicalKey)) {
       throw new AppError(409, 'Conflict', 'MQTT restore did not restore the exact binding.', 'reimport-projection-failed');
     }
     return clearRemovedBinding({
       ...provisioned,
-      removedDeviceKeys: (provisioned.removedDeviceKeys || []).filter((item) => item !== key && item !== canonicalKey),
-    }, key);
+      removedDeviceKeys: (provisioned.removedDeviceKeys || []).filter((item) =>
+        item !== matchingKey && item !== key && item !== canonicalKey
+      ),
+    }, matchingKey);
   }
 
   // Local Core cached inventory only: no vendor API requests are issued here.
@@ -111,11 +121,13 @@ export async function restoreWorkspaceDevice(
   // Transactional: clear tombstone only on a projected state containing the exact scoped binding.
   const cleared = clearRemovedBinding({
     ...state,
-    removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) => item !== key && item !== canonicalKey),
-  }, key);
+    removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) =>
+      item !== matchingKey && item !== key && item !== canonicalKey
+    ),
+  }, matchingKey);
   const projected = applySnapshot(cleared, snapshot, traceparent, parsed.coreId);
   const restoredTarget = projected.devices.find(matchesRestored);
-  if (!restoredTarget || (projected.removedDeviceKeys || []).includes(canonicalKey)) {
+  if (!restoredTarget || isDeviceRemoved(projected.removedDeviceKeys, canonicalKey)) {
     throw new AppError(409, 'Conflict', 'Cached inventory did not restore the exact binding.', 'reimport-projection-failed');
   }
   return {

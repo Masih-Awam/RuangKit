@@ -16,7 +16,7 @@ import type {
   TuyaLocalDataEvent,
 } from '../../domain/ports.ts';
 import { ingestMqttPacketIntoState } from './telemetryMappers.ts';
-import { deviceRemovalKey } from '@ruangkit/contracts';
+import { deviceRemovalKey, isDeviceRemoved } from '@ruangkit/contracts';
 const CATEGORY_MAP: Record<string, DeviceCategory> = {
   dj: 'lighting',
   dd: 'lighting',
@@ -200,13 +200,11 @@ export function upsertTuyaCloudDevices(
 
   const devices = [...state.devices];
 
-  const removedKeys = new Set(state.removedDeviceKeys || []);
   for (const snap of snapshots) {
     if (!snap || typeof snap !== 'object' || typeof snap.id !== 'string' || !snap.id.trim()) {
       continue;
     }
-    const cloudKey = deviceRemovalKey({ coreId, protocol: 'tuya_cloud', tuyaMode: 'cloud', tuyaDeviceId: snap.id });
-    if (removedKeys.has(cloudKey)) {
+    if (isDeviceRemoved(state.removedDeviceKeys, { coreId, protocol: 'tuya_cloud', tuyaMode: 'cloud', tuyaDeviceId: snap.id })) {
       continue;
     }
     const parsed = extractMetricsFromCloudStatus(snap.status);
@@ -399,8 +397,7 @@ export function applyTuyaLocalDataToState(
   }
   const coreId = event.coreId;
   if (coreId) {
-    const localKey = deviceRemovalKey({ coreId, protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: event.deviceId });
-    if ((state.removedDeviceKeys || []).includes(localKey)) {
+    if (isDeviceRemoved(state.removedDeviceKeys, { coreId, protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: event.deviceId })) {
       return { nextState: state, eventLog: { id: `tuya-loc-${crypto.randomUUID()}`, coreId, topic: `tuya/local/${event.deviceId}`, deviceId: `tuya-${event.deviceId}`, summary: 'Removed device ignored.', metrics: {}, traceparent, timestamp: ts } };
     }
   }

@@ -3,9 +3,11 @@ import {
   DEVICE_CATEGORIES,
   INTEGRATION_PROTOCOLS,
   deviceRemovalKey,
+  findMatchingRemovedKey,
   nowIso,
   type CommandFeedbackSummary,
   type DeviceCommandMapping,
+  type TuyaMappedCapability,
 } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
 import {
@@ -14,6 +16,7 @@ import {
   type TuyaControlOutcome,
 } from '../../domain/tuyaCanonicalControl.ts';
 import { applyCommandFeedback } from '../../domain/commandFeedback.ts';
+import { sanitizeMappedCapabilities } from '../../domain/capabilities.ts';
 import {
   publishPowerCommand,
   requireCommandCore,
@@ -136,7 +139,8 @@ export async function provisionWorkspaceDevice(
   const explicitMqttTopic = typeof data.mqttTopic === 'string' && data.mqttTopic.trim() ? data.mqttTopic.trim() : '';
   const explicitCommandTopic = typeof data.commandTopic === 'string' && data.commandTopic.trim() ? data.commandTopic.trim() : '';
   const mqttTopic = explicitMqttTopic || `${topicPrefix}/${slug}/data`;
-  const commandTopic = explicitCommandTopic || `${topicPrefix}/${slug}/set`;
+  // commandTopic: null explicitly records a telemetry-only binding with no command topic.
+  const commandTopic = data.commandTopic === null ? '' : (explicitCommandTopic || `${topicPrefix}/${slug}/set`);
   const invalidTopic = (topic: string): boolean => /[+#\u0000]/.test(topic) || topic.startsWith('$SYS') || topic.startsWith('ruangkit/v1/cores');
   if (invalidTopic(mqttTopic) || invalidTopic(commandTopic)) {
     throw validationError('Invalid MQTT topic.', { mqttTopic: 'Topic contains wildcards, null bytes, or reserved prefixes.' });
@@ -154,32 +158,34 @@ export async function provisionWorkspaceDevice(
   if (typeof rawMapping.step === 'number' && Number.isFinite(rawMapping.step) && rawMapping.step > 0) commandMapping.step = rawMapping.step;
   // Only an explicitly selected power contract creates the legacy 'state' mapping;
   // never infer power from a topic or override explicit level-only/read-only intent.
-  if (data.powerContract === 'state' && commandMapping.power === undefined && commandMapping.level === undefined) {
+  if (data.powerContract === 'state' && commandMapping.power === undefined) {
     commandMapping.power = 'state';
   }
   const legacyCommandKey = typeof data.commandKey === 'string' && data.commandKey.trim()
     ? data.commandKey.trim() : undefined;
+  const capabilities = Array.isArray(data.capabilities) ? sanitizeMappedCapabilities(data.capabilities) : undefined;
   const configuredWattage = Number(data.wattage);
   const device: Device = {
     id: `dev-${core.id}-${crypto.randomUUID()}`, name, roomId, category, protocol,
     isOn: false, isFavorite: Boolean(data.addAsFavorite ?? true), online: false,
     configuredWattage: Number.isFinite(configuredWattage) && configuredWattage > 0 ? configuredWattage : undefined,
     signalStrength: undefined, lastSeen: '',
-    mqttTopic, commandTopic,
+    mqttTopic, ...(commandTopic ? { commandTopic } : {}),
     ...(legacyCommandKey ? { commandKey: legacyCommandKey } : {}),
     ...(Object.keys(commandMapping).length > 0 ? { commandMapping } : {}),
+    ...(capabilities ? { capabilities } : {}),
     coreId: core.id, coreManaged: true, traceparent,
   };
   const deviceKey = deviceRemovalKey(device);
-  const removedKeys = new Set(state.removedDeviceKeys || []);
-  if (removedKeys.has(deviceKey) && data.forceReimport !== true) {
+  const matchingTombstone = findMatchingRemovedKey(state.removedDeviceKeys, deviceKey);
+  if (matchingTombstone && data.forceReimport !== true) {
     throw validationError('Device was previously removed. Use explicit reimport to add it again.', { deviceId: 'Previously removed device.' });
   }
   const existingIdx = state.devices.findIndex((item) => deviceRemovalKey(item) === deviceKey);
   const devices = [...state.devices];
   if (existingIdx >= 0) {
     const existing = devices[existingIdx]!;
-    if (existing.commandTopic !== commandTopic || existing.protocol !== protocol) {
+    if ((existing.commandTopic || '') !== commandTopic || existing.protocol !== protocol) {
       throw validationError('Existing binding has incompatible configuration; reconfigure explicitly.', { mqttTopic: 'Binding conflict.' });
     }
     devices[existingIdx] = {
@@ -191,6 +197,7 @@ export async function provisionWorkspaceDevice(
       category: existing.category,
       commandKey: existing.commandKey ?? legacyCommandKey,
       commandMapping: existing.commandMapping ?? (Object.keys(commandMapping).length > 0 ? commandMapping : undefined),
+      capabilities: existing.capabilities ?? capabilities,
       coreManaged: true,
       traceparent,
     };
@@ -198,7 +205,7 @@ export async function provisionWorkspaceDevice(
     devices.push(device);
   }
   const nextRemovedKeys = data.forceReimport === true
-    ? (state.removedDeviceKeys || []).filter((key) => key !== deviceKey)
+    ? (state.removedDeviceKeys || []).filter((key) => key !== matchingTombstone && key !== deviceKey)
     : state.removedDeviceKeys;
   return { ...state, devices, removedDeviceKeys: nextRemovedKeys, activityLogs: [makeLog({
     deviceOrPlace: name, roomName: getRoomName(state, roomId), source: core.getName(), sourceDetail: mqttTopic,

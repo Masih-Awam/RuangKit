@@ -23,7 +23,7 @@ describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     expect(onRestore).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
-    expect(onRestore).toHaveBeenCalledWith({ key, forceReimport: true, name: 'native-1' });
+    expect(onRestore).toHaveBeenCalledWith({ key, forceReimport: true, commandTopic: null });
 
     // Delayed ack with unrelated traceparent/action must not close or clear pending.
     rerender(
@@ -70,5 +70,43 @@ describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/outcome unknown/i);
     expect(onRestore).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Confirm restore' })).toBeEnabled();
+  });
+
+  it('preserves captured user name when confirming a captured MQTT binding', () => {
+    const capturedKey = JSON.stringify(['core-1', 'mqtt', '', 'home/captured/data']);
+    const onRestore = vi.fn(() => TRACE);
+    render(
+      <RemovedDevicesPanel
+        removedKeys={[capturedKey]}
+        removedBindings={{
+          [capturedKey]: {
+            coreId: 'core-1', protocol: 'mqtt', mode: '', nativeId: 'home/captured/data',
+            name: 'User Renamed Sensor', commandTopic: 'home/captured/set',
+            commandMapping: { level: 'brightness' },
+          },
+        }}
+        onRestore={onRestore}
+        commandResult={null}
+      />
+    );
+    expect(screen.getByText(/User Renamed Sensor/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
+    expect(onRestore).toHaveBeenCalledWith({ key: capturedKey, forceReimport: true });
+  });
+
+  it('submits explicit legacy MQTT recovery configuration from the restore form', () => {
+    const legacyKey = JSON.stringify(['core-1', 'mqtt', '', 'home/legacy/data']);
+    const onRestore = vi.fn(() => TRACE);
+    render(<RemovedDevicesPanel removedKeys={[legacyKey]} onRestore={onRestore} commandResult={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    fireEvent.change(screen.getByLabelText('Restore command topic for home/legacy/data'), { target: { value: 'home/legacy/custom' } });
+    fireEvent.change(screen.getByLabelText('Restore power key for home/legacy/data'), { target: { value: 'relay' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
+    expect(onRestore).toHaveBeenCalledWith({
+      key: legacyKey, forceReimport: true,
+      commandTopic: 'home/legacy/custom', commandKey: 'relay',
+      commandMapping: { power: 'relay' },
+    });
   });
 });

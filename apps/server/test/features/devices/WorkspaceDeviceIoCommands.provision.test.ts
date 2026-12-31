@@ -102,4 +102,29 @@ describe('server/devices/WorkspaceDeviceIoCommands - stable provision identity a
     expect(() => resolveLevelCommand(readOnly, 50)).toThrow(/does not support level control/);
     ctx.db.close();
   });
+
+  it('honors explicit selection of both power and level controls through both actual resolver paths', async () => {
+    const core = makeMockCoreClient();
+    const ctx = setupWorkspace([core]);
+    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const roomId = 'room-test-1';
+    ctx.wsRepo.set('u1', {
+      ...base,
+      rooms: [{ id: roomId, homeId: 'home-main', name: 'Living', floor: 'F1', targetTemp: 24, icon: 'sofa', mapX: 10, mapY: 10 }],
+    });
+    const state = await ctx.uc.executeCommand('u1', 'device:provision', {
+      name: 'Dual Dimmer', roomId, protocol: 'mqtt', category: 'lighting',
+      mqttTopic: 'home/dual/data', commandTopic: 'home/dual/cmd',
+      powerContract: 'state', commandMapping: { level: 'brightness' },
+    });
+    const dual = state.devices.find((d) => d.name === 'Dual Dimmer')!;
+    expect(dual.commandMapping).toEqual({ power: 'state', level: 'brightness' });
+    expect(resolvePowerCommand(dual)).toMatchObject({ topic: 'home/dual/cmd', key: 'state' });
+    expect(resolveLevelCommand(dual, 40)).toMatchObject({ topic: 'home/dual/cmd', payload: { brightness: 40 } });
+    await ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: dual.id });
+    await ctx.uc.executeCommand('u1', 'device:level', { deviceId: dual.id, level: 40 });
+    expect(core.publishMqtt).toHaveBeenNthCalledWith(1, 'home/dual/cmd', { state: true }, expect.any(String));
+    expect(core.publishMqtt).toHaveBeenNthCalledWith(2, 'home/dual/cmd', { brightness: 40 }, expect.any(String));
+    ctx.db.close();
+  });
 });

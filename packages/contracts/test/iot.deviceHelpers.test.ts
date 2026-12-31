@@ -4,6 +4,9 @@ import {
   deviceRemovalKey,
   deviceSupportsLevel,
   deviceSupportsPower,
+  findMatchingRemovedKey,
+  isDeviceRemoved,
+  normalizeRemovedDeviceKey,
   parseDeviceRemovalKey,
 } from '../src/iot.ts';
 import type { Device } from '../src/iot.ts';
@@ -58,5 +61,17 @@ describe('device capability and identity helpers', () => {
       deviceRemovalKey({ coreId: 'c1', protocol: 'mqtt', mqttTopic: 'a' })
     );
     expect(parseDeviceRemovalKey('legacy-unseparated-key')).toBeNull();
+  });
+
+  it('normalizes legacy separator and colon tombstones consistently for rediscovery guards', () => {
+    const canonical = deviceRemovalKey({ coreId: 'c1', protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: 'native-1' });
+    const legacyUnit = ['c1', 'tuya_local', 'local', 'native-1'].join('\u001f');
+    const legacyColon = 'c1:tuya_local:native-1';
+    expect(normalizeRemovedDeviceKey(legacyUnit)).toBe(canonical);
+    expect(normalizeRemovedDeviceKey(legacyColon)).not.toBe(canonical); // colon omitted mode; matched mode-agnostically
+    expect(findMatchingRemovedKey([legacyUnit], canonical)).toBe(legacyUnit);
+    expect(findMatchingRemovedKey([legacyColon], canonical)).toBe(legacyColon);
+    expect(isDeviceRemoved([legacyColon], canonical)).toBe(true);
+    expect(isDeviceRemoved(['c2:tuya_local:native-1'], canonical)).toBe(false);
   });
 });

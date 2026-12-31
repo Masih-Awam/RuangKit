@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Cloud, Cpu, Radio, Wifi, X } from 'lucide-react';
 import {
+  isDeviceRemoved,
   type AppState,
   type DeviceCategory,
   type TuyaLocalVersion,
@@ -48,6 +49,7 @@ interface ProvisionModalProps {
     version: TuyaLocalVersion;
     name?: string;
     importCloudKey?: boolean;
+    forceReimport?: true;
   }) => string | undefined;
   onConfigureTuyaCloud: (payload: {
     coreId?: string;
@@ -119,6 +121,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [commandTopic, setCommandTopic] = useState('');
   const [powerContract, setPowerContract] = useState(false);
   const [levelCommandKey, setLevelCommandKey] = useState('');
+  const [confirmLocalReimport, setConfirmLocalReimport] = useState(false);
 
   const [localDeviceId, setLocalDeviceId] = useState('');
   const [localKey, setLocalKey] = useState('');
@@ -153,6 +156,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       setCommandTopic('');
       setPowerContract(false);
       setLevelCommandKey('');
+      setConfirmLocalReimport(false);
       setLocalDeviceId('');
       setLocalKey('');
       setLocalIp('');
@@ -218,6 +222,15 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     state.cores.find((core) => core.id === state.activeCoreId) ??
     state.cores[0];
   const resolvedCoreId = selectedCore?.id ?? '';
+  const removedLocalPending = Boolean(
+    localDeviceId.trim() &&
+    isDeviceRemoved(state.removedDeviceKeys, {
+      coreId: resolvedCoreId || state.activeCoreId,
+      protocol: 'tuya_local',
+      tuyaMode: 'local',
+      tuyaDeviceId: localDeviceId.trim(),
+    })
+  );
   useEffect(() => {
     setDiscoveryShown(false);
   }, [resolvedCoreId]);
@@ -359,6 +372,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       onNotifyError('Invalid Tuya Local device', msg);
       return;
     }
+    if (removedLocalPending && !confirmLocalReimport) {
+      const msg = 'This Tuya Local device was removed. Confirm explicit reimport to reconnect it.';
+      setError(msg);
+      return;
+    }
     setError('');
     const traceparent = onConnectTuyaLocal({
       coreId: resolvedCoreId,
@@ -367,6 +385,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       ...(cleanIp ? { ip: cleanIp } : {}),
       version: localVersion,
       ...(name.trim() ? { name: name.trim() } : {}),
+      ...(removedLocalPending && confirmLocalReimport ? { forceReimport: true as const } : {}),
     });
     startPending('tuya:local:connect', traceparent, { deviceId: cleanId, name: name.trim() });
   };
@@ -464,6 +483,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           {onRestoreDevice && (
             <RemovedDevicesPanel
               removedKeys={state.removedDeviceKeys}
+              removedBindings={state.removedDeviceBindings}
               commandResult={commandResult}
               onRestore={onRestoreDevice}
             />
@@ -572,6 +592,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               name={name}
               setName={setName}
               pending={pending}
+              removedLocalPending={removedLocalPending}
+              confirmLocalReimport={confirmLocalReimport}
+              setConfirmLocalReimport={setConfirmLocalReimport}
               onDiscover={handleDiscover}
               onSelectDiscovered={applyDiscovered}
               onSubmit={handleConnectLocal}

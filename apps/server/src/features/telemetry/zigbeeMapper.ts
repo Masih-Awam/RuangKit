@@ -1,4 +1,4 @@
-import { createTraceparent, deviceRemovalKey, nowIso } from '@ruangkit/contracts';
+import { createTraceparent, isDeviceRemoved, nowIso } from '@ruangkit/contracts';
 import type { AppState, DeviceCategory, MqttPacketLog, TuyaMappedCapability } from '@ruangkit/contracts';
 import type { CoreZigbeeDeviceEvent } from '../../domain/ports.ts';
 
@@ -28,6 +28,9 @@ function sanitizeCapabilities(input: TuyaMappedCapability[] | undefined): TuyaMa
       cap.enum = raw.enum.filter((v): v is string | number | boolean =>
         typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
       );
+    }
+    if (raw.mapping && typeof raw.mapping === 'object' && !Array.isArray(raw.mapping)) {
+      cap.mapping = raw.mapping as Record<string, unknown>;
     }
     out.push(cap);
   }
@@ -64,8 +67,7 @@ export function applyCoreZigbeeDataToState(
   const ieee = event.ieeeAddress;
   const scopedId = `core-zb-${coreId}-${ieee}`;
   const legacyId = `core-zb-${ieee}`;
-  const zigbeeKey = deviceRemovalKey({ coreId, protocol: 'zigbee2mqtt', ieeeAddress: ieee });
-  if ((state.removedDeviceKeys || []).includes(zigbeeKey)) {
+  if (isDeviceRemoved(state.removedDeviceKeys, { coreId, protocol: 'zigbee2mqtt', ieeeAddress: ieee })) {
     const eventLog: MqttPacketLog = {
       id: `zigbee-${crypto.randomUUID()}`,
       coreId,
