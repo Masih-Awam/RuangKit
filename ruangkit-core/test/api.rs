@@ -596,9 +596,11 @@ async fn collect_state_projects_verified_zigbee_capabilities_from_exposes() {
     let devices = snapshot["zigbeeDevices"].as_array().unwrap();
     assert_eq!(devices.len(), 1);
     let caps = devices[0]["capabilities"].as_array().unwrap();
-    assert!(caps
+    let power = caps
         .iter()
-        .any(|c| c["id"] == "power" && c["access"] == "read_write"));
+        .find(|c| c["id"] == "power" && c["access"] == "read_write")
+        .unwrap();
+    assert_eq!(power["mapping"]["property"], "state");
     let brightness = caps
         .iter()
         .find(|c| c["id"] == "brightness" && c["access"] == "read_write")

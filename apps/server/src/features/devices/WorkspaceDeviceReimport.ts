@@ -50,10 +50,13 @@ export async function restoreWorkspaceDevice(
     throw validationError('Explicit restore confirmation required.', { key: 'Confirm restore before clearing the tombstone.' });
   }
   const binding = state.removedDeviceBindings?.[matchingKey];
+  const mode =
+    parsed.mode ||
+    (parsed.protocol === 'tuya_local' ? 'local' : parsed.protocol === 'tuya_cloud' ? 'cloud' : '');
   const canonicalKey = deviceRemovalKey({
     coreId: parsed.coreId,
     protocol: parsed.protocol as 'mqtt',
-    ...(parsed.mode ? { tuyaMode: parsed.mode as 'local' | 'cloud' } : {}),
+    ...(mode ? { tuyaMode: mode as 'local' | 'cloud' } : {}),
     ...(parsed.protocol === 'tuya_cloud' || parsed.protocol === 'tuya_local'
       ? { tuyaDeviceId: parsed.nativeId }
       : parsed.protocol === 'zigbee2mqtt'

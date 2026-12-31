@@ -98,7 +98,7 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
     const mqtt = device({ id: 'd-mqtt', isOn: false, commandTopic: 'home/lamp/set', commandMapping: { power: 'state' } });
     const zigbee = device({
       id: 'd-zb', name: 'Zigbee Lamp', protocol: 'zigbee2mqtt', isOn: false, ieeeAddress: '0x1234',
-      capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean' }],
+      capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } }],
     });
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);

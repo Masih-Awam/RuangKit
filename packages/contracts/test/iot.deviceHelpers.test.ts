@@ -68,7 +68,7 @@ describe('device capability and identity helpers', () => {
     const legacyUnit = ['c1', 'tuya_local', 'local', 'native-1'].join('\u001f');
     const legacyColon = 'c1:tuya_local:native-1';
     expect(normalizeRemovedDeviceKey(legacyUnit)).toBe(canonical);
-    expect(normalizeRemovedDeviceKey(legacyColon)).not.toBe(canonical); // colon omitted mode; matched mode-agnostically
+    expect(normalizeRemovedDeviceKey(legacyColon)).toBe(canonical); // mode inferred from tuya_local protocol
     expect(findMatchingRemovedKey([legacyUnit], canonical)).toBe(legacyUnit);
     expect(findMatchingRemovedKey([legacyColon], canonical)).toBe(legacyColon);
     expect(isDeviceRemoved([legacyColon], canonical)).toBe(true);

@@ -122,8 +122,8 @@ describe('server/application/WorkspaceUseCases - commands', () => {
         ieeeAddress: '0x11223344', mqttTopic: 'zb/bulb', commandTopic: 'zb/bulb/set',
         coreId: 'core-1', coreManaged: true,
         capabilities: [
-          { id: 'power', access: 'read_write', valueType: 'boolean' },
-          { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+          { id: 'power', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } },
+          { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, mapping: { property: 'brightness' } },
         ],
       }],
     });

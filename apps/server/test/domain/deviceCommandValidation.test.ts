@@ -73,6 +73,43 @@ describe('server/devices/deviceCommandValidation - value and path boundaries', (
     expect(() => requireCommandCore(bound, core2)).toThrow(/different Core/);
   });
 
+  it('routes Zigbee endpoint-specific exposes through verified native property/mapping and rejects ambiguity', () => {
+    const zigbee: Device = {
+      ...base, id: 'd-zb', protocol: 'zigbee2mqtt', ieeeAddress: '0x1234',
+      capabilities: [
+        {
+          id: 'power', access: 'read_write', valueType: 'boolean', endpoint: 'l1',
+          mapping: { property: 'state_l1', onValue: 'ON', offValue: 'OFF' },
+        },
+        {
+          id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, endpoint: 'l1',
+          mapping: { property: 'brightness_l1', conversion: 'percent', deviceMin: 0, deviceMax: 254 },
+        },
+      ],
+    };
+    expect(resolvePowerCommand(zigbee)).toMatchObject({
+      kind: 'zigbee', target: '0x1234', property: 'state_l1', endpoint: 'l1', onValue: 'ON', offValue: 'OFF',
+    });
+    expect(resolveLevelCommand(zigbee, 50)).toMatchObject({
+      kind: 'zigbee', target: '0x1234', property: 'brightness_l1', endpoint: 'l1', payload: { brightness_l1: 127 },
+    });
+
+    const ambiguous: Device = {
+      ...zigbee,
+      capabilities: [
+        { id: 'power', access: 'read_write', valueType: 'boolean', endpoint: 'l1', mapping: { property: 'state_l1' } },
+        { id: 'power', access: 'read_write', valueType: 'boolean', endpoint: 'l2', mapping: { property: 'state_l2' } },
+      ],
+    };
+    expect(() => resolvePowerCommand(ambiguous)).toThrow(/Ambiguous multi-endpoint/);
+
+    const unmapped: Device = {
+      ...zigbee,
+      capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean', endpoint: 'l1' }],
+    };
+    expect(() => resolvePowerCommand(unmapped)).toThrow(/no verified native property mapping/);
+  });
+
   it('does not invent temperature or enum commands from writable non-power capabilities', () => {
     const thermostat: Device = {
       ...base,

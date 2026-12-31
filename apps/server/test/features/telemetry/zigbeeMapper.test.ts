@@ -103,8 +103,8 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
     expect(deviceSupportsLevel(metricsOnly)).toBe(false);
 
     const catalog = [
-      { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean' },
-      { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100, step: 1 },
+      { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } },
+      { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100, step: 1, mapping: { property: 'brightness' } },
     ];
     const actuator = applyCoreZigbeeDataToState(
       emptyState(),
@@ -129,10 +129,10 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
         coreId: 'core-1', ieeeAddress: '0xaabbccdd', friendlyName: 'Bulb', online: true,
         receivedAtIso: '2026-01-01T00:00:00Z', metrics: { state: 'ON', brightness: 127 },
         capabilities: [
-          { id: 'power', access: 'read_write', valueType: 'boolean', endpoint: '1' },
+          { id: 'power', access: 'read_write', valueType: 'boolean', endpoint: '1', mapping: { property: 'state' } },
           {
             id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, step: 1,
-            mapping: { conversion: 'percent', deviceMin: 0, deviceMax: 254 },
+            mapping: { property: 'brightness', conversion: 'percent', deviceMin: 0, deviceMax: 254 },
           },
         ],
       }],
@@ -142,6 +142,30 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
     expect(device.capabilities?.[1]?.mapping).toMatchObject({ conversion: 'percent', deviceMin: 0, deviceMax: 254 });
     await ctx.uc.executeCommand('u1', 'device:level', { deviceId: device.id, level: 50 });
     expect(core.sendZigbeeCommand).toHaveBeenCalledWith('0xaabbccdd', { brightness: 127 }, expect.any(String));
+    ctx.db.close();
+  });
+
+  it('dispatches endpoint-specific Core exposes to the verified native Z2M property', async () => {
+    const core = makeMockCoreClient('core-1');
+    const ctx = setupWorkspace([core]);
+    const base = ctx.uc.getOrCreateWorkspace('u1');
+    ctx.wsRepo.set('u1', {
+      ...base,
+      devices: [{
+        id: 'core-zb-core-1-0x1234', name: 'Dual Relay L1', roomId: '', category: 'lighting',
+        protocol: 'zigbee2mqtt', isOn: true, isFavorite: false, online: true,
+        signalStrength: -50, lastSeen: '2026-01-01T00:00:00Z', ieeeAddress: '0x1234',
+        coreId: 'core-1', coreManaged: true,
+        capabilities: [
+          { id: 'power', access: 'read_write', valueType: 'boolean', endpoint: 'l1', mapping: { property: 'state_l1', onValue: 'ON', offValue: 'OFF' } },
+          { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, endpoint: 'l1', mapping: { property: 'brightness_l1', conversion: 'percent', deviceMin: 0, deviceMax: 254 } },
+        ],
+      }],
+    });
+    await ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: 'core-zb-core-1-0x1234' });
+    await ctx.uc.executeCommand('u1', 'device:level', { deviceId: 'core-zb-core-1-0x1234', level: 50 });
+    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(1, '0x1234', { state_l1: 'OFF' }, expect.any(String));
+    expect(core.sendZigbeeCommand).toHaveBeenNthCalledWith(2, '0x1234', { brightness_l1: 127 }, expect.any(String));
     ctx.db.close();
   });
 });
