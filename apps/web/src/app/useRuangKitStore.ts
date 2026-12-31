@@ -12,6 +12,7 @@ import type { ToastItem } from '../shared/ui/ToastContainer.tsx';
 import type { AppState, AuthUser } from '@ruangkit/contracts';
 
 import { SUCCESS_TOAST_MAP } from '../shared/session/toastMessages.ts';
+import type { WsCommandResult } from '../features/hardware/types.ts';
 import { useWorkspaceActions } from '../features/workspace/useWorkspaceActions.ts';
 import { useCoreActions } from '../features/core/useCoreActions.ts';
 import { useDeviceActions } from '../features/devices/useDeviceActions.ts';
@@ -30,11 +31,13 @@ export function useRuangKitStore() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authProblem, setAuthProblem] = useState<ProblemDetail | null>(null);
   const [lastProblem, setLastProblem] = useState<ProblemDetail | null>(null);
+  const [commandResult, setCommandResult] = useState<WsCommandResult | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
 
+  const commandResultSeqRef = useRef(0);
   const authRequestSequenceRef = useRef(0);
   const toastTimersRef = useRef(new Map<string, number>());
 
@@ -119,8 +122,15 @@ export function useRuangKitStore() {
       onState: (nextState) => {
         setState(nextState);
       },
-      onCommandOk: (action) => {
+      onCommandOk: (action, traceparent) => {
         setLastProblem(null);
+        commandResultSeqRef.current += 1;
+        setCommandResult({
+          seq: commandResultSeqRef.current,
+          action,
+          traceparent,
+          ok: true,
+        });
         const toastCfg = SUCCESS_TOAST_MAP[action];
         if (toastCfg) {
           pushToast({
@@ -130,8 +140,18 @@ export function useRuangKitStore() {
           });
         }
       },
-      onProblem: (problem) => {
+      onProblem: (problem, traceparent, action) => {
         setLastProblem(problem);
+        if (action && traceparent) {
+          commandResultSeqRef.current += 1;
+          setCommandResult({
+            seq: commandResultSeqRef.current,
+            action,
+            traceparent,
+            ok: false,
+            problem,
+          });
+        }
         const is5xx = problem.status >= 500;
         pushToast({
           tone: 'error',
@@ -164,7 +184,7 @@ export function useRuangKitStore() {
   const send = useCallback(
     (action: WsClientAction, data: Record<string, unknown> = {}) => {
       setLastProblem(null);
-      wsClientRef.current?.sendCommand(action, data);
+      return wsClientRef.current?.sendCommand(action, data);
     },
     []
   );
@@ -288,6 +308,7 @@ export function useRuangKitStore() {
     authLoading,
     authProblem,
     lastProblem,
+    commandResult,
     toasts,
     dismissToast,
     notifyFormError,

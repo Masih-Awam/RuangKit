@@ -39,6 +39,7 @@ export default function App() {
     wsStatus,
     authLoading,
     authProblem,
+    commandResult,
     toasts,
     dismissToast,
     notifyFormError,
@@ -387,6 +388,8 @@ export default function App() {
           open={mqttModalOpen}
           cloudMqtt={state.cloudMqtt}
           activityLogs={state.activityLogs}
+          commandResult={commandResult}
+          wsStatus={wsStatus}
           onClose={closeMqttModal}
           onConfigureCloud={actions.configureCloudMqtt}
           onNotifyError={notifyFormError}
@@ -402,6 +405,8 @@ export default function App() {
           coreNode={activeCore}
           cores={state.cores}
           activityLogs={state.activityLogs}
+          commandResult={commandResult}
+          wsStatus={wsStatus}
           canRemove={state.cores.length > 0}
           onClose={closeCoreModal}
           onAdd={actions.addCore}

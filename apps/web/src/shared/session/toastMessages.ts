@@ -2,11 +2,11 @@ import type { WsClientAction } from '@ruangkit/contracts';
 
 export const SUCCESS_TOAST_MAP: Partial<Record<WsClientAction, { title: string; message?: string }>> = {
   'core:add': { title: 'Core linked' },
-  'core:configure': { title: 'Core updated', message: 'Connection active' },
+  'core:configure': { title: 'Core updated' },
   'core:sync': { title: 'Core synced' },
   'core:remove': { title: 'Core removed' },
   'core:logs:clear': { title: 'Core logs cleared' },
-  'cloud-mqtt:configure': { title: 'Cloud Broker saved', message: 'Dual-broker bridge active' },
+  'cloud-mqtt:configure': { title: 'Cloud Broker saved' },
   'cloud-mqtt:sync': { title: 'Cloud MQTT synced' },
   'mqtt:publish': { title: 'MQTT sent' },
   'zigbee:permit-join': { title: 'Zigbee pairing', message: 'Join open for 60s' },

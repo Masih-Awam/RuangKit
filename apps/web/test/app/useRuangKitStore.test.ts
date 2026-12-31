@@ -174,6 +174,24 @@ describe('src/store/useRuangKitStore', () => {
     });
     expect(result.current.wsStatus).toBe('open');
     expect(result.current.lastProblem).toBeNull();
+    expect(result.current.commandResult).toMatchObject({
+      action: 'device:toggle',
+      traceparent: 'tp',
+      ok: true,
+    });
+    act(() => {
+      mockState.wsCallbacks!.onProblem(
+        { type: 't', title: 'Rejected', status: 422, detail: 'bad widget', traceId: 't5' },
+        'tp-rejected',
+        'widget:update'
+      );
+    });
+    expect(result.current.commandResult).toMatchObject({
+      action: 'widget:update',
+      traceparent: 'tp-rejected',
+      ok: false,
+      problem: { detail: 'bad widget' },
+    });
 
     // Authenticated inspectCoreDb & runCoreConsole (success, ApiProblemError 4xx/5xx, generic error)
     mockState.inspectCoreDbSpy.mockResolvedValueOnce({ dbPath: '', sizeBytes: 0, tables: [], activeTable: 'core_logs', rows: [] });

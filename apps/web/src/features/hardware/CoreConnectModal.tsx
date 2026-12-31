@@ -1,31 +1,47 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RefreshCw, Server, Trash2, X } from 'lucide-react';
 import type { ActivityLog, CoreNode } from '@ruangkit/contracts';
 import { validateCoreUrl } from '../../shared/utils/secureUrls.ts';
+import {
+  COMMAND_PENDING_TIMEOUT_MS,
+  type WsCommandResult,
+  type WsConnectionStatus,
+} from './types.ts';
+
+type CoreAddPayload = {
+  name: string;
+  url?: string;
+  token?: string;
+  coreKey?: string;
+  transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
+};
+
+type CoreConfigurePayload = {
+  coreId?: string;
+  name?: string;
+  url?: string;
+  token?: string;
+  coreKey?: string;
+  transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
+};
+
+type CoreRequest =
+  | { mode: 'add'; payload: CoreAddPayload }
+  | { mode: 'edit'; payload: CoreConfigurePayload };
 
 interface CoreConnectModalProps {
   open: boolean;
   mode: 'add' | 'edit';
   coreNode?: CoreNode;
   cores?: readonly CoreNode[];
+  /** Kept for compatibility; state updates from unrelated activity logs never resolve a pending submit. */
   activityLogs?: readonly ActivityLog[];
+  commandResult?: WsCommandResult | null;
+  wsStatus?: WsConnectionStatus;
   canRemove: boolean;
   onClose: () => void;
-  onAdd: (payload: {
-    name: string;
-    url?: string;
-    token?: string;
-    coreKey?: string;
-    transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
-  }) => void;
-  onConfigure: (payload: {
-    coreId?: string;
-    name?: string;
-    url?: string;
-    token?: string;
-    coreKey?: string;
-    transportMode: 'http' | 'cloud-mqtt' | 'hybrid';
-  }) => void;
+  onAdd: (payload: CoreAddPayload) => string | undefined;
+  onConfigure: (payload: CoreConfigurePayload) => string | undefined;
   onSync: (coreId?: string) => void;
   onRemove: (coreId: string) => void;
   onNotifyError: (title: string, message?: string) => void;
@@ -35,20 +51,28 @@ type CoreSubmitFeedback =
   | { kind: 'idle' }
   | {
       kind: 'pending';
+      request: CoreRequest;
       targetName: string;
-      prevCoreCount: number;
-      prevError?: string;
-      prevStatus?: string;
-      prevLogId?: string;
+      targetCoreId?: string;
+      prevCoreIds: string[];
+      traceparent?: string;
+      prevResultSeq: number;
+      submittedAt: number;
     }
-  | { kind: 'saved'; message: string; tone: 'success' | 'warning' | 'error' };
+  | {
+      kind: 'saved';
+      message: string;
+      tone: 'success' | 'warning' | 'error';
+      canRetry: boolean;
+    };
 
 export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   open,
   mode,
   coreNode,
   cores = [],
-  activityLogs = [],
+  commandResult = null,
+  wsStatus = 'open',
   canRemove,
   onClose,
   onAdd,
@@ -66,11 +90,18 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   const [showToken, setShowToken] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitState, setSubmitState] = useState<CoreSubmitFeedback>({ kind: 'idle' });
-
-  const latestLogId = activityLogs[0]?.id;
+  const initKeyRef = useRef<string | null>(null);
+  const lastRequestRef = useRef<CoreRequest | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = null;
+      return;
+    }
+    const initKey = mode === 'add' ? 'add' : `edit:${coreNode?.id ?? ''}`;
+    if (initKeyRef.current === initKey) return;
+    initKeyRef.current = initKey;
+    lastRequestRef.current = null;
     setFieldErrors({});
     setShowToken(false);
     setTransportTouched(false);
@@ -88,58 +119,120 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       setCoreKey(coreNode.coreKey || '');
       setSelectedTransport(coreNode.transportMode);
     }
-  }, [open, mode, coreNode?.id]);
+  }, [open, mode, coreNode]);
+
+  const pendingSubmittedAt =
+    submitState.kind === 'pending' ? submitState.submittedAt : null;
 
   useEffect(() => {
-    if (!open || submitState.kind !== 'pending') return;
-    if (mode === 'add' && cores.length > submitState.prevCoreCount) {
-      const added = cores.find((item) => item.name === submitState.targetName) ?? cores[cores.length - 1];
-      if (added?.error) {
-        setSubmitState({ kind: 'saved', message: added.error, tone: 'error' });
-      } else if (added?.status === 'connected') {
-        setSubmitState({ kind: 'saved', message: `${added.name} connected.`, tone: 'success' });
-      } else {
-        setSubmitState({
-          kind: 'saved',
-          message: `Core added. Live status: ${added?.status || 'disconnected'}.`,
-          tone: 'success',
-        });
-      }
+    if (pendingSubmittedAt === null) return;
+    const timer = window.setTimeout(() => {
+      setSubmitState((prev) =>
+        prev.kind === 'pending' && prev.submittedAt === pendingSubmittedAt
+          ? {
+              kind: 'saved',
+              message:
+                'Request timed out before the server confirmed. The Core change may not have been applied. Retry or refresh before trying again.',
+              tone: 'error',
+              canRetry: true,
+            }
+          : prev
+      );
+    }, COMMAND_PENDING_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [pendingSubmittedAt]);
+
+  useEffect(() => {
+    if (wsStatus === 'open') return;
+    setSubmitState((prev) =>
+      prev.kind === 'pending'
+        ? {
+            kind: 'saved',
+            message:
+              'Connection lost before the server confirmed the Core change. Reconnect and retry.',
+            tone: 'error',
+            canRetry: true,
+          }
+        : prev
+    );
+  }, [wsStatus]);
+
+  useEffect(() => {
+    if (!open || submitState.kind !== 'pending' || !commandResult) return;
+    const pending = submitState;
+    const expectedAction = pending.request.mode === 'add' ? 'core:add' : 'core:configure';
+    const matches =
+      commandResult.seq > pending.prevResultSeq &&
+      commandResult.action === expectedAction &&
+      (!pending.traceparent || commandResult.traceparent === pending.traceparent);
+    if (!matches) return;
+
+    if (!commandResult.ok) {
+      setSubmitState({
+        kind: 'saved',
+        message:
+          commandResult.problem?.detail ||
+          commandResult.problem?.title ||
+          'Server rejected the Core change.',
+        tone: 'error',
+        canRetry: true,
+      });
       return;
     }
-    if (mode === 'edit' && coreNode) {
-      if (coreNode.error && coreNode.error !== submitState.prevError) {
-        setSubmitState({ kind: 'saved', message: coreNode.error, tone: 'error' });
-        return;
-      }
-      if (coreNode.status !== submitState.prevStatus || (latestLogId && latestLogId !== submitState.prevLogId)) {
-        const latestMatching = activityLogs.find(
-          (entry) =>
-            entry.deviceOrPlace === coreNode.name ||
-            entry.source === coreNode.name ||
-            entry.deviceOrPlace === 'RuangKitCore'
-        );
-        if (latestMatching && latestMatching.id !== submitState.prevLogId) {
-          if (latestMatching.badgeTone === 'red') {
-            setSubmitState({ kind: 'saved', message: latestMatching.statusLabel, tone: 'error' });
-            return;
-          }
-          if (latestMatching.badgeTone === 'yellow') {
-            setSubmitState({ kind: 'saved', message: latestMatching.statusLabel, tone: 'warning' });
-            return;
-          }
-        }
+
+    if (pending.request.mode === 'add') {
+      const added = cores.find(
+        (item) => !pending.prevCoreIds.includes(item.id) && item.name === pending.targetName
+      );
+      if (!added) {
         setSubmitState({
           kind: 'saved',
-          message:
-            coreNode.status === 'connected'
-              ? `${coreNode.name} connected.`
-              : `Settings saved. Live status: ${coreNode.status}.`,
-          tone: 'success',
+          message: `Unconfirmed: the server acknowledged the request, but the new Core "${pending.targetName}" was not found in workspace state.`,
+          tone: 'warning',
+          canRetry: true,
         });
+        return;
       }
+      if (added.error) {
+        setSubmitState({ kind: 'saved', message: added.error, tone: 'error', canRetry: true });
+        return;
+      }
+      setSubmitState({
+        kind: 'saved',
+        message:
+          added.status === 'connected'
+            ? `${added.name} connected.`
+            : `Core added. Live status: ${added.status}.`,
+        tone: 'success',
+        canRetry: false,
+      });
+      return;
     }
-  }, [activityLogs, coreNode, cores, latestLogId, mode, open, submitState]);
+
+    const updated = cores.find((item) => item.id === pending.targetCoreId);
+    if (!updated) {
+      setSubmitState({
+        kind: 'saved',
+        message: `Unconfirmed: the server acknowledged the update, but target Core "${pending.targetName}" is no longer in workspace state.`,
+        tone: 'warning',
+        canRetry: true,
+      });
+      return;
+    }
+    if (updated.error) {
+      setSubmitState({ kind: 'saved', message: updated.error, tone: 'error', canRetry: true });
+      return;
+    }
+    setSubmitState({
+      kind: 'saved',
+      message:
+        updated.status === 'connected'
+          ? `${updated.name} connected.`
+          : `Settings saved. Live status: ${updated.status}.`,
+      tone: 'success',
+      canRetry: false,
+    });
+  }, [commandResult, cores, open, submitState]);
 
   useEffect(() => {
     if (!open) return;
@@ -158,8 +251,44 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
       ? (url.trim() ? 'hybrid' : 'cloud-mqtt')
       : 'http';
 
+  const submitRequest = (request: CoreRequest) => {
+    lastRequestRef.current = request;
+    if (wsStatus !== 'open') {
+      setSubmitState({
+        kind: 'saved',
+        message: 'Not connected to server. Reconnect before saving Core settings, then retry.',
+        tone: 'error',
+        canRetry: true,
+      });
+      return;
+    }
+    const prevCoreIds = cores.map((item) => item.id);
+    const prevResultSeq = commandResult?.seq ?? 0;
+    const traceparent =
+      request.mode === 'add' ? onAdd(request.payload) : onConfigure(request.payload);
+    setSubmitState({
+      kind: 'pending',
+      request,
+      targetName:
+        request.mode === 'add'
+          ? request.payload.name
+          : request.payload.name ?? coreNode?.name ?? '',
+      targetCoreId:
+        request.mode === 'edit' ? request.payload.coreId ?? coreNode?.id : undefined,
+      prevCoreIds,
+      traceparent,
+      prevResultSeq,
+      submittedAt: Date.now(),
+    });
+  };
+
+  const retryLastRequest = () => {
+    if (lastRequestRef.current) submitRequest(lastRequestRef.current);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitState.kind === 'pending') return;
     const errs: Record<string, string> = {};
     const cleanName = name.trim();
     const cleanUrl = url.trim();
@@ -199,30 +328,28 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     }
 
     setFieldErrors({});
-    setSubmitState({
-      kind: 'pending',
-      targetName: cleanName || coreNode?.name || '',
-      prevCoreCount: cores.length,
-      prevError: coreNode?.error,
-      prevStatus: coreNode?.status,
-      prevLogId: latestLogId,
-    });
     if (mode === 'add') {
-      onAdd({
-        name: cleanName,
-        transportMode: nextTransport,
-        url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
-        token: cleanToken,
-        coreKey: cleanCoreKey || undefined,
+      submitRequest({
+        mode: 'add',
+        payload: {
+          name: cleanName,
+          transportMode: nextTransport,
+          url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
+          token: cleanToken,
+          coreKey: cleanCoreKey || undefined,
+        },
       });
     } else if (coreNode) {
-      onConfigure({
-        coreId: coreNode.id,
-        name: cleanName || undefined,
-        transportMode: nextTransport,
-        url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
-        token: cleanToken || undefined,
-        coreKey: cleanCoreKey || undefined,
+      submitRequest({
+        mode: 'edit',
+        payload: {
+          coreId: coreNode.id,
+          name: cleanName || undefined,
+          transportMode: nextTransport,
+          url: coreUrlValidation?.valid ? coreUrlValidation.url : cleanUrl,
+          token: cleanToken || undefined,
+          coreKey: cleanCoreKey || undefined,
+        },
       });
     }
     setToken('');
@@ -506,6 +633,15 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
                 ? 'Add Core'
                 : 'Save Core'}
           </button>
+          {submitState.kind === 'saved' && submitState.canRetry && lastRequestRef.current && (
+            <button
+              type="button"
+              onClick={retryLastRequest}
+              className="px-4 py-2.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-xs font-semibold"
+            >
+              Retry
+            </button>
+          )}
           {submitState.kind === 'saved' && (
             <button
               type="button"

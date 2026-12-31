@@ -12,7 +12,7 @@ export type WsConnectionStatus = 'connecting' | 'open' | 'closed';
 export interface WsClientCallbacks {
   onStatus: (status: WsConnectionStatus) => void;
   onState: (state: AppState) => void;
-  onProblem: (problem: ProblemDetail) => void;
+  onProblem: (problem: ProblemDetail, traceparent?: string, action?: WsClientAction) => void;
   onCommandOk?: (action: WsClientAction, traceparent: string) => void;
   onUnauthorized: () => void;
 }
@@ -28,6 +28,7 @@ export class RuangKitWsClient {
   private pingTimer: number | null = null;
   private pongTimeoutTimer: number | null = null;
   private readonly pendingQueue: WsClientFrame[] = [];
+  private readonly pendingCommandActions = new Map<string, WsClientAction>();
 
   constructor(private readonly callbacks: WsClientCallbacks) {}
 
@@ -46,6 +47,7 @@ export class RuangKitWsClient {
     this.token = null;
     this.authenticated = false;
     this.pendingQueue.length = 0;
+    this.pendingCommandActions.clear();
     this.clearTimers();
     if (this.ws) {
       this.ws.close(1000, 'Client sign out');
@@ -54,14 +56,16 @@ export class RuangKitWsClient {
     this.callbacks.onStatus('closed');
   }
 
-  sendCommand(action: WsClientAction, data: Record<string, unknown> = {}): void {
+  sendCommand(action: WsClientAction, data: Record<string, unknown> = {}): string {
     const frame: WsClientFrame = {
       id: `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       type: 'command',
       traceparent: createTraceparent(),
       payload: { action, data },
     };
+    this.pendingCommandActions.set(frame.traceparent, action);
     this.sendOrQueue(frame);
+    return frame.traceparent;
   }
 
   private openSocket(): void {
@@ -120,6 +124,7 @@ export class RuangKitWsClient {
           if (payload.state) this.callbacks.onState(payload.state);
         } else if (frame.type === 'command:ok') {
           const payload = frame.payload as { action?: WsClientAction };
+          this.pendingCommandActions.delete(frame.traceparent);
           if (payload?.action) {
             this.callbacks.onCommandOk?.(payload.action, frame.traceparent);
           }
@@ -128,10 +133,14 @@ export class RuangKitWsClient {
           this.pongTimeoutTimer = null;
         } else if (frame.type === 'problem') {
           const problem = frame.payload as ProblemDetail;
+          const action = this.pendingCommandActions.get(frame.traceparent);
+          this.pendingCommandActions.delete(frame.traceparent);
           if (problem.status === 401) {
             this.authenticated = false;
             this.closedByClient = true;
             if (!this.unauthorizedNotified) { this.unauthorizedNotified = true; this.callbacks.onUnauthorized(); }
+          } else if (action) {
+            this.callbacks.onProblem(problem, frame.traceparent, action);
           } else {
             this.callbacks.onProblem(problem);
           }

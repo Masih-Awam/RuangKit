@@ -141,11 +141,22 @@ describe('src/infrastructure/wsClient', () => {
     ws1.triggerMessage({ type: 'command:ok', traceparent: 'tp-2', payload: {} });
     expect(onCommandOk).toHaveBeenCalledWith('room:add', 'tp-1');
 
-    // problem 401 vs 422, unknown type, malformed JSON
+    // problem 401 vs 422, command-linked problem, unknown type, malformed JSON
     ws1.triggerMessage({ type: 'problem', payload: { status: 401, title: 'U', detail: 'no' } });
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
     ws1.triggerMessage({ type: 'problem', payload: { status: 422, title: 'V', detail: 'bad' } });
     expect(onProblem).toHaveBeenCalledWith({ status: 422, title: 'V', detail: 'bad' });
+    const commandTraceparent = client.sendCommand('widget:update', { widgetId: 'w1' });
+    ws1.triggerMessage({
+      type: 'problem',
+      traceparent: commandTraceparent,
+      payload: { status: 422, title: 'Widget', detail: 'invalid' },
+    });
+    expect(onProblem).toHaveBeenLastCalledWith(
+      { status: 422, title: 'Widget', detail: 'invalid' },
+      commandTraceparent,
+      'widget:update'
+    );
     ws1.triggerMessage({ type: 'pong', payload: {} });
     ws1.triggerMessage('{not-json');
 
