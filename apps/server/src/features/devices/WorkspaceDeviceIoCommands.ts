@@ -26,6 +26,9 @@ export async function toggleWorkspaceDevice(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
+  if (!isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
+    throw validationError('This device does not support remote switching.', { deviceId: 'Device has no command path.' });
+  }
   const nextOn = !device.isOn;
   const outcome = await context.dispatchDeviceSwitch(core, device, nextOn, traceparent);
   if (outcome) {
@@ -49,6 +52,9 @@ export async function setWorkspaceDeviceLevel(
   const device = state.devices.find((item) => item.id === deviceId);
   if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
   const core = context.requireCoreClient(userId, device.coreId || state.activeCoreId);
+  if (!isTuyaControlDevice(device) && device.protocol !== 'zigbee2mqtt' && !device.commandTopic) {
+    throw validationError('This device does not support level control.', { level: 'Device has no command path.' });
+  }
   if (isTuyaControlDevice(device)) {
     const outcome = await sendTuyaLevelControl(core, device, level, traceparent);
     return applyTuyaCommandSubmission(state, device.id, 'level', level, outcome);
@@ -86,10 +92,12 @@ export async function provisionWorkspaceDevice(
   const topicPrefix = core.getCoreKey() || core.id;
   const mqttTopic = typeof data.mqttTopic === 'string' && data.mqttTopic.trim() ? data.mqttTopic.trim() : `${topicPrefix}/${slug}/data`;
   const commandTopic = typeof data.commandTopic === 'string' && data.commandTopic.trim() ? data.commandTopic.trim() : `${topicPrefix}/${slug}/set`;
+  const configuredWattage = Number(data.wattage);
   const device: Device = {
     id: `dev-${coreId}-${crypto.randomUUID()}`, name, roomId, category, protocol,
-    isOn: false, isFavorite: Boolean(data.addAsFavorite ?? true), online: true,
-    wattage: Math.max(0, Number(data.wattage) || 10), signalStrength: -45, lastSeen: nowIso(),
+    isOn: false, isFavorite: Boolean(data.addAsFavorite ?? true), online: false,
+    wattage: Number.isFinite(configuredWattage) && configuredWattage > 0 ? configuredWattage : 0,
+    signalStrength: 0, lastSeen: '',
     mqttTopic, commandTopic, coreId: core.id, coreManaged: true, traceparent,
   };
   return { ...state, devices: [...state.devices, device], activityLogs: [makeLog({
