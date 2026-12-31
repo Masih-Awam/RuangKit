@@ -645,3 +645,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../test/session_fencing.rs"]
 mod fencing_tests;
+
+#[cfg(test)]
+#[path = "../test/session_versions.rs"]
+mod versions_tests;

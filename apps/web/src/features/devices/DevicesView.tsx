@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AppState, Device, DeviceCategory } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
+import { TuyaIrModal } from './TuyaIrModal.tsx';
 
 interface DevicesViewProps {
   state: AppState;
@@ -26,6 +27,7 @@ interface DevicesViewProps {
   onSwitchTuyaMode: (deviceId: string, mode: 'cloud' | 'local') => void;
   onOpenProvision: () => void;
   onOpenRoomManager: () => void;
+  token?: string | null;
 }
 
 const CATEGORIES: Array<{ id: 'all' | DeviceCategory; label: string }> = [
@@ -77,8 +79,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onSwitchTuyaMode,
   onOpenProvision,
   onOpenRoomManager,
+  token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
+  const [irDevice, setIrDevice] = useState<Device | null>(null);
 
   const filtered = state.devices.filter((d) => {
     if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
@@ -275,6 +279,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                         {device.tuyaMode === 'local' ? 'Local' : 'Cloud'}
                       </button>
                     )}
+                    {isTuya && device.tuyaMode === 'local' && (
+                      <button
+                        type="button"
+                        onClick={() => setIrDevice(device)}
+                        aria-label={`Manage Local IR for ${device.name}`}
+                        className="px-2 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#435246] dark:text-[#C5D1C8] text-[10px] font-semibold"
+                        title="Local IR learning and saved codes (independent from Tuya Cloud)"
+                      >
+                        Local IR
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onToggleFavorite(device.id)}
@@ -303,6 +318,19 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             );
           })}
         </div>
+      )}
+      {irDevice && (
+        <TuyaIrModal
+          token={token}
+          coreId={irDevice.coreId || state.activeCoreId}
+          device={{
+            id: irDevice.tuyaDeviceId || irDevice.id,
+            name: irDevice.name,
+            coreId: irDevice.coreId,
+            tuyaMode: irDevice.tuyaMode,
+          }}
+          onClose={() => setIrDevice(null)}
+        />
       )}
     </div>
   );

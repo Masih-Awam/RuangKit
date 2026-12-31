@@ -309,3 +309,124 @@ export async function runCoreConsoleRequest(
   }
   return (await res.json()) as CoreConsoleResult;
 }
+
+// ---- Local Tuya IR proxy (Core remains sole IR/protocol/storage authority) ----
+
+function coreIrUrl(coreId: string, suffix: string): string {
+  return `/api/cores/${encodeURIComponent(coreId)}/tuya/ir/${suffix}`;
+}
+
+async function coreIrRequest<T>(
+  token: string,
+  coreId: string,
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  suffix: string,
+  body?: unknown,
+  signal?: AbortSignal
+): Promise<T> {
+  const res = await fetch(coreIrUrl(coreId, suffix), {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      traceparent: createTraceparent(),
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiProblemError(await parseProblemResponse(res, 'Tuya IR request failed.'));
+  }
+  return (await res.json()) as T;
+}
+
+export function listTuyaIrRemotesRequest(token: string, coreId: string, deviceId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemoteListResponse>(
+    token, coreId, 'GET', `remotes?deviceId=${encodeURIComponent(deviceId)}`, undefined, signal
+  );
+}
+
+export function createTuyaIrRemoteRequest(token: string, coreId: string, deviceId: string, name: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemote>(token, coreId, 'POST', 'remotes', { deviceId, name }, signal);
+}
+
+export function renameTuyaIrRemoteRequest(token: string, coreId: string, remoteId: string, name: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemote>(
+    token, coreId, 'PATCH', `remotes/${encodeURIComponent(remoteId)}`, { name }, signal
+  );
+}
+
+export function deleteTuyaIrRemoteRequest(token: string, coreId: string, remoteId: string, signal?: AbortSignal) {
+  return coreIrRequest<{ ok: boolean; id: string; removed: boolean }>(
+    token, coreId, 'DELETE', `remotes/${encodeURIComponent(remoteId)}`, undefined, signal
+  );
+}
+
+export function listTuyaIrCodesRequest(token: string, coreId: string, remoteId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCodeListResponse>(
+    token, coreId, 'GET', `remotes/${encodeURIComponent(remoteId)}/codes`, undefined, signal
+  );
+}
+
+export function createTuyaIrCodeRequest(
+  token: string, coreId: string, remoteId: string,
+  payload: { commandName: string; rawCode: string; head?: string; overwrite?: boolean },
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCode>(
+    token, coreId, 'POST', `remotes/${encodeURIComponent(remoteId)}/codes`, payload, signal
+  );
+}
+
+export function renameTuyaIrCodeRequest(token: string, coreId: string, codeId: string, commandName: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCode>(
+    token, coreId, 'PATCH', `codes/${encodeURIComponent(codeId)}`, { commandName }, signal
+  );
+}
+
+export function deleteTuyaIrCodeRequest(token: string, coreId: string, codeId: string, signal?: AbortSignal) {
+  return coreIrRequest<{ ok: boolean; id: string; removed?: boolean }>(
+    token, coreId, 'DELETE', `codes/${encodeURIComponent(codeId)}`, undefined, signal
+  );
+}
+
+export function sendTuyaIrCodeRequest(
+  token: string, coreId: string, codeId: string, requestId?: string, signal?: AbortSignal
+) {
+  const payload = { value: 'press' as const, ...(requestId ? { requestId } : {}) };
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCommandResponse>(
+    token, coreId, 'POST', `codes/${encodeURIComponent(codeId)}/send`, payload, signal
+  );
+}
+
+export function learnTuyaIrRequest(
+  token: string, coreId: string,
+  payload: import('@ruangkit/contracts').TuyaIrLearnRequest,
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(token, coreId, 'POST', 'learn', payload, signal);
+}
+
+export function listTuyaIrOperationsRequest(token: string, coreId: string, deviceId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperationListResponse>(
+    token, coreId, 'GET', `operations?deviceId=${encodeURIComponent(deviceId)}&limit=20`, undefined, signal
+  );
+}
+
+export function getTuyaIrOperationRequest(token: string, coreId: string, operationId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(
+    token, coreId, 'GET', `operations/${encodeURIComponent(operationId)}`, undefined, signal
+  );
+}
+
+export function cancelTuyaIrOperationRequest(token: string, coreId: string, operationId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(
+    token, coreId, 'DELETE', `operations/${encodeURIComponent(operationId)}`, undefined, signal
+  );
+}
+
+export function remediateTuyaIrOperationRequest(token: string, coreId: string, operationId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(
+    token, coreId, 'POST', `operations/${encodeURIComponent(operationId)}/remediate`, {}, signal
+  );
+}

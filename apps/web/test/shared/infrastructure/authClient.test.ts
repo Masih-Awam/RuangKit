@@ -206,3 +206,34 @@ describe('src/infrastructure/authClient', () => {
     await expect(runCoreConsoleRequest('tok', 'c1', 'ping')).rejects.toBeInstanceOf(ApiProblemError);
   });
 });
+
+describe('authClient Tuya IR proxy requests', () => {
+  it('forwards canonical press and remediation through the Node Core proxy with auth', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ id: 'cmd-1', status: 'accepted' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    const { sendTuyaIrCodeRequest, remediateTuyaIrOperationRequest } = await import(
+      '../../../src/shared/infrastructure/authClient.ts'
+    );
+    await sendTuyaIrCodeRequest('tok', 'core-1', 'code/1', 'req-1');
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toBe('/api/cores/core-1/tuya/ir/codes/code%2F1/send');
+    const sendInit = fetchSpy.mock.calls[0]?.[1] as RequestInit;
+    expect(sendInit.method).toBe('POST');
+    expect((sendInit.headers as Record<string, string>).Authorization).toBe('Bearer tok');
+    expect(JSON.parse(String(sendInit.body))).toEqual({ value: 'press', requestId: 'req-1' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 409, title: 'IR cleanup remediation required', detail: 'pending' }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    await expect(
+      remediateTuyaIrOperationRequest('tok', 'core-1', 'op-1')
+    ).rejects.toThrow(/IR cleanup remediation required/);
+    expect(String(fetchSpy.mock.calls[1]?.[0])).toBe('/api/cores/core-1/tuya/ir/operations/op-1/remediate');
+    fetchSpy.mockRestore();
+  });
+});

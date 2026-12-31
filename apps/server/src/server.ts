@@ -12,7 +12,7 @@ import { registerAuthRoutes } from './features/auth/authRoutes.ts';
 import { registerSystemRoutes } from './app/systemRoutes.ts';
 import { sendProblem, type TracedRequest } from './app/http.ts';
 import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
-import { registerCoreRoutes } from './features/core/coreRoutes.ts';
+import { registerCoreRoutes, registerTuyaIrRoutes } from './features/core/coreRoutes.ts';
 import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
 import { AppError } from './domain/errors.ts';
 import { CloudMqttClient } from './infrastructure/CloudMqttClient.ts';
@@ -226,11 +226,8 @@ export async function startServer() {
     coreInstaller,
     cloudMqttBrokerUrl: () => cloudMqttClient.getStatus().brokerUrl,
   });
-  registerCoreRoutes(app, {
-    auth: authUseCases,
-    coreRegistry,
-    traceLogger,
-  });
+  registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
+  registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
 
   // Central HTTP 5xx Error Masker + W3C Trace Recorder
   app.use((err: unknown, req: TracedRequest, res: Response, _next: NextFunction) => {

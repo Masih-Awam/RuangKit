@@ -33,6 +33,7 @@ const THEME_STORAGE_KEY = 'ruangkit_theme';
 
 export default function App() {
   const {
+    token,
     user,
     state,
     wsStatus,
@@ -271,6 +272,7 @@ export default function App() {
                   onSwitchTuyaMode={actions.switchTuyaMode}
                   onOpenProvision={openProvision}
                   onOpenRoomManager={openRoomManager}
+                  token={token}
                 />
               )}
 

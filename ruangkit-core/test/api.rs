@@ -568,3 +568,114 @@ async fn appstate_command_repository_persists_typed_outcome_metadata() {
     assert_eq!(persisted.error_kind.as_deref(), Some("unknown_outcome"));
     state.shutdown_workers().await;
 }
+
+#[path = "api/tuya_ir_http.rs"]
+mod tuya_ir_http;
+
+#[tokio::test]
+async fn cloud_account_change_invalidates_inventory_specs_and_stale_dispatch() {
+    let state = test_state();
+    let (status, _, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/cloud/configure",
+        Some(ADMIN),
+        Some(json!({
+            "region": "sg", "clientId": "client-a", "clientSecret": "secret-a", "uid": "uid-a", "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let db = state.db.lock().await;
+        let revision = crate::registry::cloud_config_revision(&db)
+            .unwrap()
+            .unwrap();
+        db.execute(
+            "INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,status_json,local_key,account_revision,updated_at) VALUES('cloud-dev-1','Plug','cz','p','1','[{\"code\":\"switch_1\",\"value\":true}]','enc',?1,'2026-01-01T00:00:00Z')",
+            [revision],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tuya_cloud_specifications(device_id,specification_json,provenance,fetched_at,stale) VALUES('cloud-dev-1','{\"category\":\"cz\",\"functions\":[],\"status\":[]}','test','2026-01-01T00:00:00Z',0)",
+            [],
+        )
+        .unwrap();
+        let (device_id, _) = crate::registry::ensure_binding(
+            &db,
+            crate::registry::ADAPTER_TUYA_CLOUD,
+            "cloud-dev-1",
+            "",
+            10,
+            "Plug",
+            "",
+            "",
+            "",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type) VALUES(?1,'','power','property','read_write','boolean')",
+            [&device_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO capability_mappings(device_id,endpoint,capability_id,adapter,mapping_json) VALUES(?1,'','power','tuya_cloud','{\"code\":\"switch_1\"}')",
+            [&device_id],
+        )
+        .unwrap();
+    }
+    let (status, _, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/cloud/configure",
+        Some(ADMIN),
+        Some(json!({
+            "region": "sg", "clientId": "client-b", "clientSecret": "secret-b", "uid": "uid-b", "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let db = state.db.lock().await;
+        let revision = crate::registry::cloud_config_revision(&db)
+            .unwrap()
+            .unwrap();
+        assert!(revision >= 2);
+        let (online, status_json): (i64, String) = db
+            .query_row(
+                "SELECT online,status_json FROM tuya_cloud_devices WHERE id='cloud-dev-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(online, 0);
+        assert_eq!(status_json, "[]");
+        let stale: i64 = db
+            .query_row(
+                "SELECT stale FROM tuya_cloud_specifications WHERE device_id='cloud-dev-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, 1);
+        let sync_status: String = db
+            .query_row(
+                "SELECT last_sync_status FROM tuya_cloud_config WHERE id='default'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sync_status, "configured");
+    }
+    let (status, body, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/cloud/command",
+        Some(ADMIN),
+        Some(json!({"deviceId": "cloud-dev-1", "commands": [{"code": "switch_1", "value": true}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["errorCode"], "TUYA_CLOUD_INVENTORY_STALE");
+    state.shutdown_workers().await;
+}

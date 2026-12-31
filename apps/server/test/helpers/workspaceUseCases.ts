@@ -121,6 +121,7 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     connectTuyaLocal: vi.fn(async () => ({ '1': true })),
     disconnectTuyaLocal: vi.fn(async () => {}),
     setTuyaLocalDps: vi.fn(async () => {}),
+    tuyaIrRequest: vi.fn(async () => ({})) as unknown as IRuangKitCoreClient['tuyaIrRequest'],
     permitZigbeeJoin: vi.fn(async () => {}),
     sendZigbeeCommand: vi.fn(async () => {}),
     onStatus: vi.fn(() => () => {}),

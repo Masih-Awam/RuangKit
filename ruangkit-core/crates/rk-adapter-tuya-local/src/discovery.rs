@@ -220,13 +220,19 @@ impl Ipv4Cidr {
     }
 
     pub fn addresses(self) -> impl Iterator<Item = Ipv4Addr> {
-        let first = self.network.saturating_add(1);
         let mask = if self.prefix == 32 {
             u32::MAX
         } else {
             u32::MAX << (32 - self.prefix)
         };
-        let last = (self.network | !mask).saturating_sub(1);
+        let (first, last) = if self.prefix == 32 {
+            (self.network, self.network)
+        } else {
+            (
+                self.network.saturating_add(1),
+                (self.network | !mask).saturating_sub(1),
+            )
+        };
         (first..=last).map(Ipv4Addr::from)
     }
 }
@@ -373,7 +379,15 @@ pub async fn discover(options: DiscoveryOptions) -> Result<DiscoveryOutcome, Tuy
         options.interface.as_deref(),
         options.test_interfaces.as_deref(),
     )?;
-    let deadline = tokio::time::Instant::now() + timeout;
+    let started = tokio::time::Instant::now();
+    let deadline = started + timeout;
+    // Reserve bounded time for the explicit force-scan TCP probe instead of
+    // letting UDP receive consume the entire discovery budget.
+    let udp_deadline = if options.force_scan {
+        started + timeout / 2
+    } else {
+        deadline
+    };
     let ports = options.test_bind_ports.unwrap_or(DISCOVERY_PORTS);
     let mut sockets = Vec::new();
     let mut diagnostics = Vec::new();
@@ -446,7 +460,7 @@ pub async fn discover(options: DiscoveryOptions) -> Result<DiscoveryOutcome, Tuy
         let subnets_clone = subnets.clone();
         let allow = options.allow_loopback_test;
         tasks.push(tokio::spawn(async move {
-            recv_on_socket(socket, port, subnets_clone, allow, deadline).await
+            recv_on_socket(socket, port, subnets_clone, allow, udp_deadline).await
         }));
     }
     let mut received = Vec::new();
@@ -527,13 +541,25 @@ pub async fn discover(options: DiscoveryOptions) -> Result<DiscoveryOutcome, Tuy
             .or(options.subnet.as_deref())
             .map(str::to_owned);
         let scan_cidr = match scan_text {
-            Some(value) => Some(Ipv4Cidr::parse(&value).ok_or_else(|| {
+            Some(value) => if let Some(parsed) = Ipv4Cidr::parse(&value) {
+                Some(parsed)
+            } else if options.allow_loopback_test {
+                value
+                    .strip_suffix("/32")
+                    .and_then(|ip| ip.parse::<Ipv4Addr>().ok())
+                    .filter(|ip| ip.is_loopback())
+                    .map(Ipv4Cidr::from_loopback_test)
+            } else {
+                None
+            }
+            .ok_or_else(|| {
                 TuyaLocalError::new(
                     TuyaLocalErrorCode::InvalidRequest,
                     "force_scan",
                     "force-scan requires an explicit private IPv4 /24-/32 subnet",
                 )
-            })?),
+            })?
+            .into(),
             None => subnets.first().copied(),
         };
         if let Some(cidr) = scan_cidr {
