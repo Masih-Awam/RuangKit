@@ -1,12 +1,12 @@
 import type { AppState, Microcontroller, VirtualPin, WidgetType } from '@ruangkit/contracts';
 
-export type WidgetCatalogCategory = 'all' | 'overview' | 'controls' | 'readouts' | 'scenes';
+export type WidgetCatalogCategory = 'all' | 'overview' | 'controls' | 'sensors' | 'shortcuts';
 
 export interface WidgetTypeMeta {
   type: WidgetType;
   label: string;
   description: string;
-  category: 'controls' | 'readouts';
+  category: 'controls' | 'sensors';
   capabilityHint: string;
   supportsUnit: boolean;
   supportsRange: boolean;
@@ -28,10 +28,10 @@ export interface CompatibleWidgetSource {
 
 export const WIDGET_CATALOG_CATEGORIES: readonly { id: WidgetCatalogCategory; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'overview', label: 'Overview Cards' },
+  { id: 'overview', label: 'Overview' },
   { id: 'controls', label: 'Controls' },
-  { id: 'readouts', label: 'Data Readouts' },
-  { id: 'scenes', label: 'Scenes' },
+  { id: 'sensors', label: 'Sensors' },
+  { id: 'shortcuts', label: 'Shortcuts' },
 ];
 
 export const OVERVIEW_CARD_CATALOG: readonly { id: string; label: string }[] = [
@@ -50,25 +50,25 @@ export const WIDGET_TYPE_CATALOG: readonly WidgetTypeMeta[] = [
   {
     type: 'toggle',
     label: 'Toggle Switch',
-    description: 'Turn a writable on/off output directly from the dashboard.',
+    description: 'On/off control.',
     category: 'controls',
-    capabilityHint: 'Requires an on/off output',
+    capabilityHint: 'Requires a writable on/off output',
     supportsUnit: false,
     supportsRange: false,
   },
   {
     type: 'slider',
     label: 'Range Slider',
-    description: 'Adjust a numeric control such as a dimmer level or speed.',
+    description: 'Numeric control.',
     category: 'controls',
-    capabilityHint: 'Requires a writable number output',
+    capabilityHint: 'Requires a writable numeric output',
     supportsUnit: true,
     supportsRange: true,
   },
   {
     type: 'button',
     label: 'Push Trigger',
-    description: 'Send a one-tap action to a writable hub output.',
+    description: 'One-tap trigger.',
     category: 'controls',
     capabilityHint: 'Requires a writable output',
     supportsUnit: false,
@@ -77,8 +77,8 @@ export const WIDGET_TYPE_CATALOG: readonly WidgetTypeMeta[] = [
   {
     type: 'gauge',
     label: 'Progress Gauge',
-    description: 'Display a live numeric reading against a min/max range.',
-    category: 'readouts',
+    description: 'Numeric gauge.',
+    category: 'sensors',
     capabilityHint: 'Works with any numeric sensor or output',
     supportsUnit: true,
     supportsRange: true,
@@ -86,8 +86,8 @@ export const WIDGET_TYPE_CATALOG: readonly WidgetTypeMeta[] = [
   {
     type: 'value',
     label: 'Value Readout',
-    description: 'Display any live sensor value or status cleanly.',
-    category: 'readouts',
+    description: 'Live value.',
+    category: 'sensors',
     capabilityHint: 'Works with any connected hub reading',
     supportsUnit: true,
     supportsRange: false,

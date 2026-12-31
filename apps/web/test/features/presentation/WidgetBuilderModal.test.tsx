@@ -4,16 +4,87 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { WidgetBuilderModal } from '../../../src/features/presentation/WidgetBuilderModal.tsx';
 import { createMockAppState } from '../../fixtures/mockAppState.ts';
 
-describe('WidgetBuilderModal unified catalog', () => {
-  it('browses categories, searches, filters compatible sources, and submits a toggle widget', () => {
+describe('WidgetBuilderModal unified card picker', () => {
+  it('shows one compact visual catalog with overview, existing cards, shortcut, and new widget cards', () => {
+    const onClose = vi.fn();
+    const onAddWidget = vi.fn();
+    const onAddCard = vi.fn();
+    const onNotifyError = vi.fn();
+    const state = createMockAppState();
+    const availableCards = [
+      { id: 'hero', label: 'Home Climate Hero' },
+      { id: 'widget:wid-1', label: 'Living Relay' },
+      { id: 'scene:scn-1', label: 'Morning' },
+      { id: 'device:dev-1', label: 'Living Lamp' },
+    ];
+
+    const { rerender } = render(
+      <WidgetBuilderModal
+        open={false}
+        state={state}
+        onClose={onClose}
+        onAddWidget={onAddWidget}
+        onNotifyError={onNotifyError}
+        availableCards={availableCards}
+        onAddCard={onAddCard}
+      />
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    rerender(
+      <WidgetBuilderModal
+        open
+        state={state}
+        onClose={onClose}
+        onAddWidget={onAddWidget}
+        onNotifyError={onNotifyError}
+        availableCards={availableCards}
+        onAddCard={onAddCard}
+      />
+    );
+
+    expect(screen.getByRole('dialog', { name: 'Add Card' })).toBeInTheDocument();
+    expect(screen.queryByText(/built-in/i)).toBeNull();
+    expect(screen.queryByText(/Adds immediately to your account/i)).toBeNull();
+    for (const label of ['All', 'Overview', 'Controls', 'Sensors', 'Shortcuts']) {
+      expect(screen.getByRole('tab', { name: label })).toBeInTheDocument();
+    }
+
+    // Direct add for cards that need no configuration.
+    fireEvent.click(screen.getByRole('button', { name: 'Home Climate Hero' }));
+    expect(onAddCard).toHaveBeenCalledWith('hero');
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Shortcut and existing widget cards are in the same catalog.
+    expect(screen.getByRole('button', { name: 'Living Relay' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Shortcuts' }));
+    expect(screen.getByRole('button', { name: 'Morning' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Living Lamp' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Home Climate Hero' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Living Lamp' }));
+    expect(onAddCard).toHaveBeenLastCalledWith('device:dev-1');
+
+    // Search filters across card names and widget types.
+    fireEvent.click(screen.getByRole('tab', { name: 'All' }));
+    fireEvent.change(screen.getByLabelText('Search card catalog'), {
+      target: { value: 'Progress Gauge' },
+    });
+    expect(screen.getByRole('button', { name: 'Progress Gauge' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Home Climate Hero' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Search card catalog'), { target: { value: 'zzz' } });
+    expect(screen.getByText(/No cards matched/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it('configures a new widget with required fields first and optional settings collapsed', () => {
     const onClose = vi.fn();
     const onAddWidget = vi.fn();
     const onNotifyError = vi.fn();
-    const onNavigate = vi.fn();
-
-    const baseState = createMockAppState();
-    baseState.microcontrollers.push({
-      ...baseState.microcontrollers[0],
+    const state = createMockAppState();
+    state.microcontrollers.push({
+      ...state.microcontrollers[0],
       id: 'mcu-2',
       name: 'ESP8266 Kitchen',
       pins: [
@@ -28,54 +99,19 @@ describe('WidgetBuilderModal unified catalog', () => {
       ],
     });
 
-    const { rerender } = render(
+    render(
       <WidgetBuilderModal
-        open={false}
-        state={baseState}
+        open
+        state={state}
         onClose={onClose}
         onAddWidget={onAddWidget}
         onNotifyError={onNotifyError}
-        onNavigate={onNavigate}
+        availableCards={[]}
       />
     );
-    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle Switch' }));
+    expect(screen.getByText('Configure Toggle Switch')).toBeInTheDocument();
 
-    rerender(
-      <WidgetBuilderModal
-        open={true}
-        state={baseState}
-        onClose={onClose}
-        onAddWidget={onAddWidget}
-        onNotifyError={onNotifyError}
-        onNavigate={onNavigate}
-      />
-    );
-
-    // Escape closes modal
-    fireEvent.keyDown(window, { key: 'Space' });
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    // Categories & overview/scenes visibility
-    expect(screen.getByText('Home Climate Hero')).toBeInTheDocument();
-    expect(screen.getByText('Morning')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: 'Scenes' }));
-    expect(screen.getByText('Movie Night')).toBeInTheDocument();
-    expect(screen.queryByText('Home Climate Hero')).toBeNull();
-
-    // Search filters catalog
-    fireEvent.click(screen.getByRole('tab', { name: 'All' }));
-    fireEvent.change(screen.getByLabelText('Search widget catalog'), {
-      target: { value: 'Toggle Switch' },
-    });
-    expect(screen.getByText('Toggle Switch')).toBeInTheDocument();
-    expect(screen.queryByText('Progress Gauge')).toBeNull();
-
-    // Open guided configuration step for Toggle Switch
-    fireEvent.click(screen.getByRole('button', { name: /Toggle Switch/i }));
-    expect(screen.getByText(/Adds immediately to your account/i)).toBeInTheDocument();
-
-    // Only compatible boolean writable sources are listed (read-only V2 excluded)
     const sourceSelect = screen.getByLabelText('Source') as HTMLSelectElement;
     expect(sourceSelect.options).toHaveLength(2);
     expect(sourceSelect.textContent).not.toContain('Temp');
@@ -85,6 +121,8 @@ describe('WidgetBuilderModal unified catalog', () => {
     expect(screen.getByText('Enter a widget title.')).toBeInTheDocument();
     expect(onNotifyError).toHaveBeenCalledWith('Invalid widget', 'Enter a widget title.');
 
+    expect(screen.getByText('More options').closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText('More options'));
     fireEvent.change(sourceSelect, { target: { value: 'mcu-2\u0000V9' } });
     fireEvent.change(screen.getByLabelText('Room Visibility'), { target: { value: 'room-2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Select amber accent' }));
@@ -102,28 +140,31 @@ describe('WidgetBuilderModal unified catalog', () => {
       min: undefined,
       max: undefined,
     });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('supports optional unit/range overrides with validation and shows empty states when no source is compatible', () => {
+  it('supports optional unit/range overrides under More options and shows empty-source state', () => {
     const onClose = vi.fn();
     const onAddWidget = vi.fn();
     const onNotifyError = vi.fn();
     const onNavigate = vi.fn();
-
     const state = createMockAppState();
     const { rerender } = render(
       <WidgetBuilderModal
-        open={true}
+        open
         state={state}
         onClose={onClose}
         onAddWidget={onAddWidget}
         onNotifyError={onNotifyError}
         onNavigate={onNavigate}
+        availableCards={[]}
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Progress Gauge/i }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Sensors' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Progress Gauge' }));
     fireEvent.change(screen.getByLabelText('Control Name'), { target: { value: 'Custom Temp' } });
+    fireEvent.click(screen.getByText('More options'));
     fireEvent.change(screen.getByLabelText('Unit (optional)'), { target: { value: '°F' } });
     fireEvent.change(screen.getByLabelText('Min (optional)'), { target: { value: '100' } });
     fireEvent.change(screen.getByLabelText('Max (optional)'), { target: { value: '50' } });
@@ -144,7 +185,6 @@ describe('WidgetBuilderModal unified catalog', () => {
       })
     );
 
-    // No microcontrollers -> actionable empty state with link to Hardware Hub
     rerender(
       <WidgetBuilderModal
         open={false}
@@ -153,19 +193,21 @@ describe('WidgetBuilderModal unified catalog', () => {
         onAddWidget={onAddWidget}
         onNotifyError={onNotifyError}
         onNavigate={onNavigate}
+        availableCards={[]}
       />
     );
     rerender(
       <WidgetBuilderModal
-        open={true}
+        open
         state={createMockAppState({ microcontrollers: [] })}
         onClose={onClose}
         onAddWidget={onAddWidget}
         onNotifyError={onNotifyError}
         onNavigate={onNavigate}
+        availableCards={[]}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: /Toggle Switch/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle Switch' }));
     expect(screen.getByText('No compatible source available')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add to Dashboard' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Open Hardware Hub' }));

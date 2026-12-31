@@ -1,22 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
-  ChevronRight,
   Cpu,
+  Droplets,
   Gauge,
-  LayoutGrid,
+  Lightbulb,
   Power,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Thermometer,
+  TrendingUp,
+  Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import {
-  AppState,
-  DashboardWidget,
+  type AppState,
+  type DashboardWidget,
   WIDGET_ACCENTS,
-  WidgetAccent,
-  WidgetType,
+  type WidgetAccent,
+  type WidgetType,
 } from '@ruangkit/contracts';
 import type { NavTab } from '../../shared/navigation.ts';
 import {
@@ -31,6 +36,11 @@ import {
   type WidgetCatalogCategory,
 } from './widgetCatalog.ts';
 
+export interface CatalogCardOption {
+  id: string;
+  label: string;
+}
+
 interface WidgetBuilderModalProps {
   open: boolean;
   state: AppState;
@@ -38,7 +48,32 @@ interface WidgetBuilderModalProps {
   onAddWidget: (widget: Omit<DashboardWidget, 'id'>) => void;
   onNotifyError: (title: string, message?: string) => void;
   onNavigate?: (tab: NavTab) => void;
+  availableCards?: readonly CatalogCardOption[];
+  onAddCard?: (cardId: string) => void;
 }
+
+type CatalogCategory = Exclude<WidgetCatalogCategory, 'all'>;
+
+interface PickerCardItem {
+  kind: 'card';
+  id: string;
+  label: string;
+  category: CatalogCategory;
+  icon: typeof Cpu;
+  searchTerms: string;
+}
+
+interface PickerWidgetItem {
+  kind: 'widgetType';
+  type: WidgetType;
+  label: string;
+  category: 'controls' | 'sensors';
+  icon: typeof Cpu;
+  description: string;
+  capabilityHint: string;
+}
+
+type PickerItem = PickerCardItem | PickerWidgetItem;
 
 const ACCENT_DOTS: Record<WidgetAccent, string> = {
   emerald: 'bg-[#559129]',
@@ -56,8 +91,73 @@ const TYPE_ICONS: Record<WidgetType, typeof Cpu> = {
   value: Sparkles,
 };
 
+const OVERVIEW_ICONS: Record<string, typeof Cpu> = {
+  hero: Sparkles,
+  power_load: Zap,
+  power_consumption: Gauge,
+  indoor_climate: Thermometer,
+  air_moisture: Droplets,
+  active_nodes: Lightbulb,
+  grid_voltage: Activity,
+  telemetry_trend: TrendingUp,
+  air_co2: Wind,
+};
+
+const OVERVIEW_IDS = new Set(OVERVIEW_CARD_CATALOG.map((card) => card.id));
+
 const INPUT_CLS =
   'w-full px-3.5 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] focus:outline-none focus:ring-2 focus:ring-[#559129]/40';
+
+function classifyAvailableCard(
+  card: CatalogCardOption,
+  state: AppState
+): PickerCardItem {
+  if (OVERVIEW_IDS.has(card.id)) {
+    return {
+      kind: 'card',
+      id: card.id,
+      label: card.label,
+      category: 'overview',
+      icon: OVERVIEW_ICONS[card.id] ?? Sparkles,
+      searchTerms: `${card.label} overview`,
+    };
+  }
+  if (card.id.startsWith('widget:')) {
+    const widgetId = card.id.slice('widget:'.length);
+    const widget = state.widgets.find((item) => item.id === widgetId);
+    const widgetType = widget?.type ?? 'value';
+    const category: CatalogCategory =
+      widgetType === 'toggle' || widgetType === 'slider' || widgetType === 'button'
+        ? 'controls'
+        : 'sensors';
+    return {
+      kind: 'card',
+      id: card.id,
+      label: card.label,
+      category,
+      icon: TYPE_ICONS[widgetType],
+      searchTerms: `${card.label} ${widgetType} widget`,
+    };
+  }
+  if (card.id.startsWith('scene:')) {
+    return {
+      kind: 'card',
+      id: card.id,
+      label: card.label,
+      category: 'shortcuts',
+      icon: Sparkles,
+      searchTerms: `${card.label} scene shortcut`,
+    };
+  }
+  return {
+    kind: 'card',
+    id: card.id,
+    label: card.label,
+    category: 'shortcuts',
+    icon: Lightbulb,
+    searchTerms: `${card.label} device shortcut`,
+  };
+}
 
 export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
   open,
@@ -66,6 +166,8 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
   onAddWidget,
   onNotifyError,
   onNavigate,
+  availableCards = [],
+  onAddCard,
 }) => {
   const [step, setStep] = useState<'catalog' | 'configure'>('catalog');
   const [category, setCategory] = useState<WidgetCatalogCategory>('all');
@@ -84,6 +186,37 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
   const compatibleSources = useMemo(
     () => getCompatibleWidgetSources(state, type),
     [state.microcontrollers, type]
+  );
+
+  const pickerItems = useMemo<PickerItem[]>(() => {
+    const existingCards = availableCards.map((card) => classifyAvailableCard(card, state));
+    const widgetTypes: PickerWidgetItem[] = WIDGET_TYPE_CATALOG.map((entry) => ({
+      kind: 'widgetType' as const,
+      type: entry.type,
+      label: entry.label,
+      category: entry.category,
+      icon: TYPE_ICONS[entry.type],
+      description: entry.description,
+      capabilityHint: entry.capabilityHint,
+    }));
+    return [...existingCards, ...widgetTypes];
+  }, [availableCards, state]);
+
+  const matchingItems = useMemo(
+    () =>
+      pickerItems.filter((item) => {
+        if (category !== 'all' && item.category !== category) return false;
+        if (item.kind === 'widgetType') {
+          return matchesCatalogSearch(
+            query,
+            item.label,
+            item.description,
+            item.capabilityHint
+          );
+        }
+        return matchesCatalogSearch(query, item.label, item.searchTerms);
+      }),
+    [category, pickerItems, query]
   );
 
   useEffect(() => {
@@ -142,6 +275,15 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
     setMaxDraft('');
     setError('');
     setStep('configure');
+  };
+
+  const handleCatalogItem = (item: PickerItem) => {
+    if (item.kind === 'widgetType') {
+      openConfigureForType(item.type);
+      return;
+    }
+    onAddCard?.(item.id);
+    onClose();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -203,39 +345,6 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
     onNavigate?.(tab);
   };
 
-  const showOverview = category === 'all' || category === 'overview';
-  const showControls = category === 'all' || category === 'controls';
-  const showReadouts = category === 'all' || category === 'readouts';
-  const showScenes = category === 'all' || category === 'scenes';
-
-  const matchingOverview = showOverview
-    ? OVERVIEW_CARD_CATALOG.filter((card) => matchesCatalogSearch(query, card.label, 'overview built-in'))
-    : [];
-  const matchingControls = showControls
-    ? WIDGET_TYPE_CATALOG.filter(
-        (entry) =>
-          entry.category === 'controls' &&
-          matchesCatalogSearch(query, entry.label, entry.description, entry.capabilityHint)
-      )
-    : [];
-  const matchingReadouts = showReadouts
-    ? WIDGET_TYPE_CATALOG.filter(
-        (entry) =>
-          entry.category === 'readouts' &&
-          matchesCatalogSearch(query, entry.label, entry.description, entry.capabilityHint)
-      )
-    : [];
-  const matchingScenes = showScenes
-    ? state.scenes.filter((scene) => matchesCatalogSearch(query, scene.name, 'scene shortcut'))
-    : [];
-
-  const noSearchMatches =
-    query.trim() !== '' &&
-    matchingOverview.length === 0 &&
-    matchingControls.length === 0 &&
-    matchingReadouts.length === 0 &&
-    matchingScenes.length === 0;
-
   return (
     <div
       className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
@@ -249,24 +358,17 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
         className="bg-white dark:bg-[#161E1A] rounded-[24px] sm:rounded-[26px] shadow-[0_24px_64px_rgba(16,28,18,0.28)] w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-[#E3EAE4] dark:border-[#2A362F]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
-          <div className="min-w-0">
-            <h2
-              id="widget-builder-title"
-              className="text-base sm:text-lg font-semibold text-[#142217] dark:text-[#EEF4EF] truncate"
-            >
-              {step === 'catalog' ? 'Add Widget' : `Configure ${selectedMeta.label}`}
-            </h2>
-            <p className="text-xs text-[#6C796F] dark:text-[#98A69B] mt-0.5">
-              {step === 'catalog'
-                ? 'Browse overview cards, live controls, data readouts, and scenes.'
-                : 'Adds immediately to your account as a pinned dashboard widget.'}
-            </p>
-          </div>
+        <div className="flex items-center justify-between gap-4 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-[#E3EAE4] dark:border-[#2A362F]">
+          <h2
+            id="widget-builder-title"
+            className="text-base sm:text-lg font-semibold text-[#142217] dark:text-[#EEF4EF] truncate"
+          >
+            {step === 'catalog' ? 'Add Card' : `Configure ${selectedMeta.label}`}
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close widget builder"
+            aria-label="Close card picker"
             className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
@@ -274,20 +376,20 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
         </div>
 
         {step === 'catalog' ? (
-          <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-4">
+          <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#6C796F] dark:text-[#98A69B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search widgets, controls, or scenes..."
-                aria-label="Search widget catalog"
+                placeholder="Search cards..."
+                aria-label="Search card catalog"
                 className="w-full pl-9 pr-3.5 py-2 rounded-full bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] focus:outline-none focus:ring-2 focus:ring-[#559129]/40"
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Widget categories">
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Card categories">
               {WIDGET_CATALOG_CATEGORIES.map((item) => (
                 <button
                   key={item.id}
@@ -295,7 +397,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                   role="tab"
                   aria-selected={category === item.id}
                   onClick={() => setCategory(item.id)}
-                  className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                     category === item.id
                       ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
                       : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white'
@@ -306,154 +408,37 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
               ))}
             </div>
 
-            {noSearchMatches && (
+            {matchingItems.length === 0 ? (
               <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-4 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
-                No widgets matched “{query.trim()}”.
+                {query.trim() ? `No cards matched “${query.trim()}”.` : 'No cards in this category.'}
               </div>
-            )}
-
-            {matchingControls.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#6C796F] dark:text-[#98A69B]">
-                  Controls
-                </h3>
-                <div className="grid grid-cols-1 gap-2">
-                  {matchingControls.map((entry) => {
-                    const Icon = TYPE_ICONS[entry.type];
-                    const count = getCompatibleWidgetSources(state, entry.type).length;
-                    return (
-                      <button
-                        key={entry.type}
-                        type="button"
-                        onClick={() => openConfigureForType(entry.type)}
-                        className="w-full text-left rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] p-3 flex items-center justify-between gap-3 transition-colors"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-9 h-9 rounded-full bg-white dark:bg-[#161E1A] text-[#559129] dark:text-[#8CE63C] flex items-center justify-center shrink-0">
-                            <Icon className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
-                              {entry.label}
-                            </div>
-                            <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
-                              {entry.description}
-                            </div>
-                            <div className="text-[10px] font-medium text-[#559129] dark:text-[#8CE63C] mt-0.5">
-                              {count > 0 ? `${count} compatible source${count === 1 ? '' : 's'}` : entry.capabilityHint}
-                            </div>
-                          </div>
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-[#6C796F] dark:text-[#98A69B] shrink-0" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {matchingReadouts.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#6C796F] dark:text-[#98A69B]">
-                  Data Readouts
-                </h3>
-                <div className="grid grid-cols-1 gap-2">
-                  {matchingReadouts.map((entry) => {
-                    const Icon = TYPE_ICONS[entry.type];
-                    const count = getCompatibleWidgetSources(state, entry.type).length;
-                    return (
-                      <button
-                        key={entry.type}
-                        type="button"
-                        onClick={() => openConfigureForType(entry.type)}
-                        className="w-full text-left rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] p-3 flex items-center justify-between gap-3 transition-colors"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-9 h-9 rounded-full bg-white dark:bg-[#161E1A] text-[#559129] dark:text-[#8CE63C] flex items-center justify-center shrink-0">
-                            <Icon className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
-                              {entry.label}
-                            </div>
-                            <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
-                              {entry.description}
-                            </div>
-                            <div className="text-[10px] font-medium text-[#559129] dark:text-[#8CE63C] mt-0.5">
-                              {count > 0 ? `${count} compatible source${count === 1 ? '' : 's'}` : entry.capabilityHint}
-                            </div>
-                          </div>
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-[#6C796F] dark:text-[#98A69B] shrink-0" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {matchingOverview.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#6C796F] dark:text-[#98A69B]">
-                    Overview Cards (built-in)
-                  </h3>
-                  <span className="text-[10px] text-[#6C796F] dark:text-[#98A69B]">
-                    Hide or restore in Edit Dashboard
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {matchingOverview.map((card) => (
-                    <span
-                      key={card.id}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#A8B8AC] text-[11px] font-medium"
-                    >
-                      <LayoutGrid className="w-3 h-3 shrink-0" />
-                      {card.label}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {showScenes && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[#6C796F] dark:text-[#98A69B]">
-                    Scenes
-                  </h3>
-                  {onNavigate && (
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {matchingItems.map((item) => {
+                  const Icon = item.icon;
+                  const key = item.kind === 'card' ? item.id : `new:${item.type}`;
+                  return (
                     <button
+                      key={key}
                       type="button"
-                      onClick={() => goToTab('automations')}
-                      className="text-[11px] font-semibold text-[#559129] dark:text-[#8CE63C] hover:underline"
+                      title={item.kind === 'widgetType' ? item.description : item.label}
+                      onClick={() => handleCatalogItem(item)}
+                      className="text-left rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] hover:bg-[#E6EFE7] dark:hover:bg-[#26322B] p-3 flex flex-col gap-2 transition-colors"
                     >
-                      Manage scenes
-                    </button>
-                  )}
-                </div>
-                {matchingScenes.length === 0 ? (
-                  <p className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-3 text-[11px] text-[#6C796F] dark:text-[#98A69B]">
-                    No scenes available yet. Create scenes in Automations to trigger them from the
-                    dashboard.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {matchingScenes.map((scene) => (
-                      <span
-                        key={scene.id}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[#142217] dark:text-[#EEF4EF] text-[11px] font-medium"
-                      >
-                        {scene.name}
+                      <span className="w-9 h-9 rounded-full bg-white dark:bg-[#161E1A] text-[#559129] dark:text-[#8CE63C] flex items-center justify-center shrink-0">
+                        <Icon className="w-4 h-4" />
                       </span>
-                    ))}
-                  </div>
-                )}
+                      <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] line-clamp-2">
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
         ) : (
-          <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-4">
+          <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3.5">
             <button
               type="button"
               onClick={() => {
@@ -463,15 +448,14 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
               className="inline-flex items-center gap-1 text-xs font-semibold text-[#559129] dark:text-[#8CE63C] hover:underline"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back to catalog
+              Back
             </button>
 
             {compatibleSources.length === 0 ? (
               <div className="rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] p-3.5 space-y-2 text-xs text-[#8E5400] dark:text-[#FCD34D]">
                 <p className="font-semibold">No compatible source available</p>
                 <p className="text-[11px] text-[#8E5400] dark:text-[#FCD34D]/85">
-                  {selectedMeta.label} requires: {selectedMeta.capabilityHint}. Connect a
-                  RuangKitCore or sync a hub node with a compatible capability first.
+                  Requires: {selectedMeta.capabilityHint}.
                 </p>
                 {onNavigate && (
                   <button
@@ -507,12 +491,6 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                     );
                   })}
                 </select>
-                {selectedSource && (
-                  <p className="text-[10px] text-[#6C796F] dark:text-[#98A69B] mt-1 font-mono">
-                    Technical binding: {selectedSource.pin} · {selectedSource.mcuName}
-                    {!selectedSource.online ? ' · currently offline' : ''}
-                  </p>
-                )}
               </div>
             )}
 
@@ -528,113 +506,125 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder={selectedSource ? `e.g., ${selectedSource.label}` : 'e.g., Living Room Sensor'}
+                placeholder={
+                  selectedSource ? `e.g., ${selectedSource.label}` : 'e.g., Living Room Sensor'
+                }
                 className={INPUT_CLS}
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="wgt-room"
-                  className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
-                >
-                  Room Visibility
-                </label>
-                <select
-                  id="wgt-room"
-                  value={roomId}
-                  onChange={(e) => setRoomId(e.target.value)}
-                  className={INPUT_CLS}
-                >
-                  <option value="all">All Rooms</option>
-                  {state.rooms.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {selectedMeta.supportsUnit && (
-                <div>
-                  <label
-                    htmlFor="wgt-unit"
-                    className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
-                  >
-                    Unit (optional)
-                  </label>
-                  <input
-                    id="wgt-unit"
-                    type="text"
-                    value={unitDraft}
-                    onChange={(e) => setUnitDraft(e.target.value)}
-                    placeholder={selectedSource?.unit || 'e.g., °C, %, W'}
-                    className={INPUT_CLS}
-                  />
+            <details className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5">
+              <summary className="cursor-pointer text-xs font-semibold text-[#556358] dark:text-[#98A69B] select-none">
+                More options
+              </summary>
+              <div className="mt-3 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="wgt-room"
+                      className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                    >
+                      Room Visibility
+                    </label>
+                    <select
+                      id="wgt-room"
+                      value={roomId}
+                      onChange={(e) => setRoomId(e.target.value)}
+                      className={INPUT_CLS}
+                    >
+                      <option value="all">All Rooms</option>
+                      {state.rooms.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {selectedMeta.supportsUnit && (
+                    <div>
+                      <label
+                        htmlFor="wgt-unit"
+                        className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                      >
+                        Unit (optional)
+                      </label>
+                      <input
+                        id="wgt-unit"
+                        type="text"
+                        value={unitDraft}
+                        onChange={(e) => setUnitDraft(e.target.value)}
+                        placeholder={selectedSource?.unit || 'e.g., °C'}
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
 
-            {selectedMeta.supportsRange && (
-              <div className="grid grid-cols-2 gap-3">
+                {selectedMeta.supportsRange && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="wgt-min"
+                        className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                      >
+                        Min (optional)
+                      </label>
+                      <input
+                        id="wgt-min"
+                        type="number"
+                        step="any"
+                        value={minDraft}
+                        onChange={(e) => setMinDraft(e.target.value)}
+                        placeholder={
+                          selectedSource?.min !== undefined ? String(selectedSource.min) : '0'
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="wgt-max"
+                        className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
+                      >
+                        Max (optional)
+                      </label>
+                      <input
+                        id="wgt-max"
+                        type="number"
+                        step="any"
+                        value={maxDraft}
+                        onChange={(e) => setMaxDraft(e.target.value)}
+                        placeholder={
+                          selectedSource?.max !== undefined ? String(selectedSource.max) : '100'
+                        }
+                        className={INPUT_CLS}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div>
-                  <label
-                    htmlFor="wgt-min"
-                    className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
-                  >
-                    Min (optional)
-                  </label>
-                  <input
-                    id="wgt-min"
-                    type="number"
-                    step="any"
-                    value={minDraft}
-                    onChange={(e) => setMinDraft(e.target.value)}
-                    placeholder={selectedSource?.min !== undefined ? String(selectedSource.min) : '0'}
-                    className={INPUT_CLS}
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="wgt-max"
-                    className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-1"
-                  >
-                    Max (optional)
-                  </label>
-                  <input
-                    id="wgt-max"
-                    type="number"
-                    step="any"
-                    value={maxDraft}
-                    onChange={(e) => setMaxDraft(e.target.value)}
-                    placeholder={selectedSource?.max !== undefined ? String(selectedSource.max) : '100'}
-                    className={INPUT_CLS}
-                  />
+                  <span className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-2">
+                    Accent Color
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {WIDGET_ACCENTS.map((accentId) => (
+                      <button
+                        key={accentId}
+                        type="button"
+                        onClick={() => setAccent(accentId)}
+                        aria-label={`Select ${accentId} accent`}
+                        className={`w-8 h-8 rounded-full ${ACCENT_DOTS[accentId]} transition-transform ${
+                          accent === accentId
+                            ? 'ring-2 ring-offset-2 ring-[#559129] dark:ring-[#A3E635] scale-110'
+                            : 'opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
-            )}
-
-            <div>
-              <span className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF] mb-2">
-                Accent Color
-              </span>
-              <div className="flex flex-wrap items-center gap-2.5">
-                {WIDGET_ACCENTS.map((accentId) => (
-                  <button
-                    key={accentId}
-                    type="button"
-                    onClick={() => setAccent(accentId)}
-                    aria-label={`Select ${accentId} accent`}
-                    className={`w-8 h-8 rounded-full ${ACCENT_DOTS[accentId]} transition-transform ${
-                      accent === accentId
-                        ? 'ring-2 ring-offset-2 ring-[#559129] dark:ring-[#A3E635] scale-110'
-                        : 'opacity-75 hover:opacity-100'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
+            </details>
 
             {error && (
               <p role="alert" className="text-xs text-[#D9482B]">
