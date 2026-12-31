@@ -1,128 +1,480 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { ProvisionModal } from '../../../src/features/devices/ProvisionModal.tsx';
 import { createMockAppState, createMockCoreNode } from '../../fixtures/mockAppState.ts';
+import type { CoreNode } from '@ruangkit/contracts';
 
-describe('src/components/modals/ProvisionModal', () => {
-  it('validates, syncs core, changes fields across multiple cores, and provisions device', () => {
-    const onClose = vi.fn();
-    const onSyncCore = vi.fn();
-    const onProvision = vi.fn();
-    const onNotifyError = vi.fn();
+function stateWithCore(
+  coreOverrides: Partial<CoreNode> = {},
+  appOverrides: Parameters<typeof createMockAppState>[0] = {}
+) {
+  const core = createMockCoreNode({ id: 'core-1', name: 'Core 1', ...coreOverrides });
+  return createMockAppState({
+    activeCoreId: core.id,
+    cores: [core],
+    tuyaStatus: core.tuyaStatus,
+    ...appOverrides,
+  });
+}
 
-    const baseState = createMockAppState({
+function baseProps(state = stateWithCore()) {
+  return {
+    open: true,
+    state,
+    onClose: vi.fn(),
+    onProvision: vi.fn().mockReturnValue('tp-provision'),
+    onDiscoverTuyaLocal: vi.fn().mockReturnValue('tp-discover'),
+    onConnectTuyaLocal: vi.fn().mockReturnValue('tp-connect'),
+    onConfigureTuyaCloud: vi.fn().mockReturnValue('tp-cloud-config'),
+    onSyncTuyaCloud: vi.fn().mockReturnValue('tp-cloud-sync'),
+    onStartZigbeeJoin: vi.fn().mockReturnValue('tp-zigbee'),
+    onOpenAddCore: vi.fn(),
+    onOpenCoreSettings: vi.fn(),
+    onOpenMqttConnect: vi.fn(),
+    onOpenHardwareHub: vi.fn(),
+    onNotifyError: vi.fn(),
+  };
+}
+
+describe('ProvisionModal onboarding routing and prerequisites', () => {
+  it('shows four integration choices, actionable no-Core recovery, and resumes the selected flow after Core appears', () => {
+    const props = baseProps(createMockAppState({ cores: [], activeCoreId: '' }));
+    const { rerender } = render(<ProvisionModal {...props} />);
+
+    for (const label of ['Tuya Local', 'Tuya Cloud', 'Zigbee', 'MQTT']) {
+      expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
+    }
+    expect(screen.getByText('Add a Core first to connect devices.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Tuya Device ID')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add Core' }));
+    expect(props.onOpenAddCore).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Tuya Cloud' }));
+    expect(screen.getByRole('button', { name: 'Tuya Cloud' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    const unconfiguredCore = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core 1',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        cloudStatus: 'needs_credentials',
+        clientIdSet: false,
+      },
+    });
+    const withCore = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [unconfiguredCore],
+      tuyaStatus: unconfiguredCore.tuyaStatus,
+    });
+    rerender(<ProvisionModal {...props} state={withCore} />);
+    expect(screen.queryByText('Add a Core first to connect devices.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Tuya Cloud' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByLabelText('Access ID')).toBeInTheDocument();
+  });
+
+  it('allows direct HTTP Core without Cloud Broker but explains Cloud MQTT and offline prerequisites honestly', () => {
+    const directState = stateWithCore(
+      {},
+      {
+        cloudMqtt: {
+          ...stateWithCore().cloudMqtt,
+          status: 'unconfigured',
+          brokerUrl: '',
+          connectedCoreKeys: [],
+        },
+      }
+    );
+    const directProps = baseProps(directState);
+    const { rerender } = render(<ProvisionModal {...directProps} />);
+    expect(screen.queryByText(/Cloud Broker/i)).toBeNull();
+    expect(screen.getByLabelText('Tuya Device ID')).toBeInTheDocument();
+
+    const cloudOnlyCore = createMockCoreNode({
+      id: 'core-1',
+      name: 'Cloud Core',
+      transportMode: 'cloud-mqtt',
+      urlSet: false,
+      tokenSet: false,
+      coreKey: 'rkc-cloud-01',
+      status: 'connected',
+    });
+    const cloudOnlyState = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [cloudOnlyCore],
+      cloudMqtt: {
+        ...createMockAppState().cloudMqtt,
+        status: 'disconnected',
+        connectedCoreKeys: [],
+      },
+    });
+    rerender(<ProvisionModal {...directProps} state={cloudOnlyState} />);
+    expect(screen.getByText(/This Core uses Cloud MQTT/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Tuya Device ID')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Core settings' }));
+    expect(directProps.onOpenCoreSettings).toHaveBeenCalledWith('core-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Cloud Broker' }));
+    expect(directProps.onOpenMqttConnect).toHaveBeenCalledTimes(1);
+
+    const offlineState = stateWithCore({ status: 'disconnected', error: 'unreachable' });
+    rerender(<ProvisionModal {...directProps} state={offlineState} />);
+    expect(screen.getByText(/Core 1 is disconnected/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Tuya Device ID')).toBeNull();
+  });
+
+  it('shows a Core selector only when multiple Cores exist and auto-selects the active Core', () => {
+    const twoCores = createMockAppState({
+      activeCoreId: 'core-2',
       cores: [
-        createMockCoreNode({ id: 'core-1', name: 'Core 1' }),
-        createMockCoreNode({ id: 'core-2', name: 'Core 2' }),
+        createMockCoreNode({ id: 'core-1', name: 'Core One' }),
+        createMockCoreNode({ id: 'core-2', name: 'Core Two' }),
       ],
     });
+    const { rerender } = render(<ProvisionModal {...baseProps(twoCores)} />);
+    const select = screen.getByLabelText('Core') as HTMLSelectElement;
+    expect(select.value).toBe('core-2');
+    fireEvent.change(select, { target: { value: 'core-1' } });
+    expect(select.value).toBe('core-1');
 
-    const { rerender } = render(
+    rerender(<ProvisionModal {...baseProps(stateWithCore())} />);
+    expect(screen.queryByLabelText('Core')).toBeNull();
+    expect(screen.getByText(/Core: Core 1/)).toBeInTheDocument();
+  });
+});
+
+describe('ProvisionModal Tuya Local flow', () => {
+  it('scans LAN, shows actual results, fills selected device, validates manual entry, and waits for acknowledgement', () => {
+    const props = baseProps();
+    const { rerender } = render(<ProvisionModal {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    expect(props.onDiscoverTuyaLocal).toHaveBeenCalledWith('core-1');
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server confirmation/i);
+
+    const discoveredCore = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core 1',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        discoveredLan: [{ id: 'lan-1', ip: '192.168.1.50', version: '3.4', productKey: 'pk' }],
+      },
+    });
+    const discoveredState = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [discoveredCore],
+      tuyaStatus: discoveredCore.tuyaStatus,
+    });
+    rerender(
       <ProvisionModal
-        open={false}
-        state={baseState}
-        onClose={onClose}
-        onSyncCore={onSyncCore}
-        onProvision={onProvision}
-        onNotifyError={onNotifyError}
+        {...props}
+        state={discoveredState}
+        commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: 'tp-discover', ok: true }}
       />
     );
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent(/Scan complete/i);
+    expect(screen.getByText('lan-1')).toBeInTheDocument();
+    expect(screen.getByText('192.168.1.50 · v3.4')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('lan-1').closest('button')!);
+    expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('lan-1');
+    expect(screen.getByLabelText('Device IP')).toHaveValue('192.168.1.50');
+    expect(screen.getByLabelText('Protocol Version')).toHaveValue('3.4');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
+    expect(screen.getByText('Local key required.')).toBeInTheDocument();
+    expect(props.onConnectTuyaLocal).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Local Key'), { target: { value: 'secret-key' } });
+    fireEvent.change(screen.getByLabelText('Local device name'), { target: { value: 'Hall Plug' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
+    expect(props.onConnectTuyaLocal).toHaveBeenCalledWith({
+      coreId: 'core-1',
+      deviceId: 'lan-1',
+      localKey: 'secret-key',
+      ip: '192.168.1.50',
+      version: '3.4',
+      name: 'Hall Plug',
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server confirmation/i);
 
     rerender(
       <ProvisionModal
-        open={true}
-        state={baseState}
-        onClose={onClose}
-        onSyncCore={onSyncCore}
-        onProvision={onProvision}
-        onNotifyError={onNotifyError}
+        {...props}
+        state={discoveredState}
+        commandResult={{ seq: 2, action: 'tuya:local:connect', traceparent: 'tp-connect', ok: true }}
       />
     );
+    expect(screen.getByRole('status')).toHaveTextContent(/Connected Hall Plug/i);
+  });
 
-    fireEvent.keyDown(window, { key: 'Tab' });
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onClose).toHaveBeenCalledTimes(1);
+  it('supports manual entry when discovery finds nothing and exposes explicit optional cloud-key import', () => {
+    const emptyDiscoveryCore = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core 1',
+      tuyaStatus: { ...createMockCoreNode().tuyaStatus, discoveredLan: [] },
+    });
+    const emptyDiscoveryState = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [emptyDiscoveryCore],
+      tuyaStatus: emptyDiscoveryCore.tuyaStatus,
+    });
+    const props = baseProps(emptyDiscoveryState);
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: 'tp-discover', ok: true }}
+      />
+    );
+    expect(screen.getByText(/No Tuya Local devices returned/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Sync Core/i }));
-    expect(onSyncCore).toHaveBeenCalledWith('core-1');
+    fireEvent.change(screen.getByLabelText('Tuya Device ID'), { target: { value: 'manual-1' } });
+    fireEvent.change(screen.getByLabelText('Local Key'), { target: { value: 'k' } });
+    fireEvent.change(screen.getByLabelText('Device IP'), { target: { value: '999.1.1.1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
+    expect(screen.getByText('Enter a valid IPv4 address.')).toBeInTheDocument();
 
-    const form = screen.getByRole('button', { name: 'Add' }).closest('form')!;
-    fireEvent.submit(form);
+    fireEvent.change(screen.getByLabelText('Device IP'), { target: { value: '192.168.1.22' } });
+    fireEvent.click(screen.getByText(/Import local key from Tuya Cloud/i));
+    expect(screen.getByLabelText('Local Key')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
+    expect(props.onConnectTuyaLocal).toHaveBeenCalledWith({
+      coreId: 'core-1',
+      deviceId: 'manual-1',
+      ip: '192.168.1.22',
+      version: '3.3',
+      importCloudKey: true,
+    });
+  });
+});
+
+describe('ProvisionModal Tuya Cloud flow', () => {
+  it('configures credentials through Core, then offers explicit manual Sync Devices with counts and guard limits', () => {
+    const unconfigured = stateWithCore({
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        cloudStatus: 'needs_credentials',
+        clientIdSet: false,
+      },
+    });
+    const props = baseProps(unconfigured);
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Tuya Cloud' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Configure Tuya Cloud' }));
+    expect(screen.getByText('Access ID required.')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Region'), { target: { value: 'eu' } });
+    fireEvent.change(screen.getByLabelText('Access ID'), { target: { value: 'cid' } });
+    fireEvent.change(screen.getByLabelText('Access Secret'), { target: { value: 'csecret' } });
+    fireEvent.change(screen.getByLabelText('UID (optional)'), { target: { value: 'uid-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Configure Tuya Cloud' }));
+    expect(props.onConfigureTuyaCloud).toHaveBeenCalledWith({
+      coreId: 'core-1',
+      region: 'eu',
+      clientId: 'cid',
+      clientSecret: 'csecret',
+      uid: 'uid-1',
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server confirmation/i);
+
+    const configuredCore = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core 1',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        cloudStatus: 'connected',
+        clientIdSet: true,
+        lastSyncIso: '2026-12-31T10:00:00.000Z',
+        requestUsage: {
+          manualOnly: true,
+          localEstimate: true,
+          note: 'test',
+          today: { attempts: 1, failures: 0, blocked: 0, coalesced: 0, byCategory: {} },
+          budget: { dailyLimit: 10, used: 1, remaining: 9, exhausted: false },
+          refreshCooldownSeconds: 5,
+        },
+      },
+    });
+    const configuredState = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [configuredCore],
+      tuyaStatus: configuredCore.tuyaStatus,
+    });
+    rerender(
+      <ProvisionModal
+        {...props}
+        state={configuredState}
+        commandResult={{ seq: 1, action: 'tuya:cloud:configure', traceparent: 'tp-cloud-config', ok: true }}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Tuya Cloud configured/i);
+    expect(screen.getByText(/1 Tuya Cloud device available/i)).toBeInTheDocument();
+    expect(screen.getByText(/budget 1\/10/i)).toBeInTheDocument();
+    expect(props.onSyncTuyaCloud).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sync Devices' }));
+    expect(props.onSyncTuyaCloud).toHaveBeenCalledWith('core-1');
+    rerender(
+      <ProvisionModal
+        {...props}
+        state={configuredState}
+        commandResult={{ seq: 2, action: 'tuya:cloud:sync', traceparent: 'tp-cloud-sync', ok: true }}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Sync complete/i);
+  });
+
+  it('disables Sync Devices when the Cloud guard is active and surfaces server rejection errors', () => {
+    const guarded = stateWithCore({
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: true,
+        cloudStatus: 'error',
+        error: 'credentials rejected',
+        requestUsage: {
+          manualOnly: true,
+          localEstimate: true,
+          note: 'test',
+          exhaustedCode: 'TUYA_CLOUD_SUBSCRIPTION_EXPIRED',
+          budget: { dailyLimit: 10, used: 10, remaining: 0, exhausted: true },
+        },
+      },
+    });
+    const props = baseProps(guarded);
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Tuya Cloud' }));
+    expect(screen.getByText(/Cloud manual request guard active/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sync Devices' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Sync Devices' }));
+    expect(props.onSyncTuyaCloud).not.toHaveBeenCalled();
+
+    const ready = stateWithCore({
+      tuyaStatus: { ...createMockCoreNode().tuyaStatus, clientIdSet: true, cloudStatus: 'connected' },
+    });
+    rerender(
+      <ProvisionModal
+        {...props}
+        state={ready}
+        commandResult={{
+          seq: 1,
+          action: 'tuya:cloud:sync',
+          traceparent: 'tp-cloud-sync',
+          ok: false,
+          problem: { title: 'Cloud error', detail: 'Tuya rejected the sync.' },
+        }}
+      />
+    );
+    // Result is only shown after a pending submission; submit explicitly first.
+    fireEvent.click(screen.getByRole('button', { name: 'Sync Devices' }));
+    rerender(
+      <ProvisionModal
+        {...props}
+        state={ready}
+        commandResult={{
+          seq: 2,
+          action: 'tuya:cloud:sync',
+          traceparent: 'tp-cloud-sync',
+          ok: false,
+          problem: { title: 'Cloud error', detail: 'Tuya rejected the sync.' },
+        }}
+      />
+    );
+    expect(screen.getByText('Tuya rejected the sync.')).toBeInTheDocument();
+  });
+});
+
+describe('ProvisionModal Zigbee and MQTT flows', () => {
+  it('uses Zigbee2MQTT permit join only when the adapter is online and explains offline state', () => {
+    const props = baseProps();
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Zigbee' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Zigbee Join (60s)' }));
+    expect(props.onStartZigbeeJoin).toHaveBeenCalledWith('core-1');
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server confirmation/i);
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, action: 'zigbee:permit-join', traceparent: 'tp-zigbee', ok: true }}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(/Pairing window open for 60 seconds/i);
+
+    const offlineZigbee = stateWithCore({ zigbeeOnline: false });
+    rerender(<ProvisionModal {...props} state={offlineZigbee} />);
+    expect(screen.getByText(/Zigbee2MQTT is not connected on Core 1/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Open Zigbee Join/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Hardware Hub' }));
+    expect(props.onOpenHardwareHub).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates manual MQTT provisioning, preserves advanced fields, and only reports success after ack', () => {
+    const props = baseProps();
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'MQTT' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add MQTT Device' }));
     expect(screen.getByText('Name min 2 characters.')).toBeInTheDocument();
-    expect(onNotifyError).toHaveBeenCalledWith('Invalid device', 'Name min 2 characters.');
+    expect(props.onNotifyError).toHaveBeenCalledWith('Invalid device', 'Name min 2 characters.');
 
-    fireEvent.click(screen.getByRole('button', { name: /Zigbee/i }));
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Hall Sensor' } });
-    fireEvent.change(screen.getByLabelText('Core'), { target: { value: 'core-2' } });
     fireEvent.change(screen.getByLabelText('Room'), { target: { value: 'room-2' } });
     fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'sensors' } });
+    fireEvent.click(screen.getByText(/Advanced MQTT topics/i));
     fireEvent.change(screen.getByPlaceholderText('Telemetry topic (optional)'), {
       target: { value: 'zigbee2mqtt/hall' },
     });
     fireEvent.change(screen.getByPlaceholderText('Command topic (optional)'), {
       target: { value: 'zigbee2mqtt/hall/set' },
     });
-
-    fireEvent.submit(form);
-    expect(onProvision).toHaveBeenCalledWith({
+    fireEvent.click(screen.getByRole('button', { name: 'Add MQTT Device' }));
+    expect(props.onProvision).toHaveBeenCalledWith({
       name: 'Hall Sensor',
       roomId: 'room-2',
       category: 'sensors',
-      protocol: 'zigbee2mqtt',
-      coreId: 'core-2',
+      protocol: 'mqtt',
+      coreId: 'core-1',
       mqttTopic: 'zigbee2mqtt/hall',
       commandTopic: 'zigbee2mqtt/hall/set',
       addAsFavorite: true,
     });
-
-    // Render with empty rooms and stale selected room/core reset
-    const emptyState = createMockAppState({ rooms: [], cores: [], activeCoreId: '' });
-    rerender(
-      <ProvisionModal
-        open={true}
-        state={emptyState}
-        onClose={onClose}
-        onSyncCore={onSyncCore}
-        onProvision={onProvision}
-        onNotifyError={onNotifyError}
-      />
-    );
-    fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'NoRoomDev' } });
-    fireEvent.change(screen.getByPlaceholderText('Telemetry topic (optional)'), { target: { value: '' } });
-    fireEvent.change(screen.getByPlaceholderText('Command topic (optional)'), { target: { value: '' } });
-    fireEvent.submit(screen.getByRole('button', { name: 'Add' }).closest('form')!);
-    expect(onProvision).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        name: 'NoRoomDev',
-        roomId: '',
-        mqttTopic: undefined,
-        commandTopic: undefined,
-      })
-    );
+    expect(screen.queryByText(/Added Hall Sensor/i)).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server confirmation/i);
 
     rerender(
       <ProvisionModal
-        open={false}
-        state={baseState}
-        onClose={onClose}
-        onSyncCore={onSyncCore}
-        onProvision={onProvision}
-        onNotifyError={onNotifyError}
+        {...props}
+        commandResult={{
+          seq: 1,
+          action: 'device:provision',
+          traceparent: 'tp-provision',
+          ok: true,
+        }}
       />
     );
-    rerender(
-      <ProvisionModal
-        open={true}
-        state={baseState}
-        onClose={onClose}
-        onSyncCore={onSyncCore}
-        onProvision={onProvision}
-        onNotifyError={onNotifyError}
-      />
-    );
-    expect(screen.getByLabelText('Device name')).toHaveValue('');
-    expect(screen.getByLabelText('Core')).toHaveValue('core-1');
+    expect(screen.getByRole('status')).toHaveTextContent('Added Hall Sensor.');
+  });
+
+  it('handles acknowledgement timeout without reporting false success', () => {
+    vi.useFakeTimers();
+    const props = baseProps();
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.change(screen.getByLabelText('Tuya Device ID'), { target: { value: 'dev-1' } });
+    fireEvent.change(screen.getByLabelText('Local Key'), { target: { value: 'key' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
+    expect(screen.getByRole('status')).toHaveTextContent(/Waiting for server confirmation/i);
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/Timed out waiting for server confirmation/i);
+    rerender(<ProvisionModal {...props} wsStatus="closed" />);
+    vi.useRealTimers();
   });
 });

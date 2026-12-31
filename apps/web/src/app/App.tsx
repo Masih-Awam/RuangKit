@@ -236,6 +236,10 @@ export default function App() {
 
   const openProvision = useCallback(() => setProvisionOpen(true), []);
   const openWidgetBuilder = useCallback(() => setWidgetBuilderOpen(true), []);
+  const openHardwareHubFromProvision = useCallback(() => {
+    setProvisionOpen(false);
+    handleSelectTab('hardware');
+  }, [handleSelectTab]);
   const openRoomManager = useCallback(() => setRoomManagerOpen(true), []);
   const openNotifications = useCallback(() => setNotificationsOpen(true), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
@@ -402,9 +406,19 @@ export default function App() {
         <ProvisionModal
           open={provisionOpen}
           state={state}
+          commandResult={commandResult}
+          wsStatus={wsStatus}
           onClose={closeProvision}
-          onSyncCore={actions.syncCore}
           onProvision={actions.provisionDevice}
+          onDiscoverTuyaLocal={actions.discoverTuyaLocal}
+          onConnectTuyaLocal={actions.connectTuyaLocal}
+          onConfigureTuyaCloud={actions.configureTuyaCloud}
+          onSyncTuyaCloud={actions.syncCloud}
+          onStartZigbeeJoin={actions.startZigbeePermitJoin}
+          onOpenAddCore={openAddCoreModal}
+          onOpenCoreSettings={openEditCoreModal}
+          onOpenMqttConnect={openMqttModal}
+          onOpenHardwareHub={openHardwareHubFromProvision}
           onNotifyError={notifyFormError}
         />
         </Suspense>
