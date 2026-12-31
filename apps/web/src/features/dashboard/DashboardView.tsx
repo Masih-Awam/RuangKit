@@ -93,6 +93,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           onCancel={handleCancel}
           isDirty={layout.isDirty}
           saveError={layout.saveError}
+          heroImage={layout.heroImage}
           isCustomHeroImage={layout.isCustomHeroImage}
           onSetHeroImage={layout.setHeroImage}
           onResetHeroImage={layout.resetHeroImage}

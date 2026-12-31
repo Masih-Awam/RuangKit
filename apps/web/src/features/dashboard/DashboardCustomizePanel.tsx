@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Plus, RotateCcw, Save, X } from 'lucide-react';
 import {
+  ALLOWED_HERO_IMAGE_TYPES,
   MAX_HERO_IMAGE_BYTES,
   type DashboardCardId,
   type DashboardCardMeta,
@@ -14,6 +15,7 @@ interface DashboardCustomizePanelProps {
   onCancel: () => void;
   isDirty: boolean;
   saveError: string | null;
+  heroImage?: string;
   isCustomHeroImage: boolean;
   onSetHeroImage: (url: string) => { ok: true } | { ok: false; error: string };
   onResetHeroImage: () => void;
@@ -23,6 +25,8 @@ interface DashboardCustomizePanelProps {
   onDismissLegacy?: () => void;
 }
 
+const ALLOWED_TYPE_SET = new Set<string>(ALLOWED_HERO_IMAGE_TYPES);
+
 export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = ({
   hiddenCards,
   onShowCard,
@@ -31,6 +35,7 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
   onCancel,
   isDirty,
   saveError,
+  heroImage,
   isCustomHeroImage,
   onSetHeroImage,
   onResetHeroImage,
@@ -45,6 +50,7 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
   const [urlDraft, setUrlDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isReading, setIsReading] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -71,15 +77,13 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
     setUrlDraft('');
   };
 
-  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
+  const processSelectedFile = (file: File | undefined) => {
     if (!file) return;
     const generation = readGenerationRef.current + 1;
     readGenerationRef.current = generation;
     setIsReading(false);
-    if (!file.type.startsWith('image/')) {
-      setError('Please select a valid image file (PNG, JPG, or WebP).');
+    if (!ALLOWED_TYPE_SET.has(file.type)) {
+      setError('Please select a JPG, PNG, or WebP image file.');
       return;
     }
     if (file.size > MAX_HERO_IMAGE_BYTES) {
@@ -104,6 +108,12 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
       setError('Could not read the selected image.');
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    processSelectedFile(file);
   };
 
   return (
@@ -198,16 +208,46 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
       )}
 
       {/* Custom Hero Photo Controls */}
-      <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3.5 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
-            Hero Background Image
-          </span>
+      <div
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (!isDraggingFile) setIsDraggingFile(true);
+        }}
+        onDragLeave={() => setIsDraggingFile(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setIsDraggingFile(false);
+          processSelectedFile(event.dataTransfer.files?.[0]);
+        }}
+        className={`rounded-2xl p-3.5 space-y-2.5 border border-dashed transition-colors ${
+          isDraggingFile
+            ? 'bg-[#E9F3E6] dark:bg-[#1E3317] border-[#559129] dark:border-[#8CE63C]'
+            : 'bg-[#F4F7F4] dark:bg-[#1E2822] border-transparent'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {heroImage && (
+              <img
+                src={heroImage}
+                alt="Hero photo preview"
+                className="w-12 h-10 rounded-xl object-cover shrink-0 border border-[#DDE3DE] dark:border-[#2C3831]"
+              />
+            )}
+            <div className="min-w-0">
+              <span className="block text-xs font-semibold text-[#142217] dark:text-[#EEF4EF]">
+                Hero Background Image
+              </span>
+              <span className="block text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                Drop or upload JPG, PNG, or WebP (max 2 MB)
+              </span>
+            </div>
+          </div>
           <div className="flex items-center gap-2">
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept={ALLOWED_HERO_IMAGE_TYPES.join(',')}
               onChange={handleFileChange}
               className="sr-only"
               aria-label="Upload hero image"
@@ -235,26 +275,31 @@ export const DashboardCustomizePanel: React.FC<DashboardCustomizePanelProps> = (
             )}
           </div>
         </div>
-        <form onSubmit={handleApplyUrl} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-          <input
-            type="text"
-            value={urlDraft}
-            onChange={(event) => {
-              setUrlDraft(event.target.value);
-              if (error) setError(null);
-            }}
-            placeholder="Or paste image URL (https://...)"
-            aria-label="Custom hero image URL"
-            className="min-w-0 flex-1 rounded-full bg-white dark:bg-[#161E1A] px-3.5 py-1.5 text-xs text-[#142217] dark:text-[#EEF4EF] border border-[#DDE3DE] dark:border-[#2C3831] focus:outline-none focus:ring-2 focus:ring-[#559129]/40"
-          />
-          <button
-            type="submit"
-            disabled={!urlDraft.trim()}
-            className="px-3.5 py-1.5 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-xs font-semibold disabled:opacity-40"
-          >
-            Apply URL
-          </button>
-        </form>
+        <details className="group">
+          <summary className="cursor-pointer text-[11px] font-medium text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] select-none">
+            Use image URL instead
+          </summary>
+          <form onSubmit={handleApplyUrl} className="mt-2 flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <input
+              type="text"
+              value={urlDraft}
+              onChange={(event) => {
+                setUrlDraft(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="Paste image URL (https://... or /...)"
+              aria-label="Custom hero image URL"
+              className="min-w-0 flex-1 rounded-full bg-white dark:bg-[#161E1A] px-3.5 py-1.5 text-xs text-[#142217] dark:text-[#EEF4EF] border border-[#DDE3DE] dark:border-[#2C3831] focus:outline-none focus:ring-2 focus:ring-[#559129]/40"
+            />
+            <button
+              type="submit"
+              disabled={!urlDraft.trim()}
+              className="px-3.5 py-1.5 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] text-xs font-semibold disabled:opacity-40"
+            >
+              Apply URL
+            </button>
+          </form>
+        </details>
         {isReading && (
           <p role="status" className="text-[11px] font-medium text-[#6C796F] dark:text-[#98A69B]">
             Reading the selected image…

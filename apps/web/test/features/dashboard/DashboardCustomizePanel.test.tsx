@@ -101,12 +101,21 @@ describe('DashboardCustomizePanel', () => {
     }
     vi.stubGlobal('FileReader', MockFileReader);
     const onSetHeroImage = vi.fn(() => ({ ok: true as const }));
-    renderPanel({ onSetHeroImage });
+    renderPanel({ onSetHeroImage, heroImage: 'data:image/png;base64,PREV' });
+    expect(screen.getByAltText('Hero photo preview')).toHaveAttribute(
+      'src',
+      'data:image/png;base64,PREV'
+    );
     const input = screen.getByLabelText('Upload hero image');
 
     const textFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });
     fireEvent.change(input, { target: { files: [textFile] } });
-    expect(screen.getByRole('alert')).toHaveTextContent('valid image file');
+    expect(screen.getByRole('alert')).toHaveTextContent('JPG, PNG, or WebP');
+    expect(onSetHeroImage).not.toHaveBeenCalled();
+
+    const svgFile = new File(['<svg></svg>'], 'vector.svg', { type: 'image/svg+xml' });
+    fireEvent.change(input, { target: { files: [svgFile] } });
+    expect(screen.getByRole('alert')).toHaveTextContent('JPG, PNG, or WebP');
     expect(onSetHeroImage).not.toHaveBeenCalled();
 
     const hugeFile = new File(['x'], 'huge.png', { type: 'image/png' });
