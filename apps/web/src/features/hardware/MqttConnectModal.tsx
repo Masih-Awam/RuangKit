@@ -11,6 +11,7 @@ interface MqttConnectModalProps {
     brokerUrl: string;
     username?: string;
     password?: string;
+    clearCredentials?: boolean;
     clientGroup?: string;
     useSharedSub?: boolean;
   }) => void;
@@ -27,6 +28,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
   const [cloudUrl, setCloudUrl] = useState('');
   const [cloudUser, setCloudUser] = useState('');
   const [cloudPass, setCloudPass] = useState('');
+  const [clearCredentials, setClearCredentials] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [clientGroup, setClientGroup] = useState('ruangkit-cloud');
   const [useSharedSub, setUseSharedSub] = useState(true);
@@ -39,6 +41,7 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
     setUseSharedSub(cloudMqtt?.useSharedSub ?? true);
     setError('');
     setCloudPass('');
+    setClearCredentials(false);
     setShowPass(false);
   }, [open, cloudMqtt?.brokerUrl, cloudMqtt?.clientGroup, cloudMqtt?.useSharedSub]);
 
@@ -74,12 +77,14 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
     setError('');
     onConfigureCloud({
       brokerUrl: validation.url,
-      username: cloudUser.trim() || undefined,
-      password: cloudPass || undefined,
+      username: clearCredentials ? undefined : cloudUser.trim() || undefined,
+      password: clearCredentials ? undefined : cloudPass || undefined,
+      ...(clearCredentials ? { clearCredentials: true } : {}),
       clientGroup: clientGroup.trim() || 'ruangkit-cloud',
       useSharedSub,
     });
     setCloudPass('');
+    setClearCredentials(false);
     onClose();
   };
 
@@ -142,6 +147,25 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                 }`}
               />
             </div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {(
+                [
+                  { label: 'mqtts:// :8883', value: 'mqtts://broker.example.com:8883' },
+                  { label: 'wss:// :8084/mqtt', value: 'wss://broker.example.com:8084/mqtt' },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    if (!cloudUrl.trim()) setCloudUrl(preset.value);
+                  }}
+                  className="px-2 py-0.5 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] text-[10px] font-mono text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-white"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
             {error && (
               <p role="alert" className="mt-1 text-[11px] text-[#D9482B] font-medium">
                 {error}
@@ -164,10 +188,11 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                 <input
                   id="mqtt-user"
                   type="text"
+                  disabled={clearCredentials}
                   value={cloudUser}
                   onChange={(e) => setCloudUser(e.target.value)}
                   placeholder="username"
-                  className="w-full pl-9 pr-3 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] disabled:opacity-45"
                 />
               </div>
             </div>
@@ -181,17 +206,19 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
                 <input
                   id="mqtt-pass"
                   type={showPass ? 'text' : 'password'}
+                  disabled={clearCredentials}
                   value={cloudPass}
                   onChange={(e) => setCloudPass(e.target.value)}
                   placeholder="••••••"
-                  className="w-full pl-9 pr-9 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF]"
+                  className="w-full pl-9 pr-9 py-2.5 rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] border border-[#DCE5DD] dark:border-[#2A362F] text-xs text-[#142217] dark:text-[#EEF4EF] disabled:opacity-45"
                 />
                 <button
                   type="button"
+                  disabled={clearCredentials}
                   onClick={() => setShowPass((prev) => !prev)}
                   aria-label={showPass ? 'Hide password' : 'Show password'}
                   aria-pressed={showPass}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[#6C796F] hover:text-[#142217] dark:hover:text-white transition-colors"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[#6C796F] hover:text-[#142217] dark:hover:text-white transition-colors disabled:opacity-40"
                 >
                   {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
@@ -201,9 +228,21 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
 
           <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] p-3 space-y-2">
             {cloudMqtt?.usernameSet && (
-              <p className="text-[11px] text-[#556358] dark:text-[#98A69B]">
-                Leave username or password blank to keep saved broker credentials.
-              </p>
+              <>
+                <p className="text-[11px] text-[#556358] dark:text-[#98A69B]">
+                  Leave blank on the same broker host to keep saved credentials. Changing broker
+                  hosts never copies saved credentials automatically.
+                </p>
+                <label className="flex items-center gap-2 text-[11px] font-medium text-[#C94127] dark:text-[#FCA5A5] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clearCredentials}
+                    onChange={(e) => setClearCredentials(e.target.checked)}
+                    className="accent-[#D9482B] shrink-0"
+                  />
+                  <span>Clear saved credentials</span>
+                </label>
+              </>
             )}
             <details>
               <summary className="cursor-pointer text-[11px] font-semibold text-[#556358] dark:text-[#98A69B] hover:text-[#142217] dark:hover:text-[#EEF4EF] select-none">

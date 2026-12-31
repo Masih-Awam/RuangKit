@@ -45,6 +45,8 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
   const [coreKey, setCoreKey] = useState('');
+  const [selectedTransport, setSelectedTransport] = useState<'http' | 'cloud-mqtt' | 'hybrid'>('http');
+  const [transportTouched, setTransportTouched] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -52,16 +54,19 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     if (!open) return;
     setFieldErrors({});
     setShowToken(false);
+    setTransportTouched(false);
     if (mode === 'add') {
       setName('');
       setUrl('');
       setToken('');
       setCoreKey('');
+      setSelectedTransport('http');
     } else if (coreNode) {
       setName(coreNode.name);
       setUrl(coreNode.urlSet && coreNode.urlDisplay ? coreNode.urlDisplay : '');
       setToken('');
       setCoreKey(coreNode.coreKey || '');
+      setSelectedTransport(coreNode.transportMode);
     }
   }, [open, mode, coreNode?.id]);
 
@@ -75,6 +80,12 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const derivedAddTransport: 'http' | 'cloud-mqtt' | 'hybrid' = transportTouched
+    ? selectedTransport
+    : coreKey.trim()
+      ? (url.trim() ? 'hybrid' : 'cloud-mqtt')
+      : 'http';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,7 +102,7 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
 
     const nextTransport = mode === 'edit'
       ? coreNode?.transportMode ?? 'http'
-      : cleanCoreKey ? (cleanUrl ? 'hybrid' : 'cloud-mqtt') : 'http';
+      : derivedAddTransport;
     if (nextTransport !== 'cloud-mqtt' && !cleanUrl) {
       errs.url = 'Core Domain URL required.';
     }
@@ -218,19 +229,43 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
           </div>
 
           {mode === 'add' && (
-            <div className="rounded-2xl bg-[#F4F7F4] dark:bg-[#1E2822] px-3.5 py-2.5 text-[11px] text-[#556358] dark:text-[#98A69B]">
-              Mode:{' '}
-              <strong className="text-[#142217] dark:text-[#EEF4EF]">
-                {coreKey.trim()
-                  ? url.trim()
-                    ? 'Hybrid (Direct HTTP(S) + Cloud MQTT)'
-                    : 'Cloud MQTT (via configured broker)'
-                  : 'Direct HTTP(S)'}
-              </strong>
-              {' · '}
-              {coreKey.trim() && !url.trim()
-                ? 'Requires Core Key and a configured Cloud Broker.'
-                : 'Requires Domain URL and Bearer Token.'}
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Core transport mode">
+                {(
+                  [
+                    { id: 'http', label: 'Direct HTTP(S)' },
+                    { id: 'cloud-mqtt', label: 'Cloud MQTT' },
+                    { id: 'hybrid', label: 'Hybrid' },
+                  ] as const
+                ).map((option) => {
+                  const active = derivedAddTransport === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setSelectedTransport(option.id);
+                        setTransportTouched(true);
+                      }}
+                      className={`px-2 py-1.5 rounded-full text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D]'
+                          : 'bg-[#EFF4F0] dark:bg-[#232F28] text-[#556358] dark:text-[#98A69B]'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                {derivedAddTransport === 'cloud-mqtt'
+                  ? 'Requires a Core Key and a configured Cloud Broker.'
+                  : derivedAddTransport === 'hybrid'
+                    ? 'Requires Domain URL, Bearer Token, and Core Key.'
+                    : 'Requires Domain URL and Bearer Token.'}
+              </p>
             </div>
           )}
 
