@@ -25,8 +25,11 @@ export interface HardwareHubViewProps {
   onRunCoreConsole: (coreId: string, command: string, signal?: AbortSignal) => Promise<CoreConsoleResult | null>;
   onStartPermitJoin: (coreId?: string) => void;
   onNotifyError: (title: string, message?: string) => void;
+  onOpenConnections?: () => void;
+  onOpenObservability?: () => void;
 }
-export type HubSubTab = 'stream' | 'core' | 'nodes' | 'map';
+export type HubSubTab = 'overview' | 'hardware' | 'map' | 'advanced';
+export type HubAdvancedPane = 'stream' | 'logs' | 'console' | 'db';
 
 export type { WsCommandResult } from '../../shared/session/commandResult.ts';
 

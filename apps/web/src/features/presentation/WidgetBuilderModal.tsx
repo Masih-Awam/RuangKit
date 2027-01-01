@@ -472,7 +472,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                     onClick={() => goToTab('hardware')}
                     className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[11px] font-semibold"
                   >
-                    Open Hardware Hub
+                    Open Hubs
                   </button>
                 )}
               </div>

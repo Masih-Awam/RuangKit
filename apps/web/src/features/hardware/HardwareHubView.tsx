@@ -1,12 +1,12 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Cpu,
+  LayoutDashboard,
   MapPin,
-  Radio,
   RefreshCw,
   Send,
-  Terminal,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import { extractTraceId, formatIsoTime } from '@ruangkit/contracts';
 import {
@@ -24,6 +24,7 @@ import {
 import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { useHardwareHub } from './useHardwareHub.ts';
+import { HardwareOverviewPane } from './HardwareOverviewPane.tsx';
 import type { HardwareHubViewProps } from './types.ts';
 
 const HardwareCoreConsolePane = lazy(() =>
@@ -54,6 +55,8 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
   onRunCoreConsole,
   onStartPermitJoin,
   onNotifyError,
+  onOpenConnections,
+  onOpenObservability,
 }) => {
   const hub = useHardwareHub({
     state,
@@ -102,22 +105,22 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
       <div>
         <h1 className="text-[22px] font-semibold text-ink tracking-[-0.015em]">
-          Hardware Hub
+          Hubs
         </h1>
         <p className="text-xs text-ink-muted font-mono">
-          {hub.activeCore ? `${hub.activeCore.name} · ${state.coreStatus.status}` : 'No Core'} · Cloud MQTT{' '}
+          {hub.activeCore ? `${hub.activeCore.name} · ${state.coreStatus.status}` : 'No Hub'} · Cloud MQTT{' '}
           {state.cloudMqtt?.status || 'unconfigured'}
         </p>
       </div>
 
-      {/* Sub-Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+      {/* Progressive Disclosure Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1" role="tablist" aria-label="Hubs sections">
         {(
           [
-            { id: 'stream', label: 'MQTT Live', icon: Radio },
-            { id: 'core', label: 'Core Logs', icon: Terminal },
-            { id: 'nodes', label: 'Nodes', icon: Cpu },
-            { id: 'map', label: 'Spatial Map', icon: MapPin },
+            { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+            { id: 'hardware', label: 'Hardware', icon: Cpu },
+            { id: 'map', label: 'Map', icon: MapPin },
+            { id: 'advanced', label: 'Advanced', icon: Wrench },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -126,6 +129,8 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => hub.setSubTab(tab.id)}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                 active
@@ -140,8 +145,79 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
         })}
       </div>
 
-      {/* TAB 1: Live MQTT Stream & Command Publisher */}
-      {hub.subTab === 'stream' && (
+      {/* TAB 1: Overview (Default) */}
+      {hub.subTab === 'overview' && (
+        <HardwareOverviewPane
+          state={state}
+          activeCore={hub.activeCore}
+          scopedMcus={hub.scopedMcus}
+          onAddCore={onAddCore}
+          onConfigureCore={onConfigureCore}
+          onSyncCore={onSyncCore}
+          onOpenConnections={onOpenConnections}
+          onOpenObservability={onOpenObservability}
+          onOpenHardwareTab={() => hub.setSubTab('hardware')}
+          onOpenAdvancedTab={() => hub.setSubTab('advanced')}
+        />
+      )}
+
+      {/* TAB 4: Advanced Diagnostics (MQTT Live, Core Logs, Database, Console) */}
+      {hub.subTab === 'advanced' && (
+        <div className="space-y-4">
+          <div className="rk-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-full bg-secondary p-0.5 flex-wrap" role="tablist" aria-label="Advanced diagnostics">
+              {(
+                [
+                  { id: 'stream', label: 'MQTT Live' },
+                  { id: 'logs', label: 'Core Logs' },
+                  { id: 'db', label: 'Database' },
+                  { id: 'console', label: 'Console' },
+                ] as const
+              ).map((pane) => (
+                <button
+                  key={pane.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={hub.corePane === pane.id}
+                  onClick={async () => {
+                    hub.setCorePane(pane.id);
+                    if (pane.id === 'db' && state.activeCoreId && state.coreStatus.status === 'connected') {
+                      await hub.inspectDb(hub.dbTable);
+                    }
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                    hub.corePane === pane.id
+                      ? 'bg-selected text-ink'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {pane.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {onOpenConnections && (
+                <button
+                  type="button"
+                  onClick={onOpenConnections}
+                  className="text-ink-muted hover:text-ink font-semibold"
+                >
+                  Settings → Connections
+                </button>
+              )}
+              {onOpenObservability && (
+                <button
+                  type="button"
+                  onClick={onOpenObservability}
+                  className="text-ink-muted hover:text-ink font-semibold"
+                >
+                  Observability
+                </button>
+              )}
+            </div>
+          </div>
+
+          {hub.corePane === 'stream' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <section className="lg:col-span-5 rk-card p-5 space-y-4">
             <div className="flex items-center justify-between">
@@ -266,8 +342,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: RuangKitCore Logs, Console & SQLite DB Inspector */}
-      {hub.subTab === 'core' && (
+      {hub.corePane !== 'stream' && (
         <section className="rk-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0">
@@ -292,33 +367,6 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="inline-flex rounded-full bg-secondary p-0.5">
-                {(
-                  [
-                    { id: 'logs', label: 'Logs' },
-                    { id: 'console', label: 'Console' },
-                    { id: 'db', label: 'DB' },
-                  ] as const
-                ).map((pane) => (
-                  <button
-                    key={pane.id}
-                    type="button"
-                    onClick={async () => {
-                      hub.setCorePane(pane.id);
-                      if (pane.id === 'db' && state.activeCoreId && state.coreStatus.status === 'connected') {
-                        await hub.inspectDb(hub.dbTable);
-                      }
-                    }}
-                    className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                      hub.corePane === pane.id
-                        ? 'bg-selected text-ink'
-                        : 'text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    {pane.label}
-                  </button>
-                ))}
-              </div>
               {state.coreStatus.status === 'connected' && (
                 <>
                   <button
@@ -490,13 +538,20 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           )}
         </section>
       )}
+        </div>
+      )}
 
-      {/* TAB 3: Nodes & Virtual Pins */}
-      {hub.subTab === 'nodes' && (
+      {/* TAB 2: Hardware Nodes & Virtual Pins */}
+      {hub.subTab === 'hardware' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="lg:col-span-4 space-y-2.5">
             {hub.scopedMcus.length === 0 ? (
-              <div className="rk-card p-6 text-xs text-ink-muted">No active nodes yet.</div>
+              <div className="rk-card p-6 space-y-2">
+                <div className="text-xs font-semibold text-ink">No hardware nodes registered yet</div>
+                <p className="text-xs text-ink-muted">
+                  Connect your hub in Settings → Connections or inspect incoming telemetry in Advanced → MQTT Live.
+                </p>
+              </div>
             ) : (
               <>
                 <input

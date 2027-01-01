@@ -210,7 +210,7 @@ describe('WidgetBuilderModal unified card picker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle Switch' }));
     expect(screen.getByText('No compatible source available')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add to Dashboard' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Hardware Hub' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Hubs' }));
     expect(onNavigate).toHaveBeenCalledWith('hardware');
   });
 });

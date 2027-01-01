@@ -26,7 +26,8 @@ async function renderHub() {
       onNotifyError={vi.fn()}
     />
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
 }
 
 describe('HardwareHubView lazy pane chunk recovery', () => {
@@ -47,7 +48,7 @@ describe('HardwareHubView lazy pane chunk recovery', () => {
     );
 
     await renderHub();
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Core console failed to load');
@@ -56,11 +57,11 @@ describe('HardwareHubView lazy pane chunk recovery', () => {
 
     // Failure stays scoped to the pane instead of bubbling to the route boundary.
     expect(screen.queryByText('This section failed to load.')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Console' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Console' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to Core logs' }));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Logs' })).toHaveClass('bg-selected');
+    expect(screen.getByRole('tab', { name: 'Core Logs' })).toHaveClass('bg-selected');
     expect(screen.getByRole('button', { name: 'Clear' })).toBeInTheDocument();
   });
 
@@ -70,7 +71,7 @@ describe('HardwareHubView lazy pane chunk recovery', () => {
     );
 
     await renderHub();
-    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Database' }));
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Database preview failed to load');
@@ -79,6 +80,6 @@ describe('HardwareHubView lazy pane chunk recovery', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to Core logs' }));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Logs' })).toHaveClass('bg-selected');
+    expect(screen.getByRole('tab', { name: 'Core Logs' })).toHaveClass('bg-selected');
   });
 });

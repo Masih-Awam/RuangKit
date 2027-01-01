@@ -638,7 +638,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     onClick={onOpenHardwareHub}
                     className="px-3 py-1.5 rounded-full bg-surface text-ink text-[11px] font-semibold"
                   >
-                    Open Hardware Hub
+                    Open Hubs
                   </button>
                 </div>
               ) : (

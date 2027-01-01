@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { CoreDbInspection, CoreConsoleResult, CoreLogModule } from '@ruangkit/contracts';
-import type { HardwareHubViewProps, HubSubTab } from './types.ts';
+import type { HardwareHubViewProps, HubAdvancedPane, HubSubTab } from './types.ts';
 
 export const MAX_CONSOLE_OUTPUT_BYTES = 16_384;
 const CONSOLE_TRUNCATION_SUFFIX = '\n… [output truncated at 16 KB]';
@@ -31,8 +31,8 @@ export function useHardwareHub({
   HardwareHubViewProps,
   'state' | 'onInspectCoreDb' | 'onRunCoreConsole' | 'onPublishMqtt' | 'onNotifyError'
 >) {
-  const [subTab, setSubTab] = useState<HubSubTab>('stream');
-  const [corePane, setCorePane] = useState<'logs' | 'console' | 'db'>('logs');
+  const [subTab, setSubTab] = useState<HubSubTab>('overview');
+  const [corePane, setCorePane] = useState<HubAdvancedPane>('stream');
   const [coreModuleFilter, setCoreModuleFilter] = useState<'all' | CoreLogModule>('all');
   const [consoleCmd, setConsoleCmd] = useState('status');
   const [consoleError, setConsoleError] = useState('');

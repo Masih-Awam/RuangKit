@@ -411,7 +411,7 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     rerender(<ProvisionModal {...props} state={offlineZigbee} />);
     expect(screen.getByText(/Zigbee2MQTT is not connected on Core 1/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Open Zigbee Join/i })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Hardware Hub' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Hubs' }));
     expect(props.onOpenHardwareHub).toHaveBeenCalledTimes(1);
   });
 
