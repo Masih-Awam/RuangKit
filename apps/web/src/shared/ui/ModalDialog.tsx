@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 let activeScrollLocks = 0;
 let previousBodyOverflow = '';
+const openDialogStack: HTMLDivElement[] = [];
 
 function acquireBodyScrollLock() {
   if (typeof document === 'undefined') return () => {};
@@ -70,6 +71,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     if (!open || typeof document === 'undefined') return;
     const releaseScrollLock = acquireBodyScrollLock();
     const dialogNode = dialogRef.current;
+    if (dialogNode) openDialogStack.push(dialogNode);
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -81,6 +83,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (dialogNode && openDialogStack[openDialogStack.length - 1] !== dialogNode) return;
       if (event.key === 'Escape') {
         if (!closeDisabledRef.current) {
           event.preventDefault();
@@ -112,6 +115,10 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      if (dialogNode) {
+        const idx = openDialogStack.lastIndexOf(dialogNode);
+        if (idx >= 0) openDialogStack.splice(idx, 1);
+      }
       releaseScrollLock();
       const active = document.activeElement;
       if (

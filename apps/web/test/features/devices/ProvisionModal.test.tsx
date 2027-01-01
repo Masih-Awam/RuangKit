@@ -628,4 +628,72 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     expect(screen.getByLabelText('Local device name')).toHaveValue('IR AC Rumah');
     expect(screen.getByRole('checkbox', { name: /Use saved Local Key from Core inventory/i })).toBeChecked();
   });
+
+  it('scopes Saved Local Key matching strictly to the selected Core', () => {
+    const core1 = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core One',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: true,
+        discoveredLan: [],
+      },
+    });
+    const core2 = createMockCoreNode({
+      id: 'core-2',
+      name: 'Core Two',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: true,
+        discoveredLan: [{ id: 'a36d8e212f67a0ea2dbgnl', ip: '10.10.1.88', version: '3.3' }],
+      },
+    });
+    const state = createMockAppState({
+      activeCoreId: 'core-2',
+      cores: [core1, core2],
+      tuyaStatus: core2.tuyaStatus,
+      devices: [
+        {
+          id: 'cloud-ir-core1',
+          name: 'IR AC Rumah',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_cloud',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T19:00:00Z',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+          tuyaMode: 'cloud',
+          coreId: 'core-1',
+        },
+        {
+          id: 'cloud-ir-unscoped',
+          name: 'Legacy Unscoped IR',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_cloud',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T19:00:00Z',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+          tuyaMode: 'cloud',
+        },
+      ],
+    });
+    const props = baseProps(state);
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: 'tp-discover', ok: true }}
+      />
+    );
+    expect(screen.getByText('Tuya Device (2dbgnl)')).toBeInTheDocument();
+    expect(screen.queryByText('IR AC Rumah')).toBeNull();
+    expect(screen.queryByText('Legacy Unscoped IR')).toBeNull();
+    expect(screen.queryByText('Saved key')).toBeNull();
+  });
 });

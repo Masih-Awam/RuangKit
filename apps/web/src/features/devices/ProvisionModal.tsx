@@ -246,7 +246,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     > = {};
     for (const device of state.devices) {
       if (!device.tuyaDeviceId) continue;
-      if (resolvedCoreId && device.coreId && device.coreId !== resolvedCoreId) continue;
+      if (resolvedCoreId && (device.coreId ?? device.tuyaCanonicalCoreId) !== resolvedCoreId) continue;
       const isCloud = device.protocol === 'tuya_cloud' || device.tuyaMode === 'cloud';
       const isLocal = device.protocol === 'tuya_local' || device.tuyaMode === 'local';
       const prev = matches[device.tuyaDeviceId];
