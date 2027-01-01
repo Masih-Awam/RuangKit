@@ -379,8 +379,22 @@ export function listTuyaIrRemotesRequest(token: string, coreId: string, deviceId
   );
 }
 
-export function createTuyaIrRemoteRequest(token: string, coreId: string, deviceId: string, name: string, signal?: AbortSignal) {
-  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemote>(token, coreId, 'POST', 'remotes', { deviceId, name }, signal);
+export function createTuyaIrRemoteRequest(
+  token: string,
+  coreId: string,
+  deviceId: string,
+  name: string,
+  signal?: AbortSignal,
+  remoteType?: import('@ruangkit/contracts').TuyaIrRemoteType
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemote>(
+    token,
+    coreId,
+    'POST',
+    'remotes',
+    { deviceId, name, ...(remoteType ? { remoteType } : {}) },
+    signal
+  );
 }
 
 export function renameTuyaIrRemoteRequest(token: string, coreId: string, remoteId: string, name: string, signal?: AbortSignal) {

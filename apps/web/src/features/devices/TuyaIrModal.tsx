@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  ClimateIrState,
   TuyaIrCode,
   TuyaIrCommandResponse,
   TuyaIrImportMode,
@@ -7,11 +8,13 @@ import type {
   TuyaIrLibraryDocument,
   TuyaIrOperation,
   TuyaIrRemote,
+  TuyaIrRemoteType,
 } from '@ruangkit/contracts';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM, isTuyaIrTerminalState, tuyaIrCleanupPending } from '@ruangkit/contracts';
 import { ApiProblemError } from '../../shared/infrastructure/authClient.ts';
 import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import { Skeleton } from '../../shared/ui/Skeleton.tsx';
+import { TuyaIrLearnSection, TuyaIrRemotesSection } from './TuyaIrAcLearnPanel.tsx';
 import { TuyaIrCodeList } from './TuyaIrCodeList.tsx';
 import { TuyaIrLibraryBackupSection } from './TuyaIrLibraryBackupSection.tsx';
 import {
@@ -113,6 +116,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [learnMode, setLearnMode] = useState<'generic' | 'ac'>('generic');
+  const [newRemoteType, setNewRemoteType] = useState<TuyaIrRemoteType>('generic');
   const [newRemoteName, setNewRemoteName] = useState('');
   const [renameRemoteName, setRenameRemoteName] = useState('');
   const [newCodeName, setNewCodeName] = useState('');
@@ -295,10 +300,18 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
   const addRemote = () => run(async () => {
     if (!token || writesBlocked || !newRemoteName.trim()) return;
-    const created = await createTuyaIrRemoteRequest(token, coreId, device.id, newRemoteName.trim());
+    const created = await createTuyaIrRemoteRequest(
+      token,
+      coreId,
+      device.id,
+      newRemoteName.trim(),
+      undefined,
+      newRemoteType
+    );
     setNewRemoteName('');
     await loadRemotes();
     setSelectedRemoteId(created.id);
+    if (created.remoteType === 'ac') setLearnMode('ac');
   });
 
   const renameRemote = () => run(async () => {
@@ -557,6 +570,29 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     }
   });
 
+  const startAcLearn = (
+    remoteName: string,
+    commandName: string,
+    climateState: ClimateIrState,
+    replaceExisting: boolean
+  ) =>
+    run(async () => {
+      if (!token || writesBlocked || !remoteName || !commandName) return;
+      const started = await learnTuyaIrLearn(token, coreId, {
+        deviceId: device.id,
+        remote: remoteName,
+        command: commandName,
+        climateState,
+        timeoutSeconds: learnTimeout,
+        overwrite: replaceExisting,
+        requestId: makeRequestId('learn'),
+      });
+      setOperation(started);
+      if (isTuyaIrTerminalState(started.state) && started.state === 'completed') {
+        await refreshAfterLearn(started.remoteName);
+      }
+    });
+
   const cancelLearn = () => run(async () => {
     if (!token || !operation || !activeOperation) return;
     setOperation(await cancelTuyaIrOperationRequest(token, coreId, operation.id));
@@ -608,28 +644,24 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
         <div className="space-y-4 rounded-2xl border border-border bg-surface-subtle/50 p-3.5">
-        <section aria-label="IR remotes" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Remotes</h3>
-          <div className="flex flex-wrap gap-2">
-            <input aria-label="New remote name" value={newRemoteName} maxLength={64} onChange={(e) => setNewRemoteName(e.target.value)} placeholder="Remote name" className={inputClass} />
-            <button type="button" disabled={writesBlocked || !newRemoteName.trim()} onClick={() => void addRemote()} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold">Create remote</button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {remotes.map((remote) => (
-              <button key={remote.id} type="button" onClick={() => setSelectedRemoteId(remote.id)} className={`px-3 py-1 rounded-full text-xs ${remote.id === selectedRemoteId ? 'border border-selected-border bg-selected text-ink' : 'bg-secondary text-ink'}`}>
-                {remote.name}
-              </button>
-            ))}
-            {remotes.length === 0 && <span className="text-xs text-ink-muted">No IR remotes yet.</span>}
-          </div>
-          {selectedRemote && (
-            <div className="flex flex-wrap items-center gap-2">
-              <input aria-label="Rename remote" value={renameRemoteName} maxLength={64} onChange={(e) => setRenameRemoteName(e.target.value)} placeholder={selectedRemote.name} className={inputClass} />
-              <button type="button" disabled={writesBlocked || !renameRemoteName.trim()} onClick={() => void renameRemote()} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Rename remote</button>
-              <button type="button" disabled={writesBlocked} onClick={() => void removeRemote(selectedRemote.id, selectedRemote.name)} className="px-3 py-1 rounded-full bg-error-bg text-error text-xs">Delete remote</button>
-            </div>
-          )}
-        </section>
+        <TuyaIrRemotesSection
+          remotes={remotes}
+          selectedRemote={selectedRemote ?? undefined}
+          selectedRemoteId={selectedRemoteId}
+          setSelectedRemoteId={setSelectedRemoteId}
+          setLearnMode={setLearnMode}
+          newRemoteName={newRemoteName}
+          setNewRemoteName={setNewRemoteName}
+          newRemoteType={newRemoteType}
+          setNewRemoteType={setNewRemoteType}
+          renameRemoteName={renameRemoteName}
+          setRenameRemoteName={setRenameRemoteName}
+          writesBlocked={writesBlocked}
+          inputClass={inputClass}
+          onAddRemote={() => void addRemote()}
+          onRenameRemote={() => void renameRemote()}
+          onRemoveRemote={(id, name) => void removeRemote(id, name)}
+        />
 
         <section aria-label="IR codes" className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -726,23 +758,31 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
           confirmImport={confirmImport}
         />
 
-        <section aria-label="IR learning" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Learn a command</h3>
-          <div className="flex flex-wrap gap-2">
-            <input aria-label="Learn remote" value={learnRemote} maxLength={64} onChange={(e) => setLearnRemote(e.target.value)} placeholder="Remote" className={inputClass} />
-            <input aria-label="Learn command" value={learnCommand} maxLength={64} onChange={(e) => setLearnCommand(e.target.value)} placeholder="Command" className={inputClass} />
-            <input aria-label="Learn timeout seconds" type="number" min={5} max={120} value={learnTimeout} onChange={(e) => setLearnTimeout(Number(e.target.value))} className={`w-16 ${inputClass}`} />
-            <button type="button" disabled={writesBlocked || !learnRemote.trim() || !learnCommand.trim()} onClick={() => void startLearn()} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold">Start learn</button>
-          </div>
-          {operation && (
-            <div role="status" className="rounded-xl border border-border p-2 text-xs space-y-1">
-              <div>Operation {operation.id}: <strong>{operation.state}</strong>{operation.errorCode ? ` · ${operation.errorCode}` : ''}</div>
-              {operation.cleanupRequired && <div>Cleanup required for {operation.remoteName}.</div>}
-              {activeOperation && <button type="button" disabled={busy} onClick={() => void cancelLearn()} className="px-3 py-1 rounded-full bg-error-bg text-error">Cancel learn</button>}
-              {cleanupPending && <button type="button" disabled={busy} onClick={() => void remediate()} className="px-3 py-1 rounded-full bg-warning-bg text-warning">Retry cleanup</button>}
-            </div>
-          )}
-        </section>
+        <TuyaIrLearnSection
+          learnMode={learnMode}
+          setLearnMode={setLearnMode}
+          learnRemote={learnRemote}
+          setLearnRemote={setLearnRemote}
+          learnCommand={learnCommand}
+          setLearnCommand={setLearnCommand}
+          learnTimeout={learnTimeout}
+          setLearnTimeout={setLearnTimeout}
+          selectedRemoteName={selectedRemote?.name}
+          codes={codes}
+          writesBlocked={writesBlocked}
+          busy={busy}
+          overwrite={overwrite}
+          operation={operation}
+          activeOperation={activeOperation}
+          cleanupPending={cleanupPending}
+          inputClass={inputClass}
+          onStartLearn={() => void startLearn()}
+          onStartAcLearn={(remoteName, commandName, climateState, replaceExisting) =>
+            void startAcLearn(remoteName, commandName, climateState, replaceExisting)
+          }
+          onCancelLearn={() => void cancelLearn()}
+          onRemediate={() => void remediate()}
+        />
         </div>
         </div>
       </div>

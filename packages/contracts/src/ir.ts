@@ -9,10 +9,30 @@ export const TUYA_IR_OPERATION_STATES = [
 export type TuyaIrOperationState = (typeof TUYA_IR_OPERATION_STATES)[number];
 export type TuyaIrTerminalState = 'completed' | 'failed' | 'timed_out' | 'cancelled' | 'unknown';
 
+export const TUYA_IR_REMOTE_TYPES = ['generic', 'ac'] as const;
+export type TuyaIrRemoteType = (typeof TUYA_IR_REMOTE_TYPES)[number];
+
+export type ClimateIrPower = 'on' | 'off';
+export const CLIMATE_IR_MODES = ['cool', 'dry', 'fan', 'auto', 'heat'] as const;
+export type ClimateIrMode = (typeof CLIMATE_IR_MODES)[number];
+export const CLIMATE_IR_FANS = ['auto', 'low', 'medium', 'high'] as const;
+export type ClimateIrFan = (typeof CLIMATE_IR_FANS)[number];
+export const CLIMATE_IR_SWINGS = ['off', 'on'] as const;
+export type ClimateIrSwing = (typeof CLIMATE_IR_SWINGS)[number];
+
+export interface ClimateIrState {
+  power: ClimateIrPower;
+  mode?: ClimateIrMode;
+  tempC?: number;
+  fan?: ClimateIrFan;
+  swing?: ClimateIrSwing;
+}
+
 export interface TuyaIrRemote {
   id: string;
   deviceId: string;
   name: string;
+  remoteType?: TuyaIrRemoteType;
   createdAt: string;
   updatedAt: string;
 }
@@ -24,6 +44,7 @@ export interface TuyaIrCode {
   encodingFormat: string;
   profile: string;
   head?: string;
+  climateState?: ClimateIrState;
   createdAt: string;
   updatedAt: string;
 }
@@ -33,6 +54,7 @@ export interface TuyaIrOperation {
   deviceId: string;
   remoteName: string;
   commandName?: string;
+  climateState?: ClimateIrState;
   state: TuyaIrOperationState;
   errorCode?: string;
   cleanupRequired: boolean;
@@ -61,6 +83,7 @@ export interface TuyaIrLearnRequest {
   deviceId: string;
   remote: string;
   command: string;
+  climateState?: ClimateIrState;
   timeoutSeconds?: number;
   overwrite?: boolean;
   requestId?: string;
@@ -143,10 +166,12 @@ export interface TuyaIrLibraryCommand {
   encodingFormat: string;
   rawCode: string;
   head?: string;
+  climateState?: ClimateIrState;
 }
 
 export interface TuyaIrLibraryRemote {
   name: string;
+  remoteType?: TuyaIrRemoteType;
   commands: TuyaIrLibraryCommand[];
 }
 

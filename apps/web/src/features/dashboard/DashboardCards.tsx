@@ -5,160 +5,19 @@ import {
   Droplets,
   Gauge,
   Lightbulb,
-  Minus,
-  Plus,
-  Sparkles,
   Thermometer,
   TrendingUp,
   Wind,
   Zap,
 } from 'lucide-react';
-import type { AppState } from '@ruangkit/contracts';
-import type { NavTab } from '../../shared/navigation.ts';
-import type { buildDashboardModel } from './model.ts';
-import { DEFAULT_HERO_IMAGE, type DashboardCardId } from './dashboardLayoutModel.ts';
+import {
+  type DashboardCardId,
+} from './dashboardLayoutModel.ts';
+import { HeroCard, type DashboardCardProps } from './DashboardHeroCard.tsx';
 
-export interface DashboardCardProps {
-  cardId: DashboardCardId;
-  state: AppState;
-  model: ReturnType<typeof buildDashboardModel>;
-  interactive: boolean;
-  onToggleThermostat: () => void;
-  onAdjustThermostat: (delta: number) => void;
-  onNavigate: (tab: NavTab) => void;
-  heroImage: string;
-}
+export type { DashboardCardProps };
 
 const disabledButtonClass = 'disabled:opacity-40 disabled:cursor-default';
-
-const HeroCard: React.FC<DashboardCardProps> = ({
-  state,
-  model: m,
-  interactive,
-  onToggleThermostat,
-  onAdjustThermostat,
-  heroImage,
-}) => {
-  const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
-  const resolvedHeroSrc = failedSrc === heroImage ? DEFAULT_HERO_IMAGE : heroImage;
-
-  return (
-  <section
-    aria-label="Home climate overview"
-    className="relative h-full w-full rounded-[24px] overflow-hidden flex items-center justify-center p-4 sm:p-6 bg-secondary"
-  >
-    <img
-      src={resolvedHeroSrc}
-      alt="RuangKit smart living space"
-      width={1200}
-      height={896}
-      loading="eager"
-      decoding="async"
-      onError={() => {
-        if (heroImage !== DEFAULT_HERO_IMAGE) setFailedSrc(heroImage);
-      }}
-      className="absolute inset-0 w-full h-full object-cover select-none"
-    />
-    {/* Photo scrim colors are fixed image-overlay tones in both themes. */}
-    <div
-      aria-hidden="true"
-      className="absolute inset-0 bg-gradient-to-t from-black/25 via-black/5 to-black/10 pointer-events-none"
-    />
-
-    <div className="relative z-10 w-full max-w-[270px] rounded-[24px] bg-surface/88 backdrop-blur-md p-4 shadow-modal border border-surface/60 dark:border-ink/10">
-      <div className="flex items-center justify-between gap-2 mb-1">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="w-7 h-7 rounded-full bg-secondary text-accent flex items-center justify-center shrink-0">
-            <Sparkles className="w-3.5 h-3.5" />
-          </span>
-          <span className="text-sm font-semibold text-ink truncate">
-            Home Climate
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onToggleThermostat}
-          disabled={!interactive}
-          aria-label="Toggle climate power"
-          title={state.thermostat.isOn ? 'Turn climate off' : 'Turn climate on'}
-          className={`w-7 h-7 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shadow-xs shrink-0 transition-colors ${disabledButtonClass}`}
-        >
-          <ArrowUpRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      <div className="relative w-40 h-34 mx-auto flex items-center justify-center">
-        <svg className="w-40 h-40 -rotate-[220deg]" viewBox="0 0 160 160" aria-hidden="true">
-          <circle
-            cx="80"
-            cy="80"
-            r={m.radius}
-            fill="none"
-            stroke="currentColor"
-            className="text-bar-muted"
-            strokeWidth="11"
-            strokeLinecap="round"
-            strokeDasharray={`${m.arcLength} ${m.circumference}`}
-          />
-          <circle
-            cx="80"
-            cy="80"
-            r={m.radius}
-            fill="none"
-            className={state.thermostat.isOn ? 'stroke-accent' : 'stroke-ink-subtle'}
-            strokeWidth="11"
-            strokeLinecap="round"
-            strokeDasharray={`${m.arcLength} ${m.circumference}`}
-            strokeDashoffset={m.dashOffset}
-          />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center pt-2">
-          <span className="text-[28px] leading-none font-bold text-ink tabular-nums">
-            {state.thermostat.targetTemp}°C
-          </span>
-          <span className="text-[11px] font-medium text-ink-muted mt-1 tabular-nums">
-            {state.thermostat.isOn ? `Optimal · Now ${m.liveTemp}°C` : 'Climate Paused'}
-          </span>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-center gap-2.5 mt-1">
-        <button
-          type="button"
-          onClick={() => onAdjustThermostat(-1)}
-          disabled={!interactive}
-          aria-label="Decrease target temperature"
-          className={`w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center transition-colors ${disabledButtonClass}`}
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onToggleThermostat}
-          disabled={!interactive}
-          aria-label={state.thermostat.isOn ? 'Pause climate' : 'Resume climate'}
-          className={`px-3.5 h-8 rounded-full text-[11px] font-semibold transition-colors ${disabledButtonClass} ${
-            state.thermostat.isOn
-              ? 'bg-success-bg text-success'
-              : 'bg-secondary text-ink-muted'
-          }`}
-        >
-          {state.thermostat.isOn ? state.thermostat.mode : 'Off'}
-        </button>
-        <button
-          type="button"
-          onClick={() => onAdjustThermostat(1)}
-          disabled={!interactive}
-          aria-label="Increase target temperature"
-          className={`w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center transition-colors ${disabledButtonClass}`}
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
-      </div>
-    </div>
-  </section>
-  );
-};
 
 const PowerLoadCard: React.FC<DashboardCardProps> = ({ state, model: m, interactive, onNavigate }) => (
   <section className="rk-card rk-card-hover p-5 h-full min-h-0 flex flex-col justify-between relative overflow-hidden">

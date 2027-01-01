@@ -2,14 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   clampLayoutItem,
   clonePreferences,
+  DEFAULT_CLIMATE_CONFIG,
   DEFAULT_HERO_IMAGE,
   isAllowedHeroImageUrl,
   MAX_HERO_IMAGE_BYTES,
   moveCardInLayout,
+  normalizeClimateConfig,
   normalizeVisibleCards,
   orderedCardIds,
   resizeCardInLayout,
   settleLayoutsForVisibility,
+  type ClimateCardConfig,
   type DashboardBreakpoint,
   type DashboardCardId,
   type DashboardCardLabels,
@@ -77,8 +80,24 @@ function layoutsEqual(a: DashboardLayout, b: DashboardLayout): boolean {
   return true;
 }
 
+function climateConfigsEqual(a?: ClimateCardConfig, b?: ClimateCardConfig): boolean {
+  const left = normalizeClimateConfig(a);
+  const right = normalizeClimateConfig(b);
+  return (
+    left.name === right.name &&
+    left.sourceKind === right.sourceKind &&
+    left.coreId === right.coreId &&
+    left.deviceId === right.deviceId &&
+    left.remoteId === right.remoteId &&
+    left.remoteName === right.remoteName &&
+    left.sensorCoreId === right.sensorCoreId &&
+    left.sensorDeviceId === right.sensorDeviceId
+  );
+}
+
 function preferencesEqual(a: DashboardPreferences, b: DashboardPreferences): boolean {
   if (a.heroImage !== b.heroImage) return false;
+  if (!climateConfigsEqual(a.climateConfig, b.climateConfig)) return false;
   if (a.visibleCards.length !== b.visibleCards.length) return false;
   for (let index = 0; index < a.visibleCards.length; index += 1) {
     if (a.visibleCards[index] !== b.visibleCards[index]) return false;
@@ -377,6 +396,16 @@ export function useDashboardLayout({ accountId, homeId, entities, onCommitVisibl
     updateDraft((prev) => ({ ...prev, heroImage: DEFAULT_HERO_IMAGE }));
   }, [updateDraft]);
 
+  const setClimateConfig = useCallback(
+    (config: ClimateCardConfig) => {
+      updateDraft((prev) => ({
+        ...prev,
+        climateConfig: normalizeClimateConfig(config),
+      }));
+    },
+    [updateDraft]
+  );
+
   const clearSaveError = useCallback(() => setSaveError(null), []);
 
   return {
@@ -395,6 +424,7 @@ export function useDashboardLayout({ accountId, homeId, entities, onCommitVisibl
     layouts: preferences.layouts,
     heroImage: preferences.heroImage,
     isCustomHeroImage: preferences.heroImage !== DEFAULT_HERO_IMAGE,
+    climateConfig: preferences.climateConfig ?? DEFAULT_CLIMATE_CONFIG,
     isVisible,
     beginEdit,
     cancelEdit,
@@ -408,6 +438,7 @@ export function useDashboardLayout({ accountId, homeId, entities, onCommitVisibl
     resizeCard,
     setHeroImage,
     resetHeroImage,
+    setClimateConfig,
   };
 }
 

@@ -184,6 +184,10 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             "refresh_cooldown_seconds",
             "INTEGER NOT NULL DEFAULT 5",
         ),
+        ("tuya_ir_remotes", "remote_type", "TEXT NOT NULL DEFAULT 'generic'"),
+        ("tuya_ir_codes", "climate_state_json", "TEXT"),
+        ("tuya_ir_codes", "climate_tuple_key", "TEXT"),
+        ("tuya_ir_operations", "climate_state_json", "TEXT"),
     ] {
         if !column_exists(&tx, table, column)? {
             tx.execute(
@@ -199,6 +203,7 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS tuya_cloud_usage(config_identity TEXT NOT NULL, period_day TEXT NOT NULL, period_month TEXT NOT NULL, category TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0, coalesced INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT, PRIMARY KEY(config_identity, period_day, period_month, category))")?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS tuya_cloud_policy_state(config_identity TEXT PRIMARY KEY, retry_after_until TEXT, exhausted_code TEXT, blocked_reason TEXT, last_refresh_at TEXT, last_successful_refresh_at TEXT, last_refresh_error_code TEXT, last_refresh_error_at TEXT, updated_at TEXT NOT NULL)")?;
     tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_tuya_ir_operations_request ON tuya_ir_operations(request_id) WHERE request_id!=''")?;
+    tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_tuya_ir_codes_climate_tuple ON tuya_ir_codes(remote_id, climate_tuple_key) WHERE climate_tuple_key IS NOT NULL")?;
     if legacy_local_enabled_added {
         // Conservative migration: only rows that were online at the old
         // snapshot start automatically; old online=0 could mean an explicit
@@ -222,7 +227,11 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(4, ?1)",
         [&applied_at],
     )?;
-    tx.pragma_update(None, "user_version", 4)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(5, ?1)",
+        [&applied_at],
+    )?;
+    tx.pragma_update(None, "user_version", 5)?;
     tx.commit()
 }
 
