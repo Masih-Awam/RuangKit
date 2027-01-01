@@ -47,20 +47,22 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [busy, setBusy] = useState(false);
-  const requestSeqRef = useRef(0);
+  const workspaceGenRef = useRef(0);
+  const fetchSeqRef = useRef(0);
 
   const loadMembers = useCallback(async () => {
-    const seq = ++requestSeqRef.current;
+    const gen = workspaceGenRef.current;
+    const fetchSeq = ++fetchSeqRef.current;
     setLoadingMembers(true);
     setLoadError(null);
     try {
       const data = await fetchWorkspaceMembersRequest(token, activeWorkspaceId);
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current || fetchSeq !== fetchSeqRef.current) return;
       setMembers(data.members);
       setInvitations(data.invitations);
       setRole(data.role);
     } catch (err) {
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current || fetchSeq !== fetchSeqRef.current) return;
       setMembers([]);
       setInvitations([]);
       setRole(null);
@@ -68,14 +70,16 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
       setLoadError(msg);
       onNotifyError('Workspace members', msg);
     } finally {
-      if (seq === requestSeqRef.current) setLoadingMembers(false);
+      if (gen === workspaceGenRef.current && fetchSeq === fetchSeqRef.current) {
+        setLoadingMembers(false);
+      }
     }
   }, [token, activeWorkspaceId, onNotifyError]);
 
   // Fail-closed reset on workspace switch: clear previous workspace state, tokens, and verified role,
   // and invalidate any in-flight mutations or membership fetches.
   useEffect(() => {
-    requestSeqRef.current += 1;
+    workspaceGenRef.current += 1;
     setMembers([]);
     setInvitations([]);
     setRole(null);
@@ -95,20 +99,20 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
       onNotifyError('Invalid email', 'Enter a valid collaborator email address.');
       return;
     }
-    const seq = requestSeqRef.current;
+    const gen = workspaceGenRef.current;
     const targetWorkspaceId = activeWorkspaceId;
     setBusy(true);
     try {
       const res = await createWorkspaceInvitationRequest(token, targetWorkspaceId, clean);
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       setIssuedToken(res.inviteToken);
       setInviteEmail('');
       await loadMembers();
     } catch (err) {
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       onNotifyError('Invite failed', err instanceof Error ? err.message : 'Could not create invitation.');
     } finally {
-      if (seq === requestSeqRef.current) setBusy(false);
+      if (gen === workspaceGenRef.current) setBusy(false);
     }
   };
 
@@ -116,75 +120,75 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
     e.preventDefault();
     const clean = acceptToken.trim();
     if (!clean) return;
-    const seq = requestSeqRef.current;
+    const gen = workspaceGenRef.current;
     setBusy(true);
     try {
       const res = await acceptWorkspaceInvitationRequest(token, clean);
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       setAcceptToken('');
       await onRefreshWorkspaces();
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       onSwitchWorkspace(res.workspaceId);
     } catch (err) {
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       onNotifyError('Accept failed', err instanceof Error ? err.message : 'Invalid or expired invitation.');
     } finally {
-      if (seq === requestSeqRef.current) setBusy(false);
+      if (gen === workspaceGenRef.current) setBusy(false);
     }
   };
 
   const handleRevokeInvite = async (invitationId: string) => {
-    const seq = requestSeqRef.current;
+    const gen = workspaceGenRef.current;
     const targetWorkspaceId = activeWorkspaceId;
     setBusy(true);
     try {
       await revokeWorkspaceInvitationRequest(token, targetWorkspaceId, invitationId);
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       await loadMembers();
     } catch (err) {
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       onNotifyError('Revoke failed', err instanceof Error ? err.message : 'Could not revoke invitation.');
     } finally {
-      if (seq === requestSeqRef.current) setBusy(false);
+      if (gen === workspaceGenRef.current) setBusy(false);
     }
   };
 
   const handleRemoveCollaborator = async (memberUserId: string, name: string) => {
     if (!window.confirm(`Revoke workspace access for ${name}?`)) return;
-    const seq = requestSeqRef.current;
+    const gen = workspaceGenRef.current;
     const targetWorkspaceId = activeWorkspaceId;
     setBusy(true);
     try {
       await removeWorkspaceCollaboratorRequest(token, targetWorkspaceId, memberUserId);
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       await loadMembers();
     } catch (err) {
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       onNotifyError('Remove failed', err instanceof Error ? err.message : 'Could not remove collaborator.');
     } finally {
-      if (seq === requestSeqRef.current) setBusy(false);
+      if (gen === workspaceGenRef.current) setBusy(false);
     }
   };
 
   const handleLeaveWorkspace = async () => {
     if (!window.confirm('Leave this shared workspace?')) return;
-    const seq = requestSeqRef.current;
+    const gen = workspaceGenRef.current;
     const targetWorkspaceId = activeWorkspaceId;
     setBusy(true);
     try {
       await leaveWorkspaceRequest(token, targetWorkspaceId);
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       const personalId = workspaces.find((w) => w.role === 'owner')?.id;
       await onRefreshWorkspaces();
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       if (personalId && personalId !== targetWorkspaceId) {
         onSwitchWorkspace(personalId);
       }
     } catch (err) {
-      if (seq !== requestSeqRef.current) return;
+      if (gen !== workspaceGenRef.current) return;
       onNotifyError('Leave failed', err instanceof Error ? err.message : 'Could not leave workspace.');
     } finally {
-      if (seq === requestSeqRef.current) setBusy(false);
+      if (gen === workspaceGenRef.current) setBusy(false);
     }
   };
 

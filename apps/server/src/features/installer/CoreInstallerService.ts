@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,6 +41,9 @@ export type {
   CoreInstallerPackage,
 } from './coreInstaller/packages.ts';
 
+export const DEFAULT_CORE_RELEASE_TAG = 'v1.3.0-rc.1';
+const SAFE_RELEASE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
+
 export class CoreInstallerService {
   private readonly workspaceRoot: string;
   private readonly coreDir: string;
@@ -71,34 +73,14 @@ export class CoreInstallerService {
   }
 
   getCoreVersion(): string {
-    try {
-      const cargoPath = path.resolve(this.coreDir, 'Cargo.toml');
-      const cargoText = fs.readFileSync(cargoPath, 'utf8');
-      const version = parseCargoPackageVersion(cargoText);
-      if (version) return version;
-    } catch {
-      // fall back to the last verified package version when Cargo.toml is absent
-    }
-    return '1.3.0';
+    return this.getReleaseTag().replace(/^v/, '');
   }
 
   getReleaseTag(): string {
-    const SAFE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
-    if (SAFE_TAG_RE.test(this.explicitReleaseTag)) {
+    if (SAFE_RELEASE_TAG_RE.test(this.explicitReleaseTag)) {
       return this.explicitReleaseTag;
     }
-    if (fs.existsSync(path.join(this.workspaceRoot, '.git'))) {
-      try {
-        const tag = execFileSync('git', ['-C', this.workspaceRoot, 'describe', '--tags', '--abbrev=0'], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        }).trim();
-        if (SAFE_TAG_RE.test(tag)) return tag;
-      } catch {
-        // No matching git tag; fall back to Cargo.toml version
-      }
-    }
-    return `v${this.getCoreVersion()}`;
+    return DEFAULT_CORE_RELEASE_TAG;
   }
 
   private getFileMeta(filePath: string): { sizeBytes: number; sha256: string } {

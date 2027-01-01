@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { createMockAppState, createMockCoreNode, mockUser } from '../../fixtures/mockAppState.ts';
 
 vi.mock('../../../src/features/profile/CoreInstallerCard.tsx', () => ({
@@ -342,5 +342,88 @@ describe('src/features/profile/ProfileSettingsView', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(screen.queryByText('secret-ws-a-token')).toBeNull();
+  });
+
+  it('completes invite, revoke, and remove operations and resets busy state after loadMembers', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    let invitationsState: Array<{ id: string; recipientEmail: string; createdAt: string; expiresAt: string }> = [];
+    let membersState = [
+      { userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' },
+      { userId: 'u2', name: 'Bob', email: 'b@example.com', role: 'collaborator', joinedAt: '2027-01-01T00:00:00Z' },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method || 'GET').toUpperCase();
+        if (url.includes('/workspaces/ws-a/invitations/inv-1') && method === 'DELETE') {
+          invitationsState = [];
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.includes('/workspaces/ws-a/invitations') && method === 'POST') {
+          invitationsState = [
+            { id: 'inv-1', recipientEmail: 'collab@example.com', createdAt: '2027-01-01T00:00:00Z', expiresAt: '2027-01-08T00:00:00Z' },
+          ];
+          return new Response(JSON.stringify({ inviteToken: 'tok-invite-123' }), { status: 201 });
+        }
+        if (url.includes('/workspaces/ws-a/members/u2') && method === 'DELETE') {
+          membersState = membersState.filter((m) => m.userId !== 'u2');
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            role: 'owner',
+            members: membersState,
+            invitations: invitationsState,
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    render(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={[{ id: 'ws-a', name: 'Workspace A', role: 'owner', ownerUserId: 'u1' }]}
+        activeWorkspaceId="ws-a"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // 1. Invite succeeds, shows issuedToken, adds pending invite, and clears busy
+    fireEvent.click(await screen.findByRole('button', { name: /^Invite$/i }));
+    fireEvent.change(screen.getByLabelText('Collaborator email'), { target: { value: 'collab@example.com' } });
+    fireEvent.submit(screen.getByRole('button', { name: /Send Invite/i }).closest('form')!);
+
+    expect(await screen.findByText('tok-invite-123')).toBeInTheDocument();
+    const revokeBtn = await screen.findByRole('button', { name: 'Revoke' });
+    expect(revokeBtn).not.toBeDisabled();
+
+    // 2. Revoke succeeds and clears pending invite + busy
+    fireEvent.click(revokeBtn);
+    await waitFor(() => {
+      expect(screen.queryByText('collab@example.com')).toBeNull();
+    });
+    const removeBobBtn = screen.getByRole('button', { name: 'Remove Bob' });
+    expect(removeBobBtn).not.toBeDisabled();
+
+    // 3. Remove collaborator succeeds and clears Bob
+    fireEvent.click(removeBobBtn);
+    await waitFor(() => {
+      expect(screen.queryByText('Bob')).toBeNull();
+    });
   });
 });
