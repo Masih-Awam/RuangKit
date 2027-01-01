@@ -18,7 +18,6 @@ interface DeviceListViewProps {
   cloudGuardBlocked?: boolean;
   cloudCooldown?: boolean;
   getIcon: (cat: Device['category'], device?: Device) => React.ComponentType<{ className?: string }>;
-  formatMetrics: (device: Device) => string;
   onToggleDevice: (deviceId: string, source?: string) => void;
   onDeleteDevice: (deviceId: string) => void;
   onOpenIr?: (deviceId: string) => void;
@@ -34,7 +33,6 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
   cloudGuardBlocked = false,
   cloudCooldown = false,
   getIcon,
-  formatMetrics,
   onToggleDevice,
   onDeleteDevice,
   onOpenIr,
@@ -99,9 +97,6 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <span className="text-[11px] text-ink-muted">
-              {formatMetrics(device)}
-            </span>
             {irInfo.isTuyaLocal && (
               <button
                 type="button"

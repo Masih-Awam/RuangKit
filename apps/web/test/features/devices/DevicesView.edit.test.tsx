@@ -143,11 +143,14 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     expect(screen.queryByRole('slider', { name: 'Writable Temp level' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Toggle Empty Caps' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Toggle Read-only Sensor' })).toBeNull();
-    expect(screen.getByText('Awaiting telemetry')).toBeInTheDocument();
-    expect(screen.getByText('500 ppm')).toBeInTheDocument();
+    // Default inventory hides raw metrics; View details reveals them on demand
+    expect(screen.queryByText('co2: 500 · watt: 0')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Read-only Sensor' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'View details' }));
+    expect(screen.getByText(/co2: 500 · watt: 0/)).toBeInTheDocument();
   });
 
-  it('renders capability-specific Ready state for Local IR remotes instead of generic Off', () => {
+  it('renders Online connectivity and Open IR Remote for Local IR without generic Off or telemetry', () => {
     const irDevice = dev({
       id: 'd-ir',
       name: 'IR AC Rumah',
@@ -165,8 +168,7 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
       capabilities: [],
     });
     view([irDevice]);
-    expect(screen.getByText('IR Blaster')).toBeInTheDocument();
-    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(screen.getByText('Online')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Manage Local IR for IR AC Rumah' })).toBeEnabled();
     expect(screen.queryByText('Off')).toBeNull();
     expect(screen.queryByText('watt: 0')).toBeNull();

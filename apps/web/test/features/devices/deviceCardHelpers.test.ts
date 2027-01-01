@@ -2,8 +2,9 @@
 import { describe, it, expect } from 'vitest';
 import type { Device } from '@ruangkit/contracts';
 import {
+  formatRawTelemetry,
   getDeviceConnectivity,
-  getDeviceTelemetryChips,
+  isIrRemoteDevice,
   matchesConnectivityFilter,
 } from '../../../src/features/devices/deviceCardHelpers.ts';
 
@@ -63,7 +64,10 @@ describe('deviceCardHelpers connectivity & telemetry', () => {
       isOn: false,
     });
     expect(getDeviceConnectivity(ir).label).toBe('Online');
-    expect(getDeviceTelemetryChips(ir)).toEqual([{ label: 'IR Blaster', value: 'Ready' }]);
+    expect(isIrRemoteDevice(ir)).toBe(true);
+    expect(formatRawTelemetry(makeDevice({ metrics: { co2: 500, watt: 0 }, wattage: 0 }))).toBe(
+      'co2: 500 · watt: 0'
+    );
 
     const unknown = makeDevice({ protocol: 'mqtt', online: false, lastSeen: '' });
     const cached = makeDevice({ protocol: 'tuya_cloud', tuyaDeviceId: 't-c', tuyaMode: 'cloud', online: true });

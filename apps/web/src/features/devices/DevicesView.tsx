@@ -25,10 +25,8 @@ import { DeviceListView } from './DeviceListView.tsx';
 import { DeviceEditModal } from './DeviceEditModal.tsx';
 import {
   formatAdapterBadge,
-  formatDeviceSummary,
   formatRawTelemetry,
   getDeviceConnectivity,
-  getDeviceTelemetryChips,
   getLocalIrAvailability,
   isIrRemoteDevice,
   matchesConnectivityFilter,
@@ -468,7 +466,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           cloudGuardBlocked={cloudGuardBlocked}
           cloudCooldown={cloudCooldown}
           getIcon={getIcon}
-          formatMetrics={formatDeviceSummary}
           onToggleDevice={onToggleDevice}
           onDeleteDevice={onDeleteDevice}
           onOpenIr={setIrDeviceId}
@@ -494,7 +491,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             const cloudStale = isTuya && device.tuyaMode === 'cloud' &&
               Number.isFinite(observedMs) && Date.now() - observedMs > 5 * 60 * 1000;
             const refreshPending = Boolean(cloudRefreshPending[device.id]);
-            const telemetryChips = getDeviceTelemetryChips(device);
             const connectivity = getDeviceConnectivity(device);
             const detailsOpen = Boolean(expandedDetails[device.id]);
             const menuOpen = openMenuDeviceId === device.id;
@@ -535,15 +531,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       size="sm"
                     />
                   )}
-                </div>
-
-                <div className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-                  {telemetryChips.map((chip) => (
-                    <span key={chip.label} className="inline-flex items-baseline gap-1.5 min-w-0">
-                      <span className="text-[11px] text-ink-muted">{chip.label}</span>
-                      <span className="font-semibold text-ink tabular-nums">{chip.value}</span>
-                    </span>
-                  ))}
                 </div>
 
                 {isTuya && device.tuyaMode === 'cloud' && (

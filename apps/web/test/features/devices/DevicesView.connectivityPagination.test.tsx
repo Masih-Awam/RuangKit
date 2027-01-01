@@ -40,7 +40,12 @@ function renderDevices(devices: Device[]) {
 describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => {
   it('renders explicit connectivity badges in both Grid and List views and filters Unknown/Cached accurately', () => {
     const devices: Device[] = [
-      makeDevice(1, { name: 'Live Switch', online: true, isOn: false }),
+      makeDevice(1, {
+        name: 'Live Switch',
+        online: true,
+        isOn: false,
+        metrics: { play: false, switch_1: true },
+      }),
       makeDevice(2, {
         name: 'Stale Lamp',
         online: false,
@@ -60,16 +65,20 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     renderDevices(devices);
 
     expect(screen.getByText('Online')).toBeInTheDocument();
-    expect(screen.getAllByText('Offline').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Offline')).toBeInTheDocument();
     expect(screen.getByText('Unknown')).toBeInTheDocument();
     expect(screen.getByText('Cached: Online')).toBeInTheDocument();
+    // Default general inventory does not show raw DP / telemetry strips
+    expect(screen.queryByText(/switch_1/i)).toBeNull();
+    expect(screen.queryByText(/play:/i)).toBeNull();
 
-    // Switch to List view and verify identical connectivity, telemetry, and control availability (F06, F07)
+    // Switch to List view and verify identical connectivity, no default telemetry, and control availability (F06)
     fireEvent.click(screen.getByRole('button', { name: 'List view' }));
     expect(screen.getByText('Unknown')).toBeInTheDocument();
     expect(screen.getByText('Cached: Online')).toBeInTheDocument();
     expect(screen.getByText(/Observed 2027-01-01T20:00:00\.000Z/)).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Toggle Stale Lamp' })).not.toBeDisabled();
+    expect(screen.queryByText(/switch_1/i)).toBeNull();
 
     // F04: Explicit live vs cached filter semantics
     fireEvent.click(screen.getByRole('combobox', { name: 'Filter by status' }));
