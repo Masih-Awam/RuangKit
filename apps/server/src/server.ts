@@ -13,6 +13,8 @@ import { registerSystemRoutes } from './app/systemRoutes.ts';
 import { sendProblem, type TracedRequest } from './app/http.ts';
 import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
 import { registerCoreRoutes, registerTuyaCloudRoutes, registerTuyaIrRoutes } from './features/core/coreRoutes.ts';
+import { registerHistoryRoutes } from './features/history/historyRoutes.ts';
+import { SqliteHistoryRepository } from './infrastructure/SqliteHistoryRepository.ts';
 import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
 import { AppError } from './domain/errors.ts';
 import { CloudMqttClient } from './infrastructure/CloudMqttClient.ts';
@@ -96,11 +98,13 @@ export async function startServer() {
       password: env.bootstrapAdminPassword,
     });
   }
+  const historyRepo = new SqliteHistoryRepository(db);
   const workspaceUseCases = new WorkspaceUseCases(
     workspaceRepo,
     userRepo,
     coreRegistry,
-    cloudMqttClient
+    cloudMqttClient,
+    historyRepo
   );
   const wsAllowedOrigins = new Set(env.allowedOrigins);
   try { if (env.publicBaseUrl) wsAllowedOrigins.add(new URL(env.publicBaseUrl).origin); } catch { /* invalid URL is rejected by installer origin handling */ }
@@ -229,6 +233,11 @@ export async function startServer() {
   registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
   registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
   registerTuyaCloudRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
+  registerHistoryRoutes(app, {
+    authenticateBearer: (token) => authUseCases.authenticateBearer(token),
+    historyRepo,
+    traceLogger,
+  });
 
   // Central HTTP 5xx Error Masker + W3C Trace Recorder
   app.use((err: unknown, req: TracedRequest, res: Response, _next: NextFunction) => {

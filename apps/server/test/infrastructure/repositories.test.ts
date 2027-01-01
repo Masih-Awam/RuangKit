@@ -50,7 +50,7 @@ describe('server/infrastructure/repositories', () => {
     db.prepare(
       "INSERT INTO workspaces (user_id, state_json, updated_at) VALUES ('corrupt', '{bad', '2026')"
     ).run();
-    expect(wsRepo.get('corrupt')).toBeUndefined();
+    expect(() => wsRepo.get('corrupt')).toThrow(/corrupt/);
     expect(wsRepo.entries()).toHaveLength(1);
 
     expect(mqttRepo.get()).toBeUndefined();

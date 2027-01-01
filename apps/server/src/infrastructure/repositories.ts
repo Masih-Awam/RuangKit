@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { SecretStore } from './SecretStore.ts';
+import { AppError } from '../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
 import type { AppState, CoreLogEntry, CoreLogLevel, CoreLogModule } from '@ruangkit/contracts';
 import type {
@@ -180,17 +181,45 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
     this.db = db;
   }
 
+  private parseWorkspaceState(userId: string, rawJson: string): AppState {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw new AppError(
+        500,
+        'Internal Server Error',
+        `Stored workspace state for user ${userId} is corrupt; manual recovery required.`,
+        'workspace-corrupt'
+      );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new AppError(
+        500,
+        'Internal Server Error',
+        `Stored workspace state for user ${userId} has invalid structure; manual recovery required.`,
+        'workspace-corrupt'
+      );
+    }
+    const candidate = parsed as Partial<AppState>;
+    if (!Array.isArray(candidate.devices) || !Array.isArray(candidate.rooms)) {
+      throw new AppError(
+        500,
+        'Internal Server Error',
+        `Stored workspace state for user ${userId} is missing required collections; manual recovery required.`,
+        'workspace-corrupt'
+      );
+    }
+    return candidate as AppState;
+  }
+
   get(userId: string): AppState | undefined {
     const row = this.db
       .prepare('SELECT state_json FROM workspaces WHERE user_id = ? LIMIT 1')
       .get(userId) as { state_json: string } | undefined;
 
     if (!row) return undefined;
-    try {
-      return JSON.parse(row.state_json) as AppState;
-    } catch {
-      return undefined;
-    }
+    return this.parseWorkspaceState(userId, row.state_json);
   }
 
   set(userId: string, state: AppState): void {
@@ -215,10 +244,11 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
       try {
         result.push({
           userId: row.user_id,
-          state: JSON.parse(row.state_json) as AppState,
+          state: this.parseWorkspaceState(row.user_id, row.state_json),
         });
-      } catch {
-        // Ignore corrupt JSON row
+      } catch (error) {
+        // Isolate corrupt workspace row so healthy workspaces continue operating.
+        console.error(`Skipping corrupt workspace row for user ${row.user_id}:`, error instanceof Error ? error.message : 'corrupt');
       }
     }
     return result;

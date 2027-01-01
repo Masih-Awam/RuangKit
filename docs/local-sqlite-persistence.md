@@ -88,23 +88,22 @@ No automatic cloud backup is performed. Use local/operator-managed backups:
 
 - Consistent online backup (backend or Core database):
   ```bash
-  mkdir -p backups
-  sqlite3 data/ruangkit.db ".backup 'backups/ruangkit-$(date -u +%Y%m%dT%H%M%SZ).db'"
+  node scripts/db-backup.mjs backup data/ruangkit.db backups/
   ```
-  For Core, use its configured `CORE_DB_PATH` instead (`sqlite3 /path/to/ruangkit-core.db ...`).
-- Offline copy option: stop the service, copy the `.db` file together with its
-  `-wal` and `-shm` sidecars to a private directory (`chmod 600`), then start the
-  service again.
+  This uses SQLite `VACUUM INTO` for a WAL-consistent snapshot, verifies `PRAGMA integrity_check`, and writes a `.manifest.json` with SHA-256 checksum and schema version (never secrets).
+  For Core, use its configured `CORE_DB_PATH` instead (`sqlite3 /path/to/ruangkit-core.db ".backup ..."`).
 - Store backups on operator-controlled storage with restricted permissions and
   back up `RUANGKIT_SECRET_KEY` separately.
 
-To restore:
+To restore (offline only):
 
 1. Stop the service (and any other instance using the file).
-2. Preserve the current database files as a safety copy.
-3. Copy the backup database to the configured path, set mode `0600`, and remove
-   any stale `-wal`/`-shm` sidecars from the destination directory.
-4. Confirm `RUANGKIT_SECRET_KEY` matches the backup, start one instance, and
+2. Run the offline restore CLI with explicit confirmation:
+   ```bash
+   node scripts/db-backup.mjs restore backups/ruangkit-<timestamp>.db data/ruangkit.db --confirm
+   ```
+   This verifies the manifest checksum and `PRAGMA integrity_check`, preserves a `.rollback-*` safety copy of the existing database, removes stale `-wal`/`-shm` sidecars, invalidates restored `sessions` and `refresh_tokens` (operators must re-login), and sets mode `0600`.
+3. Confirm `RUANGKIT_SECRET_KEY` matches the backup, start one instance, and
    verify health/login and recent data.
 
 ## Acceptance Mapping

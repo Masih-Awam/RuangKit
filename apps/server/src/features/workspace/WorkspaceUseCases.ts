@@ -33,6 +33,7 @@ import type {
   TuyaLocalDataEvent,
 } from '../../domain/ports.ts';
 import { isValidCoreKey } from '../../infrastructure/envConfig.ts';
+import type { SqliteHistoryRepository } from '../../infrastructure/SqliteHistoryRepository.ts';
 import type {
   ActivityBadgeTone,
   ActivityLog,
@@ -69,13 +70,15 @@ export class WorkspaceUseCases {
     workspaceRepo: IWorkspaceRepository,
     userRepo: IUserRepository,
     coreRegistry: ICoreRegistry,
-    cloudMqttBridge?: ICloudMqttBridge
+    cloudMqttBridge?: ICloudMqttBridge,
+    historyRepo?: SqliteHistoryRepository
   ) {
     this.runtime = new WorkspaceRuntimeUseCases(
       workspaceRepo,
       userRepo,
       coreRegistry,
-      cloudMqttBridge
+      cloudMqttBridge,
+      historyRepo
     );
   }
 

@@ -1,0 +1,14 @@
+# Issue #25 — Data management, durable history, retention and local backup/recovery: evidence matrix
+
+Baseline: `e3cdc66` (#24 accepted). Scope: local SQLite, file-backed & unit/component verification only. No browser E2E, physical devices, vendor polling, Local/Cloud fallback, merge, release, or issue closure.
+
+## Acceptance matrix (A–F)
+
+| Requirement | Implementation | Behavioral / file-backed tests | Result / limitation |
+| --- | --- | --- | --- |
+| A.1–A.5 Durable schema, migrations, & corrupt workspace safety | `apps/server/src/infrastructure/SqliteDatabase.ts` (`BACKEND_SCHEMA_VERSION = 2`, `PRAGMA user_version`, `hasColumn` pre-checks, fail-closed rollback & close, newer-version refusal); `apps/server/src/infrastructure/repositories.ts` (`parseWorkspaceState` throws `workspace-corrupt`, `entries()` isolates corrupt rows) | `apps/server/test/infrastructure/SqlitePersistenceSafety.test.ts` (3 file-backed tests) | Pass; corrupt workspace never overwritten with factory seed |
+| B.1–B.2 Durable Activity & Energy history + authenticated query API | `apps/server/src/infrastructure/SqliteHistoryRepository.ts` (`activity_history`, `energy_history`, monotonic kWh counter deltas); `apps/server/src/features/history/historyRoutes.ts` (`GET /api/v1/history/activity`, `GET /api/v1/history/energy`); `WorkspaceRuntimeUseCases.ts` persistence hook | `SqlitePersistenceSafety.test.ts:persists activity/energy history, computes counter deltas (not sums)...` | Pass; cumulative kWh counters never summed |
+| C Bounded retention & cleanup | `SqliteHistoryRepository.ts:pruneRetention` (90-day age cutoff + 10,000 rows/user cap) | `SqlitePersistenceSafety.test.ts:persists activity/energy history...` | Pass; single cohesive retention policy |
+| D.1–D.4 Local WAL backup & offline recovery CLI + docs | `scripts/db-backup.mjs` (`VACUUM INTO`, `PRAGMA integrity_check`, SHA-256 manifest, `--confirm` offline restore, `.rollback-*` safety copy, stale sidecar removal, session/refresh invalidation); `docs/local-sqlite-persistence.md` | `scripts/test/db-backup.test.mjs` (2 file-backed tests) | Pass; no secrets in manifest; offline restore only |
+| E.1–E.3 Compact Activity & Energy UX | `apps/web/src/features/energy/EnergyView.tsx` (Today / 7d / 30d presets, meter selector, `0%` zero-bar fix, AbortController + seq guard, CSV); `apps/web/src/features/activity/ActivityView.tsx` (date range, search/source filter, pagination, CSV, AbortController + seq guard) | Existing `EnergyView` / `ActivityView` component tests + `npm run lint` + `npm run build` | Pass; preserves #21 pagination & #24 feedback |
+| F Final gate | Incremental commits on `dev` pushed to `origin/dev`; local verification below | `npm run lint`, `npm run build`, `npm run check:lines`, `npm run check:boundaries`, `npm run test:scripts`, `npm run test:contracts`, `npm run test:server`, `npm run test:web` | Pass; `integration`, browser E2E, physical devices deferred |

@@ -68,6 +68,7 @@ import {
   readTuyaJournalUpdates,
 } from '../devices/TuyaCommandReconciler.ts';
 import { applyCommandFeedback } from '../../domain/commandFeedback.ts';
+import type { SqliteHistoryRepository } from '../../infrastructure/SqliteHistoryRepository.ts';
 import {
   MAX_CLOUD_TELEMETRY_PACKETS,
   capWorkspaceCollections,
@@ -88,14 +89,16 @@ export class WorkspaceRuntimeUseCases {
   private readonly tuyaReconcileKeys = new Set<string>();
 
   constructor(
-    workspaceRepo: IWorkspaceRepository,
-    userRepo: IUserRepository,
-    coreRegistry: ICoreRegistry,
-    cloudMqttBridge?: ICloudMqttBridge
+    workspaceRepo: IWorkspaceRepository, userRepo: IUserRepository,
+    coreRegistry: ICoreRegistry, cloudMqttBridge?: ICloudMqttBridge, historyRepo?: SqliteHistoryRepository
   ) {
     this.workspaceRepo = {
       get: (userId) => workspaceRepo.get(userId),
-      set: (userId, state) => workspaceRepo.set(userId, capWorkspaceCollections(state)),
+      set: (userId, state) => {
+        const capped = capWorkspaceCollections(state);
+        workspaceRepo.set(userId, capped);
+        historyRepo?.recordWorkspaceSnapshot(userId, capped);
+      },
       entries: () => workspaceRepo.entries(),
     };
     this.userRepo = userRepo;
@@ -203,13 +206,8 @@ export class WorkspaceRuntimeUseCases {
   }
 
   async evaluateObservations(
-    userId: string,
-    before: AppState,
-    after: AppState,
-    traceparent: string,
-    observedAtIso?: string,
-    coreId?: string,
-    scope?: ObservedSourceScope
+    userId: string, before: AppState, after: AppState, traceparent: string,
+    observedAtIso?: string, coreId?: string, scope?: ObservedSourceScope
   ): Promise<AppState> {
     return this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId, scope);
   }
