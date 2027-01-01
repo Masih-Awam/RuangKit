@@ -162,10 +162,6 @@ export interface ObservabilitySummaryResponse {
   p95DurationMs: number | null;
   sampled: boolean;
   sampleRate: number;
-  droppedLogs: number;
-  droppedSpans: number;
-  queueDepth: number;
-  maxQueueDepth: number;
 }
 
 export interface ClientErrorReportRequest {

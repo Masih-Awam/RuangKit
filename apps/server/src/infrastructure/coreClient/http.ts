@@ -4,6 +4,7 @@ import type { MqttConnectionState, TuyaConnectionState } from '@ruangkit/contrac
 import { AppError, badGatewayError } from '../../domain/errors.ts';
 import { createPinnedPublicDispatcher } from '../envConfig.ts';
 import { getTraceContext, recordContextSpan } from '../observability/ObservabilityContext.ts';
+import { sanitizeDiagnosticText } from '../observability/redaction.ts';
 
 export const DEFAULT_MQTT_STATUS: MqttConnectionState = {
   status: 'needs_credentials',
@@ -103,9 +104,9 @@ export async function performCoreHttpRequest<T>(opts: {
         startedAt,
         endedAt: nowIso(),
         durationMs: Math.max(0, Date.now() - started),
-        ...(errorType ? { errorType } : {}),
-        ...(errorMessage ? { errorMessage } : {}),
-        attributes: { coreName: name, method, path: path.split('?')[0] },
+        ...(errorType ? { errorType: sanitizeDiagnosticText(errorType, 120) } : {}),
+        ...(errorMessage ? { errorMessage: sanitizeDiagnosticText(errorMessage, 300) } : {}),
+        attributes: { coreName: sanitizeDiagnosticText(name, 80), method, path: sanitizeDiagnosticText(path.split('?')[0], 200) },
         isRemoteObserved: true,
       });
     };

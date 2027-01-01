@@ -14,6 +14,7 @@ import type { RuangKitCoreRegistry } from '../../infrastructure/RuangKitCoreRegi
 import type { ObservabilityRepository } from '../../infrastructure/observability/ObservabilityRepository.ts';
 import type { ObservabilityService } from '../../infrastructure/observability/ObservabilityService.ts';
 import { updateTraceContext } from '../../infrastructure/observability/ObservabilityContext.ts';
+import { sanitizeDiagnosticText } from '../../infrastructure/observability/redaction.ts';
 
 export interface ObservabilityRouteDeps {
   authenticateBearer: (token?: string) => Promise<AuthUser | null>;
@@ -60,6 +61,7 @@ function parseCsvEnum<T extends string>(raw: unknown, allowed: Set<string>): T[]
 
 export function registerObservabilityRoutes(app: Express, deps: ObservabilityRouteDeps): void {
   const allowClientError = createSlidingWindowRateLimiter(60_000);
+  const allowCorePull = createSlidingWindowRateLimiter(60_000);
 
   app.get('/api/observability/logs', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
@@ -130,10 +132,11 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
       if (!access) return;
 
       const windowHours = req.query.windowHours ? Number(req.query.windowHours) : 24;
+      const stats = deps.observabilityService.getStats();
       const summary = await deps.observabilityRepo.getSummary(
         access,
         Number.isFinite(windowHours) ? windowHours : 24,
-        deps.observabilityService.getStats()
+        { sampled: stats.sampled, sampleRate: stats.sampleRate }
       );
       res.json(summary);
     } catch (err) {
@@ -210,7 +213,7 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
         actorUserId: access.userId,
         scope: 'workspace',
         originLabel: 'browser_untrusted',
-        routeTemplate: typeof body.route === 'string' ? body.route.slice(0, 120) : undefined,
+        routeTemplate: typeof body.route === 'string' ? sanitizeDiagnosticText(body.route.split('?')[0], 120) : undefined,
         metadata: {
           untrustedClientReport: true,
           ...(typeof body.component === 'string' && body.component.trim()
@@ -252,6 +255,10 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
         return;
       }
 
+      if (!allowCorePull(`${access.workspaceId}:${coreId}`, 10)) {
+        sendProblem(req, res, 429, 'Too Many Requests', 'Core log pull rate limit exceeded.', 'rate-limit-exceeded');
+        return;
+      }
       const limit = Math.min(100, Math.max(1, Number(body.limit) || 50));
       try {
         const logs = await client.fetchLogs(
@@ -262,21 +269,60 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
           },
           req.traceparent!
         );
-        let ingested = 0;
+
+        // Re-verify ownership and membership after upstream await before ingesting
+        const stillOwner = (await deps.coreRegistry.getOwnerId(coreId)) === access.workspaceId;
+        const stillMember = deps.workspaceRepo.getMemberRole
+          ? Boolean(await deps.workspaceRepo.getMemberRole(access.workspaceId, access.userId))
+          : access.workspaceId === access.userId;
+        if (!stillOwner || !stillMember) {
+          sendProblem(req, res, 403, 'Forbidden', 'Workspace membership or Core ownership changed.', 'forbidden');
+          return;
+        }
+
+        let queued = 0;
+        let excluded = 0;
         for (const entry of logs) {
-          if (deps.observabilityService.ingestCoreLog(access.workspaceId, coreId, entry)) {
-            ingested += 1;
+          const outcome = deps.observabilityService.ingestCoreLogDetailed(access.workspaceId, coreId, entry);
+          if (outcome.status === 'queued') {
+            queued += 1;
+          } else {
+            excluded += 1;
           }
         }
-        await deps.observabilityService.flush();
-        res.json({ available: true, coreId, fetched: logs.length, ingested });
+        const { persistedLogs } = await deps.observabilityService.flush();
+        const deduplicated = Math.max(0, queued - persistedLogs);
+        res.json({
+          available: true,
+          coreId,
+          fetched: logs.length,
+          queued,
+          excluded,
+          persisted: persistedLogs,
+          deduplicated,
+        });
       } catch (coreErr) {
+        deps.observabilityService.logEvent({
+          severity: 'warn',
+          source: 'core',
+          eventName: 'core.logs.pull_failed',
+          message: 'On-demand Core log pull failed.',
+          error: coreErr,
+          workspaceId: access.workspaceId,
+          actorUserId: access.userId,
+          scope: 'workspace',
+          coreId,
+          emitStdout: false,
+        });
         res.json({
           available: false,
           coreId,
           fetched: 0,
-          ingested: 0,
-          reason: coreErr instanceof Error ? coreErr.message : 'Core logs unavailable.',
+          queued: 0,
+          excluded: 0,
+          persisted: 0,
+          deduplicated: 0,
+          reason: 'Core logs unavailable. Check trace details for sanitized diagnostics.',
         });
       }
     } catch (err) {

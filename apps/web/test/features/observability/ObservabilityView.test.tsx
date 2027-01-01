@@ -26,10 +26,6 @@ describe('ObservabilityView', () => {
             p95DurationMs: ws === 'ws-b' ? null : 42,
             sampled: false,
             sampleRate: 1,
-            droppedLogs: 0,
-            droppedSpans: 0,
-            queueDepth: 0,
-            maxQueueDepth: 4000,
           }),
           { status: 200 }
         );

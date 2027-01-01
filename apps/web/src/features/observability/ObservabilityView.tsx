@@ -274,7 +274,9 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
       if (!res.available) {
         setCoreFetchNote(res.reason || `${target.name}: Core logs unavailable.`);
       } else {
-        setCoreFetchNote(`${target.name}: fetched ${res.fetched} Core log(s), ingested ${res.ingested}.`);
+        setCoreFetchNote(
+          `${target.name}: fetched ${res.fetched}, persisted ${res.persisted} (${res.deduplicated} deduplicated, ${res.excluded} excluded).`
+        );
         await loadData();
       }
     } catch (err) {
@@ -394,11 +396,9 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
           </div>
         )}
 
-        {(summary?.droppedLogs || summary?.droppedSpans || clampedRetention || coreFetchNote) && (
+        {(clampedRetention || coreFetchNote) && (
           <div className="text-[11px] font-mono text-ink-muted flex flex-wrap gap-3">
             {clampedRetention && <span>Window clamped to 7-day rolling retention cutoff.</span>}
-            {(summary?.droppedLogs ?? 0) > 0 && <span>Dropped logs (queue cap): {summary?.droppedLogs}</span>}
-            {(summary?.droppedSpans ?? 0) > 0 && <span>Dropped spans (queue cap): {summary?.droppedSpans}</span>}
             {coreFetchNote && <span className="text-ink">{coreFetchNote}</span>}
           </div>
         )}

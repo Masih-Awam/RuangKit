@@ -101,13 +101,29 @@ export async function fetchCoreLogsOnDemand(
   workspaceId: string,
   coreId: string,
   limit = 50
-): Promise<{ available: boolean; fetched: number; ingested: number; reason?: string }> {
+): Promise<{
+  available: boolean;
+  fetched: number;
+  queued: number;
+  excluded: number;
+  persisted: number;
+  deduplicated: number;
+  reason?: string;
+}> {
   const res = await fetch('/api/observability/core-logs', {
     method: 'POST',
     headers: buildHeaders(token, workspaceId, true),
     body: JSON.stringify({ coreId, limit }),
   });
-  return parseJsonOrThrow<{ available: boolean; fetched: number; ingested: number; reason?: string }>(res);
+  return parseJsonOrThrow<{
+    available: boolean;
+    fetched: number;
+    queued: number;
+    excluded: number;
+    persisted: number;
+    deduplicated: number;
+    reason?: string;
+  }>(res);
 }
 
 export async function exportObservabilityLogs(

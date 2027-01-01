@@ -4,12 +4,15 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   createProblem,
   createTraceparent,
+  extractFullTraceId,
+  extractSpanId,
   isValidTraceparent,
   nowIso,
   type ProblemDetail,
   type WsClientFrame,
   type WsServerFrame,
 } from '@ruangkit/contracts';
+import { recordContextSpan, runWithTraceContext } from './observability/ObservabilityContext.ts';
 import type { AppState, AuthUser, MqttPacketLog } from '@ruangkit/contracts';
 import { hasUnsafeJsonShape } from '../app/http.ts';
 import type { AuthUseCases } from '../features/auth/AuthUseCases.ts';
@@ -377,8 +380,27 @@ export class WebSocketGateway implements IRealtimeHub {
           });
           return;
         }
+        const wsTraceId = extractFullTraceId(traceparent) || crypto.randomBytes(16).toString('hex');
+        const wsParentSpanId = extractSpanId(traceparent) || undefined;
+        const wsSpanId = crypto.randomBytes(8).toString('hex');
+        const wsChildTp = `00-${wsTraceId}-${wsSpanId}-01`;
+        const wsStartedAt = nowIso();
+        const wsT0 = Date.now();
+        let wsStatus: 'ok' | 'error' = 'ok';
+        let wsErrType: string | undefined;
+        let wsErrMsg: string | undefined;
         try {
-          await this.workspaceUseCases.executeCommand(activeWorkspaceId, action, data, traceparent, session.userId);
+          await runWithTraceContext(
+            {
+              traceId: wsTraceId,
+              traceparent: wsChildTp,
+              spanId: wsSpanId,
+              workspaceId: activeWorkspaceId,
+              actorUserId: session.userId,
+              scope: 'workspace',
+            },
+            () => this.workspaceUseCases.executeCommand(activeWorkspaceId, action, data, wsChildTp, session.userId!)
+          );
           this.sendFrame(ws, {
             type: 'command:ok',
             timestamp: nowIso(),
@@ -387,6 +409,9 @@ export class WebSocketGateway implements IRealtimeHub {
             payload: { action },
           });
         } catch (err) {
+          wsStatus = 'error';
+          wsErrType = err instanceof Error ? err.name : 'Error';
+          wsErrMsg = err instanceof Error ? err.message : String(err);
           const detailed =
             err instanceof AppError &&
             (err.status < 500 || err.slug === 'upstream-core-error' || err.slug === 'core-client-error');
@@ -435,6 +460,24 @@ export class WebSocketGateway implements IRealtimeHub {
             createProblem(status, 'Server Error', '', 'internal-error', `/ws#${action}`, traceparent),
             traceparent
           );
+        } finally {
+          recordContextSpan({
+            spanId: wsSpanId,
+            ...(wsParentSpanId ? { parentSpanId: wsParentSpanId } : {}),
+            traceId: wsTraceId,
+            traceparent: wsChildTp,
+            workspaceId: activeWorkspaceId,
+            actorUserId: session.userId,
+            scope: 'workspace',
+            kind: 'ws',
+            name: `ws:${action}`,
+            status: wsStatus,
+            startedAt: wsStartedAt,
+            endedAt: nowIso(),
+            durationMs: Math.max(0, Date.now() - wsT0),
+            ...(wsErrType ? { errorType: wsErrType } : {}),
+            ...(wsErrMsg ? { errorMessage: wsErrMsg } : {}),
+          });
         }
       }
       } catch {

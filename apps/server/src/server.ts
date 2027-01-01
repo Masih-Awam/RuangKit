@@ -291,11 +291,13 @@ export async function startServer() {
   // W3C Trace Context middleware + measured HTTP span
   app.use((req: TracedRequest, res: Response, next: NextFunction) => {
     const incoming = req.headers.traceparent;
-    const tp = isValidTraceparent(incoming) ? incoming : createTraceparent();
+    const hasValidIncoming = isValidTraceparent(incoming);
+    const incomingParentSpanId = hasValidIncoming ? extractSpanId(incoming) : undefined;
+    const traceId = hasValidIncoming ? extractFullTraceId(incoming) : crypto.randomBytes(16).toString('hex');
+    const spanId = crypto.randomBytes(8).toString('hex');
+    const tp = `00-${traceId}-${spanId}-01`;
     req.traceparent = tp;
     res.setHeader('traceparent', tp);
-    const traceId = extractFullTraceId(tp);
-    const spanId = extractSpanId(tp) || crypto.randomBytes(8).toString('hex');
     const requestId = crypto.randomUUID();
     const startedAt = nowIso();
     const startPerf = performance.now();
@@ -316,10 +318,14 @@ export async function startServer() {
           const durationMs = Math.max(0, Math.round(performance.now() - startPerf));
           const workspaceId = ctx?.workspaceId;
           const actorUserId = ctx?.actorUserId;
-          const scope = workspaceId ? 'workspace' : actorUserId ? 'actor' : 'operator';
+          const scope =
+            ctx?.scope === 'actor'
+              ? (actorUserId ? 'actor' : 'operator')
+              : (workspaceId ? 'workspace' : actorUserId ? 'actor' : 'operator');
 
           observabilityService?.recordSpan({
             spanId,
+            ...(incomingParentSpanId ? { parentSpanId: incomingParentSpanId } : {}),
             traceId,
             traceparent: tp,
             workspaceId,
@@ -457,6 +463,10 @@ export async function startServer() {
     }
     const status = err instanceof AppError && err.status >= 500 ? err.status : 500;
     const routeTemplate = typeof req.route?.path === 'string' ? `${req.baseUrl || ''}${req.route.path}` : req.path;
+    const errScope =
+      ctx?.scope === 'actor'
+        ? (ctx.actorUserId ? 'actor' : 'operator')
+        : (ctx?.workspaceId ? 'workspace' : ctx?.actorUserId ? 'actor' : 'operator');
     traceLogger.record({
       status,
       traceparent: tp,
@@ -465,7 +475,7 @@ export async function startServer() {
       error: err,
       userId: ctx?.actorUserId,
       workspaceId: ctx?.workspaceId,
-      scope: ctx?.workspaceId ? 'workspace' : ctx?.actorUserId ? 'actor' : 'operator',
+      scope: errScope,
       method: req.method,
       routeTemplate,
     });

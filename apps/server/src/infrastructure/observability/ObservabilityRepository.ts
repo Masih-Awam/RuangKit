@@ -107,8 +107,8 @@ function toIso(value: Date | string): string {
 export class ObservabilityRepository {
   constructor(private readonly db: PostgresDatabase) {}
 
-  async insertLogBatch(events: ObservabilityLogRecord[]): Promise<void> {
-    if (events.length === 0) return;
+  async insertLogBatch(events: ObservabilityLogRecord[]): Promise<number> {
+    if (events.length === 0) return 0;
     const cols = 26;
     const values: unknown[] = [];
     const placeholders: string[] = [];
@@ -150,7 +150,7 @@ export class ObservabilityRepository {
     }
 
     // Wait: count columns carefully: 26 placeholders above!
-    await this.db.query(
+    const res = await this.db.query(
       `INSERT INTO observability_logs (
         occurred_at, ingested_at, event_id, severity, source, event_name, message,
         error_type, cause_chain, stack, trace_id, span_id, parent_span_id, traceparent,
@@ -160,6 +160,7 @@ export class ObservabilityRepository {
       ON CONFLICT DO NOTHING`,
       values
     );
+    return res.rowCount ?? 0;
   }
 
   async insertSpanBatch(spans: ObservabilitySpan[]): Promise<void> {
@@ -587,20 +588,12 @@ export class ObservabilityRepository {
   async getSummary(
     access: ObservabilityAccessScope,
     windowHours = 24,
-    queueStats: {
+    sampling: {
       sampled: boolean;
       sampleRate: number;
-      droppedLogs: number;
-      droppedSpans: number;
-      queueDepth: number;
-      maxQueueDepth: number;
     } = {
       sampled: false,
       sampleRate: 1,
-      droppedLogs: 0,
-      droppedSpans: 0,
-      queueDepth: 0,
-      maxQueueDepth: 2000,
     }
   ): Promise<ObservabilitySummaryResponse> {
     const safeHours = Math.min(OBSERVABILITY_RETENTION_DAYS * 24, Math.max(1, Math.round(windowHours)));
@@ -649,7 +642,7 @@ export class ObservabilityRepository {
       totalSpans: Number(sr?.total ?? 0),
       errorSpans: Number(sr?.errors ?? 0),
       p95DurationMs: sr?.p95 !== null && sr?.p95 !== undefined ? Math.round(sr.p95) : null,
-      ...queueStats,
+      ...sampling,
     };
   }
 }

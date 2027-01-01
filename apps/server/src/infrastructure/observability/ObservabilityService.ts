@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  OBSERVABILITY_RETENTION_MS,
   extractFullTraceId,
   extractSpanId,
   isValidTraceparent,
@@ -77,6 +78,23 @@ const DEFAULT_CAPS: ObservabilityStorageCaps = {
   maxWorkspaceSpans: 25_000,
 };
 
+const ROUTINE_CORE_TELEMETRY_MODULE_RE = /^(?:telemetry|sensor|sensors|state|heartbeat|reading|readings|dps|periodic)$/i;
+const ROUTINE_CORE_TELEMETRY_MSG_RE =
+  /\b(?:periodic\s+state|sensor\s+reading|telemetry\s+payload|dps\s+update|heartbeat|state\s+synced|routine\s+telemetry)\b/i;
+
+function sanitizeSpanAttributes(raw: Record<string, unknown> | undefined): ObservabilitySpan['attributes'] {
+  if (!raw) return undefined;
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if ((k === 'path' || k === 'route') && typeof v === 'string') {
+      cleaned[k] = sanitizeDiagnosticText(v.split('?')[0], 200);
+    } else {
+      cleaned[k] = v;
+    }
+  }
+  return sanitizeMetadata(cleaned);
+}
+
 function randomSpanHex(): string {
   return crypto.randomBytes(8).toString('hex');
 }
@@ -102,8 +120,10 @@ export class ObservabilityService {
   private readonly logQueue: ObservabilityLogRecord[] = [];
   private readonly spanQueue: ObservabilitySpan[] = [];
   private readonly touchedWorkspaces = new Set<string>();
+  private readonly coreFailureHits = new Map<string, number[]>();
   private flushTimer: NodeJS.Timeout | null = null;
-  private flushing = false;
+  private flushPromise: Promise<{ persistedLogs: number }> | null = null;
+  private lastFlushPersistedLogs = 0;
   private flushCount = 0;
   private lastOutageWarnAt = 0;
   private droppedLogs = 0;
@@ -227,20 +247,60 @@ export class ObservabilityService {
   }
 
   ingestCoreLog(workspaceId: string, coreId: string, entry: CoreLogEntry): ObservabilityLogEvent | null {
-    if (!workspaceId || !coreId || !entry || typeof entry.message !== 'string') return null;
+    return this.ingestCoreLogDetailed(workspaceId, coreId, entry).event ?? null;
+  }
+
+  ingestCoreLogDetailed(
+    workspaceId: string,
+    coreId: string,
+    entry: CoreLogEntry
+  ): { status: 'queued' | 'excluded' | 'rate_limited' | 'invalid'; event?: ObservabilityLogEvent } {
+    if (!workspaceId || !coreId || !entry || typeof entry.message !== 'string' || !entry.message.trim()) {
+      return { status: 'invalid' };
+    }
+    const nowMs = Date.now();
+    const parsedMs = entry.timestamp ? Date.parse(entry.timestamp) : nowMs;
+    if (!Number.isFinite(parsedMs) || parsedMs < nowMs - OBSERVABILITY_RETENTION_MS || parsedMs > nowMs + 5 * 60 * 1000) {
+      return { status: 'excluded' };
+    }
+
+    const severity = mapCoreLevel(entry.level || 'info');
+    const mod = (entry.module || 'runtime').trim();
+    if (
+      (severity === 'debug' || severity === 'info') &&
+      (ROUTINE_CORE_TELEMETRY_MODULE_RE.test(mod) || ROUTINE_CORE_TELEMETRY_MSG_RE.test(entry.message))
+    ) {
+      return { status: 'excluded' };
+    }
+
+    if (severity === 'warn' || severity === 'error' || severity === 'fatal') {
+      const rateKey = `${coreId}:${mod}:${severity}`;
+      const cutoff = nowMs - 60_000;
+      const recent = (this.coreFailureHits.get(rateKey) ?? []).filter((ts) => ts > cutoff);
+      if (recent.length >= 10) {
+        return { status: 'rate_limited' };
+      }
+      recent.push(nowMs);
+      this.coreFailureHits.set(rateKey, recent);
+      if (this.coreFailureHits.size > 512) {
+        const oldestKey = this.coreFailureHits.keys().next().value;
+        if (oldestKey) this.coreFailureHits.delete(oldestKey);
+      }
+    }
+
     const validTp = isValidTraceparent(entry.traceparent) ? entry.traceparent : undefined;
     const traceId = validTp ? extractFullTraceId(validTp) : undefined;
     const spanId = validTp ? extractSpanId(validTp) : undefined;
-    const occurredAt = entry.timestamp && !Number.isNaN(Date.parse(entry.timestamp))
-      ? new Date(entry.timestamp).toISOString()
-      : nowIso();
-    const dedupeKey = `core:${coreId}:${entry.id || `${occurredAt}:${entry.module}:${entry.message.slice(0, 64)}`}`;
+    const occurredAt = new Date(parsedMs).toISOString();
+    const dedupeInput = entry.id ? `id:${entry.id}` : `raw:${occurredAt}:${mod}:${entry.message}`;
+    const dedupeHash = crypto.createHash('sha256').update(dedupeInput).digest('hex').slice(0, 32);
+    const dedupeKey = `core:${coreId.slice(0, 48)}:${dedupeHash}`;
 
-    return this.logEvent({
-      severity: mapCoreLevel(entry.level || 'info'),
+    const event = this.logEvent({
+      severity,
       source: 'core',
-      eventName: `core.${sanitizeDiagnosticText(entry.module || 'runtime', 48).toLowerCase()}`,
-      message: entry.message,
+      eventName: `core.${sanitizeDiagnosticText(mod, 48).toLowerCase()}`,
+      message: sanitizeDiagnosticText(entry.message, 1000),
       occurredAt,
       traceparent: validTp,
       traceId,
@@ -252,10 +312,11 @@ export class ObservabilityService {
       dedupeKey,
       emitStdout: false,
       metadata: {
-        module: entry.module || 'runtime',
-        ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
+        module: sanitizeDiagnosticText(mod, 48),
+        ...(entry.deviceId ? { deviceId: sanitizeDiagnosticText(String(entry.deviceId), 64) } : {}),
       },
     });
+    return { status: 'queued', event };
   }
 
   async withSpan<T>(input: StartSpanInput, fn: () => Promise<T> | T): Promise<T> {
@@ -277,9 +338,10 @@ export class ObservabilityService {
     if (scope === 'workspace' && !workspaceId) scope = 'operator';
     if (scope === 'actor' && !actorUserId) scope = 'operator';
 
+    const childTraceparent = `00-${traceId}-${spanId}-01`;
     const childCtx = {
       traceId,
-      traceparent: tp || `00-${traceId}-${spanId}-01`,
+      traceparent: childTraceparent,
       spanId,
       requestId: ctx?.requestId,
       workspaceId,
@@ -306,30 +368,24 @@ export class ObservabilityService {
     } finally {
       const endedAt = nowIso();
       const durationMs = Math.max(0, Math.round(performance.now() - startPerf));
-      const keep =
-        status === 'error' ||
-        input.alwaysSample ||
-        this.sampleRate >= 1 ||
-        Math.random() < this.sampleRate;
+      const latestCtx = getTraceContext() ?? childCtx;
+      const finalWorkspaceId = input.workspaceId ?? latestCtx.workspaceId ?? workspaceId;
+      const finalActorId = input.actorUserId ?? latestCtx.actorUserId ?? actorUserId;
+      let finalScope = input.scope ?? latestCtx.scope ?? scope;
+      if (finalScope === 'workspace' && !finalWorkspaceId) finalScope = 'operator';
+      if (finalScope === 'actor' && !finalActorId) finalScope = 'operator';
 
-      if (keep) {
-        const latestCtx = getTraceContext() ?? childCtx;
-        const finalWorkspaceId = input.workspaceId ?? latestCtx.workspaceId ?? workspaceId;
-        const finalActorId = input.actorUserId ?? latestCtx.actorUserId ?? actorUserId;
-        let finalScope = input.scope ?? latestCtx.scope ?? scope;
-        if (finalScope === 'workspace' && !finalWorkspaceId) finalScope = 'operator';
-        if (finalScope === 'actor' && !finalActorId) finalScope = 'operator';
-
-        this.enqueueSpan({
+      this.recordSpan(
+        {
           spanId,
           ...(parentSpanId ? { parentSpanId } : {}),
           traceId,
-          ...(tp ? { traceparent: tp } : {}),
+          traceparent: childTraceparent,
           ...(finalWorkspaceId ? { workspaceId: finalWorkspaceId } : {}),
           ...(finalActorId ? { actorUserId: finalActorId } : {}),
           scope: finalScope,
           kind: input.kind,
-          name: sanitizeDiagnosticText(input.name, 160),
+          name: input.name,
           status,
           ...(statusCode !== undefined ? { statusCode } : {}),
           startedAt,
@@ -337,15 +393,36 @@ export class ObservabilityService {
           durationMs,
           ...(errorType ? { errorType } : {}),
           ...(errorMessage ? { errorMessage } : {}),
-          ...(input.attributes ? { attributes: sanitizeMetadata(input.attributes) } : {}),
+          ...(input.attributes ? { attributes: sanitizeSpanAttributes(input.attributes) } : {}),
           isRemoteObserved: Boolean(input.isRemoteObserved),
-        });
-      }
+        },
+        Boolean(input.alwaysSample)
+      );
     }
   }
 
-  recordSpan(span: ObservabilitySpan): void {
-    this.enqueueSpan(span);
+  recordSpan(span: ObservabilitySpan, alwaysSample = false): void {
+    if (!this.repo || this.closed) return;
+    const keep =
+      span.status === 'error' ||
+      alwaysSample ||
+      this.sampleRate >= 1 ||
+      Math.random() < this.sampleRate;
+    if (!keep) return;
+
+    let finalScope = span.scope;
+    if (finalScope === 'workspace' && !span.workspaceId) finalScope = 'operator';
+    if (finalScope === 'actor' && !span.actorUserId) finalScope = 'operator';
+
+    const sanitized: ObservabilitySpan = {
+      ...span,
+      scope: finalScope,
+      name: sanitizeDiagnosticText(span.name, 160),
+      ...(span.errorType ? { errorType: sanitizeDiagnosticText(span.errorType, 120) } : {}),
+      ...(span.errorMessage ? { errorMessage: sanitizeDiagnosticText(span.errorMessage, 400) } : {}),
+      ...(span.attributes ? { attributes: sanitizeSpanAttributes(span.attributes as Record<string, unknown>) } : {}),
+    };
+    this.enqueueSpan(sanitized);
   }
 
   private enqueueLog(record: ObservabilityLogRecord): void {
@@ -406,46 +483,53 @@ export class ObservabilityService {
     }
   }
 
-  async flush(): Promise<void> {
-    if (!this.repo || this.flushing) return;
-    if (this.logQueue.length === 0 && this.spanQueue.length === 0) return;
+  async flush(): Promise<{ persistedLogs: number }> {
+    if (!this.repo) return { persistedLogs: 0 };
+    if (this.flushPromise) return this.flushPromise;
+    if (this.logQueue.length === 0 && this.spanQueue.length === 0) return { persistedLogs: 0 };
 
-    this.flushing = true;
-    try {
-      while (this.logQueue.length > 0 || this.spanQueue.length > 0) {
-        const logBatch = this.logQueue.splice(0, this.batchSize);
-        const spanBatch = this.spanQueue.splice(0, this.batchSize);
+    this.flushPromise = this.runFlushLoop().finally(() => {
+      this.flushPromise = null;
+    });
+    return this.flushPromise;
+  }
 
-        try {
-          if (logBatch.length > 0) {
-            await this.repo.insertLogBatch(logBatch);
-          }
-          if (spanBatch.length > 0) {
-            await this.repo.insertSpanBatch(spanBatch);
-          }
-          this.flushCount += 1;
-          if (this.flushCount % 20 === 0 && this.touchedWorkspaces.size > 0) {
-            const wsList = [...this.touchedWorkspaces];
-            this.touchedWorkspaces.clear();
-            await this.repo.enforceStorageCaps(this.caps, wsList);
-          }
-        } catch (err) {
-          const now = Date.now();
-          if (now - this.lastOutageWarnAt >= 30_000) {
-            this.lastOutageWarnAt = now;
-            console.error(
-              '[observability] Async persistence error (non-blocking):',
-              sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), 300)
-            );
-          }
-          this.droppedLogs += logBatch.length;
-          this.droppedSpans += spanBatch.length;
-          break;
+  private async runFlushLoop(): Promise<{ persistedLogs: number }> {
+    if (!this.repo) return { persistedLogs: 0 };
+    let persistedLogs = 0;
+    while (this.logQueue.length > 0 || this.spanQueue.length > 0) {
+      const logBatch = this.logQueue.splice(0, this.batchSize);
+      const spanBatch = this.spanQueue.splice(0, this.batchSize);
+
+      try {
+        if (logBatch.length > 0) {
+          persistedLogs += await this.repo.insertLogBatch(logBatch);
         }
+        if (spanBatch.length > 0) {
+          await this.repo.insertSpanBatch(spanBatch);
+        }
+        this.flushCount += 1;
+        if (this.flushCount % 20 === 0 && this.touchedWorkspaces.size > 0) {
+          const wsList = [...this.touchedWorkspaces];
+          this.touchedWorkspaces.clear();
+          await this.repo.enforceStorageCaps(this.caps, wsList);
+        }
+      } catch (err) {
+        const now = Date.now();
+        if (now - this.lastOutageWarnAt >= 30_000) {
+          this.lastOutageWarnAt = now;
+          console.error(
+            '[observability] Async persistence error (non-blocking):',
+            sanitizeDiagnosticText(err instanceof Error ? err.message : String(err), 300)
+          );
+        }
+        this.droppedLogs += logBatch.length;
+        this.droppedSpans += spanBatch.length;
+        break;
       }
-    } finally {
-      this.flushing = false;
     }
+    this.lastFlushPersistedLogs = persistedLogs;
+    return { persistedLogs };
   }
 
   async close(): Promise<void> {

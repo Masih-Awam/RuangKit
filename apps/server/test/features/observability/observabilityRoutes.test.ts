@@ -236,8 +236,8 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
       body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
     });
     expect(pullRes.status).toBe(200);
-    const pullJson = (await pullRes.json()) as { available: boolean; fetched: number; ingested: number };
-    expect(pullJson).toMatchObject({ available: true, fetched: 2, ingested: 2 });
+    const pullJson = (await pullRes.json()) as { available: boolean; fetched: number; queued: number; persisted: number; deduplicated: number };
+    expect(pullJson).toMatchObject({ available: true, fetched: 2, queued: 2, persisted: 2, deduplicated: 0 });
 
     await obsSvc.flush();
 
@@ -265,5 +265,78 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
     expect(coreLogs[0].originLabel).toBe('core_event');
     expect(coreLogs[0].occurredAt).toBe('2027-01-01T11:50:00.000Z');
     expect(coreLogs[0].message).toContain('Tuya LAN socket reset by peer');
+
+    // Re-pulling the same Core logs deduplicates without re-inserting
+    const rePullRes = await fetch(`${baseUrl}/api/observability/core-logs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer tok-a',
+        'x-workspace-id': 'ws-a',
+        'Content-Type': 'application/json',
+        traceparent: tp,
+      },
+      body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
+    });
+    const rePullJson = (await rePullRes.json()) as { persisted: number; deduplicated: number };
+    expect(rePullJson.persisted).toBe(0);
+    expect(rePullJson.deduplicated).toBe(2);
+  });
+
+  it('hides global queue stats from summary, keeps actor-private spans hidden from collaborators, and masks Core pull errors', async () => {
+    const sumRes = await fetch(`${baseUrl}/api/observability/summary`, {
+      headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a' },
+    });
+    expect(sumRes.status).toBe(200);
+    const sumJson = (await sumRes.json()) as Record<string, unknown>;
+    expect(sumJson).not.toHaveProperty('droppedLogs');
+    expect(sumJson).not.toHaveProperty('queueDepth');
+
+    // Actor-private span & log for user-a in ws-a
+    const tpActor = createTraceparent();
+    obsSvc.recordSpan({
+      spanId: 'actorspan0000001',
+      traceId: tpActor.split('-')[1],
+      workspaceId: 'ws-a',
+      actorUserId: 'user-a',
+      scope: 'actor',
+      kind: 'auth',
+      name: 'auth.session.refresh',
+      status: 'error',
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      durationMs: 12,
+    });
+    await obsSvc.flush();
+
+    // Collaborator cannot see user-a's actor-private span/trace
+    membershipMap.set('ws-a:user-collab', 'collaborator');
+    const collabTrace = await fetch(`${baseUrl}/api/observability/traces/${tpActor.split('-')[1]}`, {
+      headers: { Authorization: 'Bearer tok-collab', 'x-workspace-id': 'ws-a' },
+    });
+    expect(collabTrace.status).toBe(404);
+
+    // Owner user-a CAN see their own actor-private trace
+    const ownerTrace = await fetch(`${baseUrl}/api/observability/traces/${tpActor.split('-')[1]}`, {
+      headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a' },
+    });
+    expect(ownerTrace.status).toBe(200);
+
+    // Client error route query string is stripped
+    const clientRes = await fetch(`${baseUrl}/api/observability/client-errors`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer tok-a',
+        'x-workspace-id': 'ws-a',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ message: 'route test', route: '/settings?secret=leak_me' }),
+    });
+    expect(clientRes.status).toBe(202);
+    await obsSvc.flush();
+    const logsRes = await fetch(`${baseUrl}/api/observability/logs?source=browser`, {
+      headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a' },
+    });
+    const logsText = await logsRes.text();
+    expect(logsText).not.toContain('leak_me');
   });
 });

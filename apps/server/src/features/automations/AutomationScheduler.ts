@@ -1,4 +1,5 @@
-import { createTraceparent, type AppState, type AutomationRule } from '@ruangkit/contracts';
+import { createTraceparent, extractFullTraceId, extractSpanId, nowIso, type AppState, type AutomationRule } from '@ruangkit/contracts';
+import { recordContextSpan, runWithTraceContext } from '../../infrastructure/observability/ObservabilityContext.ts';
 import { describeDefinitionIssue, validateSchedule } from '../../domain/automationCatalog.ts';
 
 export interface AutomationSchedulerDeps {
@@ -142,7 +143,35 @@ export class AutomationScheduler {
               touched = true;
               try {
                 const traceparent = createTraceparent();
-                current = await this.deps.executeDueRule(current, userId, rule, traceparent);
+                const traceId = extractFullTraceId(traceparent);
+                const spanId = extractSpanId(traceparent);
+                const startedAt = nowIso();
+                const t0 = Date.now();
+                let jobStatus: 'ok' | 'error' = 'ok';
+                try {
+                  current = await runWithTraceContext(
+                    { traceId, traceparent, spanId, workspaceId: userId, scope: 'workspace' },
+                    () => this.deps.executeDueRule(current, userId, rule, traceparent)
+                  );
+                } catch (ruleErr) {
+                  jobStatus = 'error';
+                  throw ruleErr;
+                } finally {
+                  recordContextSpan({
+                    spanId,
+                    traceId,
+                    traceparent,
+                    workspaceId: userId,
+                    scope: 'workspace',
+                    kind: 'job',
+                    name: 'automation.rule.execute',
+                    status: jobStatus,
+                    startedAt,
+                    endedAt: nowIso(),
+                    durationMs: Math.max(0, Date.now() - t0),
+                    attributes: { ruleId: rule.id },
+                  });
+                }
                 await this.deps.setState(userId, current);
               } catch {
                 // A failing rule/workspace must not prevent later rules or workspaces from running.
