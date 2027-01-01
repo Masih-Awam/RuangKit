@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AppState, ClimateIrState, TuyaIrCode } from '@ruangkit/contracts';
 import {
+  ApiProblemError,
   getTuyaIrCommandRequest,
   listTuyaIrCodesRequest,
   listTuyaIrRemotesRequest,
@@ -73,11 +74,20 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
 }) => {
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
   const [remoteStatus, setRemoteStatus] = React.useState<IrRemoteVerificationStatus>('idle');
+  const [codesStatus, setCodesStatus] = React.useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [reloadNonce, setReloadNonce] = React.useState(0);
   const [irCodes, setIrCodes] = React.useState<TuyaIrCode[]>([]);
   const [selectedIrState, setSelectedIrState] = React.useState<ClimateIrState | null>(null);
   const [lastSentLabel, setLastSentLabel] = React.useState<string | null>(null);
   const [dispatchMessage, setDispatchMessage] = React.useState<string | null>(null);
   const [sendingIr, setSendingIr] = React.useState(false);
+  const [unresolvedPlayback, setUnresolvedPlayback] = React.useState<{
+    codeId: string;
+    requestId: string;
+    commandId?: string;
+    targetState: ClimateIrState;
+  } | null>(null);
+  const [refreshingStatus, setRefreshingStatus] = React.useState(false);
   const resolvedHeroSrc = failedSrc === heroImage ? DEFAULT_HERO_IMAGE : heroImage;
   const cardTitle = climateConfig.name || 'Home Climate';
 
@@ -122,10 +132,13 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
   React.useEffect(() => {
     dispatchSeqRef.current += 1;
     setIrCodes([]);
+    setCodesStatus('idle');
     setSelectedIrState(null);
     setLastSentLabel(null);
     setDispatchMessage(null);
     setSendingIr(false);
+    setUnresolvedPlayback(null);
+    setRefreshingStatus(false);
   }, [bindingKey]);
 
   React.useEffect(() => {
@@ -137,16 +150,19 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
       !corePresent
     ) {
       setRemoteStatus('idle');
+      setCodesStatus('idle');
       setIrCodes([]);
       return;
     }
     if (!token) {
       setRemoteStatus('idle');
+      setCodesStatus('idle');
       setIrCodes([]);
       return;
     }
     if (coreStatus && coreStatus !== 'connected') {
       setRemoteStatus('core_unavailable');
+      setCodesStatus('idle');
       setIrCodes([]);
       return;
     }
@@ -154,11 +170,13 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
     const canonicalId = boundCanonicalDeviceId;
     if (!targetCoreId || !canonicalId) {
       setRemoteStatus('idle');
+      setCodesStatus('idle');
       setIrCodes([]);
       return;
     }
     const controller = new AbortController();
     setRemoteStatus('loading');
+    setCodesStatus('idle');
     setIrCodes([]);
     listTuyaIrRemotesRequest(token, targetCoreId, canonicalId, controller.signal)
       .then(async (res) => {
@@ -168,10 +186,12 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
         );
         if (!match) {
           setRemoteStatus('deleted');
+          setCodesStatus('idle');
           setIrCodes([]);
           return;
         }
         setRemoteStatus('verified');
+        setCodesStatus('loading');
         try {
           const codesRes = await listTuyaIrCodesRequest(
             token,
@@ -181,16 +201,19 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
           );
           if (!controller.signal.aborted) {
             setIrCodes(codesRes.codes);
+            setCodesStatus('loaded');
           }
         } catch {
           if (!controller.signal.aborted) {
             setIrCodes([]);
+            setCodesStatus('error');
           }
         }
       })
       .catch(() => {
         if (controller.signal.aborted) return;
         setRemoteStatus('core_unavailable');
+        setCodesStatus('idle');
         setIrCodes([]);
       });
     return () => {
@@ -207,6 +230,7 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
     corePresent,
     coreStatus,
     deviceCompatible,
+    reloadNonce,
     token,
   ]);
 
@@ -218,12 +242,46 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
   const canDispatchIr =
     interactive &&
     !sendingIr &&
+    !unresolvedPlayback &&
     remoteStatus === 'verified' &&
     Boolean(token) &&
     (!boundCore || boundCore.status === 'connected') &&
     Boolean(boundDevice?.online);
 
+  const applyTerminalOutcome = (
+    status: string,
+    targetState: ClimateIrState,
+    codeId: string,
+    requestId: string,
+    commandId?: string,
+    errorText?: string
+  ) => {
+    if (status === 'confirmed') {
+      setUnresolvedPlayback(null);
+      setSelectedIrState(targetState);
+      setLastSentLabel(formatClimateStateLabel(targetState));
+      setDispatchMessage('Sent (unconfirmed IR)');
+    } else if (status === 'failed') {
+      setUnresolvedPlayback(null);
+      setDispatchMessage(`Dispatch failed${errorText ? `: ${errorText}` : ''}`);
+    } else if (status === 'timeout') {
+      setUnresolvedPlayback(null);
+      setDispatchMessage('Dispatch timed out — last state unchanged');
+    } else {
+      setUnresolvedPlayback({ codeId, requestId, commandId, targetState });
+      setDispatchMessage(
+        status === 'unknown'
+          ? 'Outcome unknown — use Refresh status or Acknowledge before another command.'
+          : 'Command still pending — use Refresh status before another command.'
+      );
+    }
+  };
+
   const handleDispatchIrCode = async (targetState: ClimateIrState, code: TuyaIrCode) => {
+    if (unresolvedPlayback) {
+      setDispatchMessage('Resolve or acknowledge the pending/unknown command first; no request was sent.');
+      return;
+    }
     const targetCoreId = boundCanonicalCoreId || climateConfig.coreId || boundDeviceCoreId || '';
     if (
       !token ||
@@ -249,31 +307,72 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
       ) {
         await new Promise((resolve) => setTimeout(resolve, 400));
         if (seq !== dispatchSeqRef.current) return;
-        command = await getTuyaIrCommandRequest(token, targetCoreId, command.id);
+        try {
+          command = await getTuyaIrCommandRequest(token, targetCoreId, command.id);
+        } catch {
+          if (seq !== dispatchSeqRef.current) return;
+          setUnresolvedPlayback({
+            codeId: code.id,
+            requestId: command.requestId ?? requestId,
+            commandId: command.id,
+            targetState,
+          });
+          setDispatchMessage('Status check failed — use Refresh status; no automatic resend.');
+          return;
+        }
         if (seq !== dispatchSeqRef.current) return;
       }
-      if (command.status === 'confirmed') {
-        setSelectedIrState(targetState);
-        setLastSentLabel(formatClimateStateLabel(targetState));
-        setDispatchMessage('Sent (unconfirmed IR)');
-      } else if (command.status === 'failed') {
-        setDispatchMessage(
-          `Dispatch failed${command.error ? `: ${command.error}` : ''}`
-        );
-      } else if (command.status === 'timeout') {
-        setDispatchMessage('Dispatch timed out — last state unchanged');
-      } else if (command.status === 'unknown') {
-        setDispatchMessage('Outcome unknown — check blaster');
-      } else {
-        setDispatchMessage('Sending pending — outcome unconfirmed');
-      }
+      applyTerminalOutcome(
+        command.status,
+        targetState,
+        code.id,
+        command.requestId ?? requestId,
+        command.id,
+        command.error
+      );
     } catch (err) {
       if (seq !== dispatchSeqRef.current) return;
-      setDispatchMessage(
-        err instanceof Error ? `Dispatch failed: ${err.message}` : 'Dispatch failed'
-      );
+      const definiteRejection =
+        err instanceof ApiProblemError &&
+        err.problem.status >= 400 &&
+        err.problem.status < 500;
+      if (definiteRejection) {
+        setDispatchMessage(`Dispatch failed: ${err.message}`);
+      } else {
+        setUnresolvedPlayback({ codeId: code.id, requestId, targetState });
+        setDispatchMessage(
+          `Outcome unknown — Core may have accepted request (${err instanceof Error ? err.message : 'network error'}).`
+        );
+      }
     } finally {
       if (seq === dispatchSeqRef.current) setSendingIr(false);
+    }
+  };
+
+  const handleRefreshPlaybackStatus = async () => {
+    const targetCoreId = boundCanonicalCoreId || climateConfig.coreId || boundDeviceCoreId || '';
+    if (!token || !targetCoreId || !unresolvedPlayback?.commandId || refreshingStatus) return;
+    setRefreshingStatus(true);
+    try {
+      const command = await getTuyaIrCommandRequest(
+        token,
+        targetCoreId,
+        unresolvedPlayback.commandId
+      );
+      applyTerminalOutcome(
+        command.status,
+        unresolvedPlayback.targetState,
+        unresolvedPlayback.codeId,
+        unresolvedPlayback.requestId,
+        command.id,
+        command.error
+      );
+    } catch (err) {
+      setDispatchMessage(
+        `Refresh failed: ${err instanceof Error ? err.message : 'command status still unknown'}`
+      );
+    } finally {
+      setRefreshingStatus(false);
     }
   };
 
@@ -570,6 +669,44 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
                     {dispatchMessage ?? ''}
                   </div>
                 )}
+
+                {unresolvedPlayback && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+                    {unresolvedPlayback.commandId && (
+                      <button
+                        type="button"
+                        disabled={refreshingStatus}
+                        onClick={() => void handleRefreshPlaybackStatus()}
+                        className="px-2 py-0.5 rounded-full bg-warning-bg text-warning text-[10px] font-semibold"
+                      >
+                        {refreshingStatus ? 'Refreshing…' : 'Refresh status'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnresolvedPlayback(null);
+                        setDispatchMessage('Unresolved outcome acknowledged.');
+                      }}
+                      className="px-2 py-0.5 rounded-full bg-surface border border-border-strong text-ink text-[10px] font-semibold"
+                    >
+                      Acknowledge
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : climateConfig.sourceKind === 'ir' && codesStatus === 'loading' ? (
+              <div>Loading AC mappings…</div>
+            ) : climateConfig.sourceKind === 'ir' && codesStatus === 'error' ? (
+              <div className="flex flex-wrap items-center justify-center gap-2 text-warning">
+                <span>Failed to load AC mappings</span>
+                <button
+                  type="button"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className="px-2 py-0.5 rounded-full bg-surface border border-border-strong text-ink text-[10px] font-semibold"
+                >
+                  Retry
+                </button>
               </div>
             ) : (
               <div>
