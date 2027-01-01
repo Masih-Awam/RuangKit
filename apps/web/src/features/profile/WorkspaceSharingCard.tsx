@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, MailPlus, RefreshCw, Shield, Trash2, Users } from 'lucide-react';
+import { AlertTriangle, Check, Copy, MailPlus, RefreshCw, RotateCcw, Shield, Trash2, Users } from 'lucide-react';
 import type {
   WorkspaceAccessRole,
   WorkspaceInvitationInfo,
@@ -22,6 +22,7 @@ interface WorkspaceSharingCardProps {
   pendingInvitations: WorkspaceInvitationInfo[];
   onSwitchWorkspace: (workspaceId: string) => void;
   onRefreshWorkspaces: () => Promise<void>;
+  onResetWorkspace?: () => void;
   onNotifyError: (title: string, message?: string) => void;
 }
 
@@ -32,6 +33,7 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
   pendingInvitations,
   onSwitchWorkspace,
   onRefreshWorkspaces,
+  onResetWorkspace,
   onNotifyError,
 }) => {
   const [members, setMembers] = useState<WorkspaceMemberInfo[]>([]);
@@ -333,6 +335,37 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
           ))}
         </div>
       </div>
+
+      {role === 'owner' && onResetWorkspace && (
+        <div className="pt-3 border-t border-error-border/60">
+          <div className="rounded-2xl border border-error-border bg-error-bg/50 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-error">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Danger Zone
+              </div>
+              <p className="text-xs text-ink-muted">
+                Reset only this active workspace&apos;s devices, rooms, groups, and automations. Your Nexus account and other workspaces are unaffected.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Reset this active workspace? This permanently removes its devices, rooms, groups, and automations. Other workspaces and your Nexus account will not be affected.'
+                  )
+                ) {
+                  onResetWorkspace();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-error-solid text-on-error text-xs font-semibold shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Workspace
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

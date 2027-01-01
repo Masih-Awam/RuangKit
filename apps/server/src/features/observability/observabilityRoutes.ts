@@ -202,11 +202,13 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
       if (traceId && typeof deps.observabilityRepo.getTraceDetail === 'function') {
         try {
           const detail = await deps.observabilityRepo.getTraceDetail(access, traceId);
-          verifiedWorkspaceTrace =
-            detail.spans.some((s) => s.scope === 'workspace' && s.workspaceId === access.workspaceId) ||
-            detail.logs.some(
-              (l) => l.scope === 'workspace' && l.workspaceId === access.workspaceId && l.originLabel !== 'browser_untrusted'
-            );
+          verifiedWorkspaceTrace = Boolean(
+            detail &&
+              (detail.spans.some((s) => s.scope === 'workspace' && s.workspaceId === access.workspaceId) ||
+                detail.logs.some(
+                  (l) => l.scope === 'workspace' && l.workspaceId === access.workspaceId && l.originLabel !== 'browser_untrusted'
+                ))
+          );
         } catch {
           verifiedWorkspaceTrace = false;
         }

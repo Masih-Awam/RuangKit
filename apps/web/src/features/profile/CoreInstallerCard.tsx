@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Download, RefreshCw, Terminal } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, RefreshCw, Terminal } from 'lucide-react';
 import { getSafeDownloadUrl } from '../../shared/utils/secureUrls.ts';
 import { Skeleton } from '../../shared/ui/Skeleton.tsx';
 
@@ -48,7 +48,10 @@ function formatSizeMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export const CoreInstallerCard: React.FC = () => {
+const OFFICIAL_CORE_RELEASE_URL = 'https://github.com/Masih-Awam/RuangKit/releases/tag/v1.3.0-rc.1';
+
+export const CoreInstallerCard: React.FC<{ defaultExpanded?: boolean }> = ({ defaultExpanded = true }) => {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [selectedOS, setSelectedOS] = useState<TargetOS>(detectInitialOS);
   const [manifest, setManifest] = useState<CoreInstallerManifest | null>(null);
   const [loading, setLoading] = useState(true);
@@ -135,52 +138,69 @@ export const CoreInstallerCard: React.FC = () => {
   return (
     <section className="rk-card p-5 sm:p-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex items-center gap-3 min-w-0 text-left group"
+        >
           <div className="w-9 h-9 rounded-full bg-success-bg text-success flex items-center justify-center shrink-0">
             <Terminal className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-ink truncate">
-              Core Installer
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-base font-semibold text-ink truncate">
+                Core Installer
+              </h2>
+              {expanded ? (
+                <ChevronDown className="w-4 h-4 text-ink-muted shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-ink-muted shrink-0" />
+              )}
+            </div>
             <p className="text-xs text-ink-muted truncate">
-              {manifest ? `v${manifest.version}` : 'v1.3.0'} · Auto-generates Auth Token · Opens TUI
+              {manifest ? `v${manifest.version}` : 'v1.3.0'} · Official release &amp; script setup
             </p>
           </div>
-        </div>
+        </button>
 
-        <div
-          role="tablist"
-          aria-label="Target operating system"
-          className="inline-flex items-center rounded-full bg-secondary p-1 gap-0.5 max-w-full overflow-x-auto no-scrollbar"
-        >
-          {(
-            [
-              { id: 'windows', label: 'Windows' },
-              { id: 'darwin', label: 'macOS' },
-              { id: 'linux', label: 'Linux' },
-            ] as const
-          ).map((tab) => {
-            const active = selectedOS === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSelectedOS(tab.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${
-                  active
-                    ? 'bg-selected text-ink ring-1 ring-selected-border'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        {expanded && (
+          <div
+            role="tablist"
+            aria-label="Target operating system"
+            className="inline-flex items-center rounded-full bg-secondary p-1 gap-0.5 max-w-full overflow-x-auto no-scrollbar"
+          >
+            {(
+              [
+                { id: 'windows', label: 'Windows' },
+                { id: 'darwin', label: 'macOS' },
+                { id: 'linux', label: 'Linux' },
+              ] as const
+            ).map((tab) => {
+              const active = selectedOS === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedOS(tab.id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${
+                    active
+                      ? 'bg-selected text-ink ring-1 ring-selected-border'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
+
+      {expanded && (
+        <>
 
       {error && (
         <div className="flex items-center justify-between gap-3 rounded-2xl bg-error-bg px-3.5 py-2.5 text-xs text-error">
@@ -296,11 +316,19 @@ export const CoreInstallerCard: React.FC = () => {
           <span className="text-ink-muted"> · Z2M, Mosquitto, Service</span>
         </div>
         <div className="min-w-0 truncate">
-          <span className="font-semibold text-ink">Reveal Token</span>
-          <span className="text-ink-muted"> · </span>
-          <span className="font-mono text-ink-muted">env get --reveal</span>
+          <a
+            href={OFFICIAL_CORE_RELEASE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-semibold text-accent hover:underline"
+          >
+            <ExternalLink className="w-3 h-3 shrink-0" />
+            <span>Official Release (v1.3.0-rc.1)</span>
+          </a>
         </div>
       </div>
+        </>
+      )}
     </section>
   );
 };

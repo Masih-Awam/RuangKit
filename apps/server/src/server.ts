@@ -395,8 +395,9 @@ export async function startServer() {
 
   const openApiSpec = buildCloudOpenApiSpec();
   const gcsPublisher = new GcsInstallerPublisher({ workspaceRoot });
+  const explicitAssetBase = process.env.CORE_INSTALLER_ASSET_BASE_URL?.trim() || '';
   const coreInstaller = new CoreInstallerService(workspaceRoot, {
-    publicAssetBaseUrl: gcsPublisher.getPublicBaseUrl(),
+    publicAssetBaseUrl: explicitAssetBase || (gcsPublisher.hasServiceAccount() ? gcsPublisher.getPublicBaseUrl() : ''),
   });
   if (gcsPublisher.hasServiceAccount()) {
     void gcsPublisher

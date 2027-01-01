@@ -196,7 +196,7 @@ export default function App() {
   }, [theme]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [settingsSection, setSettingsSection] = useState<'general' | 'observability'>('general');
+  const [settingsSection, setSettingsSection] = useState<'account' | 'workspace' | 'connections' | 'observability'>('account');
   const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string | 'all'>('all');
   const [customizeMode, setCustomizeMode] = useState(false);
@@ -582,25 +582,53 @@ export default function App() {
 
               {activeTab === 'profile' && (
                 <div className="space-y-4">
-                  <div className="inline-flex rounded-full bg-surface rk-pill-shadow p-1 border border-border">
-                    <button
-                      type="button"
-                      onClick={() => setSettingsSection('general')}
-                      className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                        settingsSection === 'general' ? 'bg-selected text-accent ring-1 ring-selected-border' : 'text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      General &amp; Workspace
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSettingsSection('observability')}
-                      className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
-                        settingsSection === 'observability' ? 'bg-selected text-accent ring-1 ring-selected-border' : 'text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      Observability
-                    </button>
+                  <div
+                    role="tablist"
+                    aria-label="Settings sections"
+                    className="inline-flex flex-wrap rounded-full bg-surface rk-pill-shadow p-1 border border-border gap-0.5 max-w-full"
+                    onKeyDown={(e) => {
+                      const order = ['account', 'workspace', 'connections', 'observability'] as const;
+                      const idx = order.indexOf(settingsSection);
+                      if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        setSettingsSection(order[(idx + 1) % order.length]);
+                      } else if (e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        setSettingsSection(order[(idx - 1 + order.length) % order.length]);
+                      } else if (e.key === 'Home') {
+                        e.preventDefault();
+                        setSettingsSection(order[0]);
+                      } else if (e.key === 'End') {
+                        e.preventDefault();
+                        setSettingsSection(order[order.length - 1]);
+                      }
+                    }}
+                  >
+                    {(
+                      [
+                        { id: 'account', label: 'Account' },
+                        { id: 'workspace', label: 'Workspace' },
+                        { id: 'connections', label: 'Connections' },
+                        { id: 'observability', label: 'Observability' },
+                      ] as const
+                    ).map((tab) => {
+                      const active = settingsSection === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          tabIndex={active ? 0 : -1}
+                          onClick={() => setSettingsSection(tab.id)}
+                          className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                            active ? 'bg-selected text-accent ring-1 ring-selected-border' : 'text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {settingsSection === 'observability' ? (
@@ -613,18 +641,19 @@ export default function App() {
                     />
                   ) : (
                     <ProfileSettingsView
+                      section={settingsSection}
                       state={state}
                       user={user}
                       token={token ?? ''}
+                      theme={theme}
+                      onChangeTheme={setTheme}
                       workspaces={workspaces}
                       activeWorkspaceId={activeWorkspaceId}
                       pendingInvitations={pendingInvitations}
                       onSwitchWorkspace={workspaceActions.switchWorkspace}
                       onRefreshWorkspaces={workspaceActions.refreshWorkspaces}
-                      onUpdateProfile={actions.updateProfile}
-                      onAddMember={actions.addMember}
-                      onRemoveMember={actions.removeMember}
                       onOpenMqttConnect={openMqttModal}
+                      onOpenAddCore={openAddCoreModal}
                       onOpenCoreConnect={openEditCoreModal}
                       onSyncCore={actions.syncCore}
                       onRemoveCore={actions.removeCore}

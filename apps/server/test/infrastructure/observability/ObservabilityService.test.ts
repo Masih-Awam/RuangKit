@@ -308,7 +308,7 @@ describe('ObservabilityService', () => {
       coreId: 'c1',
       timestamp: now,
       level: 'error',
-      module: 'tuya_local',
+      module: 'tuya_local' as unknown as 'tuya-local',
       message: 'code=timeout stage=dps message=failed dps={"1":true,"20":220} payload={"secret":"abc"}',
       traceparent: '',
     });
@@ -390,7 +390,7 @@ describe('ObservabilityService', () => {
 
     const seenHeaders: string[] = [];
     const origFetch = globalThis.fetch;
-    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const hdrs = init?.headers as Record<string, string> | undefined;
       if (hdrs?.traceparent) seenHeaders.push(hdrs.traceparent);
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
