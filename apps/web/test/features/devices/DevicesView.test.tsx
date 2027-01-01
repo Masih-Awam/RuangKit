@@ -199,10 +199,12 @@ describe('src/components/views/DevicesView', () => {
     expect(onToggleFavorite).toHaveBeenCalledWith('d-light');
 
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Ceiling Light' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Ceiling Light' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove Ceiling Light' }));
     expect(onDeleteDevice).not.toHaveBeenCalled();
     confirmSpy.mockReturnValue(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Ceiling Light' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Ceiling Light' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove Ceiling Light' }));
     expect(onDeleteDevice).toHaveBeenCalledWith('d-light');
 
     const slider = screen.getByRole('slider', { name: 'Ceiling Light level' });

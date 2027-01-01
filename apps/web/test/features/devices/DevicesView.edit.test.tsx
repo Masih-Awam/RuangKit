@@ -44,7 +44,8 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     const device = dev({ commandTopic: 'home/lamp/set', commandMapping: { power: 'state', level: 'brightness' } });
     const { rerender } = view([device], onEditDevice, null, onSetDeviceLevel);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Hall Lamp' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Hall Lamp' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit Hall Lamp' }));
     const dialog = screen.getByRole('dialog', { name: 'Edit device' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByLabelText('Device name')).toHaveValue('Hall Lamp');
@@ -55,7 +56,8 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     expect(screen.queryByRole('dialog', { name: 'Edit device' })).toBeNull();
     expect(onEditDevice).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Hall Lamp' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Hall Lamp' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit Hall Lamp' }));
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Renamed Lamp' } });
     fireEvent.click(screen.getByRole('combobox', { name: 'Device room' }));
     fireEvent.click(screen.getByRole('option', { name: 'Kitchen' }));
@@ -81,7 +83,8 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     const onEditDevice = vi.fn(() => TRACE);
     const device = dev();
     const { rerender } = view([device], onEditDevice, null);
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Hall Lamp' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Hall Lamp' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit Hall Lamp' }));
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Room Changed Lamp' } });
     fireEvent.click(screen.getByRole('combobox', { name: 'Device room' }));
     fireEvent.click(screen.getByRole('option', { name: 'Kitchen' }));
@@ -141,7 +144,32 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     expect(screen.queryByRole('switch', { name: 'Toggle Empty Caps' })).toBeNull();
     expect(screen.queryByRole('switch', { name: 'Toggle Read-only Sensor' })).toBeNull();
     expect(screen.getByText('Awaiting telemetry')).toBeInTheDocument();
-    expect(screen.getByText('co2: 500 · watt: 0')).toBeInTheDocument();
+    expect(screen.getByText('500 ppm')).toBeInTheDocument();
+  });
+
+  it('renders capability-specific Ready state for Local IR remotes instead of generic Off', () => {
+    const irDevice = dev({
+      id: 'd-ir',
+      name: 'IR AC Rumah',
+      category: 'climate',
+      protocol: 'tuya_local',
+      isOn: false,
+      online: true,
+      wattage: 0,
+      tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+      tuyaMode: 'local',
+      tuyaIrProfile: 'wifi_system_dp201_202_v1',
+      coreId: 'core-1',
+      tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+      tuyaCanonicalCoreId: 'core-1',
+      capabilities: [],
+    });
+    view([irDevice]);
+    expect(screen.getByText('IR Blaster')).toBeInTheDocument();
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Manage Local IR for IR AC Rumah' })).toBeEnabled();
+    expect(screen.queryByText('Off')).toBeNull();
+    expect(screen.queryByText('watt: 0')).toBeNull();
   });
 
   function onSetLevelCalls(fn: ReturnType<typeof vi.fn>): unknown[][] {

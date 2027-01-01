@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, Cpu, Radio, Wifi, X } from 'lucide-react';
 import {
   isDeviceRemoved,
@@ -7,9 +7,11 @@ import {
   type TuyaLocalVersion,
   type TuyaRegion,
 } from '@ruangkit/contracts';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import { Select } from '../../shared/ui/Select.tsx';
 import { TuyaCloudPanel, TuyaLocalPanel } from './TuyaProvisionPanels.tsx';
 import { RemovedDevicesPanel } from './RemovedDevicesPanel.tsx';
+import { MqttProvisionForm } from './MqttProvisionForm.tsx';
 import {
   DISCOVERY_TIMEOUT_MS,
   formatDiscoveryOutcome,
@@ -170,12 +172,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         prev && state.cores.some((core) => core.id === prev) ? prev : state.activeCoreId
       );
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, state.rooms, state.cores, state.activeCoreId, state.tuyaStatus?.region]);
+  }, [open, state.rooms, state.cores, state.activeCoreId, state.tuyaStatus?.region]);
 
   const pendingSubmittedAt =
     submission.kind === 'pending' ? submission.submittedAt : null;
@@ -242,6 +239,26 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       device.protocol === 'tuya_cloud' &&
       (!resolvedCoreId || device.coreId === resolvedCoreId || !device.coreId)
   ).length;
+  const tuyaInventoryMatches = useMemo(() => {
+    const matches: Record<
+      string,
+      { name: string; category: DeviceCategory; hasCloudKey: boolean; alreadyLocal: boolean }
+    > = {};
+    for (const device of state.devices) {
+      if (!device.tuyaDeviceId) continue;
+      if (resolvedCoreId && device.coreId && device.coreId !== resolvedCoreId) continue;
+      const isCloud = device.protocol === 'tuya_cloud' || device.tuyaMode === 'cloud';
+      const isLocal = device.protocol === 'tuya_local' || device.tuyaMode === 'local';
+      const prev = matches[device.tuyaDeviceId];
+      matches[device.tuyaDeviceId] = {
+        name: isCloud || !prev ? device.name : prev.name,
+        category: isCloud || !prev ? device.category : prev.category,
+        hasCloudKey: Boolean(prev?.hasCloudKey || isCloud),
+        alreadyLocal: Boolean(prev?.alreadyLocal || isLocal),
+      };
+    }
+    return matches;
+  }, [resolvedCoreId, state.devices]);
 
   useEffect(() => {
     if (!open || submission.kind !== 'pending' || !commandResult) return;
@@ -264,6 +281,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       return;
     }
 
+    if (pending.action === 'tuya:local:connect' || pending.action === 'device:provision') {
+      setSubmission({ kind: 'idle' });
+      onClose();
+      return;
+    }
+
     if (pending.action === 'tuya:local:discover') setDiscoveryShown(true);
     let message = 'Request confirmed.';
     switch (pending.action) {
@@ -273,9 +296,6 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         message = outcome.message;
         break;
       }
-      case 'tuya:local:connect':
-        message = `Connected ${pending.meta?.name || pending.meta?.deviceId || 'Tuya Local device'}.`;
-        break;
       case 'tuya:cloud:configure':
         message = `Tuya Cloud configured. ${tuyaCloudCount} device${tuyaCloudCount === 1 ? '' : 's'} available.`;
         break;
@@ -287,12 +307,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         message = `Pairing window open for ${seconds} seconds. Keep the device in pairing mode.`;
         break;
       }
-      case 'device:provision':
-        message = `Added ${pending.meta?.name || 'device'}.`;
-        break;
     }
     setSubmission({ kind: 'result', tone: 'success', message });
-  }, [commandResult, open, selectedCore?.zigbeePermitJoinSeconds, submission, tuyaCloudCount]);
+  }, [commandResult, discoveredLan.length, discoveryDiagnostics, onClose, open, selectedCore?.zigbeePermitJoinSeconds, submission, tuyaCloudCount]);
 
   if (!open) return null;
 
@@ -346,6 +363,13 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     if (device.id) setLocalDeviceId(device.id);
     setLocalIp(device.ip);
     if (device.version) setLocalVersion(device.version);
+    const match = device.id ? tuyaInventoryMatches[device.id] : undefined;
+    if (match && !name.trim()) {
+      setName(match.name);
+    }
+    if (cloudConfigured && match?.hasCloudKey && !localKey.trim()) {
+      setImportCloudKey(true);
+    }
     setError('');
   };
 
@@ -457,17 +481,13 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Add Device"
-      onClick={onClose}
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      closeDisabled={pending}
+      ariaLabel="Add Device"
     >
-      <div
-        className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border">
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <h2 className="text-base font-semibold text-ink">Add Device</h2>
           <button
@@ -578,6 +598,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               discoveryShown={discoveryShown}
               discoveredLan={discoveredLan}
               discoveryDiagnostics={discoveryDiagnostics}
+              inventoryMatches={tuyaInventoryMatches}
+              scanning={pending && submission.action === 'tuya:local:discover'}
               subnetOverride={discoverySubnet}
               setSubnetOverride={setDiscoverySubnet}
               forceScan={discoveryForceScan}
@@ -671,88 +693,27 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           )}
 
           {selectedCore && !prerequisite && integration === 'mqtt' && (
-            <form onSubmit={handleMqttSubmit} className="space-y-3" noValidate>
-              <input
-                type="text"
-                aria-label="Device name"
-                aria-invalid={Boolean(error)}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Device name"
-                className={`${fieldCls} ${error ? 'border-error' : ''}`}
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <Select
-                  ariaLabel="Room"
-                  value={roomId}
-                  onChange={setRoomId}
-                  options={[
-                    { value: '', label: 'Unassigned' },
-                    ...state.rooms.map((room) => ({ value: room.id, label: room.name })),
-                  ]}
-                />
-                <Select
-                  ariaLabel="Category"
-                  value={category}
-                  onChange={(next) => setCategory(next as DeviceCategory)}
-                  options={[
-                    { value: 'switches', label: 'Switch' },
-                    { value: 'meters', label: 'Meter' },
-                    { value: 'sensors', label: 'Sensor' },
-                    { value: 'lighting', label: 'Light' },
-                    { value: 'climate', label: 'Climate' },
-                  ]}
-                />
-              </div>
-
-              <details className="rounded-2xl bg-surface-subtle p-3">
-                <summary className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink select-none">
-                  Advanced MQTT topics (optional)
-                </summary>
-                <div className="mt-2.5 space-y-2">
-                  <input
-                    type="text"
-                    value={mqttTopic}
-                    onChange={(e) => setMqttTopic(e.target.value)}
-                    placeholder="Telemetry topic (optional)"
-                    className={`${fieldCls} font-mono bg-surface`}
-                  />
-                  <input
-                    type="text"
-                    value={commandTopic}
-                    onChange={(e) => setCommandTopic(e.target.value)}
-                    placeholder="Command topic (optional)"
-                    className={`${fieldCls} font-mono bg-surface`}
-                  />
-                  <label className="flex items-center gap-2 text-[11px] text-ink-muted">
-                    <input
-                      type="checkbox"
-                      checked={powerContract}
-                      onChange={(e) => setPowerContract(e.target.checked)}
-                      aria-label="Enable power switch command"
-                    />
-                    Enable power switch command (key: state)
-                  </label>
-                  <input
-                    type="text"
-                    value={levelCommandKey}
-                    onChange={(e) => setLevelCommandKey(e.target.value)}
-                    placeholder="Level key (optional, e.g. brightness)"
-                    aria-label="Level command key"
-                    className={`${fieldCls} font-mono bg-surface`}
-                  />
-                </div>
-              </details>
-
-              <button
-                type="submit"
-                disabled={pending}
-                className="w-full py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
-              >
-                Add MQTT Device
-              </button>
-            </form>
+            <MqttProvisionForm
+              name={name}
+              setName={setName}
+              roomId={roomId}
+              setRoomId={setRoomId}
+              rooms={state.rooms}
+              category={category}
+              setCategory={setCategory}
+              mqttTopic={mqttTopic}
+              setMqttTopic={setMqttTopic}
+              commandTopic={commandTopic}
+              setCommandTopic={setCommandTopic}
+              powerContract={powerContract}
+              setPowerContract={setPowerContract}
+              levelCommandKey={levelCommandKey}
+              setLevelCommandKey={setLevelCommandKey}
+              hasError={Boolean(error)}
+              pending={pending}
+              fieldCls={fieldCls}
+              onSubmit={handleMqttSubmit}
+            />
           )}
 
           {error && (
@@ -786,13 +747,14 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-border bg-surface flex justify-end">
           <button
             type="button"
+            disabled={pending}
             onClick={onClose}
-            className="px-4 py-2 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
+            className="px-4 py-2 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold disabled:opacity-50"
           >
             Close
           </button>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };
