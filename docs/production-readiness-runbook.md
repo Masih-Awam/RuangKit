@@ -8,7 +8,7 @@
 | Artifact | Source / Workflow | Registry / Asset Placeholder (Unpublished) | Notes |
 | --- | --- | --- | --- |
 | Cloud App (`ruangkit-server`) | `Dockerfile` via `.github/workflows/release-server.yml` (`workflow_dispatch`) | `ghcr.io/farismnrr/ruangkit-server:<app_version>` (`@sha256:<digest>`) | Independent App lifecycle. Non-root `node` (`uid 1000`), `apk upgrade`, `postgresql17-client`, compiled JS/web, `npm prune --omit=dev`. |
-| RuangKitCore Native Binaries | `.github/workflows/release-core.yml` (`workflow_dispatch`) | GitHub Release `<core_version>` + `.sha256` + Ed25519 signature | Independent Core lifecycle (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, Windows/macOS). Signed with `CORE_SIGNING_KEY`. **Immutable release policy:** never re-run `release-core.yml` against an already-published tag (`gh release upload --clobber` must not overwrite released assets). |
+| RuangKitCore Native Binaries | `.github/workflows/release-core.yml` (`workflow_dispatch`) | GitHub Release `<core_version>`: `ruangkit-core-linux-amd64`, `ruangkit-core-linux-arm64`, `SHA256SUMS`, `SHA256SUMS.sig` | Independent Core lifecycle (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, Windows/macOS, `.deb`, `install.sh`/`install.ps1`). Signed with `CORE_SIGNING_KEY` (base64 Ed25519 signature in `SHA256SUMS.sig`). **Immutable release policy:** never re-run `release-core.yml` against an already-published tag (`gh release upload --clobber` must not overwrite released assets). |
 | RuangKitCore Container (Optional) | `ruangkit-core/Dockerfile` (`runtime`, `mosquitto`, `zigbee2mqtt`) | `ruangkit-core/docker-compose.yml` / `docker-compose.usb.yml` | Independent from App compose; not required for Cloud App + local native Core E2E. |
 | PostgreSQL + TimescaleDB | Upstream pinned image | `timescale/timescaledb:2.18.2-pg17` | Private bridge network only (`docker-compose.prod.yml`). |
 
@@ -19,7 +19,7 @@
   - **Per-Core Broker ACL Isolation:** Configure broker ACLs so each Core `<coreKey>` can only publish `ruangkit/v1/cores/<coreKey>/telemetry`, `ruangkit/v1/cores/<coreKey>/state`, `ruangkit/v1/cores/<coreKey>/ack` and subscribe to `ruangkit/v1/cores/<coreKey>/cmd`. Cloud App subscribes via `$share/<clientGroup>/ruangkit/v1/cores/+/(telemetry|state|ack)` and publishes HMAC-SHA256-signed downlinks (shared `CLOUD_MQTT_COMMAND_KEY`, `>= 32` bytes) to `ruangkit/v1/cores/<coreKey>/cmd`. No inbound LAN port forwarding is required.
   - **Capability Scope (`cloud-mqtt` vs Direct HTTP):**
     - Supported over `cloud-mqtt` (cross-NAT): `cloud-mqtt:configure`, `cloud-mqtt:sync`, `core:add`/`core:configure`/`core:remove` (`coreKey` only), `mqtt:publish`, `mcu:pin:set`, `device:toggle`/`device:level`, `zigbee:permit-join`, `tuya:local:discover`/`tuya:local:connect`, `tuya:cloud:configure`/`tuya:cloud:sync`/`tuya:cloud:refresh`, `scene:run`, `automation:test`, dashboard selected hourly history, and reboot/reconnect.
-    - Direct HTTP-only (not proxied over `cloud-mqtt`): `/api/cores/:coreId/db`, `/api/cores/:coreId/console`, and `/api/cores/:coreId/tuya/ir/*` (IR learn/send/export/import). These require `http`/`hybrid` mode (public HTTPS Core URL + `CORE_AUTH_TOKEN` authenticating App-to-Core), or local verification directly against Core's `http://127.0.0.1:8080/api/v1/tuya/local/ir/*`.
+    - Direct HTTP-only (not proxied over `cloud-mqtt`): `/api/cores/:coreId/db`, `/api/cores/:coreId/console`, and `/api/cores/:coreId/tuya/ir/*` (IR learn/send/export/import). These require `http`/`hybrid` mode (public HTTPS Core URL + `CORE_AUTH_TOKEN` authenticating App-to-Core); local IR verification directly against `127.0.0.1:8080` is not Cloud dashboard E2E.
 - **Direct HTTP Mode (`http` / `hybrid`):**
   - `CORE_AUTH_TOKEN` (`Authorization: Bearer <token>`) authenticates **App-to-Core** requests (`RuangKitCoreClient` → Core `/api/v1/*`), NOT Core-to-App. Because Cloud App enforces SSRF protection blocking private/LAN IPs, `http`/`hybrid` mode requires Core to be exposed via a public HTTPS domain.
 
@@ -52,9 +52,9 @@
 
 ## 5. Artifact-Only Deployment, Backup & Rollback
 
-1. **Publish Candidates (Owner Approval Required):**
-   - App: Dispatch `.github/workflows/release-server.yml` (`ref: dev`, `version_tag: vX.Y.Z-rc.1`, `publish_ghcr: true`).
-   - Core (independent version): Tag and dispatch `.github/workflows/release-core.yml` (`release_tag: vA.B.C`).
+1. **Publish Candidates (Owner Approval Required, Targeting Reviewed `main` SHA):**
+   - App: Dispatch `.github/workflows/release-server.yml` (`ref: <reviewed_main_sha>`, `version_tag: vX.Y.Z-rc.1`, `publish_ghcr: true`).
+   - Core (independent version): Tag the reviewed `main` SHA and dispatch `.github/workflows/release-core.yml` (`release_tag: vA.B.C`).
 2. **Pull & Configure App (No Source Checkout):**
    - Extract `ruangkit-app-ops-<app_version>.tar.gz` (verify `sha256sum -c ruangkit-app-ops-<app_version>.tar.gz.sha256`) and create `.env`:
      - `RUANGKIT_SERVER_IMAGE=ghcr.io/farismnrr/ruangkit-server@sha256:<digest>`
@@ -89,13 +89,15 @@
 
 ## 7. Owner Real-Device E2E Handoff Checklist
 
-Execute against published candidate artifacts and disposable data (never commit real secrets). Note: Cloud verification exercised debug GNU `x86_64` Core startup; release musl `amd64`/`arm64` binaries are verified during the approved `release-core.yml` run.
+Execute against published candidate artifacts and disposable data (never commit real secrets). Note: Cloud verification exercised debug GNU `x86_64` Core startup; `release-core.yml` builds musl `amd64`/`arm64` binaries without smoke-running them on the runners, so verify `--version` and `serve` `/health` on the released binaries during the approved release gate.
 
 ### Local Native Core Artifact Setup (No Source Checkout)
-1. Download the official GitHub Release `<core_version>` asset (`ruangkit-core-linux-x86_64-musl` or `ruangkit-core-linux-aarch64-musl`), `.sha256`, and `.sig`.
-2. Verify checksum (`sha256sum -c ruangkit-core-<target>.sha256`) and Ed25519 signature against `CORE_SIGNING_PUBLIC_KEY`.
+1. Download the official GitHub Release `<core_version>` assets (`ruangkit-core-linux-amd64` or `ruangkit-core-linux-arm64`, `SHA256SUMS`, and `SHA256SUMS.sig` — or use the signed `install.sh` from the same release).
+2. Verify the base64 Ed25519 signature over `SHA256SUMS` against `CORE_SIGNING_PUBLIC_KEY` and then verify the binary's SHA-256:
+   - `openssl pkeyutl -verify -pubin -inkey <core-signing-public.pem> -rawin -sigfile <(base64 -d SHA256SUMS.sig) -in SHA256SUMS`
+   - `grep " ruangkit-core-linux-<arch>$" SHA256SUMS | sha256sum -c -`
 3. Create local `.env` with `PORT=8080`, `CORE_BIND_HOST=127.0.0.1`, `CORE_AUTH_TOKEN=<local-admin-token>`, `CLOUD_MQTT_URL=mqtts://<broker>:8883`, `CLOUD_MQTT_USER=<core-mqtt-user>`, `CLOUD_MQTT_PASS=<core-mqtt-pass>`, `CLOUD_MQTT_CORE_KEY=<coreKey>`, `CLOUD_MQTT_COMMAND_KEY=<shared-32B-hmac-key>`.
-4. Start `chmod +x ./ruangkit-core && ./ruangkit-core serve` and verify `curl -fsS http://127.0.0.1:8080/health`.
+4. Start `install -m 0755 ruangkit-core-linux-<arch> ./ruangkit-core && ./ruangkit-core --version && ./ruangkit-core serve` and verify `curl -fsS http://127.0.0.1:8080/health`.
 5. In Cloud App UI/WS: run `cloud-mqtt:configure` (`brokerUrl`, `username`, `password`) then `core:add` (`name`, `coreKey`, no `url` for `cloud-mqtt` cross-NAT mode).
 
 ### E2E Scenarios
