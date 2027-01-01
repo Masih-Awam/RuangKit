@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Git ref or SemVer tag to build (e.g. dev or v1.2.3)
+        description: "Git ref or commit SHA to build (default: main)"
         required: true
-        default: dev
+        default: main
         type: string
       version_tag:
         description: Immutable App version tag (e.g. v1.2.3-rc.1 or v1.2.3)
@@ -21,7 +21,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: publish-ruangkit-server
+  group: publish-ruangkit-server-${{ inputs.version_tag }}
   cancel-in-progress: false
 
 jobs:
