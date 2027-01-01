@@ -41,7 +41,7 @@ export type {
   CoreInstallerPackage,
 } from './coreInstaller/packages.ts';
 
-export const DEFAULT_CORE_RELEASE_TAG = 'v1.3.0-rc.1';
+export const DEFAULT_CORE_RELEASE_TAG = 'v1.3.0-rc.2';
 const SAFE_RELEASE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
 
 export class CoreInstallerService {
