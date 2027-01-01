@@ -24,6 +24,7 @@ interface ClientSession {
   userId: string | null;
   role: AuthUser['role'] | null;
   token: string | null;
+  authGeneration: number;
   expiresAt: number;
   lastValidatedAt: number;
   closed: boolean;
@@ -113,8 +114,10 @@ export class WebSocketGateway implements IRealtimeHub {
         if (client.userId && client.token && now - client.lastValidatedAt >= 30_000) {
           const token = client.token;
           const expectedRole = client.role;
+          const gen = client.authGeneration;
           void this.authUseCases.authenticateBearer(token)
             .then((user) => {
+              if (client.closed || client.authGeneration !== gen || client.token !== token) return;
               if (!user || user.role !== expectedRole) {
                 this.expireClient(id, client, 'Session expired or role changed');
               } else {
@@ -122,6 +125,7 @@ export class WebSocketGateway implements IRealtimeHub {
               }
             })
             .catch(() => {
+              if (client.closed || client.authGeneration !== gen || client.token !== token) return;
               this.expireClient(id, client, 'Session validation unavailable');
             });
         }
@@ -160,6 +164,7 @@ export class WebSocketGateway implements IRealtimeHub {
       userId: null,
       role: null,
       token: null,
+      authGeneration: 0,
       expiresAt: 0,
       lastValidatedAt: 0,
       closed: false,
@@ -248,6 +253,7 @@ export class WebSocketGateway implements IRealtimeHub {
           ? (frame.payload as { token?: unknown }).token
           : undefined;
         const user = typeof token === 'string' ? await this.authUseCases.authenticateBearer(token) : null;
+        if (session.closed || ws.readyState !== WebSocket.OPEN) return;
         if (!user) {
           this.sendProblem(
             clientId,
@@ -258,6 +264,7 @@ export class WebSocketGateway implements IRealtimeHub {
           return;
         }
         clearTimeout(authTimeout);
+        const gen = ++session.authGeneration;
         session.userId = user.id;
         session.role = user.role;
         session.token = token as string;
@@ -265,6 +272,9 @@ export class WebSocketGateway implements IRealtimeHub {
         session.lastValidatedAt = Date.now();
         const state = (await this.workspaceUseCases.reconcilePendingTuyaCommands(user.id, undefined, traceparent)
           .catch(() => null)) ?? (await this.workspaceUseCases.getOrCreateWorkspace(user.id));
+        if (session.closed || ws.readyState !== WebSocket.OPEN || session.authGeneration !== gen || session.token !== token) {
+          return;
+        }
         this.sendFrame(ws, {
           type: 'auth:ok',
           timestamp: nowIso(),
@@ -284,8 +294,14 @@ export class WebSocketGateway implements IRealtimeHub {
         return;
       }
 
-      const currentUser = session.token ? await this.authUseCases.authenticateBearer(session.token) : null;
-      if (!currentUser || (session.role && currentUser.role !== session.role)) {
+      const tokenBefore = session.token;
+      const genBefore = session.authGeneration;
+      const userIdBefore = session.userId;
+      const currentUser = tokenBefore ? await this.authUseCases.authenticateBearer(tokenBefore) : null;
+      if (session.closed || ws.readyState !== WebSocket.OPEN || session.authGeneration !== genBefore || session.token !== tokenBefore || session.userId !== userIdBefore) {
+        return;
+      }
+      if (!currentUser || currentUser.id !== userIdBefore || (session.role && currentUser.role !== session.role)) {
         this.expireClient(clientId, session, currentUser ? 'Role changed' : 'Session expired or revoked.', traceparent);
         return;
       }

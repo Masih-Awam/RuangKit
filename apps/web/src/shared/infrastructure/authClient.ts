@@ -260,6 +260,14 @@ async function performRefreshRequest(): Promise<AuthResponse> {
   if (!(await verifyJwtWithJwks(auth.token, auth.jwksUri))) {
     throw new ApiProblemError({ type: 'https://ruangkit.io/problems/invalid-jwks-signature', title: 'Unauthorized', status: 401, detail: 'JWT signature could not be verified against JWKS.' });
   }
+  if (epochAtStart !== authEpoch) {
+    throw new ApiProblemError({
+      type: 'https://ruangkit.io/problems/session-invalidated',
+      title: 'Unauthorized',
+      status: 401,
+      detail: 'Session was logged out while refreshing.',
+    });
+  }
   return auth;
 }
 
@@ -277,14 +285,17 @@ export function logoutRequest(token: string): Promise<void> {
   authEpoch += 1;
   refreshInFlight = undefined;
   return withAuthLock(async () => {
-    await fetch('/api/auth/logout', {
+    const res = await fetch('/api/auth/logout', {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
         Authorization: `Bearer ${token}`,
         traceparent: createTraceparent(),
       },
-    }).catch(() => {});
+    });
+    if (!res.ok) {
+      throw new ApiProblemError(await parseProblemResponse(res, 'Sign out failed.'));
+    }
   });
 }
 
