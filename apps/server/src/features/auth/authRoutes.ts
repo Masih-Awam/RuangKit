@@ -12,6 +12,7 @@ import type { AuthUseCases } from './AuthUseCases.ts';
 import type { NexusDeviceManager } from './NexusDeviceManager.ts';
 import type { WorkspaceUseCases } from '../workspace/WorkspaceUseCases.ts';
 import type { WebSocketGateway } from '../../infrastructure/WebSocketGateway.ts';
+import { createSlidingWindowRateLimiter } from '../../app/rateLimit.ts';
 
 const DEVICE_BROWSER_COOKIE = 'ruangkit_device_browser';
 
@@ -36,27 +37,7 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
     publicBaseUrl,
     allowedOrigins = [],
   } = deps;
-  const authRateHits = new Map<string, number[]>();
-  const MAX_AUTH_RATE_KEYS = 4096;
-  const recordRateHit = (key: string, maxHits: number): boolean => {
-    const now = Date.now();
-    const cutoff = now - 60_000;
-    const recent = (authRateHits.get(key) || []).filter((time) => time > cutoff);
-    if (recent.length >= maxHits) return false;
-    if (authRateHits.has(key)) authRateHits.delete(key);
-    authRateHits.set(key, [...recent, now]);
-    if (authRateHits.size > MAX_AUTH_RATE_KEYS) {
-      for (const [oldKey, times] of authRateHits) {
-        if ((times.at(-1) ?? 0) <= cutoff) authRateHits.delete(oldKey);
-      }
-      while (authRateHits.size > MAX_AUTH_RATE_KEYS) {
-        const oldest = authRateHits.keys().next().value;
-        if (oldest === undefined) break;
-        authRateHits.delete(oldest);
-      }
-    }
-    return true;
-  };
+  const recordRateHit = createSlidingWindowRateLimiter(60_000, 4096);
   const allowStartAttempt = (req: Request): boolean =>
     recordRateHit(`device-start:${(req.ip || 'unknown').slice(0, 64)}`, 10);
   const allowRefreshAttempt = (req: Request): boolean =>

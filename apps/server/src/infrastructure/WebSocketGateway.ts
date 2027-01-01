@@ -376,7 +376,7 @@ export class WebSocketGateway implements IRealtimeHub {
           return;
         }
         try {
-          await this.workspaceUseCases.executeCommand(activeWorkspaceId, action, data, traceparent);
+          await this.workspaceUseCases.executeCommand(activeWorkspaceId, action, data, traceparent, session.userId);
           this.sendFrame(ws, {
             type: 'command:ok',
             timestamp: nowIso(),
@@ -409,6 +409,7 @@ export class WebSocketGateway implements IRealtimeHub {
                 source: 'ws',
                 location: `/ws#${action}`,
                 error: err,
+                userId: session.userId,
               });
             }
             return;
@@ -421,6 +422,7 @@ export class WebSocketGateway implements IRealtimeHub {
             source: 'ws',
             location: `/ws#${action}`,
             error: err,
+            userId: session.userId,
           });
           this.sendProblem(
             clientId,

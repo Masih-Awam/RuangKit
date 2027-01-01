@@ -366,19 +366,20 @@ export interface ICoreRegistry {
 
 export interface ICloudMqttBridge {
   configure(config: CloudMqttConnectConfig, traceparent?: string): Promise<CloudMqttBrokerState>;
-  getStatus(): CloudMqttBrokerState;
-  getPersistedConfig(): StoredCloudMqttConfig | undefined;
+  getStatus(workspaceId?: string): CloudMqttBrokerState;
+  getPersistedConfig(workspaceId?: string): StoredCloudMqttConfig | undefined;
   publishCoreCommand(
     coreKey: string,
     action: string,
     payload: Record<string, unknown>,
-    traceparent: string
+    traceparent: string,
+    workspaceId?: string
   ): Promise<void>;
-  onStatus(listener: (status: CloudMqttBrokerState) => void): () => void;
-  onTelemetry(listener: (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void): () => void;
-  onCoreState(listener: (coreKey: string, state: CloudCoreStateEnvelope) => void): () => void;
-  onAck(listener: (coreKey: string, ack: CloudCommandAckEnvelope) => void): () => void;
-  close(): void;
+  onStatus(listener: (status: CloudMqttBrokerState, workspaceId?: string) => void): () => void;
+  onTelemetry(listener: (coreKey: string, batch: CloudTelemetryBatchEnvelope, workspaceId?: string) => void): () => void;
+  onCoreState(listener: (coreKey: string, state: CloudCoreStateEnvelope, workspaceId?: string) => void): () => void;
+  onAck(listener: (coreKey: string, ack: CloudCommandAckEnvelope, workspaceId?: string) => void): () => void;
+  close(workspaceId?: string): void;
 }
 
 export interface IRealtimeHub {
@@ -445,6 +446,7 @@ export interface StoredCloudMqttConfig {
 
 export interface ICloudMqttRepository {
   get(workspaceId?: string): Promise<StoredCloudMqttConfig | undefined>;
+  listAll?(): Promise<StoredCloudMqttConfig[]>;
   save(config: StoredCloudMqttConfig): Promise<void>;
   clear(workspaceId?: string): Promise<void>;
 }

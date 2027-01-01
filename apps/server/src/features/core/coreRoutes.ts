@@ -45,22 +45,18 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
       return;
     }
     const trace = await traceLogger.getByTraceId(String(req.params.traceId));
-    if (!trace || (trace.userId && trace.userId !== user.id)) {
+    if (!trace || !trace.userId || trace.userId !== user.id) {
       sendProblem(req, res, 404, 'Not Found', 'Trace ID not found.', 'trace-not-found');
       return;
     }
     res.json({ trace });
   });
 
-  // Core Remote Console & SQLite DB Inspector (Workspace owner only)
+  // Core Remote Console & SQLite DB Inspector (Workspace members)
   app.get('/api/cores/:coreId/db', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
       const access = await resolveWorkspaceAccess(req, res, deps);
       if (!access) return;
-      if (access.role !== 'owner') {
-        sendProblem(req, res, 403, 'Forbidden', 'Workspace owner access required.', 'forbidden');
-        return;
-      }
       const coreId = String(req.params.coreId).trim();
       if ((await coreRegistry.getOwnerId(coreId)) !== access.workspaceId) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
@@ -84,10 +80,6 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
     try {
       const access = await resolveWorkspaceAccess(req, res, deps);
       if (!access) return;
-      if (access.role !== 'owner') {
-        sendProblem(req, res, 403, 'Forbidden', 'Workspace owner access required.', 'forbidden');
-        return;
-      }
       const coreId = String(req.params.coreId).trim();
       if ((await coreRegistry.getOwnerId(coreId)) !== access.workspaceId) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');

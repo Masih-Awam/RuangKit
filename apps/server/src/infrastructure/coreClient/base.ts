@@ -38,6 +38,7 @@ import {
 
 export interface RuangKitCoreClientOptions {
   id?: string;
+  ownerId?: string;
   name?: string;
   url?: string;
   token?: string;
@@ -54,6 +55,7 @@ export abstract class CoreClientBase {
     traceparent?: string
   ): Promise<CoreStateSnapshot | undefined>;
   public readonly id: string;
+  protected readonly ownerId?: string;
   protected name: string;
   protected coreKey = '';
   protected transportMode: 'http' | 'cloud-mqtt' | 'hybrid' = 'http';
@@ -88,6 +90,7 @@ export abstract class CoreClientBase {
 
   constructor(options: RuangKitCoreClientOptions = {}) {
     this.id = options.id?.trim() || 'core-primary';
+    this.ownerId = options.ownerId?.trim() || undefined;
     this.name = options.name?.trim() || 'Home Core';
     this.coreKey = options.coreKey?.trim() || '';
     this.transportMode = options.transportMode || (this.coreKey && !options.url ? 'cloud-mqtt' : 'http');
@@ -236,7 +239,7 @@ export abstract class CoreClientBase {
     return Boolean(
       this.cloudMqtt &&
         this.coreKey &&
-        this.cloudMqtt.getStatus().status === 'connected'
+        this.cloudMqtt.getStatus(this.ownerId).status === 'connected'
     );
   }
 
@@ -253,6 +256,6 @@ export abstract class CoreClientBase {
         'cloud-mqtt-unconfigured'
       );
     }
-    await this.cloudMqtt.publishCoreCommand(this.coreKey, action, payload, traceparent);
+    await this.cloudMqtt.publishCoreCommand(this.coreKey, action, payload, traceparent, this.ownerId);
   }
 }

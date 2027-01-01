@@ -218,10 +218,9 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       }
       this.httpBaseUrl = null;
       this.token = null;
-      const brokerOnline = this.cloudMqtt?.getStatus().status === 'connected';
-      const coreOnline = Boolean(
-        this.cloudMqtt?.getStatus().connectedCoreKeys.includes(this.coreKey)
-      );
+      const brokerStatus = this.cloudMqtt?.getStatus(this.ownerId);
+      const brokerOnline = brokerStatus?.status === 'connected';
+      const coreOnline = Boolean(brokerStatus?.connectedCoreKeys.includes(this.coreKey));
       this.emitStatus({
         status: coreOnline ? 'connected' : brokerOnline ? 'connecting' : 'disconnected',
         transportMode: 'cloud-mqtt',
@@ -233,7 +232,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
         error: brokerOnline ? undefined : 'Connect Cloud MQTT Broker to communicate with this Core.',
       });
       if (brokerOnline) {
-        await this.cloudMqtt?.publishCoreCommand(this.coreKey, 'state:sync', {}, traceparent).catch(() => {});
+        await this.cloudMqtt?.publishCoreCommand(this.coreKey, 'state:sync', {}, traceparent, this.ownerId).catch(() => {});
       }
       return undefined;
     }

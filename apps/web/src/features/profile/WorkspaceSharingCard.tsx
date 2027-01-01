@@ -10,6 +10,7 @@ import {
   acceptWorkspaceInvitationRequest,
   createWorkspaceInvitationRequest,
   fetchWorkspaceMembersRequest,
+  leaveWorkspaceRequest,
   removeWorkspaceCollaboratorRequest,
   revokeWorkspaceInvitationRequest,
 } from '../../shared/infrastructure/authClient.ts';
@@ -114,6 +115,23 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
       await loadMembers();
     } catch (err) {
       onNotifyError('Remove failed', err instanceof Error ? err.message : 'Could not remove collaborator.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLeaveWorkspace = async () => {
+    if (!window.confirm('Leave this shared workspace?')) return;
+    setBusy(true);
+    try {
+      await leaveWorkspaceRequest(token, activeWorkspaceId);
+      const personalId = workspaces.find((w) => w.role === 'owner')?.id;
+      await onRefreshWorkspaces();
+      if (personalId && personalId !== activeWorkspaceId) {
+        onSwitchWorkspace(personalId);
+      }
+    } catch (err) {
+      onNotifyError('Leave failed', err instanceof Error ? err.message : 'Could not leave workspace.');
     } finally {
       setBusy(false);
     }
@@ -274,7 +292,19 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
 
       {/* Active Workspace Members */}
       <div className="space-y-1.5 pt-2 border-t border-border">
-        <div className="text-xs font-semibold text-ink-muted">Workspace Members</div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-ink-muted">Workspace Members</div>
+          {role === 'collaborator' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleLeaveWorkspace()}
+              className="px-3 py-1 rounded-full bg-secondary hover:bg-selected text-xs font-semibold text-error"
+            >
+              Leave Workspace
+            </button>
+          )}
+        </div>
         <div className="divide-y divide-border">
           {members.map((m) => (
             <div key={m.userId} className="py-2 flex items-center justify-between gap-3">

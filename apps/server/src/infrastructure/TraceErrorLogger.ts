@@ -44,6 +44,7 @@ export class TraceErrorLogger {
     source: ServerTraceRecord['source'];
     location: string;
     error: unknown;
+    userId?: string;
   }): ServerTraceRecord {
     const errObj = params.error instanceof Error ? params.error : new Error(String(params.error));
     const entry: ServerTraceRecord = {
@@ -55,6 +56,7 @@ export class TraceErrorLogger {
       location: sanitizeDiagnosticText(params.location, 300),
       originalMessage: sanitizeDiagnosticText(errObj.message || 'Unknown error', MAX_MESSAGE_CHARS),
       stack: errObj.stack ? sanitizeDiagnosticText(errObj.stack, MAX_STACK_CHARS) : undefined,
+      userId: params.userId,
     };
 
     this.ring.unshift(entry);

@@ -4,6 +4,7 @@ import { extractBearer, isSameOriginRequest, sendProblem, type TracedRequest } f
 import type { AuthUser } from '@ruangkit/contracts';
 import type { IWorkspaceRepository } from '../../domain/ports.ts';
 import type { WebSocketGateway } from '../../infrastructure/WebSocketGateway.ts';
+import { createSlidingWindowRateLimiter } from '../../app/rateLimit.ts';
 
 export interface WorkspaceRouteDeps {
   authenticateBearer: (token: string | undefined) => Promise<AuthUser | null>;
@@ -17,12 +18,17 @@ const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function registerWorkspaceRoutes(app: Express, deps: WorkspaceRouteDeps): void {
   const { authenticateBearer, workspaceRepo, webSocketGateway, publicBaseUrl, allowedOrigins = [] } = deps;
+  const recordRateHit = createSlidingWindowRateLimiter(60_000, 4096);
 
   app.get('/api/workspaces', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
       const user = await authenticateBearer(extractBearer(req));
       if (!user) {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+        return;
+      }
+      if (!recordRateHit(`invite-accept:${user.id}:${(req.ip || 'unknown').slice(0, 64)}`, 15)) {
+        sendProblem(req, res, 429, 'Too Many Requests', 'Too many invitation attempts; retry in a minute.', 'rate-limited');
         return;
       }
       await workspaceRepo.ensureOwnerMembership?.(user.id, user.id, `${user.name}'s Workspace`);
@@ -52,6 +58,10 @@ export function registerWorkspaceRoutes(app: Express, deps: WorkspaceRouteDeps):
       const user = await authenticateBearer(extractBearer(req));
       if (!user) {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+        return;
+      }
+      if (!recordRateHit(`invite-accept:${user.id}:${(req.ip || 'unknown').slice(0, 64)}`, 15)) {
+        sendProblem(req, res, 429, 'Too Many Requests', 'Too many invitation attempts; retry in a minute.', 'rate-limited');
         return;
       }
       const workspaceId = String(req.params.workspaceId).trim();
@@ -91,10 +101,18 @@ export function registerWorkspaceRoutes(app: Express, deps: WorkspaceRouteDeps):
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
       }
+      if (!recordRateHit(`invite-accept:${user.id}:${(req.ip || 'unknown').slice(0, 64)}`, 15)) {
+        sendProblem(req, res, 429, 'Too Many Requests', 'Too many invitation attempts; retry in a minute.', 'rate-limited');
+        return;
+      }
       const workspaceId = String(req.params.workspaceId).trim();
       const role = await workspaceRepo.getMemberRole?.(workspaceId, user.id);
       if (role !== 'owner') {
         sendProblem(req, res, 403, 'Forbidden', 'Only the workspace owner can create invitations.', 'forbidden');
+        return;
+      }
+      if (!recordRateHit(`invite-create:${user.id}:${workspaceId}`, 20)) {
+        sendProblem(req, res, 429, 'Too Many Requests', 'Too many invitation requests; retry in a minute.', 'rate-limited');
         return;
       }
       const recipientEmail =
@@ -145,6 +163,10 @@ export function registerWorkspaceRoutes(app: Express, deps: WorkspaceRouteDeps):
       const user = await authenticateBearer(extractBearer(req));
       if (!user) {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+        return;
+      }
+      if (!recordRateHit(`invite-accept:${user.id}:${(req.ip || 'unknown').slice(0, 64)}`, 15)) {
+        sendProblem(req, res, 429, 'Too Many Requests', 'Too many invitation attempts; retry in a minute.', 'rate-limited');
         return;
       }
       const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
@@ -206,6 +228,42 @@ export function registerWorkspaceRoutes(app: Express, deps: WorkspaceRouteDeps):
           sendProblem(req, res, 404, 'Not Found', 'Pending invitation not found.', 'invitation-not-found');
           return;
         }
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/workspaces/:workspaceId/members/me',
+    async (req: TracedRequest, res: Response, next: NextFunction) => {
+      try {
+        if (!isSameOriginRequest(req, publicBaseUrl, allowedOrigins)) {
+          sendProblem(req, res, 403, 'Forbidden', 'Cross-origin request rejected.', 'csrf-rejected');
+          return;
+        }
+        const user = await authenticateBearer(extractBearer(req));
+        if (!user) {
+          sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+          return;
+        }
+        const workspaceId = String(req.params.workspaceId).trim();
+        const role = await workspaceRepo.getMemberRole?.(workspaceId, user.id);
+        if (!role) {
+          sendProblem(req, res, 403, 'Forbidden', 'Workspace membership required.', 'forbidden');
+          return;
+        }
+        if (role === 'owner') {
+          sendProblem(req, res, 409, 'Conflict', 'Workspace owners cannot leave their own workspace.', 'owner-cannot-leave');
+          return;
+        }
+        const removed = await workspaceRepo.removeCollaborator?.(workspaceId, user.id);
+        if (!removed) {
+          sendProblem(req, res, 404, 'Not Found', 'Collaborator membership not found.', 'member-not-found');
+          return;
+        }
+        webSocketGateway.revokeWorkspaceMember(workspaceId, user.id);
         res.json({ ok: true });
       } catch (err) {
         next(err);

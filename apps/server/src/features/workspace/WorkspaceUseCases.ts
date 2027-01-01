@@ -147,11 +147,12 @@ export class WorkspaceUseCases {
     userId: string,
     action: WsClientAction,
     data: Record<string, unknown>,
-    traceparent = createTraceparent()
+    traceparent = createTraceparent(),
+    actorUserId = userId
   ): Promise<AppState> {
     const prevTopLogId = (await this.runtime.workspaceRepo.get(userId))?.activityLogs[0]?.id;
     const state = await this.runtime.withUserMutation(userId, () =>
-      this.executeCommandSerial(userId, action, data, traceparent)
+      this.executeCommandSerial(userId, action, data, traceparent, actorUserId)
     );
     recordTopActivityIfNew(this.runtime.historyRepo, userId, prevTopLogId, state.activityLogs);
     void this.runtime.schedulePendingTuyaReconciliation(userId).catch((err) => {
@@ -202,8 +203,18 @@ export class WorkspaceUseCases {
     userId: string,
     action: WsClientAction,
     data: Record<string, unknown>,
-    traceparent: string
+    traceparent: string,
+    actorUserId = userId
   ): Promise<AppState> {
+    if (actorUserId !== userId) {
+      const memberRole = await this.runtime.workspaceRepo.getMemberRole?.(userId, actorUserId);
+      if (!memberRole) {
+        throw new AppError(403, 'Forbidden', 'Workspace membership revoked.', 'forbidden');
+      }
+      if (action === 'workspace:reset' && memberRole !== 'owner') {
+        throw new AppError(403, 'Forbidden', 'Only the workspace owner can reset the workspace.', 'forbidden');
+      }
+    }
     let state = await this.runtime.getOrCreateWorkspace(userId);
     const requestedCoreId =
       typeof data.coreId === 'string' && data.coreId.trim()

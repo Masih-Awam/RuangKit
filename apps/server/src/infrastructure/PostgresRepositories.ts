@@ -387,6 +387,29 @@ export class PostgresCloudMqttRepository implements ICloudMqttRepository {
     );
   }
 
+  async listAll(): Promise<StoredCloudMqttConfig[]> {
+    const res = await this.db.query<{
+      owner_id: string | null;
+      broker_url: string;
+      username: string;
+      password: string;
+      client_group: string;
+      use_shared_sub: boolean;
+      updated_at: Date;
+    }>(
+      'SELECT COALESCE(workspace_id, owner_id) AS owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at FROM cloud_mqtt_config ORDER BY updated_at DESC'
+    );
+    return res.rows.map((row) => ({
+      ownerId: row.owner_id ?? undefined,
+      brokerUrl: row.broker_url,
+      username: row.username ? this.secrets.decrypt(row.username) : '',
+      password: row.password ? this.secrets.decrypt(row.password) : '',
+      clientGroup: row.client_group,
+      useSharedSub: Boolean(row.use_shared_sub),
+      updatedAt: row.updated_at.toISOString(),
+    }));
+  }
+
   async clear(workspaceId?: string): Promise<void> {
     if (workspaceId) {
       await this.db.query('DELETE FROM cloud_mqtt_config WHERE workspace_id = $1', [workspaceId]);

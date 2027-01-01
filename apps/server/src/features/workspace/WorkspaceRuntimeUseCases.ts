@@ -105,6 +105,9 @@ export class WorkspaceRuntimeUseCases {
       ensureOwnerMembership: workspaceRepo.ensureOwnerMembership
         ? (workspaceId, ownerUserId, name) => workspaceRepo.ensureOwnerMembership!(workspaceId, ownerUserId, name)
         : undefined,
+      getMemberRole: workspaceRepo.getMemberRole
+        ? (workspaceId, userId) => workspaceRepo.getMemberRole!(workspaceId, userId)
+        : undefined,
     };
     this.userRepo = userRepo;
     this.coreRegistry = coreRegistry;
@@ -303,9 +306,9 @@ export class WorkspaceRuntimeUseCases {
     const tuyaStatus = activeNode
       ? { ...activeNode.tuyaStatus, discoveredLan: state.tuyaStatus.discoveredLan }
       : { ...DEFAULT_TUYA_STATUS, discoveredLan: state.tuyaStatus.discoveredLan };
-    const persistedCloudMqtt = this.cloudMqttBridge?.getPersistedConfig();
+    const persistedCloudMqtt = this.cloudMqttBridge?.getPersistedConfig(ownerId);
     const cloudMqtt = persistedCloudMqtt?.ownerId === ownerId
-      ? this.cloudMqttBridge?.getStatus() ?? state.cloudMqtt
+      ? this.cloudMqttBridge?.getStatus(ownerId) ?? state.cloudMqtt
       : { ...DEFAULT_CLOUD_MQTT_STATUS };
 
     return {
@@ -495,8 +498,8 @@ export class WorkspaceRuntimeUseCases {
     }
   }
 
-  async handleCloudMqttStatus(): Promise<void> {
-    const ownerId = this.cloudMqttBridge?.getPersistedConfig()?.ownerId;
+  async handleCloudMqttStatus(workspaceId?: string): Promise<void> {
+    const ownerId = workspaceId ?? this.cloudMqttBridge?.getPersistedConfig()?.ownerId;
     if (!ownerId) return;
     await this.updateWorkspaceNowOrQueue(
       ownerId,
@@ -505,13 +508,14 @@ export class WorkspaceRuntimeUseCases {
     );
   }
 
-  async handleCloudCoreState(coreKey: string, envelope: CloudCoreStateEnvelope): Promise<void> {
+  async handleCloudCoreState(coreKey: string, envelope: CloudCoreStateEnvelope, workspaceId?: string): Promise<void> {
     const client = this.coreRegistry.findClientByCoreKey(coreKey);
     const traceparent = createTraceparent();
     const snapshot = client?.ingestCloudMqttState(envelope, coreKey);
     if (!client) return;
 
-    for (const userId of await this.targetUserIdsForCore(client.id)) {
+    const targets = (await this.targetUserIdsForCore(client.id)).filter((userId) => !workspaceId || userId === workspaceId);
+    for (const userId of targets) {
       await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
@@ -530,15 +534,12 @@ export class WorkspaceRuntimeUseCases {
     }
   }
 
-  async handleCloudTelemetryBatch(
-    coreKey: string,
-    batch: CloudTelemetryBatchEnvelope
-  ): Promise<void> {
+  async handleCloudTelemetryBatch(coreKey: string, batch: CloudTelemetryBatchEnvelope, workspaceId?: string): Promise<void> {
     const client = this.coreRegistry.findClientByCoreKey(coreKey);
     if (!client || !Array.isArray(batch?.packets) || batch.packets.length === 0) return;
 
     client.markCloudMqttPresence(true);
-    const targets = await this.targetUserIdsForCore(client.id);
+    const targets = (await this.targetUserIdsForCore(client.id)).filter((userId) => !workspaceId || userId === workspaceId);
     if (targets.length === 0) return;
 
     for (const userId of targets) {

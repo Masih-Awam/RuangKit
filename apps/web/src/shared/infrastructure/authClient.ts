@@ -647,3 +647,14 @@ export async function removeWorkspaceCollaboratorRequest(
   );
   if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to remove collaborator.'));
 }
+
+export async function leaveWorkspaceRequest(token: string, workspaceId: string): Promise<void> {
+  const res = await fetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members/me`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    }
+  );
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to leave workspace.'));
+}

@@ -274,7 +274,7 @@ export class NexusOidcClient {
     if (!info.sub || !info.email) {
       throw new Error('Nexus userinfo missing required sub or email');
     }
-    if (info.email_verified === false) {
+    if (info.email_verified !== true) {
       throw new Error('Nexus account email is not verified');
     }
     if (idClaims && idClaims.sub !== info.sub) {

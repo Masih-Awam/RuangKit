@@ -20,7 +20,7 @@ import { registerHistoryRoutes } from './features/history/historyRoutes.ts';
 import { PostgresHistoryRepository } from './infrastructure/PostgresHistoryRepository.ts';
 import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
 import { AppError } from './domain/errors.ts';
-import { CloudMqttClient } from './infrastructure/CloudMqttClient.ts';
+import { CloudMqttManager } from './infrastructure/CloudMqttManager.ts';
 import { CoreInstallerService } from './features/installer/CoreInstallerService.ts';
 import { loadServerEnv } from './infrastructure/envConfig.ts';
 import { GcsInstallerPublisher } from './features/installer/GcsInstallerPublisher.ts';
@@ -50,7 +50,7 @@ export function createShutdownHandler(deps: {
   db: Pick<PostgresDatabase, 'close'>;
   historyRepo?: Pick<PostgresHistoryRepository, 'shutdown' | 'flushCompletedHours'>;
   workspaceUseCases?: Pick<WorkspaceUseCases, 'stopScheduler'>;
-  cloudMqttClient?: Pick<CloudMqttClient, 'close'>;
+  cloudMqttClient?: Pick<CloudMqttManager, 'close'>;
   webSocketGateway?: Pick<WebSocketGateway, 'close'>;
   coreRegistry?: Pick<RuangKitCoreRegistry, 'closeAll'>;
   onShuttingDown?: () => void;
@@ -163,7 +163,7 @@ export async function startServer() {
   // Run a single backend process per deployment; scheduler and WS state are in-process.
   const pgConfig = resolvePostgresConfig();
   const db = new PostgresDatabase(pgConfig);
-  let cloudMqttClient: CloudMqttClient | undefined;
+  let cloudMqttClient: CloudMqttManager | undefined;
   let coreRegistry: RuangKitCoreRegistry | undefined;
   let webSocketGateway: WebSocketGateway | undefined;
   let workspaceUseCases: WorkspaceUseCases | undefined;
@@ -182,7 +182,7 @@ export async function startServer() {
   const coreRepo = new PostgresCoreRepository(db, secrets);
   const cloudMqttRepo = new PostgresCloudMqttRepository(db, secrets);
 
-  cloudMqttClient = new CloudMqttClient({
+  cloudMqttClient = new CloudMqttManager({
     repo: cloudMqttRepo,
     envSeed: {
       brokerUrl: env.cloudMqttUrl,
@@ -236,14 +236,14 @@ export async function startServer() {
   };
 
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
-  cloudMqttClient.onStatus(() => {
-    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases!.handleCloudMqttStatus());
+  cloudMqttClient.onStatus((_status, workspaceId) => {
+    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases!.handleCloudMqttStatus(workspaceId));
   });
-  cloudMqttClient.onCoreState((coreKey, envelope) => {
-    guardIngress('ingress:cloud_core_state', workspaceUseCases!.handleCloudCoreState(coreKey, envelope));
+  cloudMqttClient.onCoreState((coreKey, envelope, workspaceId) => {
+    guardIngress('ingress:cloud_core_state', workspaceUseCases!.handleCloudCoreState(coreKey, envelope, workspaceId));
   });
-  cloudMqttClient.onTelemetry((coreKey, batch) => {
-    guardIngress('ingress:cloud_telemetry', workspaceUseCases!.handleCloudTelemetryBatch(coreKey, batch));
+  cloudMqttClient.onTelemetry((coreKey, batch, workspaceId) => {
+    guardIngress('ingress:cloud_telemetry', workspaceUseCases!.handleCloudTelemetryBatch(coreKey, batch, workspaceId));
   });
 
   // Bridge multi-Core HTTP/WS streams -> WorkspaceUseCases -> WebSocketGateway

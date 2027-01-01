@@ -525,6 +525,32 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
       );
   }
 
+  async listAll(): Promise<StoredCloudMqttConfig[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
+         FROM cloud_mqtt_config ORDER BY updated_at DESC`
+      )
+      .all() as Array<{
+      broker_url: string;
+      owner_id: string;
+      username: string;
+      password: string;
+      client_group: string;
+      use_shared_sub: number;
+      updated_at: string;
+    }>;
+    return rows.map((row) => ({
+      ownerId: row.owner_id || undefined,
+      brokerUrl: row.broker_url,
+      username: this.secrets.decrypt(row.username),
+      password: this.secrets.decrypt(row.password),
+      clientGroup: row.client_group,
+      useSharedSub: row.use_shared_sub === 1,
+      updatedAt: row.updated_at,
+    }));
+  }
+
   async clear(workspaceId?: string): Promise<void> {
     if (workspaceId) {
       this.db.prepare('DELETE FROM cloud_mqtt_config WHERE owner_id = ?').run(workspaceId);
