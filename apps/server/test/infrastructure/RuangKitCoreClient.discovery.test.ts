@@ -203,6 +203,38 @@ describe('RuangKitCoreClient.discoverTuyaLan Cloud MQTT correlation & isolation'
       // Advancing only 3_100ms (total 8_100ms) must time out without restarting another 8_000ms budget!
       await vi.advanceTimersByTimeAsync(3_100);
       await rejection;
+
+      // Maximum-duration scan (25_000ms) gets a 32_000ms budget (< 35_000ms CLI/UI, > 30_000ms Core Axum).
+      const maxClient = new RuangKitCoreClient({
+        id: 'core-max',
+        name: 'Max Core',
+        url: 'http://198.51.100.11:3001',
+        token: 'tok',
+        transportMode: 'http',
+        ownerId: 'ws-1',
+      });
+      const reqSpy = vi
+        .spyOn(
+          maxClient as unknown as {
+            request: (
+              m: string,
+              p: string,
+              tp: string,
+              b: unknown,
+              timeoutMs: number
+            ) => Promise<{ data: unknown; latencyMs: number }>;
+          },
+          'request'
+        )
+        .mockResolvedValueOnce({
+          data: { devices: [], subnets: ['10.10.1.0/24'], partialErrors: [], portDiagnostics: [] },
+          latencyMs: 25_000,
+        });
+      await maxClient.discoverTuyaLan('00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', {
+        timeoutMs: 25_000,
+      });
+      expect(reqSpy.mock.calls[0]?.[4]).toBeGreaterThanOrEqual(31_900);
+      expect(reqSpy.mock.calls[0]?.[4]).toBeLessThanOrEqual(32_000);
     } finally {
       vi.useRealTimers();
     }
