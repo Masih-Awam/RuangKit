@@ -54,8 +54,9 @@ export function aggregateEnergySeries(items: EnergyDisplayPoint[], maxBars: numb
       sourceKey: sameSource ? first.sourceKey : 'all',
       kwh: kwhVals.length > 0 ? Number(kwhVals.reduce((a, b) => a + b, 0).toFixed(4)) : null,
       watt: wattVals.length > 0 ? Math.round(wattVals.reduce((a, b) => a + b, 0)) : null,
-      minWatt: minVals.length > 0 ? Math.round(minVals.reduce((a, b) => a + b, 0)) : null,
-      maxWatt: maxVals.length > 0 ? Math.round(maxVals.reduce((a, b) => a + b, 0)) : null,
+      // Independent per-meter min/max peaks are not simultaneous across distinct meters.
+      minWatt: sameSource && minVals.length > 0 ? Math.min(...minVals) : null,
+      maxWatt: sameSource && maxVals.length > 0 ? Math.max(...maxVals) : null,
       hasReset: group.some((p) => p.hasReset),
       hasGap: group.some((p) => p.hasGap),
       maxKwh: 0.1,
@@ -104,6 +105,7 @@ export function aggregateEnergySeries(items: EnergyDisplayPoint[], maxBars: numb
 interface EnergyViewProps {
   state: AppState;
   token?: string;
+  workspaceId?: string;
 }
 
 type EnergyPreset = 'today' | '7d' | '30d';
@@ -120,7 +122,7 @@ function presetRange(preset: EnergyPreset): { from: string; to: string; bucket: 
   return { from: new Date(now.getTime() - days * 86_400_000).toISOString(), to, bucket: 'day' };
 }
 
-export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
+export const EnergyView: React.FC<EnergyViewProps> = ({ state, token, workspaceId }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [preset, setPreset] = useState<EnergyPreset>('7d');
   const [selectedMeter, setSelectedMeter] = useState('all');
@@ -129,6 +131,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const seqRef = useRef(0);
+  const scopeRef = useRef(`${token ?? ''}::${workspaceId ?? ''}`);
 
   const series = state.energySeries;
   const summary = calculateEnergySummary(series);
@@ -143,6 +146,13 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
   const visibleMeters = meterPagination.slicePage(state.energyBreakdown);
 
   useEffect(() => {
+    const nextScope = `${token ?? ''}::${workspaceId ?? ''}`;
+    if (scopeRef.current !== nextScope) {
+      scopeRef.current = nextScope;
+      setHistory(null);
+      setError(null);
+      setSelectedMeter('all');
+    }
     if (!token) {
       setHistory(null);
       setLoading(false);
@@ -154,9 +164,11 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
     const params = new URLSearchParams({ from, to, bucket, deviceId: selectedMeter });
     setLoading(true);
     setError(null);
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, traceparent: createTraceparent() };
+    if (workspaceId) headers['x-workspace-id'] = workspaceId;
     fetch(`/api/v1/history/energy?${params.toString()}`, {
       signal: controller.signal,
-      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+      headers,
     })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -175,7 +187,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [preset, selectedMeter, token, retryNonce]);
+  }, [preset, selectedMeter, token, workspaceId, retryNonce]);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -276,9 +288,11 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
             <Zap className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-ink-muted">Power</div>
+            <div className="text-xs text-ink-muted">{history ? 'Avg Power' : 'Power'}</div>
             <div className="text-lg font-bold text-ink tabular-nums">
-              {summary.latestWatt} W
+              {history
+                ? (history.summary.avgWatt !== null ? `${Math.round(history.summary.avgWatt)} W` : '—')
+                : `${summary.latestWatt} W`}
             </div>
           </div>
         </div>

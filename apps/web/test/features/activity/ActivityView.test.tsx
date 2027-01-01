@@ -140,4 +140,86 @@ describe('ActivityView retained cache and export', () => {
       expect(ws2Calls.every(([u]) => !String(u).includes('cursor='))).toBe(true);
     });
   });
+
+  it('clears previous-workspace rows immediately on workspace change and aborts stale CSV exports', async () => {
+    let resolveExport!: (value: Response) => void;
+    const pendingExport = new Promise<Response>((resolve) => {
+      resolveExport = resolve;
+    });
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (url.includes('pageSize=1000')) {
+        return pendingExport;
+      }
+      if (headers?.['x-workspace-id'] === 'ws-2') {
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'ws1-row',
+                timestamp: '2026-01-10T10:00:00.000Z',
+                deviceOrPlace: 'WS1 Device',
+                roomName: 'Living Room',
+                source: 'MQTT',
+                sourceDetail: 'topic/1',
+                statusLabel: 'On',
+                badgeTone: 'green',
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 25,
+            nextCursor: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const { rerender } = render(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-1" />
+    );
+    await waitFor(() => expect(screen.getAllByText('WS1 Device').length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+
+    rerender(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-2" />
+    );
+    await waitFor(() => expect(screen.queryAllByText('WS1 Device')).toHaveLength(0));
+
+    resolveExport(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'ws1-export',
+              timestamp: '2026-01-10T10:00:00.000Z',
+              deviceOrPlace: 'Stale Export Device',
+              roomName: 'Living Room',
+              source: 'MQTT',
+              sourceDetail: 'topic/1',
+              statusLabel: 'On',
+              badgeTone: 'green',
+            },
+          ],
+          total: 1,
+          page: 1,
+          pageSize: 1000,
+          nextCursor: null,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clickSpy).not.toHaveBeenCalled();
+  });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { EnergyView } from '../../../src/features/energy/EnergyView.tsx';
 import { createMockAppState } from '../../fixtures/mockAppState.ts';
 
@@ -90,6 +90,74 @@ describe('src/components/views/EnergyView', () => {
     expect(aggregated.length).toBeLessThanOrEqual(24);
     expect(aggregated.reduce((sum, p) => sum + (p.kwh ?? 0), 0)).toBeCloseTo(90.0, 4);
     expect(aggregated.every((p) => p.watt === 350)).toBe(true);
+    expect(aggregated.every((p) => p.minWatt === null && p.maxWatt === null)).toBe(true);
     expect(aggregated.some((p) => p.hasReset)).toBe(true);
+  });
+
+  it('scopes EnergyView requests by workspaceId and clears previous-workspace history immediately', async () => {
+    let resolveWs2!: (value: Response) => void;
+    const ws2Pending = new Promise<Response>((resolve) => {
+      resolveWs2 = resolve;
+    });
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (headers?.['x-workspace-id'] === 'ws-2') {
+        return ws2Pending;
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            from: '2027-01-01T00:00:00.000Z',
+            to: '2027-01-02T00:00:00.000Z',
+            bucket: 'day',
+            meters: [{ sourceKey: 'm1', deviceId: 'm1', deviceName: 'Main', unit: 'W' }],
+            summary: { avgWatt: 420, peakWatt: 600, totalKwh: 12.34, hasGap: false, hasReset: false },
+            series: [
+              {
+                bucketKey: '2027-01-01',
+                timestamp: '2027-01-01T00:00:00.000Z',
+                sourceKey: 'm1',
+                avgWatt: 420,
+                minWatt: 300,
+                maxWatt: 600,
+                lastWatt: 410,
+                kwhDelta: 12.34,
+                sampleCount: 10,
+                hasReset: false,
+                hasGap: false,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { rerender } = render(
+      <EnergyView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-1" />
+    );
+    await waitFor(() => expect(screen.getByText('12.34 kWh')).toBeInTheDocument());
+    expect(screen.getByText('420 W')).toBeInTheDocument();
+
+    rerender(
+      <EnergyView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-2" />
+    );
+    await waitFor(() => expect(screen.queryByText('12.34 kWh')).not.toBeInTheDocument());
+
+    resolveWs2(
+      new Response(
+        JSON.stringify({
+          from: '2027-01-01T00:00:00.000Z',
+          to: '2027-01-02T00:00:00.000Z',
+          bucket: 'day',
+          meters: [],
+          summary: { avgWatt: null, peakWatt: null, totalKwh: null, hasGap: false, hasReset: false },
+          series: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    await waitFor(() => expect(screen.getByText('No persisted energy history for this range.')).toBeInTheDocument());
   });
 });

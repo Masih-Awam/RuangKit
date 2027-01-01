@@ -599,4 +599,13 @@ describe('HardwareHubView pagination and bounded preview', () => {
     expect(copied).toContain('output truncated at 16 KB');
     expect(copied.length).toBeLessThan(16_500);
   });
+
+  it('enforces a strict 16 KB UTF-8 byte limit including the truncation marker and rejects suffix bypass', async () => {
+    const { boundConsoleOutput, MAX_CONSOLE_OUTPUT_BYTES } = await import('../../../src/features/hardware/useHardwareHub.ts');
+    const oversizedWithSuffix = `${'🚀'.repeat(5000)}\n… [output truncated at 16 KB]`;
+    const bounded = boundConsoleOutput(oversizedWithSuffix);
+    const byteLength = new TextEncoder().encode(bounded).byteLength;
+    expect(byteLength).toBeLessThanOrEqual(MAX_CONSOLE_OUTPUT_BYTES);
+    expect(bounded.endsWith('\n… [output truncated at 16 KB]')).toBe(true);
+  });
 });

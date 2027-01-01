@@ -36,9 +36,13 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token, worksp
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const seqRef = useRef(0);
+  const exportSeqRef = useRef(0);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   const scopeKey = JSON.stringify([fromDate, toDate, sourceFilter, query, token ?? '', workspaceId ?? '']);
   const [appliedScopeKey, setAppliedScopeKey] = useState(scopeKey);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
 
   const buildActivityParams = (page: number, pageSize: number, cursor?: string | null) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
@@ -50,10 +54,14 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token, worksp
     return params;
   };
 
-  // Reset cursor pagination whenever filter, search, date range, auth session, or workspace changes.
+  // Reset cursor pagination and clear stale workspace data whenever scope changes.
   useEffect(() => {
     if (scopeKey === appliedScopeKey) return;
+    exportAbortRef.current?.abort();
+    exportSeqRef.current += 1;
     setAppliedScopeKey(scopeKey);
+    setPersistedPage(null);
+    setError(null);
     setServerPage(1);
     setActiveCursor(null);
     setCursorTrail([]);
@@ -108,6 +116,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token, worksp
   const pageLogs = token ? filteredLogs : pagination.slicePage(filteredLogs);
 
   useEffect(() => () => {
+    exportAbortRef.current?.abort();
     revokeTimersRef.current.forEach((url, timer) => {
       window.clearTimeout(timer);
       URL.revokeObjectURL(url);
@@ -118,21 +127,43 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token, worksp
   const handleDownloadCsv = async () => {
     let exportItems = filteredLogs;
     if (token) {
+      exportAbortRef.current?.abort();
+      const controller = new AbortController();
+      exportAbortRef.current = controller;
+      const exportSeq = ++exportSeqRef.current;
+      const exportScope = scopeKeyRef.current;
       const collected: AppState['activityLogs'] = [];
       let page = 1;
       const pageSize = 1000;
-      while (page <= 10) {
-        const params = buildActivityParams(page, pageSize);
-        const headers: Record<string, string> = { Authorization: `Bearer ${token}`, traceparent: createTraceparent() };
-        if (workspaceId) headers['x-workspace-id'] = workspaceId;
-        const res = await fetch(`/api/v1/history/activity?${params.toString()}`, {
-          headers,
-        });
-        if (!res.ok) break;
-        const data = (await res.json()) as HistoryActivityResponse;
-        collected.push(...data.items);
-        if (collected.length >= data.total || data.items.length < pageSize) break;
-        page += 1;
+      try {
+        while (page <= 10) {
+          if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+            return;
+          }
+          const params = buildActivityParams(page, pageSize);
+          const headers: Record<string, string> = { Authorization: `Bearer ${token}`, traceparent: createTraceparent() };
+          if (workspaceId) headers['x-workspace-id'] = workspaceId;
+          const res = await fetch(`/api/v1/history/activity?${params.toString()}`, {
+            signal: controller.signal,
+            headers,
+          });
+          if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+            return;
+          }
+          if (!res.ok) break;
+          const data = (await res.json()) as HistoryActivityResponse;
+          if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+            return;
+          }
+          collected.push(...data.items);
+          if (collected.length >= data.total || data.items.length < pageSize) break;
+          page += 1;
+        }
+      } catch {
+        return;
+      }
+      if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+        return;
       }
       exportItems = collected;
     }
