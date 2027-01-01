@@ -34,6 +34,8 @@ describe('server/infrastructure/envConfig', () => {
       bootstrapAdminPassword: 'bootstrap-secret',
       publicBaseUrl: '',
       allowedOrigins: [],
+      allowPublicRegistration: true,
+      trustedProxy: false,
     });
 
     vi.stubEnv('PORT', 'invalid');

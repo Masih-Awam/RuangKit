@@ -418,6 +418,9 @@ export function registerTuyaCloudRoutes(app: Express, deps: CoreRouteDeps): void
     (r) => {
       const body = r.body && typeof r.body === 'object' ? r.body as Record<string, unknown> : {};
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+      if (!deviceId || deviceId.length > 128) {
+        throw new Error('Invalid deviceId');
+      }
       return `/api/v1/tuya/cloud/devices/${encodeURIComponent(deviceId)}/refresh`;
     },
     (r) => {

@@ -34,11 +34,29 @@ function normalizeDbTarget(rawUrl) {
   return `${parsed.hostname.toLowerCase()}:${port}${parsed.pathname}`;
 }
 
-function toContainerDbUrl(rawUrl) {
+function toContainerDbUrl(rawUrl, container) {
   const parsed = new URL(rawUrl);
   const host = parsed.hostname.toLowerCase();
   if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
     throw new Error(`--container only supports local loopback database URLs, got host "${parsed.hostname}"`);
+  }
+  const expectedPort = parsed.port || '5432';
+  const portCheck = spawnSync('docker', ['port', container, '5432/tcp'], {
+    encoding: 'utf8',
+    timeout: COMMAND_TIMEOUT_MS,
+  });
+  if (portCheck.status !== 0) {
+    throw new Error(`Unable to verify container "${container}" port mapping: ${(portCheck.stderr || '').trim()}`);
+  }
+  const mappings = String(portCheck.stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const matchesPort = mappings.some((line) => line.endsWith(`:${expectedPort}`));
+  if (!matchesPort) {
+    throw new Error(
+      `Container "${container}" does not publish port 5432/tcp on host port ${expectedPort} (got: ${mappings.join(', ') || 'none'})`
+    );
   }
   parsed.hostname = '127.0.0.1';
   parsed.port = '5432';
@@ -84,7 +102,7 @@ export async function backupPostgres({ databaseUrl, outDir, container }) {
     if (container) {
       const fd = fs.openSync(dumpPath, 'w', 0o600);
       try {
-        const res = spawnSync('docker', ['exec', container, 'pg_dump', '-Fc', '--no-owner', '--no-acl', toContainerDbUrl(databaseUrl)], {
+        const res = spawnSync('docker', ['exec', container, 'pg_dump', '-Fc', '--no-owner', '--no-acl', toContainerDbUrl(databaseUrl, container)], {
           stdio: ['ignore', fd, 'pipe'],
           timeout: COMMAND_TIMEOUT_MS,
         });
@@ -167,7 +185,7 @@ export async function restorePostgresToStaged({
     try {
       const res = spawnSync(
         'docker',
-        ['exec', '-i', container, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '-d', toContainerDbUrl(stagedDatabaseUrl)],
+        ['exec', '-i', container, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '-d', toContainerDbUrl(stagedDatabaseUrl, container)],
         { stdio: [fd, 'ignore', 'pipe'], timeout: COMMAND_TIMEOUT_MS }
       );
       restoreStatus = res.status ?? 1;

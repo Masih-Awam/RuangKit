@@ -58,6 +58,26 @@ export function isSameOriginRequest(
   }
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function hasUnsafeJsonShape(value: unknown, maxDepth = 24): boolean {
+  const stack: Array<{ node: unknown; depth: number }> = [{ node: value, depth: 0 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop()!;
+    if (depth > maxDepth) return true;
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push({ node: item, depth: depth + 1 });
+      continue;
+    }
+    for (const key of Object.keys(node)) {
+      if (UNSAFE_OBJECT_KEYS.has(key)) return true;
+      stack.push({ node: (node as Record<string, unknown>)[key], depth: depth + 1 });
+    }
+  }
+  return false;
+}
+
 export function sendProblem(
   req: TracedRequest,
   res: Response,

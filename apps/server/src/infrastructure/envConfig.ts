@@ -14,6 +14,17 @@ export interface ServerEnvConfig {
   publicBaseUrl: string;
   allowedOrigins: string[];
   allowPublicRegistration: boolean;
+  trustedProxy: false | string | string[];
+}
+
+function parseTrustedProxy(raw: string | undefined): false | string | string[] {
+  const clean = raw?.trim();
+  if (!clean || clean.toLowerCase() === 'false') return false;
+  if (clean.toLowerCase() === 'true' || clean === '*') {
+    throw new Error('TRUSTED_PROXY must name specific proxy IPs/CIDRs or "loopback", not true/*.');
+  }
+  const parts = clean.split(',').map((p) => p.trim()).filter(Boolean);
+  return parts.length === 1 ? parts[0] : parts;
 }
 
 export function loadServerEnv(): ServerEnvConfig {
@@ -28,6 +39,7 @@ export function loadServerEnv(): ServerEnvConfig {
     publicBaseUrl: process.env.PUBLIC_BASE_URL?.trim() || '',
     allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((value) => value.trim()).filter(Boolean),
     allowPublicRegistration: process.env.ALLOW_PUBLIC_REGISTRATION?.trim().toLowerCase() !== 'false',
+    trustedProxy: parseTrustedProxy(process.env.TRUSTED_PROXY),
   };
 }
 
@@ -110,15 +122,28 @@ export async function createPinnedPublicDispatcher(
   const pinned = addresses[0];
   return new Agent({
     connect: {
-      lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family),
+      lookup: (_hostname, options, callback) => {
+        if (options && typeof options === 'object' && 'all' in options && options.all) {
+          (callback as (err: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void)(
+            null,
+            [{ address: pinned.address, family: pinned.family }]
+          );
+          return;
+        }
+        callback(null, pinned.address, pinned.family);
+      },
     },
   });
 }
 
 export function validateBrokerUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; reason: string } {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length > 2048) {
+    return { ok: false, reason: 'MQTT broker URL exceeds 2048 characters.' };
+  }
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl.trim());
+    parsed = new URL(trimmed);
   } catch {
     return { ok: false, reason: 'Invalid MQTT broker URL syntax.' };
   }
@@ -144,9 +169,13 @@ export function validateCoreUrl(
 ):
   | { ok: true; httpUrl: string; originDisplay: string }
   | { ok: false; reason: string } {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length > 2048) {
+    return { ok: false, reason: 'RuangKitCore URL exceeds 2048 characters.' };
+  }
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl.trim());
+    parsed = new URL(trimmed);
   } catch {
     return { ok: false, reason: 'Invalid RuangKitCore URL.' };
   }
