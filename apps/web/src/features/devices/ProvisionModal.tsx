@@ -133,10 +133,16 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [error, setError] = useState('');
   const [submission, setSubmission] = useState<SubmissionState>({ kind: 'idle' });
   const wasOpenRef = useRef(false);
+  const autoFilledNameRef = useRef<string | null>(null);
+  const autoImportKeyRef = useRef(false);
+  const prevCoreIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
+      autoFilledNameRef.current = null;
+      autoImportKeyRef.current = false;
+      prevCoreIdRef.current = null;
       return;
     }
     if (!wasOpenRef.current) {
@@ -221,9 +227,26 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     })
   );
   useEffect(() => {
+    if (prevCoreIdRef.current === null) {
+      prevCoreIdRef.current = resolvedCoreId;
+      return;
+    }
+    if (prevCoreIdRef.current === resolvedCoreId) return;
+    prevCoreIdRef.current = resolvedCoreId;
     setDiscoveryShown(false);
+    setLocalDeviceId('');
+    setLocalIp('');
+    setLocalVersion('3.3');
+    if (autoFilledNameRef.current !== null && name === autoFilledNameRef.current) {
+      setName('');
+    }
+    autoFilledNameRef.current = null;
+    if (autoImportKeyRef.current) {
+      setImportCloudKey(false);
+      autoImportKeyRef.current = false;
+    }
     setSubmission((prev) => (prev.kind === 'pending' && prev.action === 'tuya:local:discover' ? { kind: 'idle' } : prev));
-  }, [resolvedCoreId]);
+  }, [name, resolvedCoreId]);
   const prerequisite = selectedCore ? getCorePrerequisite(selectedCore, state) : null;
   const coreTuyaStatus = selectedCore?.tuyaStatus;
   const cloudConfigured = Boolean(coreTuyaStatus?.clientIdSet);
@@ -360,15 +383,21 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   };
 
   const applyDiscovered = (device: AppState['tuyaStatus']['discoveredLan'][number]) => {
-    if (device.id) setLocalDeviceId(device.id);
-    setLocalIp(device.ip);
-    if (device.version) setLocalVersion(device.version);
+    setLocalDeviceId(device.id || '');
+    setLocalIp(device.ip || '');
+    setLocalVersion(device.version || '3.3');
     const match = device.id ? tuyaInventoryMatches[device.id] : undefined;
-    if (match && !name.trim()) {
-      setName(match.name);
+    if (!name.trim() || (autoFilledNameRef.current !== null && name === autoFilledNameRef.current)) {
+      const nextName = match?.name ?? '';
+      setName(nextName);
+      autoFilledNameRef.current = match ? match.name : null;
     }
     if (cloudConfigured && match?.hasCloudKey && !localKey.trim()) {
       setImportCloudKey(true);
+      autoImportKeyRef.current = true;
+    } else if (autoImportKeyRef.current) {
+      setImportCloudKey(false);
+      autoImportKeyRef.current = false;
     }
     setError('');
   };
@@ -492,9 +521,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           <h2 className="text-base font-semibold text-ink">Add Device</h2>
           <button
             type="button"
-            onClick={onClose}
+            disabled={pending}
+            onClick={() => {
+              if (!pending) onClose();
+            }}
             aria-label="Close"
-            className="w-8 h-8 rounded-full bg-secondary text-ink flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-secondary text-ink flex items-center justify-center shrink-0 disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
@@ -613,7 +645,10 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               localVersion={localVersion}
               setLocalVersion={setLocalVersion}
               importCloudKey={importCloudKey}
-              setImportCloudKey={setImportCloudKey}
+              setImportCloudKey={(next) => {
+                autoImportKeyRef.current = false;
+                setImportCloudKey(next);
+              }}
               name={name}
               setName={setName}
               pending={pending}

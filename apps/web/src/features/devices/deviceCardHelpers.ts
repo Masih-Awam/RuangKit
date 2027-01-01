@@ -123,7 +123,7 @@ export function getDeviceTelemetryChips(device: Device): TelemetryChip[] {
   if (chips.length > 0) return chips;
 
   if (!device.lastSeen) {
-    return [{ label: 'Status', value: device.online ? 'Awaiting telemetry' : 'Offline' }];
+    return [{ label: 'Status', value: 'Awaiting telemetry' }];
   }
   if (deviceSupportsPower(device)) {
     const stateLabel = !device.online
@@ -163,4 +163,94 @@ export function formatAdapterBadge(device: Device): string {
   }
   if (device.protocol === 'zigbee2mqtt') return 'Zigbee';
   return device.protocol.toUpperCase();
+}
+
+export type ConnectivityKind =
+  | 'online'
+  | 'offline'
+  | 'unknown'
+  | 'cached_online'
+  | 'cached_offline';
+
+export type DeviceStatusFilter = 'all' | 'online' | 'offline' | 'unknown' | 'cached';
+
+export interface DeviceConnectivity {
+  kind: ConnectivityKind;
+  label: string;
+  dotClass: string;
+  badgeClass: string;
+  isCached: boolean;
+}
+
+export function getDeviceConnectivity(device: Device): DeviceConnectivity {
+  const isTuyaCloud =
+    device.protocol === 'tuya_cloud' ||
+    (Boolean(device.tuyaDeviceId) && device.tuyaMode === 'cloud');
+  const hasObservation = Boolean(device.lastSeen && device.lastSeen.trim());
+
+  if (isTuyaCloud) {
+    if (device.online) {
+      return {
+        kind: 'cached_online',
+        label: 'Cached: Online',
+        dotClass: 'bg-info',
+        badgeClass: 'bg-info-bg text-info',
+        isCached: true,
+      };
+    }
+    if (!hasObservation) {
+      return {
+        kind: 'unknown',
+        label: 'Unknown',
+        dotClass: 'bg-ink-subtle',
+        badgeClass: 'bg-secondary text-ink-muted',
+        isCached: true,
+      };
+    }
+    return {
+      kind: 'cached_offline',
+      label: 'Cached: Offline',
+      dotClass: 'bg-warning',
+      badgeClass: 'bg-warning-bg text-warning',
+      isCached: true,
+    };
+  }
+
+  if (device.online) {
+    return {
+      kind: 'online',
+      label: 'Online',
+      dotClass: 'bg-success',
+      badgeClass: 'bg-success-bg text-success',
+      isCached: false,
+    };
+  }
+  if (!hasObservation) {
+    return {
+      kind: 'unknown',
+      label: 'Unknown',
+      dotClass: 'bg-ink-subtle',
+      badgeClass: 'bg-secondary text-ink-muted',
+      isCached: false,
+    };
+  }
+  return {
+    kind: 'offline',
+    label: 'Offline',
+    dotClass: 'bg-error-solid',
+    badgeClass: 'bg-error-bg text-error',
+    isCached: false,
+  };
+}
+
+export function matchesConnectivityFilter(
+  device: Device,
+  filter: DeviceStatusFilter
+): boolean {
+  if (filter === 'all') return true;
+  const conn = getDeviceConnectivity(device);
+  if (filter === 'online') return conn.kind === 'online' || conn.kind === 'cached_online';
+  if (filter === 'offline') return conn.kind === 'offline' || conn.kind === 'cached_offline';
+  if (filter === 'unknown') return conn.kind === 'unknown';
+  return conn.isCached;
 }

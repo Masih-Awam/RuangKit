@@ -24,7 +24,19 @@ function acquireBodyScrollLock() {
 }
 
 const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+function isVisibleFocusable(el: HTMLElement): boolean {
+  if (el.tabIndex < 0) return false;
+  if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+  const closedDetails = el.closest('details:not([open])');
+  if (closedDetails) {
+    const summary = closedDetails.querySelector(':scope > summary');
+    if (!summary || !summary.contains(el)) return false;
+  }
+  const style = window.getComputedStyle(el);
+  return style.display !== 'none' && style.visibility !== 'hidden';
+}
 
 export interface ModalDialogProps {
   open?: boolean;
@@ -75,9 +87,12 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
+    const focusable = dialogNode
+      ? Array.from(dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isVisibleFocusable)
+      : [];
     const initialFocus =
       dialogNode?.querySelector<HTMLElement>('[data-dialog-focus]') ??
-      dialogNode?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+      focusable[0];
     if (initialFocus && (!dialogNode || !dialogNode.contains(document.activeElement))) {
       initialFocus.focus();
     }
@@ -92,7 +107,9 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
         return;
       }
       if (event.key !== 'Tab' || !dialogNode) return;
-      const items = Array.from(dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const items = Array.from(
+        dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+      ).filter(isVisibleFocusable);
       if (items.length === 0) {
         event.preventDefault();
         return;

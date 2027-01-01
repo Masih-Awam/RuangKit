@@ -2,6 +2,7 @@ import React from 'react';
 import { Trash2 } from 'lucide-react';
 import { deviceSupportsPower, type Device } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
+import { formatAdapterBadge, getDeviceConnectivity } from './deviceCardHelpers.ts';
 
 interface DeviceListViewProps {
   devices: Device[];
@@ -25,12 +26,8 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
       const Icon = getIcon(device.category);
       const roomName = roomNameById.get(device.roomId) ?? 'Unassigned';
       const isControllable = deviceSupportsPower(device);
-      const adapterLabel =
-        device.protocol === 'tuya_cloud' || (device.tuyaDeviceId && device.tuyaMode === 'cloud')
-          ? 'Tuya Cloud'
-          : device.protocol === 'tuya_local' || device.tuyaDeviceId
-            ? 'Tuya Local'
-            : device.protocol.toUpperCase();
+      const adapterLabel = formatAdapterBadge(device);
+      const connectivity = getDeviceConnectivity(device);
 
       return (
         <div
@@ -47,8 +44,14 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
             </div>
             <div className="min-w-0">
               <div className="font-semibold text-ink truncate">{device.name}</div>
-              <div className="text-[11px] text-ink-muted truncate">
-                {roomName} · {adapterLabel} · {device.online ? 'Online' : 'Offline'}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                <span className="truncate">{roomName} · {adapterLabel}</span>
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${connectivity.badgeClass}`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${connectivity.dotClass}`} aria-hidden="true" />
+                  <span>{connectivity.label}</span>
+                </span>
               </div>
             </div>
           </div>

@@ -27,9 +27,12 @@ import {
   formatAdapterBadge,
   formatDeviceSummary,
   formatRawTelemetry,
+  getDeviceConnectivity,
   getDeviceTelemetryChips,
   getLocalIrAvailability,
   isIrRemoteDevice,
+  matchesConnectivityFilter,
+  type DeviceStatusFilter,
 } from './deviceCardHelpers.ts';
 
 const TuyaIrModal = lazy(() =>
@@ -115,7 +118,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
   const [adapterFilter, setAdapterFilter] = useState<AdapterFilter>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
+  const [statusFilter, setStatusFilter] = useState<DeviceStatusFilter>('all');
   const [coreFilter, setCoreFilter] = useState<'all' | string>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [query, setQuery] = useState('');
@@ -231,8 +234,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
         if (category !== 'all' && d.category !== category) return false;
         if (!matchesAdapter(d, adapterFilter)) return false;
-        if (statusFilter === 'online' && !d.online) return false;
-        if (statusFilter === 'offline' && d.online) return false;
+        if (!matchesConnectivityFilter(d, statusFilter)) return false;
         if (coreFilter !== 'all' && d.coreId !== coreFilter) return false;
         if (!normalizedQuery) return true;
         const roomName = roomNameById.get(d.roomId) ?? 'Unassigned';
@@ -342,13 +344,15 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             variant="pill"
             value={statusFilter}
             onChange={(next) => {
-              setStatusFilter(next as 'all' | 'online' | 'offline');
+              setStatusFilter(next as DeviceStatusFilter);
               pagination.resetPage();
             }}
             options={[
               { value: 'all', label: 'All statuses' },
               { value: 'online', label: 'Online' },
               { value: 'offline', label: 'Offline' },
+              { value: 'unknown', label: 'Unknown / unobserved' },
+              { value: 'cached', label: 'Cached (Cloud)' },
             ]}
             className="border border-border"
           />
@@ -482,6 +486,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               Number.isFinite(observedMs) && Date.now() - observedMs > 5 * 60 * 1000;
             const refreshPending = Boolean(cloudRefreshPending[device.id]);
             const telemetryChips = getDeviceTelemetryChips(device);
+            const connectivity = getDeviceConnectivity(device);
             const detailsOpen = Boolean(expandedDetails[device.id]);
             const menuOpen = openMenuDeviceId === device.id;
             const iconActive = isIr ? device.online : device.isOn;
@@ -502,8 +507,14 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       <div className="text-sm font-semibold text-ink truncate">
                         {device.name}
                       </div>
-                      <div className="text-[11px] text-ink-muted truncate">
-                        {roomName} · {formatAdapterBadge(device)}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                        <span className="truncate">{roomName} · {formatAdapterBadge(device)}</span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${connectivity.badgeClass}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${connectivity.dotClass}`} aria-hidden="true" />
+                          <span>{connectivity.label}</span>
+                        </span>
                       </div>
                     </div>
                   </div>

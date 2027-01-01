@@ -79,4 +79,36 @@ describe('ModalDialog', () => {
     fireEvent.click(dialog);
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it('excludes hidden and collapsed details controls from Tab focus trapping', () => {
+    render(
+      <ModalDialog open onClose={vi.fn()} ariaLabel="Details trap dialog">
+        <div>
+          <button type="button">First</button>
+          <details>
+            <summary>Advanced</summary>
+            <input aria-label="Hidden advanced input" />
+          </details>
+          <button type="button" hidden>
+            Hidden button
+          </button>
+          <button type="button">Last</button>
+        </div>
+      </ModalDialog>
+    );
+
+    const first = screen.getByRole('button', { name: 'First' });
+    const last = screen.getByRole('button', { name: 'Last' });
+    const hiddenInput = screen.getByLabelText('Hidden advanced input');
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    expect(document.activeElement).not.toBe(hiddenInput);
+
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    expect(document.activeElement).not.toBe(hiddenInput);
+  });
 });
