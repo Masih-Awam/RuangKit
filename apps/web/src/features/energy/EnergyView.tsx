@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, Gauge, Zap } from 'lucide-react';
 import { AppState } from '@ruangkit/contracts';
 import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../shared/utils/iotHelpers.ts';
@@ -7,13 +7,69 @@ interface EnergyViewProps {
   state: AppState;
 }
 
+type EnergyPreset = 'today' | '7d' | '30d';
+
+interface HistoryEnergyResponse {
+  from: string;
+  to: string;
+  bucket: 'hour' | 'day';
+  meters: Array<{ deviceId: string; deviceName: string }>;
+  summary: { avgWatt: number; peakWatt: number; totalKwh: number };
+  series: Array<{ bucketKey: string; timestamp: string; avgWatt: number; peakWatt: number; kwh: number; sampleCount: number }>;
+}
+
+function presetRange(preset: EnergyPreset): { from: string; to: string; bucket: 'hour' | 'day' } {
+  const now = new Date();
+  const to = now.toISOString();
+  if (preset === 'today') {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    return { from: start.toISOString(), to, bucket: 'hour' };
+  }
+  const days = preset === '7d' ? 7 : 30;
+  return { from: new Date(now.getTime() - days * 86_400_000).toISOString(), to, bucket: 'day' };
+}
+
 export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
+  const [preset, setPreset] = useState<EnergyPreset>('7d');
+  const [selectedMeter, setSelectedMeter] = useState('all');
+  const [history, setHistory] = useState<HistoryEnergyResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+
   const series = state.energySeries;
   const summary = calculateEnergySummary(series);
   const activeWatts = calculateActiveWatts(state.devices);
 
   const totalBreakdown = state.energyBreakdown.reduce((s, b) => s + b.kwhTotal, 0);
+
+  useEffect(() => {
+    const seq = ++seqRef.current;
+    const controller = new AbortController();
+    const { from, to, bucket } = presetRange(preset);
+    const params = new URLSearchParams({ from, to, bucket, deviceId: selectedMeter });
+    setLoading(true);
+    setError(null);
+    fetch(`/api/v1/history/energy?${params.toString()}`, { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as HistoryEnergyResponse;
+      })
+      .then((data) => {
+        if (seqRef.current === seq) {
+          setHistory(data);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || seqRef.current !== seq) return;
+        setError(err instanceof Error ? err.message : 'Failed to load energy history');
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [preset, selectedMeter]);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -23,8 +79,12 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
     revokeTimersRef.current.clear();
   }, []);
 
+  const displaySeries = history && history.series.length > 0
+    ? history.series.map((p) => ({ label: p.bucketKey, kwh: p.kwh, watt: p.avgWatt, maxKwh: Math.max(0.1, ...history.series.map((x) => x.kwh)) }))
+    : series;
+
   const handleExport = () => {
-    const csv = serializeCsvRows([['Timestamp', 'kWh', 'Watt'], ...series.map((p) => [p.label, p.kwh, p.watt])]);
+    const csv = serializeCsvRows([['Timestamp', 'kWh', 'Watt'], ...displaySeries.map((p) => [p.label, p.kwh, p.watt])]);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -47,13 +107,40 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
           </h1>
           <p className="text-xs text-ink-muted tabular-nums">{activeWatts} W live</p>
         </div>
-        <button
-          type="button"
-          onClick={handleExport}
-          className="inline-flex items-center gap-1.5 bg-surface px-4 py-2 rounded-full text-xs font-semibold text-ink rk-pill-shadow"
-        >
-          <Download className="w-3.5 h-3.5" /> CSV
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {(['today', '7d', '30d'] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setPreset(p)}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold ${
+                preset === p ? 'bg-ink text-surface' : 'bg-surface text-ink-muted rk-pill-shadow'
+              }`}
+            >
+              {p === 'today' ? 'Today' : p === '7d' ? '7 days' : '30 days'}
+            </button>
+          ))}
+          {history && history.meters.length > 1 && (
+            <select
+              aria-label="Filter energy meter"
+              value={selectedMeter}
+              onChange={(e) => setSelectedMeter(e.target.value)}
+              className="px-3 py-1.5 rounded-full bg-surface text-xs font-semibold text-ink rk-pill-shadow"
+            >
+              <option value="all">All meters</option>
+              {history.meters.map((m) => (
+                <option key={m.deviceId} value={m.deviceId}>{m.deviceName}</option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            onClick={handleExport}
+            className="inline-flex items-center gap-1.5 bg-surface px-4 py-2 rounded-full text-xs font-semibold text-ink rk-pill-shadow"
+          >
+            <Download className="w-3.5 h-3.5" /> CSV
+          </button>
+        </div>
       </div>
 
       {/* Top Live Metrics */}
@@ -108,7 +195,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
           ) : (
             <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-44 pt-4">
               {series.map((pt, idx) => {
-                const pct = Math.max(10, Math.min(100, (pt.kwh / Math.max(1, pt.maxKwh)) * 100));
+                const pct = pt.kwh <= 0 ? 0 : Math.min(100, (pt.kwh / Math.max(0.001, pt.maxKwh)) * 100);
                 const isPeak = pct >= 80;
                 return (
                   <div key={`${pt.label}-${idx}`} className="flex flex-col items-center h-full justify-end">

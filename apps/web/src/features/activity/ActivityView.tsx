@@ -23,10 +23,40 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [persistedLogs, setPersistedLogs] = useState<AppState['activityLogs'] | null>(null);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    if (!fromDate && !toDate) {
+      setPersistedLogs(null);
+      return;
+    }
+    const seq = ++seqRef.current;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ page: '1', pageSize: '100' });
+    if (fromDate) params.set('from', `${fromDate}T00:00:00.000Z`);
+    if (toDate) params.set('to', `${toDate}T23:59:59.999Z`);
+    if (sourceFilter !== 'all') params.set('source', sourceFilter);
+    if (query.trim()) params.set('search', query.trim());
+    fetch(`/api/v1/history/activity?${params.toString()}`, { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as { items: AppState['activityLogs'] };
+      })
+      .then((data) => {
+        if (seqRef.current === seq) setPersistedLogs(data.items);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && seqRef.current === seq) setPersistedLogs(null);
+      });
+    return () => controller.abort();
+  }, [fromDate, toDate, sourceFilter, query]);
 
   const filteredLogs = useMemo(
-    () => filterActivityLogs(state.activityLogs, query, sourceFilter),
-    [state.activityLogs, query, sourceFilter]
+    () => filterActivityLogs(persistedLogs ?? state.activityLogs, query, sourceFilter),
+    [persistedLogs, state.activityLogs, query, sourceFilter]
   );
   const pagination = usePagination({
     totalItems: filteredLogs.length,
@@ -100,6 +130,26 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
             </select>
           </div>
 
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              pagination.resetPage();
+            }}
+            aria-label="From date"
+            className="px-3 py-2 rounded-full bg-surface text-xs text-ink rk-pill-shadow"
+          />
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              pagination.resetPage();
+            }}
+            aria-label="To date"
+            className="px-3 py-2 rounded-full bg-surface text-xs text-ink rk-pill-shadow"
+          />
           <button
             type="button"
             onClick={handleDownloadCsv}
