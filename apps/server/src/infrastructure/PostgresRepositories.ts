@@ -425,15 +425,16 @@ export class PostgresCoreRepository implements ICoreRepository {
   async listLogs(coreId?: string, limit = 160): Promise<CoreLogEntry[]> {
     const safeLimit = Math.max(1, Math.min(500, limit));
     const res = coreId
-      ? await this.db.query<{ level: CoreLogEntry['level']; message: string; timestamp: Date }>(
-          'SELECT level, message, timestamp FROM core_logs WHERE core_id = $1 ORDER BY timestamp DESC, id DESC LIMIT $2',
+      ? await this.db.query<{ id: string; level: CoreLogEntry['level']; message: string; timestamp: Date }>(
+          'SELECT id::text AS id, level, message, timestamp FROM core_logs WHERE core_id = $1 ORDER BY timestamp DESC, id DESC LIMIT $2',
           [coreId, safeLimit]
         )
-      : await this.db.query<{ level: CoreLogEntry['level']; message: string; timestamp: Date }>(
-          'SELECT level, message, timestamp FROM core_logs ORDER BY timestamp DESC, id DESC LIMIT $1',
+      : await this.db.query<{ id: string; level: CoreLogEntry['level']; message: string; timestamp: Date }>(
+          'SELECT id::text AS id, level, message, timestamp FROM core_logs ORDER BY timestamp DESC, id DESC LIMIT $1',
           [safeLimit]
         );
     return res.rows.map((r) => ({
+      id: r.id,
       level: r.level,
       message: r.message,
       timestamp: r.timestamp.toISOString(),

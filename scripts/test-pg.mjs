@@ -19,7 +19,8 @@ function run(cmd, args, env = {}) {
   });
 }
 
-try {
+async function main() {
+  try {
   if (manageContainer) {
     console.log(`[test:pg] Starting isolated TimescaleDB container (${IMAGE})...`);
     const start = run('docker', [
@@ -64,9 +65,12 @@ try {
     { TEST_DATABASE_URL: DB_URL }
   );
   process.exitCode = res.status ?? 1;
-} finally {
-  if (manageContainer) {
-    console.log('[test:pg] Cleaning up isolated container...');
-    spawnSync('docker', ['rm', '-f', CONTAINER], { stdio: 'ignore' });
+  } finally {
+    if (manageContainer) {
+      console.log('[test:pg] Cleaning up isolated container...');
+      spawnSync('docker', ['rm', '-f', CONTAINER], { stdio: 'ignore' });
+    }
   }
 }
+
+await main();
