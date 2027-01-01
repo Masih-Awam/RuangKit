@@ -389,13 +389,57 @@ describe('HistoryIngestion & selection policy', () => {
         }),
       });
       expect(okRes.status).toBe(200);
-      const okBody = (await okRes.json()) as { revision: number; sources: Array<{ kind: string }> };
-      expect(okBody.revision).toBe(1);
-      expect(okBody.sources).toHaveLength(2);
-      expect(okBody.sources[0].kind).toBe('energy');
-      expect(okBody.sources[1].kind).toBe('sensor');
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    const okBody = (await okRes.json()) as { revision: number; sources: Array<{ kind: string }> };
+    expect(okBody.revision).toBe(1);
+    expect(okBody.sources).toHaveLength(2);
+    expect(okBody.sources[0].kind).toBe('energy');
+    expect(okBody.sources[1].kind).toBe('sensor');
+
+    // Concurrent/stale revision conflict -> 409
+    const conflictRes = await fetch(`${baseUrl}/api/v1/history/selection`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid' },
+      body: JSON.stringify({ sources: [], expectedRevision: 0 }),
+    });
+    expect(conflictRes.status).toBe(409);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  });
+
+  it('enforces exact coreId + adapterMode + endpoint identity and rejects un-scoped cached samples', async () => {
+    const { db, energyRows } = createMockHistoryDb();
+    const repo = new PostgresHistoryRepository(db);
+
+    await repo.setDashboardHistorySources('u1', [
+      {
+        sourceKey: 'device:c1:tuya_local:dev-1:wattage:ep1',
+        targetType: 'device',
+        coreId: 'c1',
+        adapterMode: 'tuya_local',
+        targetId: 'dev-1',
+        propertyKey: 'wattage',
+        endpoint: 'ep1',
+        unit: 'W',
+        kind: 'energy',
+      },
+    ]);
+
+    const h1 = Date.UTC(2027, 0, 1, 12, 0, 0);
+    await repo.recordObservedSamples('u1', [
+      // Wrong adapterMode (tuya_cloud instead of tuya_local) -> ignored
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_cloud', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 999, observedAtIso: new Date(h1 + 1000).toISOString() },
+      // Wrong/missing endpoint -> ignored
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: '', value: 888, observedAtIso: new Date(h1 + 2000).toISOString() },
+      // Exact match: W and kWh at same timestamp
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 150, observedAtIso: new Date(h1 + 3000).toISOString() },
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'energy_total', endpoint: 'ep1', value: 10.5, observedAtIso: new Date(h1 + 3000).toISOString() },
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'energy_total', endpoint: 'ep1', value: 12.0, observedAtIso: new Date(h1 + 4000).toISOString() },
+    ]);
+
+    await repo.flushCompletedHours(new Date(h1 + 3600_000).toISOString());
+    expect(energyRows).toHaveLength(1);
+    expect(energyRows[0]?.watts_avg).toBe(150);
+    expect(energyRows[0]?.kwh_delta).toBe(1.5);
   });
 });

@@ -215,11 +215,16 @@ export class JwksService {
       [MAX_VERIFY_KEYS]
     );
     for (const row of rows.rows) {
-      if (!row.private_jwk) continue;
-      // Fail closed if decryption fails (e.g. wrong RUANGKIT_SECRET_KEY)
+      if (!row.private_jwk) {
+        throw new Error('Stored JWKS row is missing private_jwk; refusing to regenerate signing key.');
+      }
+      // Fail closed if decryption or JWK parsing fails (e.g. wrong RUANGKIT_SECRET_KEY or corrupt row)
       const decrypted = secrets.decrypt(row.private_jwk);
       const parsed = parsePrivateEcJwk(decrypted);
-      if (parsed && !persistedKeys.some((entry) => entry.publicJwk.kid === parsed.publicJwk.kid)) {
+      if (!parsed) {
+        throw new Error('Stored JWKS private key is malformed; refusing to regenerate signing key.');
+      }
+      if (!persistedKeys.some((entry) => entry.publicJwk.kid === parsed.publicJwk.kid)) {
         persistedKeys.push(parsed);
       }
     }

@@ -124,45 +124,47 @@ export async function startServer() {
     [...wsAllowedOrigins]
   );
 
+  const guardIngress = (location: string, op: Promise<unknown>) => {
+    void op.catch((err) => {
+      traceLogger.record({ status: 500, traceparent: createTraceparent(), source: 'ws', location, error: err });
+    });
+  };
+
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
   cloudMqttClient.onStatus(() => {
-    workspaceUseCases.handleCloudMqttStatus();
+    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases.handleCloudMqttStatus());
   });
   cloudMqttClient.onCoreState((coreKey, envelope) => {
-    workspaceUseCases.handleCloudCoreState(coreKey, envelope);
+    guardIngress('ingress:cloud_core_state', workspaceUseCases.handleCloudCoreState(coreKey, envelope));
   });
   cloudMqttClient.onTelemetry((coreKey, batch) => {
-    void workspaceUseCases.handleCloudTelemetryBatch(coreKey, batch).catch(() => {
-      console.error('Cloud MQTT telemetry batch processing failed.');
-    });
+    guardIngress('ingress:cloud_telemetry', workspaceUseCases.handleCloudTelemetryBatch(coreKey, batch));
   });
 
   // Bridge multi-Core HTTP/WS streams -> WorkspaceUseCases -> WebSocketGateway
   coreRegistry.onStatus((coreId, status) => {
-    workspaceUseCases.handleCoreStatusUpdate(coreId, status);
+    guardIngress('ingress:core_status', workspaceUseCases.handleCoreStatusUpdate(coreId, status));
   });
   coreRegistry.onLog((coreId, entry) => {
-    workspaceUseCases.handleCoreLog(coreId, entry);
+    guardIngress('ingress:core_log', workspaceUseCases.handleCoreLog(coreId, entry));
   });
   coreRegistry.onSnapshot((coreId, snap) => {
-    workspaceUseCases.handleCoreSnapshot(coreId, snap);
+    guardIngress('ingress:core_snapshot', workspaceUseCases.handleCoreSnapshot(coreId, snap));
   });
   coreRegistry.onMqttPacket((coreId, packet) => {
-    void workspaceUseCases.handleIncomingMqttPacket(coreId, packet).catch(() => {
-      console.error('Core MQTT packet processing failed.');
-    });
+    guardIngress('ingress:mqtt_packet', workspaceUseCases.handleIncomingMqttPacket(coreId, packet));
   });
   coreRegistry.onMqttStatus((coreId) => {
-    workspaceUseCases.handleMqttStatusUpdate(coreId);
+    guardIngress('ingress:mqtt_status', workspaceUseCases.handleMqttStatusUpdate(coreId));
   });
   coreRegistry.onTuyaLocalData((coreId, evt) => {
-    workspaceUseCases.handleTuyaLocalData(coreId, evt);
+    guardIngress('ingress:tuya_local_data', workspaceUseCases.handleTuyaLocalData(coreId, evt));
   });
   coreRegistry.onTuyaLocalConnection((coreId, deviceId, online) => {
-    workspaceUseCases.handleTuyaLocalConnectionChange(coreId, deviceId, online);
+    guardIngress('ingress:tuya_local_conn', workspaceUseCases.handleTuyaLocalConnectionChange(coreId, deviceId, online));
   });
   coreRegistry.onZigbeeData((coreId, evt) => {
-    workspaceUseCases.handleCoreZigbeeData(coreId, evt);
+    guardIngress('ingress:zigbee_data', workspaceUseCases.handleCoreZigbeeData(coreId, evt));
   });
 
   // W3C Trace Context middleware

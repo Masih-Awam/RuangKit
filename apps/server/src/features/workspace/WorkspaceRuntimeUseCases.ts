@@ -222,7 +222,7 @@ export class WorkspaceRuntimeUseCases {
       }
     }
     const next = await this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId, scope);
-    recordTopActivityIfNew(this.historyRepo, userId, after.activityLogs[0]?.id, next.activityLogs[0]);
+    recordTopActivityIfNew(this.historyRepo, userId, after.activityLogs[0]?.id, next.activityLogs);
     return next;
   }
 
