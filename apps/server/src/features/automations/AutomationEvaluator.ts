@@ -44,6 +44,28 @@ function compareCondition(
  * First observation establishes a persisted baseline without actuation; crossing
  * false->true fires once and re-arms only after the condition becomes false.
  */
+export interface ObservedSourceScope {
+  coreId?: string;
+  /** Exact device or MCU IDs touched by this ingress event. */
+  targetIds?: ReadonlySet<string>;
+  /** Exact metric or pin keys present in this ingress event. */
+  observedKeys?: ReadonlySet<string>;
+  /** Per-target observation timestamp overrides (e.g. from snapshot items). */
+  timestampsByTarget?: ReadonlyMap<string, string>;
+}
+
+function matchesObservedKey(
+  source: NonNullable<ReturnType<typeof findAutomationSource>>,
+  observedKeys: ReadonlySet<string>
+): boolean {
+  if (source.targetType === 'virtualPin') return true;
+  if (!source.observedKey) return false;
+  if (observedKeys.has(source.observedKey)) return true;
+  if (source.observedKey === 'isOn' && (observedKeys.has('state') || observedKeys.has('power'))) return true;
+  if (source.observedKey === 'level' && observedKeys.has('brightness')) return true;
+  return false;
+}
+
 export async function evaluateObservationRules(
   before: AppState,
   after: AppState,
@@ -51,7 +73,8 @@ export async function evaluateObservationRules(
   traceparent: string,
   deps: EvaluationDeps,
   observedAtIso = nowIso(),
-  coreId?: string
+  coreId?: string,
+  scope?: ObservedSourceScope
 ): Promise<AppState> {
   let state = after;
   const evaluated: Array<{ id: string; conditionMet: boolean | undefined }> = [];
@@ -62,12 +85,17 @@ export async function evaluateObservationRules(
       original.trigger.property ?? original.trigger.pin ?? '',
       original.trigger.endpoint
     );
-    // Only this exact source on the ingress Core may establish a baseline or advance its timestamp fence.
-    if (!source || !original.trigger.operator || (coreId && source.coreId !== coreId)) continue;
+    // Only this exact observed source/property on the ingress Core may establish a baseline or advance its timestamp fence.
+    const effectiveCoreId = scope?.coreId ?? coreId;
+    if (!source || !original.trigger.operator || (effectiveCoreId && source.coreId !== effectiveCoreId)) continue;
+    if (scope?.targetIds && !scope.targetIds.has(source.targetId)) continue;
+    if (scope?.observedKeys && !matchesObservedKey(source, scope.observedKeys)) continue;
+    const ruleObservedAt = scope?.timestampsByTarget?.get(source.targetId) ?? observedAtIso;
+    if (!ruleObservedAt) continue;
     const priorValue = observeAutomationSource(before, source);
     const currentValue = observeAutomationSource(state, source);
     if (currentValue === undefined) continue; // Offline/unknown observation: preserve baseline, no dispatch.
-    if (!deps.acceptFreshObservation(`${userId}:${original.id}:${source.id}`, observedAtIso)) continue;
+    if (!deps.acceptFreshObservation(`${userId}:${original.id}:${source.id}`, ruleObservedAt)) continue;
     const met = compareCondition(currentValue, original.trigger.operator, original.trigger.threshold);
     const wasMet = original.conditionMet;
     evaluated.push({ id: original.id, conditionMet: met });
