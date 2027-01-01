@@ -123,8 +123,8 @@ describe('ObservabilityView', () => {
 
     // Open detail drawer
     fireEvent.click(screen.getByText('POST /api/cores/c1/sync failed: upstream timeout'));
-    expect(await screen.findByText('Core socket timed out after 5000ms')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'View Trace' }));
+    expect((await screen.findAllByText('Core socket timed out after 5000ms')).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getAllByRole('button', { name: 'View Trace' })[0]);
 
     // Waterfall renders with App-observed badge & partial reason
     expect(await screen.findByText('App-observed')).toBeTruthy();

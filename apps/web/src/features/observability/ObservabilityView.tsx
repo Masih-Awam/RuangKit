@@ -480,73 +480,101 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
         )}
 
         {subTab === 'logs' ? (
-          <div className="space-y-2">
-            {logs.length === 0 ? (
-              <div className="rounded-xl border border-border bg-surface-subtle p-6 text-center text-xs text-ink-muted">
-                {loading ? 'Loading logs...' : 'No log events matched the current filters in the 7-day window.'}
-              </div>
-            ) : (
-              <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
-                {logs.map((log) => (
-                  <div
-                    key={log.eventId}
-                    className="px-3.5 py-2.5 bg-surface hover:bg-surface-subtle transition-colors flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedLog(log)}
-                      className="min-w-0 flex-1 text-left flex flex-wrap items-center gap-2"
-                    >
-                      <span className="font-mono text-[11px] text-ink-muted shrink-0">
-                        {log.occurredAt.slice(11, 19)}Z
-                      </span>
-                      <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] uppercase font-semibold shrink-0 ${SEVERITY_BADGES[log.severity]}`}>
-                        {log.severity}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-secondary text-ink-muted font-mono text-[10px] shrink-0">
-                        {log.source}
-                      </span>
-                      {log.status && (
-                        <span className="font-mono text-[11px] text-ink-muted shrink-0">{log.status}</span>
-                      )}
-                      <span className="text-ink truncate">{log.message}</span>
-                    </button>
+          <div className={selectedLog ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] gap-3 items-start' : 'space-y-2'}>
+            <div className="space-y-2 min-w-0">
+              {logs.length === 0 ? (
+                <div className="rounded-xl border border-border bg-surface-subtle p-6 text-center text-xs text-ink-muted">
+                  {loading ? 'Loading logs...' : 'No log events matched the current filters in the 7-day window.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
+                  {logs.map((log) => {
+                    const isSelected = selectedLog?.eventId === log.eventId;
+                    const localTime = Number.isFinite(Date.parse(log.occurredAt))
+                      ? new Date(log.occurredAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                          hour12: false,
+                        })
+                      : log.occurredAt.slice(11, 19);
 
-                    {log.traceId && (
-                      <div className="flex items-center gap-1 shrink-0">
+                    return (
+                      <div
+                        key={log.eventId}
+                        className={`px-3 py-2 transition-colors flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs ${
+                          isSelected ? 'bg-selected' : 'bg-surface hover:bg-surface-subtle'
+                        }`}
+                      >
                         <button
                           type="button"
-                          onClick={() => void openTrace(log.traceId!)}
-                          className="px-2 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-ink font-mono text-[11px]"
+                          onClick={() => setSelectedLog(isSelected ? null : log)}
+                          className="min-w-0 flex-1 text-left flex flex-wrap sm:flex-nowrap items-center gap-1.5"
                         >
-                          {log.traceId.slice(0, 8)}
+                          <span
+                            className="font-mono text-[11px] text-ink-muted shrink-0"
+                            title={`UTC: ${log.occurredAt}`}
+                          >
+                            {localTime}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] uppercase font-semibold shrink-0 ${SEVERITY_BADGES[log.severity]}`}>
+                            {log.severity}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-secondary text-ink-muted font-mono text-[10px] shrink-0">
+                            {log.source}
+                          </span>
+                          {log.status && (
+                            <span className="font-mono text-[11px] text-ink-muted shrink-0">{log.status}</span>
+                          )}
+                          <span className="text-ink font-mono text-[11px] truncate">{log.message}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyTraceId(log.traceId!)}
-                          aria-label={`Copy trace ${log.traceId.slice(0, 8)}`}
-                          className="w-6 h-6 rounded-full hover:bg-secondary flex items-center justify-center text-ink-muted"
-                        >
-                          {copiedId === log.traceId ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
-                        </button>
+
+                        {log.traceId && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void openTrace(log.traceId!)}
+                              className="px-2 py-0.5 rounded bg-secondary hover:bg-secondary-hover text-ink font-mono text-[11px]"
+                            >
+                              {log.traceId.slice(0, 8)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyTraceId(log.traceId!)}
+                              aria-label={`Copy trace ${log.traceId.slice(0, 8)}`}
+                              className="w-6 h-6 rounded hover:bg-secondary flex items-center justify-center text-ink-muted"
+                            >
+                              {copiedId === log.traceId ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
 
-            {logsCursor && (
-              <div className="flex justify-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => void handleLoadMore()}
-                  className="px-4 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
-                >
-                  Load older logs
-                </button>
-              </div>
-            )}
+              {logsCursor && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadMore()}
+                    className="px-4 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
+                  >
+                    Load older logs
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <LogDetailDrawer
+              mode="split"
+              log={selectedLog}
+              copiedId={copiedId}
+              onCopyTraceId={handleCopyTraceId}
+              onOpenTrace={(id) => void openTrace(id)}
+              onClose={() => setSelectedLog(null)}
+            />
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-4">
@@ -635,10 +663,14 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
       </section>
 
       <LogDetailDrawer
+        mode="mobile-fullscreen"
         log={selectedLog}
         copiedId={copiedId}
         onCopyTraceId={handleCopyTraceId}
-        onOpenTrace={(id) => void openTrace(id)}
+        onOpenTrace={(id) => {
+          void openTrace(id);
+          setSelectedLog(null);
+        }}
         onClose={() => setSelectedLog(null)}
       />
     </div>

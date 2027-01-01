@@ -146,8 +146,15 @@ export const TraceWaterfall: React.FC<TraceWaterfallProps> = ({
                   <span className="font-mono text-[10px] text-ink-muted">{log.source}</span>
                   <span className="text-ink truncate">{log.message}</span>
                 </div>
-                <span className="font-mono text-[11px] text-ink-muted shrink-0">
-                  {log.occurredAt.slice(11, 19)}Z
+                <span className="font-mono text-[11px] text-ink-muted shrink-0" title={`UTC: ${log.occurredAt}`}>
+                  {Number.isFinite(Date.parse(log.occurredAt))
+                    ? new Date(log.occurredAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        hour12: false,
+                      })
+                    : log.occurredAt.slice(11, 19)}
                 </span>
               </button>
             ))}

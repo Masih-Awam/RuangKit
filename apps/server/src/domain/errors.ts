@@ -14,9 +14,9 @@ export class AppError extends Error {
     detail: string,
     slug: string = 'request-error',
     fieldErrors?: Record<string, string>,
-    metadata?: { errorCode?: string; stage?: string; retryable?: boolean }
+    metadata?: { errorCode?: string; stage?: string; retryable?: boolean; cause?: unknown }
   ) {
-    super(detail);
+    super(detail, metadata?.cause !== undefined ? { cause: metadata.cause } : undefined);
     this.name = 'AppError';
     this.status = status;
     this.title = title;
@@ -40,6 +40,6 @@ export function conflictError(detail: string): AppError {
   return new AppError(409, 'Conflict', detail, 'conflict');
 }
 
-export function badGatewayError(internalDetail: string): AppError {
-  return new AppError(502, 'Bad Gateway', internalDetail, 'upstream-core-error');
+export function badGatewayError(internalDetail: string, cause?: unknown): AppError {
+  return new AppError(502, 'Bad Gateway', internalDetail, 'upstream-core-error', undefined, cause !== undefined ? { cause } : undefined);
 }

@@ -468,4 +468,58 @@ describe('ObservabilityService', () => {
     expect(bodyErrSpan.errorType).toBe('CoreHttpBodyError');
     expect(bodyErrSpan.errorMessage).toContain('stream aborted');
   });
+
+  it('preserves nested cause chain on CoreHttpTransportError and core_http span errorMessage', async () => {
+    const { repo, insertedSpans } = createMockRepo();
+    const svc = new ObservabilityService({ repo, flushIntervalMs: 60_000 });
+    const { performCoreHttpRequest } = await import('../../../src/infrastructure/coreClient/http.ts');
+    const { runWithTraceContext } = await import('../../../src/infrastructure/observability/ObservabilityContext.ts');
+    const { extractErrorDetails } = await import('../../../src/infrastructure/observability/redaction.ts');
+
+    const traceId = '11111111111111112222222222222222';
+    const appSpanId = '3333333344444444';
+    const appTp = `00-${traceId}-${appSpanId}-01`;
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      const rootCause = Object.assign(new Error('invalid onRequestStart method'), { name: 'InvalidArgumentError' });
+      throw new TypeError('fetch failed', { cause: rootCause });
+    }) as typeof fetch;
+
+    let caught: unknown;
+    try {
+      await runWithTraceContext(
+        { traceId, traceparent: appTp, spanId: appSpanId, workspaceId: 'ws-1', actorUserId: 'u-1', scope: 'workspace' },
+        async () => {
+          await performCoreHttpRequest({
+            baseUrl: 'http://127.0.0.1:41999',
+            token: 'core-tok',
+            name: 'Home',
+            allowLoopbackForTest: true,
+            method: 'GET',
+            path: '/api/v1/state',
+            traceparent: appTp,
+            timeoutMs: 2000,
+          });
+        }
+      );
+    } catch (err) {
+      caught = err;
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    await svc.flush();
+    await svc.close();
+
+    const details = extractErrorDetails(caught);
+    expect(details.errorType).toBe('CoreHttpTransportError');
+    expect(details.causeChain).toEqual([
+      { type: 'TypeError', message: 'fetch failed' },
+      { type: 'InvalidArgumentError', message: 'invalid onRequestStart method' },
+    ]);
+    expect(insertedSpans).toHaveLength(1);
+    const span = insertedSpans[0] as { errorMessage?: string };
+    expect(span.errorMessage).toContain('InvalidArgumentError: invalid onRequestStart method');
+  });
 });
