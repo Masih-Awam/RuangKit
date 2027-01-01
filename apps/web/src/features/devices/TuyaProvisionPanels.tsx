@@ -9,6 +9,17 @@ import {
   type TuyaLocalVersion,
   type TuyaRegion,
 } from '@ruangkit/contracts';
+import { Select } from '../../shared/ui/Select';
+
+const TUYA_REGION_LABELS: Record<TuyaRegion, string> = {
+  sg: 'Singapore (sg)',
+  us: 'Western America (us)',
+  'us-e': 'Eastern America (us-e)',
+  eu: 'Central Europe (eu)',
+  'eu-w': 'Western Europe (eu-w)',
+  in: 'India (in)',
+  cn: 'China (cn)',
+};
 
 const MAX_DISCOVERED_CHOICES = 32;
 
@@ -162,18 +173,15 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
         placeholder="IP e.g. 192.168.1.50 (optional)"
         className={`${FIELD_CLS} font-mono`}
       />
-      <select
-        aria-label="Protocol Version"
+      <Select
+        ariaLabel="Protocol Version"
         value={localVersion}
-        onChange={(e) => setLocalVersion(e.target.value as TuyaLocalVersion)}
-        className={FIELD_CLS}
-      >
-        {TUYA_LOCAL_VERSIONS.map((version) => (
-          <option key={version} value={version}>
-            v{version}
-          </option>
-        ))}
-      </select>
+        onChange={(next) => setLocalVersion(next as TuyaLocalVersion)}
+        options={TUYA_LOCAL_VERSIONS.map((version) => ({
+          value: version,
+          label: `v${version}`,
+        }))}
+      />
     </div>
 
     <input
@@ -268,18 +276,15 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
     return (
       <form onSubmit={onConfigure} className="space-y-3" noValidate>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <select
-            aria-label="Region"
+          <Select
+            ariaLabel="Region"
             value={region}
-            onChange={(e) => setRegion(e.target.value as TuyaRegion)}
-            className={FIELD_CLS}
-          >
-            {TUYA_REGIONS.map((entry) => (
-              <option key={entry} value={entry}>
-                {entry}
-              </option>
-            ))}
-          </select>
+            onChange={(next) => setRegion(next as TuyaRegion)}
+            options={TUYA_REGIONS.map((entry) => ({
+              value: entry,
+              label: TUYA_REGION_LABELS[entry] ?? entry,
+            }))}
+          />
           <input
             type="text"
             aria-label="Access ID"

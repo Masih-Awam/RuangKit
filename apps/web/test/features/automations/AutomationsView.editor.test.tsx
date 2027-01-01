@@ -72,7 +72,7 @@ describe('AutomationsView.editor - unified capability-driven rule builder', () =
 
     // Unified source picker shows source first then property, room and secondary device context.
     fireEvent.click(within(dialog).getByRole('button', { name: 'Living Room Temperature — Living Room' }));
-    expect(within(dialog).getByLabelText('Condition')).toHaveValue('>');
+    expect(within(dialog).getByRole('combobox', { name: 'Condition' })).toHaveTextContent('Rises above');
     fireEvent.change(within(dialog).getByLabelText('Threshold'), { target: { value: '30' } });
     addControlAction(dialog, 'Living Room Fan — Living Room', 'Power', 'Turn on');
 
@@ -94,7 +94,7 @@ describe('AutomationsView.editor - unified capability-driven rule builder', () =
     fireEvent.change(within(dialog).getByLabelText('Rule name'), { target: { value: 'Fill tank' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'ESP32 V1 — Utility' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'ESP32 V1 — Water level (%) — Utility' }));
-    expect(within(dialog).getByLabelText('Condition')).toHaveValue('>');
+    expect(within(dialog).getByRole('combobox', { name: 'Condition' })).toHaveTextContent('Rises above');
     fireEvent.change(within(dialog).getByLabelText('Threshold'), { target: { value: '20' } });
 
     const pane = actionsPane(dialog);

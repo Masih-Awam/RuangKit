@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Select } from './Select';
 
 export interface UsePaginationOptions {
   totalItems: number;
@@ -91,18 +92,16 @@ export const Pagination: React.FC<PaginationProps> = ({
     >
       <div className="flex flex-wrap items-center gap-2">
         {showPageSize && (
-          <select
-            aria-label="Rows per page"
-            value={pageSize}
-            onChange={(event) => onPageSizeChange(Number(event.target.value))}
-            className="rounded-lg bg-secondary px-2 py-1 font-semibold text-ink"
-          >
-            {pageSizeOptions.map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
-          </select>
+          <Select
+            ariaLabel="Rows per page"
+            variant="pagination"
+            value={String(pageSize)}
+            onChange={(next) => onPageSizeChange(Number(next))}
+            options={pageSizeOptions.map((option) => ({
+              value: String(option),
+              label: String(option),
+            }))}
+          />
         )}
         <span className="tabular-nums">{totalItems} total</span>
         <span aria-hidden="true" className="text-ink-subtle">

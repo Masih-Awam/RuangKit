@@ -423,11 +423,13 @@ describe('DevicesView pagination, filtering, and group semantics', () => {
     expect(screen.getByText('Paged Device 13')).toBeInTheDocument();
     expect(screen.queryByText('Paged Device 1')).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '24' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '24' }));
     expect(screen.getByText('1/2')).toBeInTheDocument();
     expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
     expect(container.querySelectorAll('.rk-card.rk-card-hover')).toHaveLength(24);
-    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '12' }));
 
     // Category filter applies before pagination and resets to page 1.
     fireEvent.click(screen.getByRole('button', { name: 'Lighting' }));
@@ -455,7 +457,8 @@ describe('DevicesView pagination, filtering, and group semantics', () => {
 
     // Deletion/realtime shrink clamps the page instead of leaving an empty page.
     rerender(renderView(state, 'all'));
-    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '12' }));
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     expect(screen.getByText('3/3')).toBeInTheDocument();

@@ -128,7 +128,8 @@ describe('AutomationsView pagination and compact lists', () => {
     fireEvent.click(within(scenesSection).getByRole('button', { name: 'Next' }));
     expect(within(scenesSection).getByText('2/3')).toBeInTheDocument();
     expect(within(scenesSection).getByText('Scene 9')).toBeInTheDocument();
-    fireEvent.change(within(scenesSection).getByLabelText('Rows per page'), { target: { value: '16' } });
+    fireEvent.click(within(scenesSection).getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '16' }));
     expect(within(scenesSection).getAllByRole('button', { name: /^Delete scene / })).toHaveLength(16);
 
     rerender(<AutomationsView {...props} state={{ ...state, scenes: scenes.slice(0, 2), automations: automations.slice(0, 2) }} />);

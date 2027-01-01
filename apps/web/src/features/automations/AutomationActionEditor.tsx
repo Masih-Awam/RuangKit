@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import type { AppState, AutomationAction, SceneAction } from '@ruangkit/contracts';
 import { listTuyaIrCodesRequest, listTuyaIrRemotesRequest } from '../../shared/infrastructure/authClient.ts';
+import { Select } from '../../shared/ui/Select.tsx';
 import {
   findUiFunction,
   listUiTargets,
@@ -370,19 +371,19 @@ export const AutomationActionEditor: React.FC<AutomationActionEditorProps> = ({
                   ))}
                 </div>
               ) : selectedFn.valueType === 'enum' ? (
-                <select
-                  aria-label="Function value"
+                <Select
+                  ariaLabel="Function value"
+                  variant="compact"
                   value={String(selectedFn.enumValues?.findIndex((entry) => entry === value) ?? -1)}
-                  onChange={(e) => {
-                    const option = selectedFn.enumValues?.[Number(e.target.value)];
+                  onChange={(next) => {
+                    const option = selectedFn.enumValues?.[Number(next)];
                     if (option !== undefined) setValue(option);
                   }}
-                  className={inputClass}
-                >
-                  {(selectedFn.enumValues ?? []).map((option, index) => (
-                    <option key={String(option)} value={String(index)}>{String(option)}</option>
-                  ))}
-                </select>
+                  options={(selectedFn.enumValues ?? []).map((option, index) => ({
+                    value: String(index),
+                    label: String(option),
+                  }))}
+                />
               ) : (
                 <div className="flex items-center gap-2">
                   <input

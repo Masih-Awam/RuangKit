@@ -137,10 +137,11 @@ describe('ProvisionModal onboarding routing and prerequisites', () => {
       ],
     });
     const { rerender } = render(<ProvisionModal {...baseProps(twoCores)} />);
-    const select = screen.getByLabelText('Core') as HTMLSelectElement;
-    expect(select.value).toBe('core-2');
-    fireEvent.change(select, { target: { value: 'core-1' } });
-    expect(select.value).toBe('core-1');
+    const select = screen.getByRole('combobox', { name: 'Core' });
+    expect(select).toHaveTextContent('Core Two');
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole('option', { name: 'Core One' }));
+    expect(select).toHaveTextContent('Core One');
 
     rerender(<ProvisionModal {...baseProps(stateWithCore())} />);
     expect(screen.queryByLabelText('Core')).toBeNull();
@@ -184,7 +185,7 @@ describe('ProvisionModal Tuya Local flow', () => {
     fireEvent.click(screen.getByText('lan-1').closest('button')!);
     expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('lan-1');
     expect(screen.getByLabelText('Device IP')).toHaveValue('192.168.1.50');
-    expect(screen.getByLabelText('Protocol Version')).toHaveValue('3.4');
+    expect(screen.getByRole('combobox', { name: 'Protocol Version' })).toHaveTextContent('v3.4');
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
     expect(screen.getByText('Local key required.')).toBeInTheDocument();
@@ -271,7 +272,8 @@ describe('ProvisionModal Tuya Cloud flow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Configure Tuya Cloud' }));
     expect(screen.getByText('Access ID required.')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Region'), { target: { value: 'eu' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Region' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Central Europe (eu)' }));
     fireEvent.change(screen.getByLabelText('Access ID'), { target: { value: 'cid' } });
     fireEvent.change(screen.getByLabelText('Access Secret'), { target: { value: 'csecret' } });
     fireEvent.change(screen.getByLabelText('UID (optional)'), { target: { value: 'uid-1' } });
@@ -425,8 +427,10 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     expect(props.onNotifyError).toHaveBeenCalledWith('Invalid device', 'Name min 2 characters.');
 
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Hall Sensor' } });
-    fireEvent.change(screen.getByLabelText('Room'), { target: { value: 'room-2' } });
-    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'sensors' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Room' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Kitchen' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Category' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Sensor' }));
     fireEvent.click(screen.getByText(/Advanced MQTT topics/i));
     fireEvent.change(screen.getByPlaceholderText('Telemetry topic (optional)'), {
       target: { value: 'zigbee2mqtt/hall' },

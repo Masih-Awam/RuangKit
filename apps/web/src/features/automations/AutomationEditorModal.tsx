@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import type { AppState, AutomationAction, AutomationRule, WsClientAction } from '@ruangkit/contracts';
 import type { WsCommandResult } from '../../shared/session/commandResult.ts';
+import { Select } from '../../shared/ui/Select.tsx';
 import {
   defaultCondition,
   describeActions,
@@ -204,22 +205,26 @@ export const AutomationEditorModal: React.FC<AutomationEditorModalProps> = ({
                     </div>
                   ) : (
                     <>
-                      <select aria-label="Condition" value={operator}
-                        onChange={(e) => setOperator(e.target.value as NonNullable<AutomationRule['trigger']['operator']>)}
-                        className={inputClass}>
-                        {source.valueType === 'number' ? (
-                          <>
-                            <option value=">">Rises above</option>
-                            <option value="<">Falls below</option>
-                            <option value="==">Equals</option>
-                          </>
-                        ) : (
-                          <>
-                            <option value="==">Becomes</option>
-                            <option value="is_not">Is not</option>
-                          </>
-                        )}
-                      </select>
+                      <Select
+                        ariaLabel="Condition"
+                        variant="compact"
+                        value={operator}
+                        onChange={(next) =>
+                          setOperator(next as NonNullable<AutomationRule['trigger']['operator']>)
+                        }
+                        options={
+                          source.valueType === 'number'
+                            ? [
+                                { value: '>', label: 'Rises above' },
+                                { value: '<', label: 'Falls below' },
+                                { value: '==', label: 'Equals' },
+                              ]
+                            : [
+                                { value: '==', label: 'Becomes' },
+                                { value: 'is_not', label: 'Is not' },
+                              ]
+                        }
+                      />
                       {source.valueType === 'number' ? (
                         <div className="flex items-center gap-1.5">
                           <input type="number" aria-label="Threshold" value={String(threshold)}

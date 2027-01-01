@@ -4,6 +4,7 @@ import { createTraceparent, extractTraceId, formatIsoDate, formatIsoTime, type H
 import { ActivityBadgeTone, AppState } from '@ruangkit/contracts';
 import { filterActivityLogs, formatCsvLogs } from '../../shared/utils/iotHelpers.ts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+import { Select } from '../../shared/ui/Select.tsx';
 
 interface ActivityViewProps {
   state: AppState;
@@ -205,24 +206,26 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token, worksp
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 bg-surface px-3.5 py-2 rounded-full rk-pill-shadow">
-            <Filter className="w-3.5 h-3.5 text-ink-muted" />
-            <select
-              aria-label="Filter source"
+          <div className="inline-flex items-center gap-1.5 bg-surface pl-3.5 pr-1 py-1 rounded-full rk-pill-shadow">
+            <Filter className="w-3.5 h-3.5 text-ink-muted shrink-0" />
+            <Select
+              ariaLabel="Filter source"
+              variant="pill"
               value={sourceFilter}
-              onChange={(e) => {
-                setSourceFilter(e.target.value);
+              onChange={(next) => {
+                setSourceFilter(next);
                 setServerPage(1);
                 pagination.resetPage();
               }}
-              className="text-xs font-medium text-ink bg-transparent"
-            >
-              <option value="all">All</option>
-              <option value="MQTT">MQTT</option>
-              <option value="WebSocket">WebSocket</option>
-              <option value="Scene">Scene</option>
-              <option value="Rule">Rule</option>
-            </select>
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'MQTT', label: 'MQTT' },
+                { value: 'WebSocket', label: 'WebSocket' },
+                { value: 'Scene', label: 'Scene' },
+                { value: 'Rule', label: 'Rule' },
+              ]}
+              className="!shadow-none !px-2 !py-1"
+            />
           </div>
 
           <input

@@ -13,6 +13,7 @@ import {
   Trash2,
   Wind,
 } from 'lucide-react';
+import { Select } from '../../shared/ui/Select';
 import { AppState, Device, DeviceCategory, deviceSupportsPower, deviceSupportsLevel } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
@@ -317,53 +318,55 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             />
           </div>
 
-          <select
-            aria-label="Filter by adapter"
+          <Select
+            ariaLabel="Filter by adapter"
+            variant="pill"
             value={adapterFilter}
-            onChange={(e) => {
-              setAdapterFilter(e.target.value as AdapterFilter);
+            onChange={(next) => {
+              setAdapterFilter(next as AdapterFilter);
               pagination.resetPage();
             }}
-            className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
-          >
-            <option value="all">All adapters</option>
-            <option value="tuya-local">Tuya Local</option>
-            <option value="tuya-cloud">Tuya Cloud</option>
-            <option value="zigbee">Zigbee</option>
-            <option value="mqtt">MQTT</option>
-          </select>
+            options={[
+              { value: 'all', label: 'All adapters' },
+              { value: 'tuya-local', label: 'Tuya Local' },
+              { value: 'tuya-cloud', label: 'Tuya Cloud' },
+              { value: 'zigbee', label: 'Zigbee' },
+              { value: 'mqtt', label: 'MQTT' },
+            ]}
+            className="border border-border"
+          />
 
-          <select
-            aria-label="Filter by status"
+          <Select
+            ariaLabel="Filter by status"
+            variant="pill"
             value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as 'all' | 'online' | 'offline');
+            onChange={(next) => {
+              setStatusFilter(next as 'all' | 'online' | 'offline');
               pagination.resetPage();
             }}
-            className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
-          >
-            <option value="all">All statuses</option>
-            <option value="online">Online</option>
-            <option value="offline">Offline</option>
-          </select>
+            options={[
+              { value: 'all', label: 'All statuses' },
+              { value: 'online', label: 'Online' },
+              { value: 'offline', label: 'Offline' },
+            ]}
+            className="border border-border"
+          />
 
           {state.cores.length > 0 && (
-            <select
-              aria-label="Filter by Core node"
+            <Select
+              ariaLabel="Filter by Core node"
+              variant="pill"
               value={coreFilter}
-              onChange={(e) => {
-                setCoreFilter(e.target.value);
+              onChange={(next) => {
+                setCoreFilter(next);
                 pagination.resetPage();
               }}
-              className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
-            >
-              <option value="all">All Cores</option>
-              {state.cores.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: 'All Cores' },
+                ...state.cores.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+              className="border border-border"
+            />
           )}
 
           <div className="inline-flex rounded-full bg-surface border border-border p-0.5 rk-pill-shadow ml-auto">
@@ -676,20 +679,18 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                 className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
               />
             </label>
-            <label className="block text-xs text-ink-muted">
-              Room
-              <select
-                aria-label="Device room"
+            <div className="block text-xs text-ink-muted space-y-1">
+              <span>Room</span>
+              <Select
+                ariaLabel="Device room"
+                variant="compact"
                 value={editRoomId}
                 disabled={Boolean(editPending)}
-                onChange={(event) => setEditRoomId(event.target.value)}
-                className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
-              >
-                {state.rooms.map((room) => (
-                  <option key={room.id} value={room.id}>{room.name}</option>
-                ))}
-              </select>
-            </label>
+                onChange={setEditRoomId}
+                options={state.rooms.map((room) => ({ value: room.id, label: room.name }))}
+                className="bg-surface border-border text-sm"
+              />
+            </div>
             {editError && <p role="alert" className="text-xs text-error">{editError}</p>}
             <div className="flex justify-end gap-2">
               <button

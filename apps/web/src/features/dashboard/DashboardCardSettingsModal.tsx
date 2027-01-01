@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, RotateCcw, Settings, X } from 'lucide-react';
+import { Select } from '../../shared/ui/Select.tsx';
 import {
   WIDGET_ACCENTS,
   type AppState,
@@ -359,19 +360,13 @@ const WidgetSettingsForm: React.FC<{
           >
             Accent
           </label>
-          <select
+          <Select
             id="widget-settings-accent"
+            ariaLabel="Widget accent"
             value={accentDraft}
-            onChange={(event) => setAccentDraft(event.target.value as WidgetAccent)}
-            aria-label="Widget accent"
-            className="w-full min-w-0 rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-xs text-ink border border-border-strong"
-          >
-            {WIDGET_ACCENTS.map((accent) => (
-              <option key={accent} value={accent}>
-                {accent}
-              </option>
-            ))}
-          </select>
+            onChange={(next) => setAccentDraft(next as WidgetAccent)}
+            options={WIDGET_ACCENTS.map((accent) => ({ value: accent, label: accent }))}
+          />
         </div>
         {showRangeFields && (
           <div className="grid grid-cols-2 gap-2.5">

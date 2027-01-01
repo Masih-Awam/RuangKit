@@ -7,6 +7,7 @@ import {
   type TuyaLocalVersion,
   type TuyaRegion,
 } from '@ruangkit/contracts';
+import { Select } from '../../shared/ui/Select.tsx';
 import { TuyaCloudPanel, TuyaLocalPanel } from './TuyaProvisionPanels.tsx';
 import { RemovedDevicesPanel } from './RemovedDevicesPanel.tsx';
 import {
@@ -528,18 +529,15 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           ) : (
             <>
               {state.cores.length > 1 ? (
-                <select
+                <Select
+                  ariaLabel="Core"
                   value={resolvedCoreId}
-                  onChange={(e) => setCoreId(e.target.value)}
-                  aria-label="Core"
-                  className={fieldCls}
-                >
-                  {state.cores.map((core) => (
-                    <option key={core.id} value={core.id}>
-                      {core.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setCoreId}
+                  options={state.cores.map((core) => ({
+                    value: core.id,
+                    label: core.name,
+                  }))}
+                />
               ) : (
                 <p className="text-[11px] text-ink-muted">
                   Core: {selectedCore?.name} · {selectedCore?.status}
@@ -680,31 +678,27 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <select
+                <Select
+                  ariaLabel="Room"
                   value={roomId}
-                  onChange={(e) => setRoomId(e.target.value)}
-                  aria-label="Room"
-                  className={fieldCls}
-                >
-                  <option value="">Unassigned</option>
-                  {state.rooms.map((room) => (
-                    <option key={room.id} value={room.id}>
-                      {room.name}
-                    </option>
-                  ))}
-                </select>
-                <select
+                  onChange={setRoomId}
+                  options={[
+                    { value: '', label: 'Unassigned' },
+                    ...state.rooms.map((room) => ({ value: room.id, label: room.name })),
+                  ]}
+                />
+                <Select
+                  ariaLabel="Category"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as DeviceCategory)}
-                  aria-label="Category"
-                  className={fieldCls}
-                >
-                  <option value="switches">Switch</option>
-                  <option value="meters">Meter</option>
-                  <option value="sensors">Sensor</option>
-                  <option value="lighting">Light</option>
-                  <option value="climate">Climate</option>
-                </select>
+                  onChange={(next) => setCategory(next as DeviceCategory)}
+                  options={[
+                    { value: 'switches', label: 'Switch' },
+                    { value: 'meters', label: 'Meter' },
+                    { value: 'sensors', label: 'Sensor' },
+                    { value: 'lighting', label: 'Light' },
+                    { value: 'climate', label: 'Climate' },
+                  ]}
+                />
               </div>
 
               <details className="rounded-2xl bg-surface-subtle p-3">

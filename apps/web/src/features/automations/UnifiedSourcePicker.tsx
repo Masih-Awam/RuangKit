@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Cpu, Lightbulb } from 'lucide-react';
 import type { AppState } from '@ruangkit/contracts';
 import { listUiSources, type UiSource } from './automationCatalog.ts';
+import { Select } from '../../shared/ui/Select.tsx';
 
 interface UnifiedSourcePickerProps {
   state: AppState;
@@ -79,15 +80,20 @@ export const UnifiedSourcePicker: React.FC<UnifiedSourcePickerProps> = ({
           aria-label="Search sources"
           className="flex-1 min-w-[140px] px-3 py-1.5 rounded-xl bg-surface-subtle border border-border-strong text-xs text-ink"
         />
-        <select
+        <Select
+          ariaLabel="Filter sources by room"
+          variant="compact"
           value={roomFilter}
-          onChange={(e) => { setRoomFilter(e.target.value); setVisibleCount(PAGE_STEP); }}
-          aria-label="Filter sources by room"
-          className="px-2.5 py-1.5 rounded-xl bg-surface-subtle border border-border-strong text-xs text-ink"
-        >
-          <option value="all">All rooms</option>
-          {state.rooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
-        </select>
+          onChange={(next) => {
+            setRoomFilter(next);
+            setVisibleCount(PAGE_STEP);
+          }}
+          options={[
+            { value: 'all', label: 'All rooms' },
+            ...state.rooms.map((room) => ({ value: room.id, label: room.name })),
+          ]}
+          className="w-auto min-w-[130px] py-1.5"
+        />
       </div>
 
       {visibleGroups.length === 0 ? (
