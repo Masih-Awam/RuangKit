@@ -94,6 +94,7 @@ export function createProblem(
 
 /** RFC 6455 WebSocket Wire Envelopes */
 export const WS_CLIENT_ACTIONS = [
+  'workspace:select',
   'home:select',
   'core:select',
   'core:add',

@@ -506,3 +506,144 @@ export function importTuyaIrLibraryRequest(
     token, coreId, 'POST', 'import', { deviceId, libraryBase64, dryRun: false, onConflict }, signal
   );
 }
+
+export interface NexusDeviceStartResponse {
+  transactionId: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete?: string;
+  expiresAt: string;
+  expiresIn: number;
+  intervalSeconds: number;
+}
+
+export type NexusDevicePollResponse =
+  | { status: 'pending'; retryAfterSeconds: number }
+  | { status: 'denied' }
+  | { status: 'expired' }
+  | ({ status: 'complete' } & AuthResponse);
+
+export async function startNexusDeviceRequest(): Promise<NexusDeviceStartResponse> {
+  const res = await fetch('/api/auth/device/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', traceparent: createTraceparent() },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to start Nexus sign-in.'));
+  return (await res.json()) as NexusDeviceStartResponse;
+}
+
+export async function pollNexusDeviceRequest(transactionId: string): Promise<NexusDevicePollResponse> {
+  const res = await fetch('/api/auth/device/status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', traceparent: createTraceparent() },
+    body: JSON.stringify({ transactionId }),
+  });
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Nexus sign-in polling failed.'));
+  const data = (await res.json()) as NexusDevicePollResponse;
+  if (data.status === 'complete') {
+    const okSig = await verifyJwtWithJwks(data.token, data.jwksUri);
+    if (!okSig) {
+      throw new ApiProblemError({
+        type: 'https://ruangkit.io/problems/invalid-jwks-signature',
+        title: 'Unauthorized',
+        status: 401,
+        detail: 'JWT signature could not be verified against JWKS.',
+      });
+    }
+  }
+  return data;
+}
+
+export async function cancelNexusDeviceRequest(transactionId: string): Promise<void> {
+  await fetch('/api/auth/device/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', traceparent: createTraceparent() },
+    body: JSON.stringify({ transactionId }),
+  }).catch(() => undefined);
+}
+
+export async function fetchWorkspacesRequest(token: string): Promise<{
+  workspaces: import('@ruangkit/contracts').WorkspaceSummary[];
+  pendingInvitations: import('@ruangkit/contracts').WorkspaceInvitationInfo[];
+}> {
+  const res = await fetch('/api/workspaces', {
+    headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+  });
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to load workspaces.'));
+  return res.json();
+}
+
+export async function fetchWorkspaceMembersRequest(token: string, workspaceId: string): Promise<{
+  members: import('@ruangkit/contracts').WorkspaceMemberInfo[];
+  invitations: import('@ruangkit/contracts').WorkspaceInvitationInfo[];
+  role: import('@ruangkit/contracts').WorkspaceAccessRole;
+}> {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+    headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+  });
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to load workspace members.'));
+  return res.json();
+}
+
+export async function createWorkspaceInvitationRequest(
+  token: string,
+  workspaceId: string,
+  recipientEmail: string
+): Promise<{ invitation: import('@ruangkit/contracts').WorkspaceInvitationInfo; inviteToken: string }> {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/invitations`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      traceparent: createTraceparent(),
+    },
+    body: JSON.stringify({ recipientEmail }),
+  });
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to create invitation.'));
+  return res.json();
+}
+
+export async function acceptWorkspaceInvitationRequest(token: string, inviteToken: string): Promise<{ workspaceId: string }> {
+  const res = await fetch('/api/workspaces/invitations/accept', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      traceparent: createTraceparent(),
+    },
+    body: JSON.stringify({ token: inviteToken }),
+  });
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to accept invitation.'));
+  return res.json();
+}
+
+export async function revokeWorkspaceInvitationRequest(
+  token: string,
+  workspaceId: string,
+  invitationId: string
+): Promise<void> {
+  const res = await fetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/invitations/${encodeURIComponent(invitationId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    }
+  );
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to revoke invitation.'));
+}
+
+export async function removeWorkspaceCollaboratorRequest(
+  token: string,
+  workspaceId: string,
+  memberUserId: string
+): Promise<void> {
+  const res = await fetch(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberUserId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    }
+  );
+  if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Failed to remove collaborator.'));
+}

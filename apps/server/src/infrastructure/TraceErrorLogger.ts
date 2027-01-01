@@ -10,6 +10,7 @@ export interface ServerTraceRecord {
   location: string;
   originalMessage: string;
   stack?: string;
+  userId?: string;
 }
 
 const MAX_TRACES = 500;

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
 import {
   extractBearer,
@@ -8,11 +9,18 @@ import {
   type TracedRequest,
 } from '../../app/http.ts';
 import type { AuthUseCases } from './AuthUseCases.ts';
+import type { NexusDeviceManager } from './NexusDeviceManager.ts';
 import type { WorkspaceUseCases } from '../workspace/WorkspaceUseCases.ts';
 import type { WebSocketGateway } from '../../infrastructure/WebSocketGateway.ts';
 
+const DEVICE_BROWSER_COOKIE = 'ruangkit_device_browser';
+
 export interface AuthRouteDeps {
-  auth: Pick<AuthUseCases, 'register' | 'login' | 'logout' | 'logoutRefresh' | 'refresh' | 'authenticateBearer' | 'getJwks'>;
+  auth: Pick<
+    AuthUseCases,
+    'signInWithNexusIdentity' | 'logout' | 'logoutRefresh' | 'refresh' | 'authenticateBearer' | 'getJwks'
+  >;
+  nexusDevice?: NexusDeviceManager;
   workspace: Pick<WorkspaceUseCases, 'getOrCreateWorkspace'>;
   webSocketGateway: Pick<WebSocketGateway, 'revokeToken' | 'revokeUser'>;
   publicBaseUrl: string;
@@ -20,7 +28,14 @@ export interface AuthRouteDeps {
 }
 
 export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
-  const { auth: authUseCases, workspace: workspaceUseCases, webSocketGateway, publicBaseUrl, allowedOrigins = [] } = deps;
+  const {
+    auth: authUseCases,
+    nexusDevice,
+    workspace: workspaceUseCases,
+    webSocketGateway,
+    publicBaseUrl,
+    allowedOrigins = [],
+  } = deps;
   const authRateHits = new Map<string, number[]>();
   const MAX_AUTH_RATE_KEYS = 4096;
   const recordRateHit = (key: string, maxHits: number): boolean => {
@@ -42,17 +57,14 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
     }
     return true;
   };
-  const allowAuthAttempt = (req: Request, email: string): boolean => {
-    const ipKey = `ip:${(req.ip || 'unknown').slice(0, 64)}`;
-    const acctKey = `account:${email.trim().toLowerCase().slice(0, 128)}`;
-    return recordRateHit(ipKey, 10) && recordRateHit(acctKey, 10);
-  };
-  const allowRefreshAttempt = (req: Request): boolean => {
-    return recordRateHit(`refresh:${(req.ip || 'unknown').slice(0, 64)}`, 20);
-  };
-  const allowLogoutAttempt = (req: Request): boolean => {
-    return recordRateHit(`logout:${(req.ip || 'unknown').slice(0, 64)}`, 60);
-  };
+  const allowStartAttempt = (req: Request): boolean =>
+    recordRateHit(`device-start:${(req.ip || 'unknown').slice(0, 64)}`, 10);
+  const allowRefreshAttempt = (req: Request): boolean =>
+    recordRateHit(`refresh:${(req.ip || 'unknown').slice(0, 64)}`, 20);
+  const allowLogoutAttempt = (req: Request): boolean =>
+    recordRateHit(`logout:${(req.ip || 'unknown').slice(0, 64)}`, 60);
+
+  const isSecure = process.env.NODE_ENV === 'production';
 
   app.get('/.well-known/jwks.json', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -64,121 +76,144 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
     res.type('application/json').json(authUseCases.getJwks());
   });
 
-  // Auth HTTP Endpoints (RFC 6750 Bearer; RFC 9457 Problem Details + 422 fieldErrors)
-  app.post('/api/auth/register', async (req: TracedRequest, res: Response, next: NextFunction) => {
+  app.get('/api/auth/status', (_req, res) => {
+    const cfg = nexusDevice?.getClient().getConfig();
+    res.json({
+      mode: 'nexus_device',
+      available: Boolean(nexusDevice),
+      issuer: cfg?.issuer ?? 'https://masihawam.com/oidc',
+      clientId: cfg?.clientId ?? 'ruangkit',
+    });
+  });
+
+  app.post('/api/auth/device/start', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
       if (!isSameOriginRequest(req, publicBaseUrl, allowedOrigins)) {
         sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
         return;
       }
-      if (!allowRefreshAttempt(req)) {
+      if (!allowStartAttempt(req)) {
         res.setHeader('Retry-After', '60');
         sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
         return;
       }
-      const body = req.body;
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        sendProblem(req, res, 422, 'Unprocessable Content', 'Name, email, and password required.', 'validation-error', {
-          name: 'Name required.',
-          email: 'Email required.',
-          password: 'Password required.',
+      if (!nexusDevice) {
+        sendProblem(req, res, 503, 'Service Unavailable', 'Nexus SSO is not configured.', 'nexus-unavailable');
+        return;
+      }
+      let browserSecret = readCookie(req, DEVICE_BROWSER_COOKIE);
+      if (!browserSecret || !/^[a-f0-9]{64}$/.test(browserSecret)) {
+        browserSecret = crypto.randomBytes(32).toString('hex');
+        res.cookie(DEVICE_BROWSER_COOKIE, browserSecret, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: isSecure,
+          path: '/api/auth',
+          maxAge: 30 * 24 * 60 * 60 * 1000,
         });
+      }
+      const started = await nexusDevice.start(browserSecret);
+      res.json(started);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/auth/device/status', async (req: TracedRequest, res: Response, next: NextFunction) => {
+    try {
+      if (!isSameOriginRequest(req, publicBaseUrl, allowedOrigins)) {
+        sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
         return;
       }
-      const name = typeof body.name === 'string' ? body.name : '';
-      const email = typeof body.email === 'string' ? body.email : '';
-      const password = typeof body.password === 'string' ? body.password : '';
-      if (!allowAuthAttempt(req, email)) {
-        res.setHeader('Retry-After', '60');
-        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
+      if (!nexusDevice) {
+        sendProblem(req, res, 503, 'Service Unavailable', 'Nexus SSO is not configured.', 'nexus-unavailable');
         return;
       }
-      const result = await authUseCases.register({ name, email, password });
-      if (!result.ok) {
-        if (result.status === 503) res.setHeader('Retry-After', '2');
-        sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
+      const browserSecret = readCookie(req, DEVICE_BROWSER_COOKIE);
+      const transactionId = typeof req.body?.transactionId === 'string' ? req.body.transactionId.trim() : '';
+      if (!browserSecret || !transactionId) {
+        sendProblem(req, res, 400, 'Bad Request', 'Valid device pairing session required.', 'invalid-pairing');
         return;
       }
-      const oldRefresh = readCookie(req, REFRESH_COOKIE);
-      if (oldRefresh) await authUseCases.logoutRefresh(oldRefresh);
-      const oldBearer = extractBearer(req);
-      if (oldBearer) {
-        await authUseCases.logout(oldBearer);
-        webSocketGateway.revokeToken(oldBearer);
+      const poll = await nexusDevice.poll(transactionId, browserSecret);
+      if (!poll) {
+        sendProblem(req, res, 404, 'Not Found', 'Pairing transaction not found.', 'pairing-not-found');
+        return;
       }
-      res.cookie(REFRESH_COOKIE, result.refreshToken, {
-        httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
-        path: '/api/auth', maxAge: 30 * 24 * 60 * 60 * 1000,
+      if (poll.status !== 'complete') {
+        res.json(poll);
+        return;
+      }
+
+      const prevRefresh = readCookie(req, REFRESH_COOKIE);
+      if (prevRefresh) await authUseCases.logoutRefresh(prevRefresh);
+      const prevBearer = extractBearer(req);
+      if (prevBearer) {
+        const prevSession = await authUseCases.logout(prevBearer);
+        webSocketGateway.revokeToken(prevBearer);
+        if (prevSession?.userId) webSocketGateway.revokeUser(prevSession.userId);
+      }
+
+      const outcome = await authUseCases.signInWithNexusIdentity(poll.identity);
+      if (!outcome.ok) {
+        sendProblem(req, res, outcome.status, outcome.title, outcome.error, outcome.slug, outcome.fieldErrors);
+        return;
+      }
+      const state = await workspaceUseCases.getOrCreateWorkspace(outcome.user.id);
+      res.cookie(REFRESH_COOKIE, outcome.refreshToken, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isSecure,
+        path: '/api/auth',
+        maxAge: 30 * 24 * 60 * 60 * 1000,
       });
-      res.setHeader('Cache-Control', 'no-store');
-      res.status(201).json({
-        token: result.token,
-        tokenType: result.tokenType,
-        expiresIn: result.expiresIn,
-        jwksUri: result.jwksUri,
-        user: result.user,
-        state: await workspaceUseCases.getOrCreateWorkspace(result.user.id),
+      res.json({
+        status: 'complete',
+        token: outcome.token,
+        tokenType: outcome.tokenType,
+        expiresIn: outcome.expiresIn,
+        jwksUri: outcome.jwksUri,
+        user: outcome.user,
+        state,
       });
     } catch (err) {
       next(err);
     }
   });
 
-  app.post('/api/auth/login', async (req: TracedRequest, res: Response, next: NextFunction) => {
-    try {
-      if (!isSameOriginRequest(req, publicBaseUrl, allowedOrigins)) {
-        sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
-        return;
-      }
-      if (!allowRefreshAttempt(req)) {
-        res.setHeader('Retry-After', '60');
-        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
-        return;
-      }
-      const body = req.body;
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        sendProblem(req, res, 422, 'Unprocessable Content', 'Email and password required.', 'validation-error', {
-          email: 'Email required.',
-          password: 'Password required.',
-        });
-        return;
-      }
-      const email = typeof body.email === 'string' ? body.email : '';
-      const password = typeof body.password === 'string' ? body.password : '';
-      if (!allowAuthAttempt(req, email)) {
-        res.setHeader('Retry-After', '60');
-        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
-        return;
-      }
-      const result = await authUseCases.login({ email, password });
-      if (!result.ok) {
-        if (result.status === 503) res.setHeader('Retry-After', '2');
-        sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
-        return;
-      }
-      const oldRefresh = readCookie(req, REFRESH_COOKIE);
-      if (oldRefresh) await authUseCases.logoutRefresh(oldRefresh);
-      const oldBearer = extractBearer(req);
-      if (oldBearer) {
-        await authUseCases.logout(oldBearer);
-        webSocketGateway.revokeToken(oldBearer);
-      }
-      res.cookie(REFRESH_COOKIE, result.refreshToken, {
-        httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
-        path: '/api/auth', maxAge: 30 * 24 * 60 * 60 * 1000,
-      });
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({
-        token: result.token,
-        tokenType: result.tokenType,
-        expiresIn: result.expiresIn,
-        jwksUri: result.jwksUri,
-        user: result.user,
-        state: await workspaceUseCases.getOrCreateWorkspace(result.user.id),
-      });
-    } catch (err) {
-      next(err);
+  app.post('/api/auth/device/cancel', (req: TracedRequest, res: Response) => {
+    if (!isSameOriginRequest(req, publicBaseUrl, allowedOrigins)) {
+      sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
+      return;
     }
+    const browserSecret = readCookie(req, DEVICE_BROWSER_COOKIE);
+    const transactionId = typeof req.body?.transactionId === 'string' ? req.body.transactionId.trim() : '';
+    if (nexusDevice && browserSecret && transactionId) {
+      nexusDevice.cancel(transactionId, browserSecret);
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/register', (req: TracedRequest, res: Response) => {
+    sendProblem(
+      req,
+      res,
+      410,
+      'Gone',
+      'Standalone password registration is retired. Sign in with Masih Awam Nexus.',
+      'retired-flow'
+    );
+  });
+
+  app.post('/api/auth/login', (req: TracedRequest, res: Response) => {
+    sendProblem(
+      req,
+      res,
+      410,
+      'Gone',
+      'Standalone password login is retired. Sign in with Masih Awam Nexus.',
+      'retired-flow'
+    );
   });
 
   app.post('/api/auth/logout', async (req: TracedRequest, res: Response, next: NextFunction) => {
@@ -192,20 +227,13 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
         sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
         return;
       }
-      if (!allowRefreshAttempt(req)) {
-        res.setHeader('Retry-After', '60');
-        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
-        return;
-      }
       const token = extractBearer(req);
       const refreshCookie = readCookie(req, REFRESH_COOKIE);
-      const [loggedOut] = await Promise.all([
-        authUseCases.logout(token),
-        authUseCases.logoutRefresh(refreshCookie),
-      ]);
-      res.clearCookie(REFRESH_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth' });
+      const session = await authUseCases.logout(token);
+      const revokedUserId = (await authUseCases.logoutRefresh(refreshCookie)) ?? session?.userId;
       if (token) webSocketGateway.revokeToken(token);
-      if (loggedOut?.userId) webSocketGateway.revokeUser(loggedOut.userId, token);
+      if (revokedUserId) webSocketGateway.revokeUser(revokedUserId);
+      res.clearCookie(REFRESH_COOKIE, { path: '/api/auth', sameSite: 'lax', secure: isSecure });
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -223,19 +251,29 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
         sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
         return;
       }
-      const result = await authUseCases.refresh(readCookie(req, REFRESH_COOKIE));
-      if (!result.ok) {
-        res.clearCookie(REFRESH_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth' });
-        sendProblem(req, res, result.status, result.title, result.error, result.slug);
+      const refreshCookie = readCookie(req, REFRESH_COOKIE);
+      const outcome = await authUseCases.refresh(refreshCookie);
+      if (!outcome.ok) {
+        res.clearCookie(REFRESH_COOKIE, { path: '/api/auth', sameSite: 'lax', secure: isSecure });
+        sendProblem(req, res, outcome.status, outcome.title, outcome.error, outcome.slug);
         return;
       }
-      res.cookie(REFRESH_COOKIE, result.refreshToken, {
-        httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
-        path: '/api/auth', maxAge: 30 * 24 * 60 * 60 * 1000,
+      const state = await workspaceUseCases.getOrCreateWorkspace(outcome.user.id);
+      res.cookie(REFRESH_COOKIE, outcome.refreshToken, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isSecure,
+        path: '/api/auth',
+        maxAge: 30 * 24 * 60 * 60 * 1000,
       });
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ token: result.token, tokenType: result.tokenType, expiresIn: result.expiresIn,
-        jwksUri: result.jwksUri, user: result.user, state: await workspaceUseCases.getOrCreateWorkspace(result.user.id) });
+      res.json({
+        token: outcome.token,
+        tokenType: outcome.tokenType,
+        expiresIn: outcome.expiresIn,
+        jwksUri: outcome.jwksUri,
+        user: outcome.user,
+        state,
+      });
     } catch (err) {
       next(err);
     }

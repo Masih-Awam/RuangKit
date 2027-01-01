@@ -398,6 +398,8 @@ export interface IRealtimeHub {
 export interface IUserRepository {
   findByEmail(email: string): Promise<StoredUserRecord | undefined>;
   findById(id: string): Promise<StoredUserRecord | undefined>;
+  findByIdentity?(providerIss: string, providerSub: string): Promise<StoredUserRecord | undefined>;
+  linkIdentity?(providerIss: string, providerSub: string, userId: string): Promise<void>;
   hasAdministrator(): Promise<boolean>;
   createAdministratorIfNone(user: StoredUserRecord): Promise<boolean>;
   save(user: StoredUserRecord): Promise<void>;
@@ -442,9 +444,9 @@ export interface StoredCloudMqttConfig {
 }
 
 export interface ICloudMqttRepository {
-  get(): Promise<StoredCloudMqttConfig | undefined>;
+  get(workspaceId?: string): Promise<StoredCloudMqttConfig | undefined>;
   save(config: StoredCloudMqttConfig): Promise<void>;
-  clear(): Promise<void>;
+  clear(workspaceId?: string): Promise<void>;
 }
 
 export interface StoredCoreRecord {
@@ -471,10 +473,35 @@ export interface ICoreRepository {
   clearLogs(coreId?: string): Promise<void>;
 }
 
+export interface StoredWorkspaceInvitation {
+  id: string;
+  workspaceId: string;
+  workspaceName?: string;
+  invitedByUserId: string;
+  recipientEmail: string;
+  tokenHash: string;
+  createdAt: string;
+  expiresAt: string;
+  acceptedAt?: string | null;
+  acceptedByUserId?: string | null;
+  revokedAt?: string | null;
+}
+
 export interface IWorkspaceRepository {
   get(userId: string): Promise<AppState | undefined>;
   set(userId: string, state: AppState): Promise<void>;
   entries(): Promise<Array<{ userId: string; state: AppState }>>;
+  ensureOwnerMembership?(workspaceId: string, ownerUserId: string, name?: string): Promise<void>;
+  listWorkspacesForUser?(userId: string): Promise<import('@ruangkit/contracts').WorkspaceSummary[]>;
+  getMemberRole?(workspaceId: string, userId: string): Promise<import('@ruangkit/contracts').WorkspaceAccessRole | null>;
+  listMembers?(workspaceId: string): Promise<import('@ruangkit/contracts').WorkspaceMemberInfo[]>;
+  addCollaborator?(workspaceId: string, userId: string): Promise<void>;
+  removeCollaborator?(workspaceId: string, userId: string): Promise<boolean>;
+  createInvitation?(invite: Omit<StoredWorkspaceInvitation, 'createdAt' | 'acceptedAt' | 'acceptedByUserId' | 'revokedAt'>): Promise<StoredWorkspaceInvitation>;
+  listInvitationsForWorkspace?(workspaceId: string): Promise<StoredWorkspaceInvitation[]>;
+  listPendingInvitationsForEmail?(email: string, nowIso: string): Promise<StoredWorkspaceInvitation[]>;
+  acceptInvitationByTokenHash?(tokenHash: string, actorUserId: string, actorEmail: string, nowIso: string): Promise<{ workspaceId: string } | null>;
+  revokeInvitation?(workspaceId: string, invitationId: string, nowIso: string): Promise<boolean>;
 }
 
 export interface ObservedHistorySample {

@@ -1,13 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { Check, LogOut, Plus, RefreshCw, RotateCcw, Server, Trash2 } from 'lucide-react';
-import { AppState, AuthUser, HouseholdMember } from '@ruangkit/contracts';
+import { AppState, AuthUser, HouseholdMember, WorkspaceInvitationInfo, WorkspaceSummary } from '@ruangkit/contracts';
 import { CoreInstallerCard } from './CoreInstallerCard.tsx';
+import { WorkspaceSharingCard } from './WorkspaceSharingCard.tsx';
 import { AvatarIllustration } from '../../shared/ui/Primitives.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 
 interface ProfileSettingsViewProps {
   state: AppState;
   user: AuthUser;
+  token?: string;
+  workspaces?: WorkspaceSummary[];
+  activeWorkspaceId?: string;
+  pendingInvitations?: WorkspaceInvitationInfo[];
+  onSwitchWorkspace?: (workspaceId: string) => void;
+  onRefreshWorkspaces?: () => Promise<void>;
   onUpdateProfile: (patch: Partial<AppState['profile']>) => void;
   onAddMember: (member: Omit<HouseholdMember, 'id' | 'mapX' | 'mapY'>) => void;
   onRemoveMember: (memberId: string) => void;
@@ -26,6 +33,12 @@ const CORE_PAGE_SIZES = [6, 12, 24] as const;
 export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
   state,
   user,
+  token = '',
+  workspaces = [],
+  activeWorkspaceId = user.id,
+  pendingInvitations = [],
+  onSwitchWorkspace,
+  onRefreshWorkspaces,
   onUpdateProfile,
   onAddMember,
   onRemoveMember,
@@ -128,7 +141,7 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
                 </span>
               </div>
               <p className="text-xs text-ink-muted mt-0.5 truncate">
-                {user.role} · {state.profile.email}
+                {state.profile.email}
               </p>
               <div className="mt-2.5 flex items-center gap-2">
                 <button
@@ -317,6 +330,18 @@ export const ProfileSettingsView: React.FC<ProfileSettingsViewProps> = ({
             onPageSizeChange={memberPagination.setPageSize}
           />
         </section>
+
+        {token && onSwitchWorkspace && onRefreshWorkspaces && (
+          <WorkspaceSharingCard
+            token={token}
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            pendingInvitations={pendingInvitations}
+            onSwitchWorkspace={onSwitchWorkspace}
+            onRefreshWorkspaces={onRefreshWorkspaces}
+            onNotifyError={onNotifyError}
+          />
+        )}
 
         <section className="rk-card p-6 space-y-4">
           <h2 className="text-base font-semibold text-ink">Gateway</h2>

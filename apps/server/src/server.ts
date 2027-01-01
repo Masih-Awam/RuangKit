@@ -9,6 +9,9 @@ import {
 } from '@ruangkit/contracts';
 import { AuthUseCases } from './features/auth/AuthUseCases.ts';
 import { registerAuthRoutes } from './features/auth/authRoutes.ts';
+import { NexusOidcClient } from './features/auth/NexusOidcClient.ts';
+import { NexusDeviceManager } from './features/auth/NexusDeviceManager.ts';
+import { registerWorkspaceRoutes } from './features/workspace/workspaceRoutes.ts';
 import { registerSystemRoutes } from './app/systemRoutes.ts';
 import { hasUnsafeJsonShape, sendProblem, type TracedRequest } from './app/http.ts';
 import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
@@ -222,7 +225,8 @@ export async function startServer() {
     authUseCases,
     workspaceUseCases,
     traceLogger,
-    [...wsAllowedOrigins]
+    [...wsAllowedOrigins],
+    workspaceRepo
   );
 
   const guardIngress = (location: string, op: Promise<unknown>) => {
@@ -336,9 +340,19 @@ export async function startServer() {
       .catch(() => {});
   }
 
+  const nexusDevice = new NexusDeviceManager(new NexusOidcClient());
+
   registerAuthRoutes(app, {
     auth: authUseCases,
+    nexusDevice,
     workspace: workspaceUseCases,
+    webSocketGateway,
+    publicBaseUrl: env.publicBaseUrl,
+    allowedOrigins: env.allowedOrigins,
+  });
+  registerWorkspaceRoutes(app, {
+    authenticateBearer: (token) => authUseCases.authenticateBearer(token),
+    workspaceRepo,
     webSocketGateway,
     publicBaseUrl: env.publicBaseUrl,
     allowedOrigins: env.allowedOrigins,
@@ -353,9 +367,9 @@ export async function startServer() {
     coreInstaller,
     cloudMqttBrokerUrl: () => cloudMqttClient?.getStatus().brokerUrl ?? '',
   });
-  registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
-  registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
-  registerTuyaCloudRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
+  registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
+  registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
+  registerTuyaCloudRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
   registerHistoryRoutes(app, {
     authenticateBearer: (token) => authUseCases.authenticateBearer(token),
     historyRepo,

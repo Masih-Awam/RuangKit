@@ -205,17 +205,6 @@ export class WorkspaceUseCases {
     traceparent: string
   ): Promise<AppState> {
     let state = await this.runtime.getOrCreateWorkspace(userId);
-    const user = this.runtime.userRepo.findById(userId);
-    const adminOnlyActions = new Set<string>([
-      'core:select', 'core:add', 'core:configure', 'core:remove', 'core:sync', 'core:logs:clear',
-      'cloud-mqtt:configure', 'cloud-mqtt:sync', 'mqtt:publish',
-      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:cloud:refresh', 'tuya:local:connect', 'tuya:local:discover',
-      'tuya:mode:switch', 'zigbee:permit-join',
-      'device:toggle', 'device:level', 'scene:run', 'automation:test',
-    ]);
-    if (adminOnlyActions.has(action) && (await user)?.role !== 'Administrator') {
-      throw new AppError(403, 'Forbidden', 'Administrator role required for Core infrastructure operations.', 'forbidden');
-    }
     const requestedCoreId =
       typeof data.coreId === 'string' && data.coreId.trim()
         ? data.coreId.trim()
@@ -489,7 +478,7 @@ export class WorkspaceUseCases {
       }
 
       case 'profile:update': {
-        const resolvedUser = await user;
+        const resolvedUser = await this.runtime.userRepo.findById(userId);
         let updatedProfile: { name: string; email: string } | undefined;
         state = updateWorkspaceProfile(state, data as Partial<AppState['profile']>, (profile) => {
           updatedProfile = profile;

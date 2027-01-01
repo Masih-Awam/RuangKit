@@ -73,6 +73,10 @@ export default function App() {
     token,
     user,
     state,
+    workspaces,
+    activeWorkspaceId,
+    pendingInvitations,
+    devicePairing,
     wsStatus,
     sessionLoading = false,
     authLoading,
@@ -82,6 +86,7 @@ export default function App() {
     dismissToast,
     notifyFormError,
     authActions,
+    workspaceActions,
     actions,
   } = useRuangKitStore();
   const [dismissedFeedbackTrace, setDismissedFeedbackTrace] = useState<string | null>(null);
@@ -369,10 +374,10 @@ export default function App() {
           <AuthView
             loading={authLoading}
             problem={authProblem}
-            onLogin={authActions.login}
-            onRegister={authActions.register}
+            devicePairing={devicePairing}
+            onStartNexusSignIn={authActions.startNexusSignIn}
+            onCancelNexusSignIn={authActions.cancelNexusSignIn}
             onClearError={authActions.clearAuthError}
-            onNotifyError={notifyFormError}
           />
         </Suspense>
       </>
@@ -546,6 +551,12 @@ export default function App() {
                 <ProfileSettingsView
                   state={state}
                   user={user}
+                  token={token ?? ''}
+                  workspaces={workspaces}
+                  activeWorkspaceId={activeWorkspaceId}
+                  pendingInvitations={pendingInvitations}
+                  onSwitchWorkspace={workspaceActions.switchWorkspace}
+                  onRefreshWorkspaces={workspaceActions.refreshWorkspaces}
                   onUpdateProfile={actions.updateProfile}
                   onAddMember={actions.addMember}
                   onRemoveMember={actions.removeMember}

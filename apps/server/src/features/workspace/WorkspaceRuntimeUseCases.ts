@@ -95,12 +95,16 @@ export class WorkspaceRuntimeUseCases {
     coreRegistry: ICoreRegistry, cloudMqttBridge?: ICloudMqttBridge, readonly historyRepo?: IHistoryRepository
   ) {
     this.workspaceRepo = {
+      ...workspaceRepo,
       get: (userId) => workspaceRepo.get(userId),
       set: async (userId, state) => {
         const capped = capWorkspaceCollections(state);
         await workspaceRepo.set(userId, capped);
       },
       entries: () => workspaceRepo.entries(),
+      ensureOwnerMembership: workspaceRepo.ensureOwnerMembership
+        ? (workspaceId, ownerUserId, name) => workspaceRepo.ensureOwnerMembership!(workspaceId, ownerUserId, name)
+        : undefined,
     };
     this.userRepo = userRepo;
     this.coreRegistry = coreRegistry;
@@ -237,7 +241,7 @@ export class WorkspaceRuntimeUseCases {
   }
 
   async isWorkspaceAdmin(userId: string): Promise<boolean> {
-    return (await this.userRepo.findById(userId))?.role === 'Administrator';
+    return Boolean(await this.userRepo.findById(userId));
   }
 
   ownsCore(userId: string, coreId: string): boolean {
@@ -260,12 +264,9 @@ export class WorkspaceRuntimeUseCases {
 
   async syncCoreMirrors(state: AppState, userId: string): Promise<AppState> {
     const counts = countDevicesByCore(state.devices);
-    const persistedUser = await this.userRepo.findById(userId);
-    const isAdmin = persistedUser?.role === 'Administrator';
-    const ownerId = persistedUser?.id;
-    const cores = isAdmin
-      ? (await this.coreRegistry.listNodesForOwner?.(ownerId || '', counts)) ?? this.coreRegistry.listNodes(counts)
-      : [];
+    const ownerId = userId;
+    const cores =
+      (await this.coreRegistry.listNodesForOwner?.(ownerId, counts)) ?? this.coreRegistry.listNodes(counts);
     const ownedCoreIds = new Set(cores.map((core) => core.id));
     const scopedDevices = state.devices.filter((device) => !device.coreId || ownedCoreIds.has(device.coreId));
     const scopedState: AppState = {
@@ -303,7 +304,7 @@ export class WorkspaceRuntimeUseCases {
       ? { ...activeNode.tuyaStatus, discoveredLan: state.tuyaStatus.discoveredLan }
       : { ...DEFAULT_TUYA_STATUS, discoveredLan: state.tuyaStatus.discoveredLan };
     const persistedCloudMqtt = this.cloudMqttBridge?.getPersistedConfig();
-    const cloudMqtt = isAdmin && persistedCloudMqtt?.ownerId === ownerId
+    const cloudMqtt = persistedCloudMqtt?.ownerId === ownerId
       ? this.cloudMqttBridge?.getStatus() ?? state.cloudMqtt
       : { ...DEFAULT_CLOUD_MQTT_STATUS };
 
@@ -347,10 +348,7 @@ export class WorkspaceRuntimeUseCases {
     let state = await this.workspaceRepo.get(userId);
     if (!state) {
       const user = await this.userRepo.findById(userId);
-      const isAdmin = user?.role === 'Administrator';
-      const cores = isAdmin
-        ? (await this.coreRegistry.listNodesForOwner?.(userId)) ?? this.coreRegistry.listNodes(new Map())
-        : [];
+      const cores = (await this.coreRegistry.listNodesForOwner?.(userId)) ?? this.coreRegistry.listNodes(new Map());
       const defaultCoreId = cores[0]?.id ?? '';
       state = createInitialAppState(
         {
@@ -360,15 +358,14 @@ export class WorkspaceRuntimeUseCases {
         cores,
         defaultCoreId
       );
-      const allLogs = isAdmin ? await this.coreRegistry.getAllCachedLogs() : [];
+      const allLogs = await this.coreRegistry.getAllCachedLogs();
       state = {
         ...state,
-        coreLogs: isAdmin
-          ? allLogs.filter((entry) => cores.some((core) => core.id === entry.coreId))
-          : [],
+        coreLogs: allLogs.filter((entry) => cores.some((core) => core.id === entry.coreId)),
       };
       state = await this.syncCoreMirrors(state, userId);
       await this.workspaceRepo.set(userId, state);
+      await this.workspaceRepo.ensureOwnerMembership?.(userId, userId, `${user?.name ?? 'Personal'}'s Workspace`);
       return state;
     }
 

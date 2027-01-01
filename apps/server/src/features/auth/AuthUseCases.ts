@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { AuthUser } from '@ruangkit/contracts';
 import type { ISessionRepository, IUserRepository, StoredUserRecord } from '../../domain/ports.ts';
 import { JwksService, type JwksDocument } from '../../infrastructure/JwksService.ts';
+import type { NexusVerifiedIdentity } from './NexusOidcClient.ts';
 
 const SESSION_TTL_SECONDS = 15 * 60;
 const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
@@ -64,6 +65,49 @@ export class AuthUseCases {
 
   getJwks(): JwksDocument {
     return this.jwks.getJwks();
+  }
+
+  async signInWithNexusIdentity(identity: NexusVerifiedIdentity): Promise<AuthOutcome> {
+    const cleanEmail = identity.email.trim().toLowerCase();
+    const cleanName = (identity.name || cleanEmail.split('@')[0] || 'RuangKit User').trim();
+    let stored = await this.userRepo.findByIdentity?.(identity.issuer, identity.sub);
+    if (!stored) {
+      const existingByEmail = await this.userRepo.findByEmail(cleanEmail);
+      if (existingByEmail) {
+        return {
+          ok: false,
+          status: 409,
+          title: 'Identity Link Required',
+          error: 'An unlinked legacy account uses this email. Explicit identity linking is required.',
+          slug: 'identity-link-required',
+        };
+      }
+      const newUser: StoredUserRecord = {
+        id: `usr-${crypto.randomUUID().slice(0, 12)}`,
+        name: cleanName,
+        email: cleanEmail,
+        passwordHash: '',
+        role: 'Member',
+      };
+      await this.userRepo.save(newUser);
+      await this.userRepo.linkIdentity?.(identity.issuer, identity.sub, newUser.id);
+      stored = newUser;
+    } else if (stored.name !== cleanName || stored.email !== cleanEmail) {
+      stored = { ...stored, name: cleanName, email: cleanEmail };
+      await this.userRepo.save(stored);
+    }
+
+    const user = this.toPublicUser(stored);
+    const issued = await this.issueSession(user);
+    return {
+      ok: true,
+      token: issued.token,
+      tokenType: 'Bearer',
+      expiresIn: SESSION_TTL_SECONDS,
+      jwksUri: '/.well-known/jwks.json',
+      user,
+      refreshToken: issued.refreshToken,
+    };
   }
 
   async bootstrapAdministrator(input: { name: string; email: string; password: string }): Promise<boolean> {

@@ -150,13 +150,35 @@ function resolveCatalogSource(
   };
 }
 
+async function resolveHistoryWorkspaceId(
+  req: TracedRequest,
+  res: Response,
+  deps: HistoryRouteDeps
+): Promise<string | null> {
+  const user = await deps.authenticateBearer(extractBearer(req));
+  if (!user) {
+    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+    return null;
+  }
+  const requested = typeof req.headers['x-workspace-id'] === 'string' ? req.headers['x-workspace-id'].trim() : '';
+  const workspaceId = requested || user.id;
+  if (deps.workspaceRepo?.getMemberRole) {
+    const role = await deps.workspaceRepo.getMemberRole(workspaceId, user.id);
+    if (!role) {
+      sendProblem(req, res, 403, 'Forbidden', 'Workspace membership required.', 'forbidden');
+      return null;
+    }
+  } else if (workspaceId !== user.id) {
+    sendProblem(req, res, 403, 'Forbidden', 'Workspace membership required.', 'forbidden');
+    return null;
+  }
+  return workspaceId;
+}
+
 export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): void {
   app.get('/api/v1/history/activity', async (req: TracedRequest, res: Response) => {
-    const user = await deps.authenticateBearer(extractBearer(req));
-    if (!user) {
-      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-      return;
-    }
+    const workspaceId = await resolveHistoryWorkspaceId(req, res, deps);
+    if (!workspaceId) return;
     const from = parseIsoParam(req.query.from);
     const to = parseIsoParam(req.query.to);
     const page = parseBoundedInt(req.query.page, 1, 1, 10_000);
@@ -167,7 +189,7 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
       sendProblem(req, res, 422, 'Validation Error', 'Invalid activity query parameters.', 'validation-error');
       return;
     }
-    const result = await deps.historyRepo.queryActivity(user.id, {
+    const result = await deps.historyRepo.queryActivity(workspaceId, {
       from,
       to,
       source,
@@ -179,11 +201,8 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
   });
 
   app.get('/api/v1/history/energy', async (req: TracedRequest, res: Response) => {
-    const user = await deps.authenticateBearer(extractBearer(req));
-    if (!user) {
-      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-      return;
-    }
+    const workspaceId = await resolveHistoryWorkspaceId(req, res, deps);
+    if (!workspaceId) return;
     const from = parseIsoParam(req.query.from);
     const to = parseIsoParam(req.query.to);
     const limit = parseBoundedInt(req.query.limit, 720, 1, 2000);
@@ -194,7 +213,7 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
       return;
     }
     const bucket = req.query.bucket === 'hour' ? 'hour' : 'day';
-    const result = await deps.historyRepo.queryEnergy(user.id, {
+    const result = await deps.historyRepo.queryEnergy(workspaceId, {
       from,
       to,
       sourceKey,
@@ -206,11 +225,8 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
   });
 
   app.get('/api/v1/history/sensor', async (req: TracedRequest, res: Response) => {
-    const user = await deps.authenticateBearer(extractBearer(req));
-    if (!user) {
-      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-      return;
-    }
+    const workspaceId = await resolveHistoryWorkspaceId(req, res, deps);
+    if (!workspaceId) return;
     const from = parseIsoParam(req.query.from);
     const to = parseIsoParam(req.query.to);
     const limit = parseBoundedInt(req.query.limit, 720, 1, 2000);
@@ -223,7 +239,7 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
       res.json({ from: from ?? '', to: to ?? '', sources: [], series: [] });
       return;
     }
-    const result = await deps.historyRepo.querySensor(user.id, {
+    const result = await deps.historyRepo.querySensor(workspaceId, {
       from,
       to,
       sourceKey,
@@ -233,24 +249,18 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
   });
 
   app.get('/api/v1/history/selection', async (req: TracedRequest, res: Response) => {
-    const user = await deps.authenticateBearer(extractBearer(req));
-    if (!user) {
-      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-      return;
-    }
+    const workspaceId = await resolveHistoryWorkspaceId(req, res, deps);
+    if (!workspaceId) return;
     if (deps.historyRepo.getDashboardHistorySelection) {
-      res.json(await deps.historyRepo.getDashboardHistorySelection(user.id));
+      res.json(await deps.historyRepo.getDashboardHistorySelection(workspaceId));
       return;
     }
-    res.json({ revision: 0, sources: await deps.historyRepo.getDashboardHistorySources(user.id) });
+    res.json({ revision: 0, sources: await deps.historyRepo.getDashboardHistorySources(workspaceId) });
   });
 
   app.put('/api/v1/history/selection', async (req: TracedRequest, res: Response) => {
-    const user = await deps.authenticateBearer(extractBearer(req));
-    if (!user) {
-      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-      return;
-    }
+    const workspaceId = await resolveHistoryWorkspaceId(req, res, deps);
+    if (!workspaceId) return;
     const body = req.body as { sources?: unknown; expectedRevision?: unknown } | undefined;
     const raw = body?.sources;
     if (!Array.isArray(raw)) {
@@ -270,7 +280,7 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
       return;
     }
 
-    const workspace = deps.workspaceRepo ? await deps.workspaceRepo.get(user.id) : undefined;
+    const workspace = deps.workspaceRepo ? await deps.workspaceRepo.get(workspaceId) : undefined;
     if (raw.length > 0 && !workspace) {
       sendProblem(req, res, 422, 'Validation Error', 'Workspace not initialized for history source validation.', 'validation-error');
       return;
@@ -323,11 +333,11 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
       }
     }
 
-    const committed = await deps.historyRepo.setDashboardHistorySources(user.id, resolved, expectedRevision);
+    const committed = await deps.historyRepo.setDashboardHistorySources(workspaceId, resolved, expectedRevision);
     if (committed) {
       res.json(committed);
       return;
     }
-    res.json({ revision: 1, sources: await deps.historyRepo.getDashboardHistorySources(user.id) });
+    res.json({ revision: 1, sources: await deps.historyRepo.getDashboardHistorySources(workspaceId) });
   });
 }

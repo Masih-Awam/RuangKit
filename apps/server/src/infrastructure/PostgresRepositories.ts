@@ -36,13 +36,42 @@ export class PostgresUserRepository implements IUserRepository {
       id: string;
       name: string;
       email: string;
-      password_hash: string;
+      password_hash: string | null;
       role: StoredUserRecord['role'];
     }>('SELECT id, name, email, password_hash, role FROM users WHERE id = $1', [id]);
     const row = res.rows[0];
     return row
-      ? { id: row.id, name: row.name, email: row.email, passwordHash: row.password_hash, role: row.role }
+      ? { id: row.id, name: row.name, email: row.email, passwordHash: row.password_hash ?? '', role: row.role }
       : undefined;
+  }
+
+  async findByIdentity(providerIss: string, providerSub: string): Promise<StoredUserRecord | undefined> {
+    const res = await this.db.query<{
+      id: string;
+      name: string;
+      email: string;
+      password_hash: string | null;
+      role: StoredUserRecord['role'];
+    }>(
+      `SELECT u.id, u.name, u.email, u.password_hash, u.role
+       FROM user_identities ui
+       JOIN users u ON u.id = ui.user_id
+       WHERE ui.provider_iss = $1 AND ui.provider_sub = $2`,
+      [providerIss, providerSub]
+    );
+    const row = res.rows[0];
+    return row
+      ? { id: row.id, name: row.name, email: row.email, passwordHash: row.password_hash ?? '', role: row.role }
+      : undefined;
+  }
+
+  async linkIdentity(providerIss: string, providerSub: string, userId: string): Promise<void> {
+    await this.db.query(
+      `INSERT INTO user_identities (provider_iss, provider_sub, user_id)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (provider_iss, provider_sub) DO NOTHING`,
+      [providerIss, providerSub, userId]
+    );
   }
 
   async hasAdministrator(): Promise<boolean> {
@@ -291,18 +320,31 @@ export class PostgresCloudMqttRepository implements ICloudMqttRepository {
     private readonly secrets: SecretStore
   ) {}
 
-  async get(): Promise<StoredCloudMqttConfig | undefined> {
-    const res = await this.db.query<{
-      owner_id: string | null;
-      broker_url: string;
-      username: string;
-      password: string;
-      client_group: string;
-      use_shared_sub: boolean;
-      updated_at: Date;
-    }>(
-      'SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at FROM cloud_mqtt_config WHERE id = 1'
-    );
+  async get(workspaceId?: string): Promise<StoredCloudMqttConfig | undefined> {
+    const res = workspaceId
+      ? await this.db.query<{
+          owner_id: string | null;
+          broker_url: string;
+          username: string;
+          password: string;
+          client_group: string;
+          use_shared_sub: boolean;
+          updated_at: Date;
+        }>(
+          'SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at FROM cloud_mqtt_config WHERE workspace_id = $1',
+          [workspaceId]
+        )
+      : await this.db.query<{
+          owner_id: string | null;
+          broker_url: string;
+          username: string;
+          password: string;
+          client_group: string;
+          use_shared_sub: boolean;
+          updated_at: Date;
+        }>(
+          'SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at FROM cloud_mqtt_config ORDER BY updated_at DESC LIMIT 1'
+        );
     const row = res.rows[0];
     if (!row) return undefined;
     return {
@@ -317,12 +359,15 @@ export class PostgresCloudMqttRepository implements ICloudMqttRepository {
   }
 
   async save(config: StoredCloudMqttConfig): Promise<void> {
+    if (!config.ownerId) {
+      throw new Error('workspaceId/ownerId is required to save cloud_mqtt_config');
+    }
     const encUser = config.username ? this.secrets.encrypt(config.username) : '';
     const encPass = config.password ? this.secrets.encrypt(config.password) : '';
     await this.db.query(
-      `INSERT INTO cloud_mqtt_config (id, owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at)
-       VALUES (1, $1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (id) DO UPDATE SET
+      `INSERT INTO cloud_mqtt_config (workspace_id, owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at)
+       VALUES ($1, $1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (workspace_id) DO UPDATE SET
          owner_id = EXCLUDED.owner_id,
          broker_url = EXCLUDED.broker_url,
          username = EXCLUDED.username,
@@ -331,7 +376,7 @@ export class PostgresCloudMqttRepository implements ICloudMqttRepository {
          use_shared_sub = EXCLUDED.use_shared_sub,
          updated_at = EXCLUDED.updated_at`,
       [
-        config.ownerId ?? null,
+        config.ownerId,
         config.brokerUrl,
         encUser,
         encPass,
@@ -342,8 +387,12 @@ export class PostgresCloudMqttRepository implements ICloudMqttRepository {
     );
   }
 
-  async clear(): Promise<void> {
-    await this.db.query('DELETE FROM cloud_mqtt_config WHERE id = 1');
+  async clear(workspaceId?: string): Promise<void> {
+    if (workspaceId) {
+      await this.db.query('DELETE FROM cloud_mqtt_config WHERE workspace_id = $1', [workspaceId]);
+    } else {
+      await this.db.query('DELETE FROM cloud_mqtt_config');
+    }
   }
 }
 
@@ -559,56 +608,4 @@ export class PostgresCoreRepository implements ICoreRepository {
   }
 }
 
-export class PostgresWorkspaceRepository implements IWorkspaceRepository {
-  constructor(private readonly db: PostgresDatabase) {}
-
-  private validateState(raw: unknown, userId: string): AppState {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw new Error(`Corrupt workspace state for user ${userId}: expected JSON object`);
-    }
-    const obj = raw as Record<string, unknown>;
-    if (!Array.isArray(obj.homes) || !Array.isArray(obj.rooms) || !Array.isArray(obj.devices)) {
-      throw new Error(`Corrupt workspace state for user ${userId}: missing required arrays`);
-    }
-    return raw as AppState;
-  }
-
-  async get(userId: string): Promise<AppState | undefined> {
-    const res = await this.db.query<{ state_json: unknown }>(
-      'SELECT state_json FROM workspaces WHERE user_id = $1',
-      [userId]
-    );
-    const row = res.rows[0];
-    if (!row) return undefined;
-    return this.validateState(row.state_json, userId);
-  }
-
-  async set(userId: string, state: AppState): Promise<void> {
-    await this.db.query(
-      `INSERT INTO workspaces (user_id, state_json, updated_at)
-       VALUES ($1, $2::jsonb, NOW())
-       ON CONFLICT (user_id) DO UPDATE SET
-         state_json = EXCLUDED.state_json,
-         updated_at = NOW()`,
-      [userId, JSON.stringify(state)]
-    );
-  }
-
-  async entries(): Promise<Array<{ userId: string; state: AppState }>> {
-    const res = await this.db.query<{ user_id: string; state_json: unknown }>(
-      'SELECT user_id, state_json FROM workspaces'
-    );
-    const out: Array<{ userId: string; state: AppState }> = [];
-    for (const row of res.rows) {
-      try {
-        out.push({ userId: row.user_id, state: this.validateState(row.state_json, row.user_id) });
-      } catch (err) {
-        console.error(
-          `Skipping corrupt workspace row for user ${row.user_id}:`,
-          err instanceof Error ? err.message : String(err)
-        );
-      }
-    }
-    return out;
-  }
-}
+export { PostgresWorkspaceRepository } from './PostgresWorkspaceRepository.ts';
