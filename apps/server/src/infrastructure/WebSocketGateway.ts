@@ -171,7 +171,7 @@ export class WebSocketGateway implements IRealtimeHub {
         const token = frame.payload && typeof frame.payload === 'object'
           ? (frame.payload as { token?: unknown }).token
           : undefined;
-        const user = typeof token === 'string' ? this.authUseCases.authenticateBearer(token) : null;
+        const user = typeof token === 'string' ? await this.authUseCases.authenticateBearer(token) : null;
         if (!user) {
           this.sendProblem(
             clientId,
@@ -184,8 +184,8 @@ export class WebSocketGateway implements IRealtimeHub {
         clearTimeout(authTimeout);
         session.userId = user.id;
         session.token = token as string;
-        const state = await this.workspaceUseCases.reconcilePendingTuyaCommands(user.id, undefined, traceparent)
-          .catch(() => null) ?? this.workspaceUseCases.getOrCreateWorkspace(user.id);
+        const state = (await this.workspaceUseCases.reconcilePendingTuyaCommands(user.id, undefined, traceparent)
+          .catch(() => null)) ?? (await this.workspaceUseCases.getOrCreateWorkspace(user.id));
         this.sendFrame(ws, {
           type: 'auth:ok',
           timestamp: nowIso(),
@@ -205,7 +205,7 @@ export class WebSocketGateway implements IRealtimeHub {
         return;
       }
 
-      if (!session.token || !this.authUseCases.authenticateBearer(session.token)) {
+      if (!session.token || !(await this.authUseCases.authenticateBearer(session.token))) {
         session.userId = null;
         session.token = null;
         this.sendProblem(clientId, createProblem(401, 'Unauthorized', 'Session expired or revoked.', 'unauthorized', '/ws', traceparent), traceparent);

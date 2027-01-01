@@ -208,7 +208,7 @@ export class WorkspaceUseCases {
       'tuya:mode:switch', 'zigbee:permit-join',
       'device:toggle', 'device:level', 'scene:run', 'automation:test',
     ]);
-    if (adminOnlyActions.has(action) && user?.role !== 'Administrator') {
+    if (adminOnlyActions.has(action) && (await user)?.role !== 'Administrator') {
       throw new AppError(403, 'Forbidden', 'Administrator role required for Core infrastructure operations.', 'forbidden');
     }
     const requestedCoreId =
@@ -484,9 +484,10 @@ export class WorkspaceUseCases {
       }
 
       case 'profile:update': {
+        const resolvedUser = await user;
         state = updateWorkspaceProfile(state, data as Partial<AppState['profile']>, (profile) => {
-          if (!user) return;
-          this.runtime.userRepo.save({ ...user, name: profile.name, email: profile.email });
+          if (!resolvedUser) return;
+          void this.runtime.userRepo.save({ ...resolvedUser, name: profile.name, email: profile.email }).catch(() => {});
         });
         break;
       }
@@ -537,8 +538,8 @@ export class WorkspaceUseCases {
       }
 
       case 'workspace:reset': {
-        const user = this.runtime.userRepo.findById(userId);
-        state = resetWorkspaceState(user, userId, this.runtime.coreRegistry);
+        const user = await this.runtime.userRepo.findById(userId);
+        state = await resetWorkspaceState(user, userId, this.runtime.coreRegistry);
         break;
       }
 

@@ -1,6 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { extractTraceId, nowIso } from '@ruangkit/contracts';
-import { openSqliteDatabase } from './SqliteDatabase.ts';
+import type { PostgresDatabase } from './PostgresDatabase.js';
 
 export interface ServerTraceRecord {
   traceId: string;
@@ -16,10 +15,11 @@ export interface ServerTraceRecord {
 const MAX_TRACES = 500;
 
 export class TraceErrorLogger {
-  private readonly db: DatabaseSync;
+  private readonly db?: PostgresDatabase;
+  private readonly ring: ServerTraceRecord[] = [];
 
-  constructor(db?: DatabaseSync) {
-    this.db = db ?? openSqliteDatabase(':memory:');
+  constructor(db?: PostgresDatabase) {
+    this.db = db;
   }
 
   record(params: {
@@ -41,29 +41,29 @@ export class TraceErrorLogger {
       stack: errObj.stack,
     };
 
-    this.db
-      .prepare(
-        `INSERT INTO trace_errors (trace_id, traceparent, timestamp, status, source, location, original_message, stack)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        entry.traceId,
-        entry.traceparent,
-        entry.timestamp,
-        entry.status,
-        entry.source,
-        entry.location,
-        entry.originalMessage,
-        entry.stack ?? null
-      );
+    this.ring.unshift(entry);
+    if (this.ring.length > MAX_TRACES) {
+      this.ring.length = MAX_TRACES;
+    }
 
-    this.db
-      .prepare(
-        `DELETE FROM trace_errors WHERE id NOT IN (
-           SELECT id FROM trace_errors ORDER BY id DESC LIMIT ?
-         )`
-      )
-      .run(MAX_TRACES);
+    if (this.db) {
+      void this.db
+        .query(
+          `INSERT INTO trace_errors (trace_id, traceparent, source, location, status, error_message, stack, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            entry.traceId,
+            entry.traceparent,
+            entry.source,
+            entry.location,
+            entry.status,
+            entry.originalMessage,
+            entry.stack ?? null,
+            entry.timestamp,
+          ]
+        )
+        .catch(() => {});
+    }
 
     // Structured W3C + ISO 8601 server log (never returned to client on 5xx)
     console.error(
@@ -83,64 +83,11 @@ export class TraceErrorLogger {
 
   getByTraceId(traceId: string): ServerTraceRecord | undefined {
     const clean = traceId.trim().toLowerCase();
-    const row = this.db
-      .prepare(
-        `SELECT trace_id, traceparent, timestamp, status, source, location, original_message, stack
-         FROM trace_errors WHERE lower(trace_id) = ? ORDER BY id DESC LIMIT 1`
-      )
-      .get(clean) as
-      | {
-          trace_id: string;
-          traceparent: string;
-          timestamp: string;
-          status: number;
-          source: ServerTraceRecord['source'];
-          location: string;
-          original_message: string;
-          stack: string | null;
-        }
-      | undefined;
-
-    if (!row) return undefined;
-    return {
-      traceId: row.trace_id,
-      traceparent: row.traceparent,
-      timestamp: row.timestamp,
-      status: row.status,
-      source: row.source,
-      location: row.location,
-      originalMessage: row.original_message,
-      ...(row.stack ? { stack: row.stack } : {}),
-    };
+    return this.ring.find((r) => r.traceId.toLowerCase() === clean);
   }
 
   listRecent(limit = 50): ServerTraceRecord[] {
     const safeLimit = Math.min(200, Math.max(1, limit));
-    const rows = this.db
-      .prepare(
-        `SELECT trace_id, traceparent, timestamp, status, source, location, original_message, stack
-         FROM trace_errors ORDER BY id DESC LIMIT ?`
-      )
-      .all(safeLimit) as Array<{
-      trace_id: string;
-      traceparent: string;
-      timestamp: string;
-      status: number;
-      source: ServerTraceRecord['source'];
-      location: string;
-      original_message: string;
-      stack: string | null;
-    }>;
-
-    return rows.map((row) => ({
-      traceId: row.trace_id,
-      traceparent: row.traceparent,
-      timestamp: row.timestamp,
-      status: row.status,
-      source: row.source,
-      location: row.location,
-      originalMessage: row.original_message,
-      ...(row.stack ? { stack: row.stack } : {}),
-    }));
+    return this.ring.slice(0, safeLimit);
   }
 }
