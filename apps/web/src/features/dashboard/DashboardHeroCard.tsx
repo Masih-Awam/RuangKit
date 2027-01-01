@@ -63,6 +63,53 @@ type IrRemoteVerificationStatus =
   | 'deleted'
   | 'core_unavailable';
 
+type UnresolvedClimatePlayback = {
+  codeId: string;
+  requestId: string;
+  commandId?: string;
+  targetState: ClimateIrState;
+};
+
+function readStoredUnresolvedPlayback(bindingKey: string): UnresolvedClimatePlayback | null {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(`rk.climateIr.unresolved:${bindingKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UnresolvedClimatePlayback>;
+    if (
+      typeof parsed?.codeId === 'string' &&
+      typeof parsed?.requestId === 'string' &&
+      parsed?.targetState &&
+      (parsed.targetState.power === 'on' || parsed.targetState.power === 'off')
+    ) {
+      return {
+        codeId: parsed.codeId,
+        requestId: parsed.requestId,
+        ...(typeof parsed.commandId === 'string' ? { commandId: parsed.commandId } : {}),
+        targetState: parsed.targetState,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredUnresolvedPlayback(
+  bindingKey: string,
+  value: UnresolvedClimatePlayback | null
+): void {
+  try {
+    const key = `rk.climateIr.unresolved:${bindingKey}`;
+    if (value) {
+      globalThis.sessionStorage?.setItem(key, JSON.stringify(value));
+    } else {
+      globalThis.sessionStorage?.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
 export const HeroCard: React.FC<DashboardCardProps> = ({
   state,
   token = null,
@@ -81,12 +128,8 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
   const [lastSentLabel, setLastSentLabel] = React.useState<string | null>(null);
   const [dispatchMessage, setDispatchMessage] = React.useState<string | null>(null);
   const [sendingIr, setSendingIr] = React.useState(false);
-  const [unresolvedPlayback, setUnresolvedPlayback] = React.useState<{
-    codeId: string;
-    requestId: string;
-    commandId?: string;
-    targetState: ClimateIrState;
-  } | null>(null);
+  const [unresolvedPlayback, setUnresolvedPlayback] =
+    React.useState<UnresolvedClimatePlayback | null>(null);
   const [refreshingStatus, setRefreshingStatus] = React.useState(false);
   const resolvedHeroSrc = failedSrc === heroImage ? DEFAULT_HERO_IMAGE : heroImage;
   const cardTitle = climateConfig.name || 'Home Climate';
@@ -135,11 +178,20 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
     setCodesStatus('idle');
     setSelectedIrState(null);
     setLastSentLabel(null);
-    setDispatchMessage(null);
     setSendingIr(false);
-    setUnresolvedPlayback(null);
     setRefreshingStatus(false);
+    const restored = readStoredUnresolvedPlayback(bindingKey);
+    setUnresolvedPlayback(restored);
+    setDispatchMessage(
+      restored
+        ? 'Outcome unknown — use Refresh status or Acknowledge before another command.'
+        : null
+    );
   }, [bindingKey]);
+
+  React.useEffect(() => {
+    writeStoredUnresolvedPlayback(bindingKey, unresolvedPlayback);
+  }, [bindingKey, unresolvedPlayback]);
 
   React.useEffect(() => {
     if (
@@ -352,27 +404,27 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
   const handleRefreshPlaybackStatus = async () => {
     const targetCoreId = boundCanonicalCoreId || climateConfig.coreId || boundDeviceCoreId || '';
     if (!token || !targetCoreId || !unresolvedPlayback?.commandId || refreshingStatus) return;
+    const seq = dispatchSeqRef.current;
+    const pending = unresolvedPlayback;
     setRefreshingStatus(true);
     try {
-      const command = await getTuyaIrCommandRequest(
-        token,
-        targetCoreId,
-        unresolvedPlayback.commandId
-      );
+      const command = await getTuyaIrCommandRequest(token, targetCoreId, pending.commandId!);
+      if (seq !== dispatchSeqRef.current) return;
       applyTerminalOutcome(
         command.status,
-        unresolvedPlayback.targetState,
-        unresolvedPlayback.codeId,
-        unresolvedPlayback.requestId,
+        pending.targetState,
+        pending.codeId,
+        pending.requestId,
         command.id,
         command.error
       );
     } catch (err) {
+      if (seq !== dispatchSeqRef.current) return;
       setDispatchMessage(
         `Refresh failed: ${err instanceof Error ? err.message : 'command status still unknown'}`
       );
     } finally {
-      setRefreshingStatus(false);
+      if (seq === dispatchSeqRef.current) setRefreshingStatus(false);
     }
   };
 
