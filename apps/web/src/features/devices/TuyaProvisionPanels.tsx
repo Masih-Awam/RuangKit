@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Check, Cpu, KeyRound, RefreshCw } from 'lucide-react';
 import {
   TUYA_LOCAL_VERSIONS,
   TUYA_REGIONS,
+  type DeviceCategory,
   type TuyaCloudRequestUsage,
   type TuyaConnectionState,
   type TuyaDiscoveredLanDevice,
@@ -27,11 +28,20 @@ const MAX_DISCOVERED_CHOICES = 32;
 const FIELD_CLS =
   'w-full px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink';
 
+export interface TuyaInventoryMatch {
+  name: string;
+  category: DeviceCategory;
+  hasCloudKey: boolean;
+  alreadyLocal: boolean;
+}
+
 export interface TuyaLocalPanelProps {
   cloudConfigured: boolean;
   discoveryShown: boolean;
   discoveredLan: readonly TuyaDiscoveredLanDevice[];
   discoveryDiagnostics?: TuyaDiscoveryDiagnostics;
+  inventoryMatches?: Record<string, TuyaInventoryMatch>;
+  scanning?: boolean;
   subnetOverride?: string;
   setSubnetOverride?: (value: string) => void;
   forceScan?: boolean;
@@ -62,6 +72,8 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   discoveryShown,
   discoveredLan,
   discoveryDiagnostics,
+  inventoryMatches = {},
+  scanning = false,
   subnetOverride = '',
   setSubnetOverride,
   forceScan = false,
@@ -97,105 +109,108 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
     );
   }, [discoveredLan, normalizedQuery]);
   const visibleLan = filteredLan.slice(0, MAX_DISCOVERED_CHOICES);
+  const selectedMatch = localDeviceId.trim() ? inventoryMatches[localDeviceId.trim()] : undefined;
 
   return (
   <form onSubmit={onSubmit} className="space-y-3" noValidate>
     <div className="flex items-center justify-between gap-2">
       <p className="text-[11px] text-ink-muted">
-        Direct LAN control over TCP 6668.
+        Scan your LAN for nearby Tuya devices, or expand Advanced for manual setup.
       </p>
       <button
         type="button"
         onClick={onDiscover}
         disabled={pending}
-        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-secondary text-ink text-[11px] font-semibold disabled:opacity-50"
+        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-[11px] font-semibold disabled:opacity-50 shrink-0"
       >
-        <RefreshCw className="w-3 h-3" /> Scan LAN
+        <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+        {scanning ? 'Scanning…' : 'Scan LAN'}
       </button>
     </div>
 
-    {(setSubnetOverride || setForceScan) && (
-      <details className="rounded-2xl bg-surface-subtle px-3 py-2">
-        <summary className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink select-none">
-          Scan options (optional subnet / TCP probe)
-        </summary>
-        <div className="mt-2 space-y-2">
-          {setSubnetOverride && (
-            <input
-              type="text"
-              aria-label="Subnet override (optional)"
-              value={subnetOverride}
-              onChange={(e) => setSubnetOverride(e.target.value)}
-              placeholder="Subnet CIDR e.g. 10.10.1.0/24 (auto if blank)"
-              className={`${FIELD_CLS} font-mono`}
-            />
-          )}
-          {setForceScan && (
-            <label className="flex items-center gap-2 text-[11px] text-ink-muted">
-              <input
-                type="checkbox"
-                checked={forceScan}
-                onChange={(e) => setForceScan(e.target.checked)}
-                className="rounded border-border-strong"
-              />
-              <span>Include bounded TCP 6668 probe (opt-in, unverified)</span>
-            </label>
+    {discoveryShown && (
+      <div className="rounded-2xl bg-surface-subtle p-3 space-y-2 border border-border">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[11px] font-semibold text-ink">
+            {discoveredLan.length > 0
+              ? `Found ${discoveredLan.length} device${discoveredLan.length === 1 ? '' : 's'}`
+              : 'No Tuya Local devices found on LAN.'}
+          </p>
+          {discoveredLan.length === 0 && (
+            <span className="text-[10px] text-ink-muted">Use Advanced / Manual Setup below</span>
           )}
         </div>
-      </details>
-    )}
-
-    {discoveryShown && (
-      <div className="rounded-2xl bg-surface-subtle p-3 space-y-2">
-        <p className="text-[11px] font-semibold text-ink">
-          {discoveredLan.length > 0
-            ? `Found ${discoveredLan.length} candidate${discoveredLan.length === 1 ? '' : 's'}`
-            : 'No Tuya Local devices returned. Enter details manually.'}
-        </p>
-        {discoveryDiagnostics && discoveryDiagnostics.subnets.length > 0 && (
-          <p className="text-[10px] text-ink-muted font-mono">
-            Scanned: {discoveryDiagnostics.subnets.join(', ')}
-          </p>
-        )}
         {discoveryDiagnostics && discoveryDiagnostics.partialErrors.length > 0 && (
           <p role="alert" className="text-[10px] text-error">
             {discoveryDiagnostics.partialErrors.join('; ')}
           </p>
         )}
-        {discoveredLan.length > 0 && (
+        {discoveredLan.length > 3 && (
           <input
             type="search"
             value={discoveryQuery}
             onChange={(event) => setDiscoveryQuery(event.target.value)}
-            placeholder="Search discovered devices..."
+            placeholder="Filter discovered devices..."
             aria-label="Search discovered devices"
             className="w-full px-3 py-1.5 rounded-xl bg-surface border border-border-strong text-[11px] text-ink placeholder:text-ink-subtle"
           />
         )}
-        {visibleLan.length === 0 ? (
-          <p className="text-[11px] text-ink-muted">No matching discovered devices.</p>
-        ) : (
-          visibleLan.map((device) => {
-            const isTcpOnly =
-              !device.id || device.identityConfidence === 'open_port_only_unverified';
-            return (
-              <button
-                key={device.id || `tcp-${device.ip}`}
-                type="button"
-                onClick={() => onSelectDiscovered(device)}
-                className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
-              >
-                <span className="text-[11px] font-mono text-ink truncate">
-                  {isTcpOnly ? `${device.ip} (TCP 6668 open · unverified)` : device.id}
-                </span>
-                <span className="text-[10px] text-ink-muted shrink-0">
-                  {isTcpOnly
-                    ? 'Enter Device ID'
-                    : `${device.ip} · v${device.version || '3.3'} · unverified`}
-                </span>
-              </button>
-            );
-          })
+        {discoveredLan.length > 0 && (
+          visibleLan.length === 0 ? (
+            <p className="text-[11px] text-ink-muted">No matching discovered devices.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {visibleLan.map((device) => {
+                const isTcpOnly =
+                  !device.id || device.identityConfidence === 'open_port_only_unverified';
+                const match = device.id ? inventoryMatches[device.id] : undefined;
+                const isSelected = Boolean(device.id && localDeviceId.trim() === device.id);
+                const displayName = isTcpOnly
+                  ? `${device.ip} (TCP 6668 open)`
+                  : match?.name || `Tuya Device (${device.id.slice(-6)})`;
+                return (
+                  <button
+                    key={device.id || `tcp-${device.ip}`}
+                    type="button"
+                    onClick={() => onSelectDiscovered(device)}
+                    className={`w-full text-left rounded-xl px-3 py-2 flex items-center justify-between gap-2 border transition-colors ${
+                      isSelected
+                        ? 'border-selected-border bg-selected text-ink'
+                        : 'border-border bg-surface hover:bg-secondary-hover'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-7 h-7 rounded-full bg-surface-subtle flex items-center justify-center shrink-0 text-ink-muted">
+                        {isSelected ? <Check className="w-3.5 h-3.5 text-success" /> : <Cpu className="w-3.5 h-3.5" />}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-ink truncate">{displayName}</div>
+                        <div className="text-[10px] text-ink-muted truncate">
+                          {isTcpOnly
+                            ? 'Unverified · enter Device ID in Advanced'
+                            : match
+                              ? `${match.category} · matched in Core inventory`
+                              : `${device.ip} · v${device.version || '3.3'}`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {match?.hasCloudKey && (
+                        <span className="px-2 py-0.5 rounded-full bg-success-bg text-success text-[10px] font-semibold">
+                          Saved key
+                        </span>
+                      )}
+                      {match?.alreadyLocal && (
+                        <span className="px-2 py-0.5 rounded-full bg-secondary text-ink-muted text-[10px] font-semibold">
+                          Enrolled
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )
         )}
         {filteredLan.length > MAX_DISCOVERED_CHOICES && (
           <p className="text-[10px] text-ink-muted">
@@ -205,63 +220,128 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
       </div>
     )}
 
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+    <div className="space-y-2.5">
       <input
         type="text"
-        aria-label="Tuya Device ID"
-        value={localDeviceId}
-        onChange={(e) => setLocalDeviceId(e.target.value)}
-        placeholder="Device ID"
-        className={`${FIELD_CLS} font-mono`}
+        aria-label="Local device name"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="Device name (e.g. Living Room AC)"
+        className={FIELD_CLS}
       />
-      <input
-        type="password"
-        aria-label="Local Key"
-        value={localKey}
-        onChange={(e) => setLocalKey(e.target.value)}
-        disabled={importCloudKey}
-        placeholder="Local key"
-        className={`${FIELD_CLS} disabled:opacity-50`}
-      />
-      <input
-        type="text"
-        aria-label="Device IP"
-        value={localIp}
-        onChange={(e) => setLocalIp(e.target.value)}
-        placeholder="IP e.g. 192.168.1.50 (optional)"
-        className={`${FIELD_CLS} font-mono`}
-      />
-      <Select
-        ariaLabel="Protocol Version"
-        value={localVersion}
-        onChange={(next) => setLocalVersion(next as TuyaLocalVersion)}
-        options={TUYA_LOCAL_VERSIONS.map((version) => ({
-          value: version,
-          label: `v${version}`,
-        }))}
-      />
+
+      {cloudConfigured ? (
+        <div className="rounded-2xl bg-surface-subtle border border-border px-3.5 py-2.5 space-y-2">
+          <label className="flex items-start gap-2 text-[11px] text-ink cursor-pointer">
+            <input
+              type="checkbox"
+              checked={importCloudKey}
+              onChange={(e) => setImportCloudKey(e.target.checked)}
+              className="mt-0.5 accent-accent"
+            />
+            <span className="flex-1">
+              <span className="font-semibold inline-flex items-center gap-1">
+                <KeyRound className="w-3 h-3 text-accent" />
+                Use saved Local Key from Core inventory
+              </span>
+              <span className="block text-[10px] text-ink-muted mt-0.5">
+                {selectedMatch?.hasCloudKey
+                  ? 'Matched in Core Cloud inventory — Core will decrypt the stored key locally without exposing it.'
+                  : 'Core will look up a matching saved key by Device ID if synced; uncheck to enter manually.'}
+              </span>
+            </span>
+          </label>
+          {!importCloudKey && (
+            <input
+              type="password"
+              aria-label="Local Key"
+              value={localKey}
+              onChange={(e) => setLocalKey(e.target.value)}
+              placeholder="Enter 16-character Local Key"
+              className={`${FIELD_CLS} bg-surface`}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          <input
+            type="password"
+            aria-label="Local Key"
+            value={localKey}
+            onChange={(e) => setLocalKey(e.target.value)}
+            placeholder="Local key (16 characters)"
+            className={FIELD_CLS}
+          />
+          <p className="text-[10px] text-ink-muted px-1">
+            No Tuya Cloud inventory linked on this Core. Enter the device&apos;s Local Key manually.
+          </p>
+        </div>
+      )}
     </div>
 
-    <input
-      type="text"
-      aria-label="Local device name"
-      value={name}
-      onChange={(e) => setName(e.target.value)}
-      placeholder="Device name (optional)"
-      className={FIELD_CLS}
-    />
-
-    {cloudConfigured && (
-      <label className="flex items-center gap-2 text-[11px] text-ink-muted">
-        <input
-          type="checkbox"
-          checked={importCloudKey}
-          onChange={(e) => setImportCloudKey(e.target.checked)}
-          className="accent-accent"
-        />
-        Import local key from Tuya Cloud if available (optional)
-      </label>
-    )}
+    <details
+      open={discoveryShown && discoveredLan.length === 0 ? true : undefined}
+      className="rounded-2xl bg-surface-subtle border border-border px-3.5 py-2.5"
+    >
+      <summary className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink select-none">
+        Advanced / Manual Setup &amp; Scan options
+      </summary>
+      <div className="mt-2.5 space-y-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <input
+            type="text"
+            aria-label="Tuya Device ID"
+            value={localDeviceId}
+            onChange={(e) => setLocalDeviceId(e.target.value)}
+            placeholder="Device ID"
+            className={`${FIELD_CLS} bg-surface font-mono`}
+          />
+          <input
+            type="text"
+            aria-label="Device IP"
+            value={localIp}
+            onChange={(e) => setLocalIp(e.target.value)}
+            placeholder="IP e.g. 192.168.1.50 (optional)"
+            className={`${FIELD_CLS} bg-surface font-mono`}
+          />
+          <Select
+            ariaLabel="Protocol Version"
+            value={localVersion}
+            onChange={(next) => setLocalVersion(next as TuyaLocalVersion)}
+            options={TUYA_LOCAL_VERSIONS.map((version) => ({
+              value: version,
+              label: `v${version}`,
+            }))}
+          />
+          {setSubnetOverride && (
+            <input
+              type="text"
+              aria-label="Subnet override (optional)"
+              value={subnetOverride}
+              onChange={(e) => setSubnetOverride(e.target.value)}
+              placeholder="Subnet CIDR e.g. 10.10.1.0/24"
+              className={`${FIELD_CLS} bg-surface font-mono`}
+            />
+          )}
+        </div>
+        {setForceScan && (
+          <label className="flex items-center gap-2 text-[11px] text-ink-muted">
+            <input
+              type="checkbox"
+              checked={forceScan}
+              onChange={(e) => setForceScan(e.target.checked)}
+              className="rounded border-border-strong"
+            />
+            <span>Include bounded TCP 6668 probe (opt-in, unverified)</span>
+          </label>
+        )}
+        {discoveryDiagnostics && discoveryDiagnostics.subnets.length > 0 && (
+          <p className="text-[10px] text-ink-muted font-mono">
+            Scanned subnets: {discoveryDiagnostics.subnets.join(', ')}
+          </p>
+        )}
+      </div>
+    </details>
 
     {removedLocalPending && (
       <label className="flex items-start gap-2 rounded-2xl bg-warning-bg px-3 py-2 text-[11px] text-warning">

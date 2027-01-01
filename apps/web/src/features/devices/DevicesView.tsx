@@ -5,8 +5,10 @@ import {
   LayoutGrid,
   Lightbulb,
   List,
+  MoreHorizontal,
   Plus,
   Power,
+  Radio,
   Search,
   Star,
   Thermometer,
@@ -16,11 +18,20 @@ import {
 import { Select } from '../../shared/ui/Select';
 import { AppState, Device, DeviceCategory, deviceSupportsPower, deviceSupportsLevel } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
-import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
 import { LazyChunkError, ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
 import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { DeviceListView } from './DeviceListView.tsx';
+import { DeviceEditModal } from './DeviceEditModal.tsx';
+import {
+  formatAdapterBadge,
+  formatRawTelemetry,
+  getDeviceConnectivity,
+  getLocalIrAvailability,
+  isIrRemoteDevice,
+  matchesConnectivityFilter,
+  type DeviceStatusFilter,
+} from './deviceCardHelpers.ts';
 
 const TuyaIrModal = lazy(() =>
   import('./TuyaIrModal.tsx').then((module) => ({ default: module.TuyaIrModal }))
@@ -70,7 +81,8 @@ const CATEGORIES: Array<{ id: 'all' | DeviceCategory; label: string }> = [
   { id: 'sensors', label: 'Sensors' },
 ];
 
-function getIcon(cat: DeviceCategory) {
+function getIcon(cat: DeviceCategory, device?: Device) {
+  if (device && isIrRemoteDevice(device)) return Radio;
   switch (cat) {
     case 'meters':
       return Gauge;
@@ -85,18 +97,6 @@ function getIcon(cat: DeviceCategory) {
     default:
       return Power;
   }
-}
-
-function formatMetrics(device: Device): string {
-  const m = device.metrics;
-  const keys = Object.entries(m ?? {})
-    .filter(([, v]) => v !== undefined)
-    .slice(0, 3)
-    .map(([k, v]) => `${k}: ${String(v)}`);
-  if (typeof device.wattage === 'number' && m?.watt === undefined) keys.push(`watt: ${device.wattage}`);
-  if (keys.length > 0) return keys.join(' · ');
-  if (!device.lastSeen) return device.online ? 'Awaiting telemetry' : 'Offline · awaiting telemetry';
-  return device.online ? (device.isOn ? 'On' : 'Off') : 'Offline';
 }
 
 export const DevicesView: React.FC<DevicesViewProps> = ({
@@ -116,7 +116,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
   const [adapterFilter, setAdapterFilter] = useState<AdapterFilter>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
+  const [statusFilter, setStatusFilter] = useState<DeviceStatusFilter>('all');
   const [coreFilter, setCoreFilter] = useState<'all' | string>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [query, setQuery] = useState('');
@@ -126,6 +126,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [editRoomId, setEditRoomId] = useState('');
   const [editError, setEditError] = useState('');
   const [editPending, setEditPending] = useState<{ traceparent: string; prevSeq: number } | null>(null);
+  const [openMenuDeviceId, setOpenMenuDeviceId] = useState<string | null>(null);
+  const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [levelDrafts, setLevelDrafts] = useState<Record<string, number>>({});
   const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, boolean>>({});
   const [cloudSyncing, setCloudSyncing] = useState(false);
@@ -230,8 +232,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
         if (category !== 'all' && d.category !== category) return false;
         if (!matchesAdapter(d, adapterFilter)) return false;
-        if (statusFilter === 'online' && !d.online) return false;
-        if (statusFilter === 'offline' && d.online) return false;
+        if (!matchesConnectivityFilter(d, statusFilter)) return false;
         if (coreFilter !== 'all' && d.coreId !== coreFilter) return false;
         if (!normalizedQuery) return true;
         const roomName = roomNameById.get(d.roomId) ?? 'Unassigned';
@@ -341,13 +342,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             variant="pill"
             value={statusFilter}
             onChange={(next) => {
-              setStatusFilter(next as 'all' | 'online' | 'offline');
+              setStatusFilter(next as DeviceStatusFilter);
               pagination.resetPage();
             }}
             options={[
               { value: 'all', label: 'All statuses' },
-              { value: 'online', label: 'Online' },
-              { value: 'offline', label: 'Offline' },
+              { value: 'online', label: 'Online (live)' },
+              { value: 'offline', label: 'Offline (live)' },
+              { value: 'cached_online', label: 'Cached: Online' },
+              { value: 'cached_offline', label: 'Cached: Offline' },
+              { value: 'unknown', label: 'Unknown / unobserved' },
+              { value: 'cached', label: 'All cached (Cloud)' },
             ]}
             className="border border-border"
           />
@@ -455,17 +460,25 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         <DeviceListView
           devices={visibleDevices}
           roomNameById={roomNameById}
+          activeCoreId={state.activeCoreId}
+          token={token}
+          cloudRefreshPending={cloudRefreshPending}
+          cloudGuardBlocked={cloudGuardBlocked}
+          cloudCooldown={cloudCooldown}
           getIcon={getIcon}
-          formatMetrics={formatMetrics}
           onToggleDevice={onToggleDevice}
           onDeleteDevice={onDeleteDevice}
+          onOpenIr={setIrDeviceId}
+          onRefreshCloudDevice={onRefreshCloudDevice ? triggerCloudRefresh : undefined}
         />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {visibleDevices.map((device) => {
-            const Icon = getIcon(device.category);
+            const Icon = getIcon(device.category, device);
             const roomName = roomNameById.get(device.roomId) ?? 'Unassigned';
             const isControllable = deviceSupportsPower(device);
+            const isIr = isIrRemoteDevice(device);
+            const irInfo = getLocalIrAvailability(device, state.activeCoreId);
             const isTuya = Boolean(device.tuyaDeviceId);
             const cloudCanRefresh = Boolean(
               isTuya &&
@@ -478,13 +491,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             const cloudStale = isTuya && device.tuyaMode === 'cloud' &&
               Number.isFinite(observedMs) && Date.now() - observedMs > 5 * 60 * 1000;
             const refreshPending = Boolean(cloudRefreshPending[device.id]);
+            const connectivity = getDeviceConnectivity(device);
+            const detailsOpen = Boolean(expandedDetails[device.id]);
+            const menuOpen = openMenuDeviceId === device.id;
+            const iconActive = isIr ? device.online : device.isOn;
             return (
-              <div key={device.id} className="rk-card rk-card-hover p-5 flex flex-col justify-between gap-4">
+              <div key={device.id} className="rk-card rk-card-hover p-5 flex flex-col justify-between gap-3.5 relative">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-3 min-w-0">
                     <div
                       className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                        device.isOn
+                        iconActive
                           ? 'bg-success-bg text-success'
                           : 'bg-secondary text-ink-muted'
                       }`}
@@ -495,8 +512,14 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                       <div className="text-sm font-semibold text-ink truncate">
                         {device.name}
                       </div>
-                      <div className="text-[11px] text-ink-muted truncate">
-                        {roomName} · {device.protocol.replace('_', ' ').toUpperCase()}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                        <span className="truncate">{roomName} · {formatAdapterBadge(device)}</span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${connectivity.badgeClass}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${connectivity.dotClass}`} aria-hidden="true" />
+                          <span>{connectivity.label}</span>
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -510,35 +533,16 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   )}
                 </div>
 
-                <div className="rounded-2xl bg-surface-subtle px-3.5 py-2.5 text-xs text-ink-muted font-mono truncate">
-                  {formatMetrics(device)}
-                </div>
-
                 {isTuya && device.tuyaMode === 'cloud' && (
                   <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-muted">
-                    <span>Observed {device.lastSeen || 'never'}</span>
-                    {cloudStale && <span className="px-1.5 py-0.5 rounded-full bg-warning-bg text-warning">Stale cache</span>}
+                    <span title={device.lastSeen || undefined}>Observed {device.lastSeen || 'never'}</span>
+                    {cloudStale && <span className="px-1.5 py-0.5 rounded-full bg-warning-bg text-warning font-semibold">Stale cache</span>}
                     {device.tuyaCommand && (
                       <span className="px-1.5 py-0.5 rounded-full bg-secondary">
                         Command {device.tuyaCommand.status}{device.tuyaCommand.pending ? ' (pending)' : ''} → {String(device.tuyaCommand.desiredValue)}
                       </span>
                     )}
                   </div>
-                )}
-
-                {cloudCanRefresh && onRefreshCloudDevice && (
-                  <button
-                    type="button"
-                    disabled={!token || refreshPending || cloudGuardBlocked || cloudCooldown}
-                    onClick={() => triggerCloudRefresh(device)}
-                    aria-label={`Refresh Cloud ${device.name}`}
-                    title={cloudGuardBlocked || cloudCooldown
-                      ? 'Manual Cloud refresh cooldown/budget/rate guard active'
-                      : 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'}
-                    className="self-start px-2.5 py-1 rounded-full bg-secondary text-[10px] font-semibold text-ink-muted disabled:opacity-50"
-                  >
-                    {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
-                  </button>
                 )}
 
                 {deviceSupportsLevel(device) && (
@@ -560,11 +564,22 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                   </label>
                 )}
 
-                <div className="flex items-center justify-between text-[11px] text-ink-muted gap-2">
-                  <span className="min-w-0 flex-1 truncate font-mono">
-                    {device.mqttTopic || device.tuyaLocalIp || device.tuyaDeviceId || 'local'}
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0">
+                {detailsOpen && (
+                  <div className="rounded-xl bg-surface-subtle border border-border px-3 py-2 text-[10px] text-ink-muted space-y-1">
+                    <div className="font-mono break-all">
+                      Endpoint: {device.mqttTopic || device.tuyaLocalIp || device.tuyaDeviceId || 'local'}
+                    </div>
+                    <div className="font-mono break-all">
+                      Raw: {formatRawTelemetry(device)}
+                    </div>
+                    {device.lastSeen && (
+                      <div className="font-mono">Last seen: {device.lastSeen}</div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-[11px] text-ink-muted gap-2 pt-0.5">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                     {isTuya && (
                       <span
                         className="px-2 py-0.5 rounded-full bg-success-bg text-success text-[10px] font-semibold"
@@ -573,76 +588,113 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                         {device.tuyaMode === 'local' ? 'Local' : 'Cloud'}
                       </span>
                     )}
-                    {isTuya && device.tuyaMode === 'local' && (() => {
-                      const canonical = device.tuyaCanonicalDeviceId;
-                      const hasCanonical = typeof canonical === 'string' && /^d_[A-Za-z0-9_-]+$/.test(canonical);
-                      const irCapable = Boolean(
-                        hasCanonical &&
-                        device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM &&
-                        device.tuyaCanonicalCoreId &&
-                        device.tuyaCanonicalCoreId === (device.coreId || state.activeCoreId)
-                      );
-                      const unavailableReason = !hasCanonical
-                        ? 'Local IR unavailable: waiting for Core canonical device synchronization'
-                        : device.tuyaIrProfile !== TUYA_IR_PROFILE_WIFI_SYSTEM
-                          ? 'Local IR unavailable: device has no explicit verified Local IR profile'
-                          : 'Local IR unavailable: canonical Core owner mismatch';
-                      return (
-                        <button
-                          type="button"
-                          disabled={!irCapable}
-                          onClick={() => {
-                            if (irCapable) setIrDeviceId(device.id);
-                          }}
-                          aria-label={irCapable ? `Manage Local IR for ${device.name}` : `Local IR unavailable for ${device.name}`}
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            irCapable
-                              ? 'bg-secondary text-ink-muted'
-                              : 'bg-disabled text-disabled-ink cursor-not-allowed'
-                          }`}
-                          title={irCapable ? 'Local IR learning and saved codes (independent from Tuya Cloud)' : unavailableReason}
-                        >
-                          Local IR
-                        </button>
-                      );
-                    })()}
+                    {irInfo.isTuyaLocal && (
+                      <button
+                        type="button"
+                        disabled={!irInfo.supported}
+                        onClick={() => {
+                          if (irInfo.supported) setIrDeviceId(device.id);
+                        }}
+                        aria-label={irInfo.supported ? `Manage Local IR for ${device.name}` : `Local IR unavailable for ${device.name}`}
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors ${
+                          irInfo.supported
+                            ? 'bg-primary hover:bg-primary-hover text-on-primary'
+                            : 'bg-disabled text-disabled-ink cursor-not-allowed'
+                        }`}
+                        title={irInfo.supported ? 'Open Local IR remote & learning' : irInfo.reason}
+                      >
+                        {irInfo.supported ? 'Open IR Remote' : 'Local IR'}
+                      </button>
+                    )}
+                    {cloudCanRefresh && onRefreshCloudDevice && (
+                      <button
+                        type="button"
+                        disabled={!token || refreshPending || cloudGuardBlocked || cloudCooldown}
+                        onClick={() => triggerCloudRefresh(device)}
+                        aria-label={`Refresh Cloud ${device.name}`}
+                        title={cloudGuardBlocked || cloudCooldown
+                          ? 'Manual Cloud refresh cooldown/budget/rate guard active'
+                          : 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'}
+                        className="px-2.5 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-[10px] font-semibold text-ink disabled:opacity-50"
+                      >
+                        {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0 relative">
                     <button
                       type="button"
                       onClick={() => onToggleFavorite(device.id)}
                       aria-label={`Star ${device.name}`}
-                      className={`w-7 h-7 rounded-full flex items-center justify-center ${
+                      aria-pressed={device.isFavorite}
+                      className={`w-7 h-7 rounded-full flex items-center justify-center hover:bg-surface-subtle ${
                         device.isFavorite ? 'text-warning' : 'text-ink-subtle'
                       }`}
                     >
                       <Star className="w-3.5 h-3.5" />
                     </button>
-                    {onEditDevice && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingDeviceId(device.id);
-                          setEditName(device.name);
-                          setEditRoomId(device.roomId);
-                          setEditError('');
-                        }}
-                        aria-label={`Edit ${device.name}`}
-                        className="w-7 h-7 rounded-full text-ink-subtle hover:text-ink flex items-center justify-center"
-                      >
-                        Edit
-                      </button>
-                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        if (window.confirm(`Unlink ${device.name} from this workspace? This disables any active Tuya Local session but does not unpair or reset the physical device. You can restore the binding explicitly via Add Device > Removed devices.`)) {
-                          onDeleteDevice(device.id);
-                        }
-                      }}
-                      aria-label={`Remove ${device.name}`}
-                      className="w-7 h-7 rounded-full text-ink-subtle hover:text-error flex items-center justify-center"
+                      aria-label={`More actions for ${device.name}`}
+                      aria-expanded={menuOpen}
+                      aria-haspopup="menu"
+                      onClick={() => setOpenMenuDeviceId(menuOpen ? null : device.id)}
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-ink-subtle hover:bg-surface-subtle hover:text-ink"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <MoreHorizontal className="w-4 h-4" />
                     </button>
+                    {menuOpen && (
+                      <div
+                        role="menu"
+                        aria-label={`Actions for ${device.name}`}
+                        className="absolute right-0 bottom-8 z-20 w-40 rounded-2xl border border-border bg-surface p-1.5 shadow-popover space-y-0.5"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setExpandedDetails((prev) => ({ ...prev, [device.id]: !detailsOpen }));
+                            setOpenMenuDeviceId(null);
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-ink hover:bg-surface-subtle"
+                        >
+                          {detailsOpen ? 'Hide details' : 'View details'}
+                        </button>
+                        {onEditDevice && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            aria-label={`Edit ${device.name}`}
+                            onClick={() => {
+                              setOpenMenuDeviceId(null);
+                              setEditingDeviceId(device.id);
+                              setEditName(device.name);
+                              setEditRoomId(device.roomId);
+                              setEditError('');
+                            }}
+                            className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-ink hover:bg-surface-subtle"
+                          >
+                            Edit device
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-label={`Remove ${device.name}`}
+                          onClick={() => {
+                            setOpenMenuDeviceId(null);
+                            if (window.confirm(`Unlink ${device.name} from this workspace? This disables any active Tuya Local session but does not unpair or reset the physical device. You can restore the binding explicitly via Add Device > Removed devices.`)) {
+                              onDeleteDevice(device.id);
+                            }
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-error hover:bg-error-bg inline-flex items-center gap-1.5"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Remove
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -650,85 +702,35 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           })}
         </div>
       )}
-      {editingDevice && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div role="dialog" aria-modal="true" aria-label="Edit device" className="rk-card w-full max-w-md p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-ink">Edit {editingDevice.name}</h2>
-              <button
-                type="button"
-                aria-label="Close edit dialog"
-                disabled={Boolean(editPending)}
-                onClick={() => {
-                  setEditingDeviceId(null);
-                  setEditPending(null);
-                  setEditError('');
-                }}
-                className="text-xs text-ink-muted hover:text-ink disabled:opacity-50"
-              >
-                Close
-              </button>
-            </div>
-            <label className="block text-xs text-ink-muted">
-              Name
-              <input
-                aria-label="Device name"
-                value={editName}
-                disabled={Boolean(editPending)}
-                onChange={(event) => setEditName(event.target.value)}
-                className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-sm text-ink"
-              />
-            </label>
-            <div className="block text-xs text-ink-muted space-y-1">
-              <span>Room</span>
-              <Select
-                ariaLabel="Device room"
-                variant="compact"
-                value={editRoomId}
-                disabled={Boolean(editPending)}
-                onChange={setEditRoomId}
-                options={state.rooms.map((room) => ({ value: room.id, label: room.name }))}
-                className="bg-surface border-border text-sm"
-              />
-            </div>
-            {editError && <p role="alert" className="text-xs text-error">{editError}</p>}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={Boolean(editPending)}
-                onClick={() => {
-                  setEditingDeviceId(null);
-                  setEditPending(null);
-                  setEditError('');
-                }}
-                className="px-3 py-1.5 rounded-full bg-surface border border-border text-xs font-semibold text-ink disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(editPending)}
-                onClick={() => {
-                  if (editName.trim().length < 2) {
-                    setEditError('Device name min 2 characters.');
-                    return;
-                  }
-                  const traceparent = onEditDevice?.(editingDevice.id, editName.trim(), editRoomId);
-                  if (!traceparent) {
-                    setEditError('Unable to submit edit (connection unavailable). Your draft was kept.');
-                    return;
-                  }
-                  setEditError('');
-                  setEditPending({ traceparent, prevSeq: commandResult?.seq ?? 0 });
-                }}
-                className="px-3 py-1.5 rounded-full bg-primary text-on-primary text-xs font-semibold disabled:opacity-50"
-              >
-                {editPending ? 'Saving…' : 'Save'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DeviceEditModal
+        device={editingDevice}
+        rooms={state.rooms}
+        editName={editName}
+        setEditName={setEditName}
+        editRoomId={editRoomId}
+        setEditRoomId={setEditRoomId}
+        editError={editError}
+        pending={Boolean(editPending)}
+        onClose={() => {
+          setEditingDeviceId(null);
+          setEditPending(null);
+          setEditError('');
+        }}
+        onSave={() => {
+          if (!editingDevice) return;
+          if (editName.trim().length < 2) {
+            setEditError('Device name min 2 characters.');
+            return;
+          }
+          const traceparent = onEditDevice?.(editingDevice.id, editName.trim(), editRoomId);
+          if (!traceparent) {
+            setEditError('Unable to submit edit (connection unavailable). Your draft was kept.');
+            return;
+          }
+          setEditError('');
+          setEditPending({ traceparent, prevSeq: commandResult?.seq ?? 0 });
+        }}
+      />
       <Pagination
         page={pagination.page}
         pageCount={pagination.pageCount}

@@ -61,6 +61,7 @@ export interface PaginationProps {
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   hideWhenSinglePage?: boolean;
+  ariaLabel?: string;
   className?: string;
 }
 
@@ -73,6 +74,7 @@ export const Pagination: React.FC<PaginationProps> = ({
   onPageChange,
   onPageSizeChange,
   hideWhenSinglePage = true,
+  ariaLabel = 'Pagination',
   className = '',
 }) => {
   if (totalItems <= 0) return null;
@@ -86,7 +88,8 @@ export const Pagination: React.FC<PaginationProps> = ({
   const showIndicator = showNav || totalItems > minPageSize;
 
   return (
-    <div
+    <nav
+      aria-label={ariaLabel}
       data-pagination=""
       className={`flex flex-wrap items-center justify-between gap-3 text-xs text-ink-muted ${className}`}
     >
@@ -127,6 +130,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           )}
           {showIndicator && (
             <span
+              aria-current="page"
               aria-label={`Page ${safePage} of ${pageCount}`}
               className="px-2 tabular-nums"
             >
@@ -146,6 +150,6 @@ export const Pagination: React.FC<PaginationProps> = ({
           )}
         </div>
       )}
-    </div>
+    </nav>
   );
 };

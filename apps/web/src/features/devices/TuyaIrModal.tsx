@@ -10,6 +10,7 @@ import type {
 } from '@ruangkit/contracts';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM, isTuyaIrTerminalState, tuyaIrCleanupPending } from '@ruangkit/contracts';
 import { ApiProblemError } from '../../shared/infrastructure/authClient.ts';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import { Skeleton } from '../../shared/ui/Skeleton.tsx';
 import { TuyaIrCodeList } from './TuyaIrCodeList.tsx';
 import { TuyaIrLibraryBackupSection } from './TuyaIrLibraryBackupSection.tsx';
@@ -568,31 +569,36 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
   if (!supported) {
     return (
-      <div role="dialog" aria-label="Tuya Local IR" className="fixed inset-0 z-50 bg-overlay flex items-center justify-center p-4">
-        <div className="rk-card w-full max-w-xl p-5 space-y-3 bg-surface">
+      <ModalDialog open onClose={onClose} ariaLabel="Tuya Local IR">
+        <div className="w-full max-w-xl p-5 sm:p-6 space-y-3 rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal">
           <h2 className="text-base font-semibold text-ink">Tuya Local IR — {device.name}</h2>
           <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">
             Local IR unavailable: this device needs a synchronized canonical Core device ID, the exact verified Local IR profile
             ({TUYA_IR_PROFILE_WIFI_SYSTEM}), an explicit Local adapter source and Core owner session. No IR request was sent.
           </div>
-          <button type="button" onClick={onClose} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs font-semibold">Close</button>
+          <button type="button" onClick={onClose} className="px-3.5 py-1.5 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs font-semibold">Close</button>
         </div>
-      </div>
+      </ModalDialog>
     );
   }
 
   return (
-    <div role="dialog" aria-label="Tuya Local IR" className="fixed inset-0 z-50 bg-overlay flex items-center justify-center p-4">
-      <div className="rk-card w-full max-w-2xl max-h-[90vh] overflow-auto p-5 space-y-4 bg-surface">
+    <ModalDialog open onClose={onClose} ariaLabel="Tuya Local IR">
+      <div className="w-full max-w-2xl max-h-[90dvh] overflow-auto p-5 sm:p-6 space-y-4 rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal">
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-ink">Tuya Local IR — {device.name}</h2>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-ink">Tuya Local IR — {device.name}</h2>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${offline ? 'bg-warning-bg text-warning' : 'bg-success-bg text-success'}`}>
+                {offline ? 'Offline' : 'Ready'}
+              </span>
+            </div>
             <p className="text-xs text-ink-muted">
               Local IR library ({TUYA_IR_PROFILE_WIFI_SYSTEM}); independent from Tuya Cloud credentials, inventory and commands.
               Closing this window does not cancel an active learn operation owned by Core.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="text-xs font-semibold px-2 py-1 rounded-full bg-secondary">Close</button>
+          <button type="button" onClick={onClose} className="text-xs font-semibold px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink shrink-0">Close</button>
         </div>
 
         {offline && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Device is offline; IR writes are disabled. Cleanup remediation remains available when the session recovers.</div>}
@@ -740,7 +746,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         </div>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };
 
