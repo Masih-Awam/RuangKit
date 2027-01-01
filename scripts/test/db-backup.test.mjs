@@ -103,11 +103,11 @@ test('restoreDatabase preserves complete WAL target on injected replacement fail
   assert.equal(users.length, 2);
   assert.equal(users[0]?.id, 'u-wal-only');
 
-  // Core DB backup & restore (schema version 4).
+  // Core DB backup & restore (actual Core tables: devices, zigbee_devices, command_journal; schema version 4).
   const coreDbPath = path.join(dir, 'ruangkit-core.db');
   const coreDb = new DatabaseSync(coreDbPath);
-  coreDb.exec('PRAGMA user_version = 4; CREATE TABLE core_devices (id TEXT PRIMARY KEY); CREATE TABLE zigbee_devices (ieee TEXT PRIMARY KEY); CREATE TABLE command_journal (id TEXT PRIMARY KEY);');
-  coreDb.exec("INSERT INTO core_devices VALUES ('d1');");
+  coreDb.exec('PRAGMA user_version = 4; CREATE TABLE devices (id TEXT PRIMARY KEY); CREATE TABLE zigbee_devices (ieee TEXT PRIMARY KEY); CREATE TABLE command_journal (id TEXT PRIMARY KEY);');
+  coreDb.exec("INSERT INTO devices VALUES ('d1');");
   coreDb.close();
   const coreBackup = backupDatabase(coreDbPath, backupDir, { component: 'core' });
   assert.equal(coreBackup.manifest.component, 'core');

@@ -205,7 +205,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
             </div>
           ) : (
             <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-44 pt-4">
-              {series.map((pt, idx) => {
+              {displaySeries.map((pt, idx) => {
                 const pct = pt.kwh <= 0 ? 0 : Math.min(100, (pt.kwh / Math.max(0.001, pt.maxKwh)) * 100);
                 const isPeak = pct >= 80;
                 return (

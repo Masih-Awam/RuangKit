@@ -61,7 +61,7 @@ function secureSqliteStorage(dbPath: string): void {
   }
 }
 
-export const BACKEND_SCHEMA_VERSION = 3;
+export const BACKEND_SCHEMA_VERSION = 4;
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -272,6 +272,20 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
       ALTER TABLE energy_history_v3 RENAME TO energy_history;
       CREATE INDEX IF NOT EXISTS idx_energy_history_user_ts ON energy_history(user_id, timestamp ASC, id ASC);
       CREATE INDEX IF NOT EXISTS idx_energy_history_user_dev_ts ON energy_history(user_id, device_id, timestamp ASC);
+      `);
+    }
+
+    if (currentVersion < 4) {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS dashboard_history_sources (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        source_key TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        property TEXT NOT NULL,
+        endpoint TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (user_id, source_key)
+      );
       `);
     }
 

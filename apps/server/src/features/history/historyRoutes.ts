@@ -44,4 +44,38 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     });
     res.json(result);
   });
+
+  app.get('/api/v1/history/selection', (req: TracedRequest, res: Response) => {
+    const user = deps.authenticateBearer(extractBearer(req));
+    if (!user) {
+      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+      return;
+    }
+    res.json({ sources: deps.historyRepo.getDashboardHistorySources(user.id) });
+  });
+
+  app.put('/api/v1/history/selection', (req: TracedRequest, res: Response) => {
+    const user = deps.authenticateBearer(extractBearer(req));
+    if (!user) {
+      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+      return;
+    }
+    const raw = (req.body as { sources?: unknown } | undefined)?.sources;
+    if (!Array.isArray(raw)) {
+      sendProblem(req, res, 422, 'Validation Error', 'sources array is required.', 'validation-error');
+      return;
+    }
+    const valid = raw.filter(
+      (s): s is { targetType: 'device' | 'virtualPin'; targetId: string; property: string; endpoint?: string } =>
+        Boolean(
+          s &&
+            typeof s === 'object' &&
+            (s.targetType === 'device' || s.targetType === 'virtualPin') &&
+            typeof s.targetId === 'string' &&
+            typeof s.property === 'string'
+        )
+    );
+    deps.historyRepo.setDashboardHistorySources(user.id, valid);
+    res.json({ sources: deps.historyRepo.getDashboardHistorySources(user.id) });
+  });
 }
