@@ -51,6 +51,7 @@ jobs:
 
       - name: Build verified Rust Core artifact for contract tests
         run: |
+          rm -rf "$GITHUB_WORKSPACE/ruangkit-core/target/verified-core"
           node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --profile debug --artifact-dir "$GITHUB_WORKSPACE/ruangkit-core/target/verified-core"
 
       - name: Node lint, modularity checks, and tests
@@ -151,6 +152,7 @@ jobs:
 
       - name: Build verified Core artifact
         run: |
+          rm -rf "$GITHUB_WORKSPACE/ruangkit-core/target/verified-core"
           node scripts/core-provenance.mjs build --root "$GITHUB_WORKSPACE" --profile debug --artifact-dir "$GITHUB_WORKSPACE/ruangkit-core/target/verified-core"
 
       - name: Pull pinned integration images
