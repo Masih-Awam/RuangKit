@@ -271,12 +271,15 @@ export class CloudMqttClient implements ICloudMqttBridge {
       error: undefined,
     });
 
+    const parsedUrl = new URL(rawUrl);
+    const usesTls = parsedUrl.protocol === 'mqtts:' || parsedUrl.protocol === 'wss:';
     const client = mqtt.connect(rawUrl, {
       ...(pinnedAddress ? {
         hostname: pinnedAddress.address,
-        servername: new URL(rawUrl).hostname,
-        wsOptions: { servername: new URL(rawUrl).hostname } as never,
+        servername: parsedUrl.hostname,
+        wsOptions: { servername: parsedUrl.hostname } as never,
       } : {}),
+      ...(usesTls && !this.allowLoopbackForTest ? { rejectUnauthorized: true } : {}),
       clientId: `rk-cloud-${crypto.randomBytes(4).toString('hex')}`,
       protocolVersion: useSharedSub ? 5 : 4,
       clean: true,
@@ -370,6 +373,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
   }
 
   private handleMessage(topic: string, payloadBuf: Buffer): void {
+    if (payloadBuf.length > 512 * 1024) return;
     // Topic shape: ruangkit/v1/cores/<coreKey>/<channel>
     const match = /^ruangkit\/v1\/cores\/([a-zA-Z0-9_-]{3,48})\/(telemetry|state|ack)$/.exec(topic);
     if (!match) return;
@@ -408,7 +412,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     if (channel === 'telemetry') {
       const batch = parsed as CloudTelemetryBatchEnvelope;
-      if (typeof batch.coreKey === 'string' && batch.coreKey !== coreKey) {
+      if (batch.coreKey !== undefined && (typeof batch.coreKey !== 'string' || batch.coreKey !== coreKey)) {
         return;
       }
       if (!Array.isArray(batch.packets)) {
@@ -426,7 +430,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
     }
 
     const ack = parsed as CloudCommandAckEnvelope;
-    if (typeof ack.coreKey === 'string' && ack.coreKey !== coreKey) {
+    if (ack.coreKey !== undefined && (typeof ack.coreKey !== 'string' || ack.coreKey !== coreKey)) {
       return;
     }
     for (const l of this.ackListeners) l(coreKey, ack);
@@ -440,6 +444,9 @@ export class CloudMqttClient implements ICloudMqttBridge {
   ): Promise<void> {
     if (!isValidCoreKey(coreKey)) {
       throw validationError('Invalid coreKey.', { coreKey: 'Invalid coreKey.' });
+    }
+    if (!action || action.length > 64 || /[\r\n\0]/.test(action)) {
+      throw validationError('Invalid command action.', { action: 'Invalid command action.' });
     }
     if (!this.client || !this.client.connected || !this.subscriptionsReady || this.status.status !== 'connected') {
       throw badGatewayError('Cloud MQTT Broker not connected.');
@@ -462,9 +469,13 @@ export class CloudMqttClient implements ICloudMqttBridge {
       sentAtIso,
       signature,
     };
+    const serialized = JSON.stringify(envelope);
+    if (Buffer.byteLength(serialized, 'utf8') > 64 * 1024) {
+      throw validationError('Command payload exceeds 64 KiB limit.');
+    }
 
     await new Promise<void>((resolve, reject) => {
-      this.client!.publish(topic, JSON.stringify(envelope), { qos: 1 }, (err) => {
+      this.client!.publish(topic, serialized, { qos: 1 }, (err) => {
         if (err) {
           reject(badGatewayError(`Cloud MQTT command publish failed: ${err.message}`));
           return;

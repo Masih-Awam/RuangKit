@@ -24,6 +24,9 @@ export function redactDatabaseUrl(url: string): string {
     const parsed = new URL(url);
     if (parsed.password) parsed.password = '***';
     if (parsed.username) parsed.username = '***';
+    for (const key of [...parsed.searchParams.keys()]) {
+      parsed.searchParams.set(key, '***');
+    }
     return parsed.toString();
   } catch {
     return '[invalid-database-url]';
@@ -46,12 +49,18 @@ export function resolvePostgresConfig(env: NodeJS.ProcessEnv = process.env): Pos
   }
 
   const sslMode = (env.PG_SSL_MODE?.trim() || 'disable').toLowerCase();
+  const urlSslMode = parsedUrl.searchParams.get('sslmode')?.trim().toLowerCase();
+  if (urlSslMode && sslMode !== 'disable' && ['disable', 'allow', 'prefer', 'no-verify'].includes(urlSslMode)) {
+    throw new Error(`DATABASE_URL sslmode=${urlSslMode} cannot weaken PG_SSL_MODE=${sslMode}`);
+  }
+  parsedUrl.searchParams.delete('sslmode');
+
   let ssl: PostgresPoolConfig['ssl'] = false;
   if (sslMode === 'require' || sslMode === 'verify-full' || sslMode === 'verify-ca') {
     const caPath = env.PG_SSL_CA_PATH?.trim();
     const ca = caPath ? fs.readFileSync(caPath, 'utf8') : undefined;
     ssl = {
-      rejectUnauthorized: sslMode !== 'require' || Boolean(ca),
+      rejectUnauthorized: true,
       ...(ca ? { ca } : {}),
     };
   } else if (sslMode !== 'disable') {
@@ -59,7 +68,7 @@ export function resolvePostgresConfig(env: NodeJS.ProcessEnv = process.env): Pos
   }
 
   return {
-    connectionString,
+    connectionString: parsedUrl.toString(),
     max: parsePositiveInt(env.PG_POOL_MAX, 10, 'PG_POOL_MAX'),
     idleTimeoutMillis: parsePositiveInt(env.PG_IDLE_TIMEOUT_MS, 30_000, 'PG_IDLE_TIMEOUT_MS'),
     connectionTimeoutMillis: parsePositiveInt(env.PG_CONNECTION_TIMEOUT_MS, 5_000, 'PG_CONNECTION_TIMEOUT_MS'),

@@ -44,6 +44,19 @@ function parseBoundedInt(raw: unknown, fallback: number, min: number, max: numbe
   return num;
 }
 
+function parseBoundedQueryString(raw: unknown, maxLength = 256): string | undefined | null {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > maxLength) return null;
+  return trimmed;
+}
+
+function isValidTimeRange(from: string | undefined, to: string | undefined): boolean {
+  return !from || !to || Date.parse(from) <= Date.parse(to);
+}
+
 function resolveCatalogSource(
   state: AppState,
   entry: { targetType: 'device' | 'virtualPin'; targetId: string; propertyKey: string; endpoint?: string }
@@ -148,15 +161,17 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     const to = parseIsoParam(req.query.to);
     const page = parseBoundedInt(req.query.page, 1, 1, 10_000);
     const pageSize = parseBoundedInt(req.query.pageSize, 20, 1, 1000);
-    if (from === null || to === null || page === null || pageSize === null) {
+    const source = parseBoundedQueryString(req.query.source);
+    const search = parseBoundedQueryString(req.query.search);
+    if (from === null || to === null || page === null || pageSize === null || source === null || search === null || !isValidTimeRange(from, to)) {
       sendProblem(req, res, 422, 'Validation Error', 'Invalid activity query parameters.', 'validation-error');
       return;
     }
     const result = await deps.historyRepo.queryActivity(user.id, {
       from,
       to,
-      source: typeof req.query.source === 'string' && req.query.source.trim() ? req.query.source.trim() : undefined,
-      search: typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : undefined,
+      source,
+      search,
       page,
       pageSize,
     });
@@ -172,7 +187,9 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     const from = parseIsoParam(req.query.from);
     const to = parseIsoParam(req.query.to);
     const limit = parseBoundedInt(req.query.limit, 720, 1, 2000);
-    if (from === null || to === null || limit === null) {
+    const sourceKey = parseBoundedQueryString(req.query.sourceKey);
+    const deviceId = parseBoundedQueryString(req.query.deviceId);
+    if (from === null || to === null || limit === null || sourceKey === null || deviceId === null || !isValidTimeRange(from, to)) {
       sendProblem(req, res, 422, 'Validation Error', 'Invalid energy query parameters.', 'validation-error');
       return;
     }
@@ -180,8 +197,8 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     const result = await deps.historyRepo.queryEnergy(user.id, {
       from,
       to,
-      sourceKey: typeof req.query.sourceKey === 'string' && req.query.sourceKey.trim() ? req.query.sourceKey.trim() : undefined,
-      deviceId: typeof req.query.deviceId === 'string' && req.query.deviceId.trim() ? req.query.deviceId.trim() : undefined,
+      sourceKey,
+      deviceId,
       bucket,
       limit,
     });
@@ -197,7 +214,8 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     const from = parseIsoParam(req.query.from);
     const to = parseIsoParam(req.query.to);
     const limit = parseBoundedInt(req.query.limit, 720, 1, 2000);
-    if (from === null || to === null || limit === null) {
+    const sourceKey = parseBoundedQueryString(req.query.sourceKey);
+    if (from === null || to === null || limit === null || sourceKey === null || !isValidTimeRange(from, to)) {
       sendProblem(req, res, 422, 'Validation Error', 'Invalid sensor query parameters.', 'validation-error');
       return;
     }
@@ -208,7 +226,7 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     const result = await deps.historyRepo.querySensor(user.id, {
       from,
       to,
-      sourceKey: typeof req.query.sourceKey === 'string' && req.query.sourceKey.trim() ? req.query.sourceKey.trim() : undefined,
+      sourceKey,
       limit,
     });
     res.json(result);

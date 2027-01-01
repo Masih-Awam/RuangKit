@@ -10,7 +10,7 @@ import {
 import { AuthUseCases } from './features/auth/AuthUseCases.ts';
 import { registerAuthRoutes } from './features/auth/authRoutes.ts';
 import { registerSystemRoutes } from './app/systemRoutes.ts';
-import { sendProblem, type TracedRequest } from './app/http.ts';
+import { hasUnsafeJsonShape, sendProblem, type TracedRequest } from './app/http.ts';
 import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
 import { registerCoreRoutes, registerTuyaCloudRoutes, registerTuyaIrRoutes } from './features/core/coreRoutes.ts';
 import { registerHistoryRoutes } from './features/history/historyRoutes.ts';
@@ -53,7 +53,9 @@ export async function startServer() {
   }
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', env.trustedProxy);
   app.use(helmet({
+    referrerPolicy: { policy: 'no-referrer' },
     contentSecurityPolicy: { directives: {
       defaultSrc: ["'self'"], frameAncestors: ["'none'"], objectSrc: ["'none'"],
       scriptSrc: ["'self'", "'unsafe-inline'"], styleSrc: ["'self'", "'unsafe-inline'"],
@@ -205,6 +207,13 @@ export async function startServer() {
   });
 
   app.use(express.json({ limit: '512kb' }));
+  app.use((req: TracedRequest, res: Response, next: NextFunction) => {
+    if (req.body !== undefined && hasUnsafeJsonShape(req.body)) {
+      sendProblem(req, res, 400, 'Bad Request', 'Request payload contains disallowed keys or excessive nesting.', 'invalid-payload');
+      return;
+    }
+    next();
+  });
 
   // Malformed JSON (RFC 8259 -> HTTP 400)
   app.use((err: unknown, req: TracedRequest, res: Response, next: NextFunction) => {

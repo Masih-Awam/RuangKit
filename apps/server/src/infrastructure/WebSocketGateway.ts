@@ -11,6 +11,7 @@ import {
   type WsServerFrame,
 } from '@ruangkit/contracts';
 import type { AppState, AuthUser, MqttPacketLog } from '@ruangkit/contracts';
+import { hasUnsafeJsonShape } from '../app/http.ts';
 import type { AuthUseCases } from '../features/auth/AuthUseCases.ts';
 import type { WorkspaceUseCases } from '../features/workspace/WorkspaceUseCases.ts';
 import { AppError } from '../domain/errors.ts';
@@ -206,10 +207,10 @@ export class WebSocketGateway implements IRealtimeHub {
         );
         return;
       }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { type?: unknown }).type !== 'string') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { type?: unknown }).type !== 'string' || hasUnsafeJsonShape(parsed)) {
         this.sendProblem(
           clientId,
-          createProblem(400, 'Invalid Frame', 'WebSocket payload must be an object with a string type.', 'invalid-frame')
+          createProblem(400, 'Invalid Frame', 'WebSocket payload must be a valid object with a string type.', 'invalid-frame')
         );
         return;
       }
