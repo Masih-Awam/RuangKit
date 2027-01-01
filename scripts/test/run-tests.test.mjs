@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseRunArgs } from '../run-tests.mjs';
+import { DEFAULT_VITEST_PROJECTS, parseRunArgs, runTests } from '../run-tests.mjs';
 
-test('test wrapper accepts documented coverage/reporter options and projects', () => {
+test('test wrapper defaults to unit/component projects excluding integration', () => {
+  assert.deepEqual(DEFAULT_VITEST_PROJECTS, ['web', 'server', 'contracts']);
   assert.deepEqual(parseRunArgs([]), {
     coverage: false,
     extraVitestArgs: [],
-    selected: ['web', 'server', 'contracts', 'integration'],
+    selected: ['web', 'server', 'contracts'],
+  });
+  assert.deepEqual(parseRunArgs(['integration']), {
+    coverage: false,
+    extraVitestArgs: [],
+    selected: ['integration'],
   });
   assert.deepEqual(parseRunArgs(['--coverage', 'web', 'server', '--reporter=dot']), {
     coverage: true,
@@ -18,6 +24,15 @@ test('test wrapper accepts documented coverage/reporter options and projects', (
     extraVitestArgs: ['--reporter', 'verbose'],
     selected: ['contracts'],
   });
+});
+
+test('test wrapper propagates non-zero exit status from vitest command', () => {
+  const root = process.cwd();
+  const status = runTests(root, ['contracts'], {
+    vitestCommand: process.execPath,
+  });
+  // node --project contracts exits with 9 (bad option), propagated as non-zero
+  assert.notEqual(status, 0);
 });
 
 test('test wrapper rejects unknown flags, missing reporter values and unknown projects', () => {
