@@ -14,7 +14,6 @@ use super::tuya_cloud::{tuya_cloud_configure, tuya_cloud_sync};
 use super::util::now_iso;
 use super::zigbee::{publish_configured_mqtt, zigbee_base_topic};
 
-use super::tuya::discover_devices;
 use super::tuya_local::{connect, disconnect, tuya_dps};
 pub(crate) async fn cloud_configure(
     State(state): State<AppState>,
@@ -348,20 +347,53 @@ pub(super) async fn dispatch_cloud_command(
             }
         }
         "tuya:local:discover" => {
-            let subnet =
-                std::env::var("TUYA_LAN_SUBNET").unwrap_or_else(|_| "192.168.1.0/24".into());
-            let devices = discover_devices(&subnet).await.map_err(str::to_owned)?;
+            let options = crate::api::tuya::discovery_options(&state, &payload)
+                .await
+                .map_err(|err| format!("Invalid discovery request: {err}"))?;
+            let request_id = payload
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let outcome = crate::tuya_discovery::discover(options)
+                .await
+                .map_err(|err| err.detail)?;
+            let candidate_count = outcome
+                .candidates
+                .iter()
+                .filter(|c| !c.id.is_empty())
+                .count();
             if let Some(sender) = state.telemetry.lock().await.clone() {
-                for device in devices {
-                    let id = device.get("id").and_then(Value::as_str).unwrap_or_default();
+                for candidate in outcome.candidates.iter().filter(|c| !c.id.is_empty()) {
+                    let device = candidate.to_json();
                     sender
                         .send(
-                            format!("tuya_local_discovery::{id}:"),
-                            json!({"kind":"tuya_local_discovery","device":device,"receivedAtIso":now_iso()}),
+                            format!("tuya_local_discovery::{}:", candidate.id),
+                            json!({"kind":"tuya_local_discovery","requestId":request_id,"device":device,"receivedAtIso":now_iso()}),
                         )
                         .await
                         .map_err(|_| "Tuya discovery telemetry queue is unavailable")?;
                 }
+                let port_diags: Vec<Value> = outcome
+                    .port_diagnostics
+                    .iter()
+                    .map(|p| json!({"port": p.port, "bound": p.bound, "errorCode": p.error_code}))
+                    .collect();
+                sender
+                    .send(
+                        format!("tuya_local_discovery_complete::{request_id}:"),
+                        json!({
+                            "kind": "tuya_local_discovery_complete",
+                            "requestId": request_id,
+                            "subnets": outcome.subnets,
+                            "partialErrors": outcome.partial_errors,
+                            "portDiagnostics": port_diags,
+                            "candidateCount": candidate_count,
+                            "receivedAtIso": now_iso(),
+                        }),
+                    )
+                    .await
+                    .map_err(|_| "Tuya discovery telemetry queue is unavailable")?;
             }
             Ok(())
         }

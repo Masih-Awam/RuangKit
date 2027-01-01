@@ -6,12 +6,19 @@ use crate::error::{TuyaLocalError, TuyaLocalErrorCode};
 use crate::tuya::{encode_frame, TuyaProtocolVersion};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
+#[path = "discovery_net.rs"]
+mod discovery_net;
 #[path = "discovery_parse.rs"]
 mod discovery_parse;
+
+pub use discovery_net::{
+    discovery_broadcast, discovery_ip_in_subnet, select_private_subnets,
+    select_private_subnets_with_cidrs, Ipv4Cidr,
+};
 
 pub const DISCOVERY_PORTS: [u16; 3] = [6666, 6667, 7000];
 pub const DEVICE_PORT: u16 = 6668;
@@ -37,6 +44,8 @@ pub struct DiscoveryOptions {
     pub test_target: Option<SocketAddr>,
     #[doc(hidden)]
     pub test_interfaces: Option<Vec<(String, Ipv4Addr)>>,
+    #[doc(hidden)]
+    pub test_interface_cidrs: Option<Vec<(String, Ipv4Addr, Ipv4Addr)>>,
 }
 
 impl Default for DiscoveryOptions {
@@ -55,6 +64,7 @@ impl Default for DiscoveryOptions {
             test_bind_ports: None,
             test_target: None,
             test_interfaces: None,
+            test_interface_cidrs: None,
         }
     }
 }
@@ -149,194 +159,6 @@ fn port_probe(port: u16) -> Result<Vec<u8>, TuyaLocalError> {
     }
 }
 
-pub fn discovery_ip_in_subnet(cidr: &str, raw_ip: &str) -> bool {
-    let Ok(ip) = raw_ip.parse::<Ipv4Addr>() else {
-        return false;
-    };
-    let Some(network) = Ipv4Cidr::parse(cidr) else {
-        return false;
-    };
-    network.contains(ip)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Ipv4Cidr {
-    network: u32,
-    prefix: u8,
-}
-
-impl Ipv4Cidr {
-    pub fn parse(value: &str) -> Option<Self> {
-        let (address, prefix) = value.split_once('/')?;
-        let ip: Ipv4Addr = address.parse().ok()?;
-        let prefix: u8 = prefix.parse().ok()?;
-        if !ip.is_private() || !(24..=32).contains(&prefix) {
-            return None;
-        }
-        let mask = if prefix == 32 {
-            u32::MAX
-        } else {
-            u32::MAX << (32 - prefix)
-        };
-        Some(Self {
-            network: u32::from(ip) & mask,
-            prefix,
-        })
-    }
-
-    pub fn from_loopback_test(ip: Ipv4Addr) -> Self {
-        Self {
-            network: u32::from(ip),
-            prefix: 32,
-        }
-    }
-
-    pub fn from_interface(ip: Ipv4Addr) -> Option<Self> {
-        if !ip.is_private() && !ip.is_loopback() {
-            return None;
-        }
-        Self::parse(&format!("{ip}/24"))
-    }
-
-    pub fn broadcast(self) -> Ipv4Addr {
-        let mask = if self.prefix == 32 {
-            u32::MAX
-        } else {
-            u32::MAX << (32 - self.prefix)
-        };
-        Ipv4Addr::from(self.network | !mask)
-    }
-
-    pub fn contains(self, ip: Ipv4Addr) -> bool {
-        if !ip.is_private() {
-            return false;
-        }
-        let mask = if self.prefix == 32 {
-            u32::MAX
-        } else {
-            u32::MAX << (32 - self.prefix)
-        };
-        (u32::from(ip) & mask) == self.network
-    }
-
-    pub fn addresses(self) -> impl Iterator<Item = Ipv4Addr> {
-        let mask = if self.prefix == 32 {
-            u32::MAX
-        } else {
-            u32::MAX << (32 - self.prefix)
-        };
-        let (first, last) = if self.prefix == 32 {
-            (self.network, self.network)
-        } else {
-            (
-                self.network.saturating_add(1),
-                (self.network | !mask).saturating_sub(1),
-            )
-        };
-        (first..=last).map(Ipv4Addr::from)
-    }
-}
-
-impl std::fmt::Display for Ipv4Cidr {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{}/{}",
-            Ipv4Addr::from(self.network),
-            self.prefix
-        )
-    }
-}
-
-pub fn discovery_broadcast(cidr: &str) -> Result<SocketAddr, &'static str> {
-    let parsed = Ipv4Cidr::parse(cidr)
-        .ok_or("Discovery is restricted to private IPv4 subnets of /24 or smaller")?;
-    Ok(SocketAddr::from((parsed.broadcast(), 6667)))
-}
-
-#[cfg(unix)]
-fn enumerate_unix_interfaces() -> Vec<(String, Ipv4Addr)> {
-    let mut output = Vec::new();
-    unsafe {
-        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&mut head) != 0 {
-            return output;
-        }
-        let mut current = head;
-        while !current.is_null() {
-            let entry = &*current;
-            if !entry.ifa_addr.is_null() && (*entry.ifa_addr).sa_family as i32 == libc::AF_INET {
-                let address = &*(entry.ifa_addr as *const libc::sockaddr_in);
-                let ip = Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr));
-                if let Ok(name) = std::ffi::CStr::from_ptr(entry.ifa_name).to_str() {
-                    output.push((name.to_owned(), ip));
-                }
-            }
-            current = entry.ifa_next;
-        }
-        libc::freeifaddrs(head);
-    }
-    output
-}
-
-#[cfg(not(unix))]
-fn enumerate_unix_interfaces() -> Vec<(String, Ipv4Addr)> {
-    Vec::new()
-}
-
-fn route_local_ip() -> Option<Ipv4Addr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if ip.is_private() => Some(ip),
-        _ => None,
-    }
-}
-
-pub fn select_private_subnets(
-    explicit_subnet: Option<&str>,
-    interface: Option<&str>,
-    injected: Option<&[(String, Ipv4Addr)]>,
-) -> Result<Vec<Ipv4Cidr>, TuyaLocalError> {
-    if let Some(subnet) = explicit_subnet.filter(|value| !value.trim().is_empty()) {
-        let parsed = Ipv4Cidr::parse(subnet.trim()).ok_or_else(|| {
-            TuyaLocalError::new(
-                TuyaLocalErrorCode::InvalidRequest,
-                "discovery_subnet",
-                "discovery subnet must be a private IPv4 CIDR /24-/32",
-            )
-        })?;
-        return Ok(vec![parsed]);
-    }
-    let enumerated = injected
-        .map(|items| items.to_vec())
-        .unwrap_or_else(enumerate_unix_interfaces);
-    let mut subnets = BTreeMap::<String, Ipv4Cidr>::new();
-    for (name, ip) in enumerated {
-        if interface.is_some_and(|wanted| wanted != name) {
-            continue;
-        }
-        if ip.is_private() {
-            if let Some(cidr) = Ipv4Cidr::from_interface(ip) {
-                subnets.insert(cidr.to_string(), cidr);
-            }
-        }
-    }
-    if subnets.is_empty() {
-        if let Some(ip) = route_local_ip() {
-            if let Some(cidr) = Ipv4Cidr::from_interface(ip) {
-                return Ok(vec![cidr]);
-            }
-        }
-        return Err(TuyaLocalError::new(
-            TuyaLocalErrorCode::DiscoveryBindFailed,
-            "discovery_subnet",
-            "no private IPv4 interface found; provide an explicit private --subnet",
-        ));
-    }
-    Ok(subnets.into_values().collect())
-}
-
 pub use discovery_parse::{parse_discovery_packet, parse_discovery_response};
 
 async fn recv_on_socket(
@@ -373,12 +195,20 @@ pub async fn discover(options: DiscoveryOptions) -> Result<DiscoveryOutcome, Tuy
     } else {
         options.timeout
     }
-    .clamp(Duration::from_millis(100), Duration::from_secs(30));
-    let subnets = select_private_subnets(
-        options.subnet.as_deref(),
-        options.interface.as_deref(),
-        options.test_interfaces.as_deref(),
-    )?;
+    .clamp(Duration::from_millis(100), Duration::from_secs(25));
+    let subnets = if let Some(ref cidrs) = options.test_interface_cidrs {
+        select_private_subnets_with_cidrs(
+            options.subnet.as_deref(),
+            options.interface.as_deref(),
+            Some(cidrs.as_slice()),
+        )?
+    } else {
+        select_private_subnets(
+            options.subnet.as_deref(),
+            options.interface.as_deref(),
+            options.test_interfaces.as_deref(),
+        )?
+    };
     let started = tokio::time::Instant::now();
     let deadline = started + timeout;
     // Reserve bounded time for the explicit force-scan TCP probe instead of
@@ -658,10 +488,7 @@ pub async fn discover_on_udp_inner(
         .or_else(|| {
             if allow_loopback_test && subnet.starts_with("127.") {
                 let ip: Ipv4Addr = subnet.split('/').next()?.parse().ok()?;
-                Some(Ipv4Cidr {
-                    network: u32::from(ip),
-                    prefix: 8,
-                })
+                Some(Ipv4Cidr::from_loopback_prefix(ip, 8))
             } else {
                 None
             }

@@ -2,7 +2,7 @@ import { applyCoreSnapshotToState, upsertTuyaCloudDevices } from '../telemetry/t
 import { applyTuyaLocalDataToState } from '../telemetry/tuyaMapper.ts';
 import { validationError, AppError } from '../../domain/errors.ts';
 import { deviceRemovalKey, findMatchingRemovedKey, isDeviceRemoved, nowIso } from '@ruangkit/contracts';
-import type { IRuangKitCoreClient } from '../../domain/ports.ts';
+import type { IRuangKitCoreClient, TuyaLanDiscoveryOptions } from '../../domain/ports.ts';
 import type { ActivityLog, AppState, DeviceCategory, TuyaLocalVersion, TuyaRegion } from '@ruangkit/contracts';
 import { clearRemovedBinding } from '../../domain/tombstones.ts';
 
@@ -30,9 +30,33 @@ export async function discoverWorkspaceTuyaLocal(
   coreId: string,
   traceparent: string,
   requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
+  options?: TuyaLanDiscoveryOptions,
 ): Promise<AppState> {
-  const discovered = await requireCoreClient(userId, coreId).discoverTuyaLan(traceparent);
-  return { ...state, tuyaStatus: { ...state.tuyaStatus, discoveredLan: discovered } };
+  const result = await requireCoreClient(userId, coreId).discoverTuyaLan(traceparent, options);
+  const cores = state.cores.map((core) =>
+    core.id === coreId
+      ? {
+          ...core,
+          tuyaStatus: {
+            ...core.tuyaStatus,
+            discoveredLan: result.devices,
+            discoveryDiagnostics: result.diagnostics,
+          },
+        }
+      : core
+  );
+  const updateGlobal = !state.activeCoreId || state.activeCoreId === coreId;
+  return {
+    ...state,
+    cores,
+    tuyaStatus: updateGlobal
+      ? {
+          ...state.tuyaStatus,
+          discoveredLan: result.devices,
+          discoveryDiagnostics: result.diagnostics,
+        }
+      : state.tuyaStatus,
+  };
 }
 
 export async function configureWorkspaceTuyaCloud(

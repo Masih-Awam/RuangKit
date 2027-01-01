@@ -26,10 +26,18 @@ import type {
   IRuangKitCoreClient,
   TuyaCloudConfig,
   TuyaCloudDeviceSnapshot,
+  TuyaLanDiscoveryOptions,
+  TuyaLanDiscoveryResult,
   TuyaLocalConnectResult,
   TuyaLocalDataEvent,
   TuyaLocalDeviceConfig,
 } from '../domain/ports.ts';
+import {
+  buildTuyaDiscoveryBody,
+  discoverTuyaLanViaCloudMqtt,
+  parseHttpDiscoveryResponse,
+  type HttpDiscoveryPayload,
+} from './coreClient/tuyaDiscovery.ts';
 import {
   getCoreCommandJournal,
   refreshTuyaCloudDeviceRequest,
@@ -613,24 +621,18 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
-  async discoverTuyaLan(traceparent = createTraceparent()): Promise<TuyaDiscoveredLanDevice[]> {
+  async discoverTuyaLan(traceparent = createTraceparent(), options?: TuyaLanDiscoveryOptions): Promise<TuyaLanDiscoveryResult> {
+    const body = buildTuyaDiscoveryBody(options);
+    const updateStatus = (result: TuyaLanDiscoveryResult) => {
+      this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: result.devices, discoveryDiagnostics: result.diagnostics };
+    };
     if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
-      await this.dispatchCloudCommand('tuya:local:discover', {}, traceparent);
-      return this.tuyaStatus.discoveredLan;
+      return discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
     }
-    const { data } = await this.requestWithCloudFallback<{ devices?: TuyaDiscoveredLanDevice[] }>({
-      method: 'POST',
-      path: '/api/v1/tuya/discover',
-      traceparent,
-      body: {},
-      timeoutMs: 20_000,
-      cloudAction: 'tuya:local:discover',
-      cloudPayload: {},
-      fallbackData: { devices: this.tuyaStatus.discoveredLan },
-    });
-    const devices = Array.isArray(data.devices) ? data.devices : [];
-    this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: devices };
-    return devices;
+    const { data } = await this.requestWithCloudFallback<HttpDiscoveryPayload>({ method: 'POST', path: '/api/v1/tuya/discover', traceparent, body, timeoutMs: 32_000, cloudAction: 'tuya:local:discover', cloudPayload: body, fallbackData: { devices: this.tuyaStatus.discoveredLan, subnets: [], partialErrors: [], portDiagnostics: [] } });
+    const result = parseHttpDiscoveryResponse(data);
+    updateStatus(result);
+    return result;
   }
 
   async connectTuyaLocal(

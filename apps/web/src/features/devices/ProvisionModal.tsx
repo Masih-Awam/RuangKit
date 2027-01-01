@@ -11,9 +11,13 @@ import { Select } from '../../shared/ui/Select.tsx';
 import { TuyaCloudPanel, TuyaLocalPanel } from './TuyaProvisionPanels.tsx';
 import { RemovedDevicesPanel } from './RemovedDevicesPanel.tsx';
 import {
+  DISCOVERY_TIMEOUT_MS,
+  formatDiscoveryOutcome,
   getCorePrerequisite,
   isValidIPv4,
   SUBMISSION_TIMEOUT_MS,
+  type IntegrationChoice,
+  type SubmissionState,
   tuyaCloudGuard,
 } from './provisionModalHelpers.ts';
 
@@ -41,7 +45,10 @@ interface ProvisionModalProps {
     powerContract?: 'state';
     addAsFavorite?: boolean;
   }) => string | undefined;
-  onDiscoverTuyaLocal: (coreId?: string) => string | undefined;
+  onDiscoverTuyaLocal: (
+    coreId?: string,
+    options?: { subnet?: string; forceScan?: boolean }
+  ) => string | undefined;
   onConnectTuyaLocal: (payload: {
     coreId?: string;
     deviceId: string;
@@ -69,25 +76,7 @@ interface ProvisionModalProps {
   onNotifyError: (title: string, message?: string) => void;
 }
 
-type IntegrationChoice = 'tuya_local' | 'tuya_cloud' | 'zigbee' | 'mqtt';
-
-type SubmissionState =
-  | { kind: 'idle' }
-  | {
-      kind: 'pending';
-      action: string;
-      traceparent?: string;
-      prevSeq: number;
-      submittedAt: number;
-      meta?: { deviceId?: string; name?: string };
-    }
-  | { kind: 'result'; tone: 'success' | 'error'; message: string };
-
-const CHOICES: Array<{
-  id: IntegrationChoice;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
+const CHOICES: Array<{ id: IntegrationChoice; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'tuya_local', label: 'Tuya Local', icon: Cpu },
   { id: 'tuya_cloud', label: 'Tuya Cloud', icon: Cloud },
   { id: 'zigbee', label: 'Zigbee', icon: Radio },
@@ -130,6 +119,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [localVersion, setLocalVersion] = useState<TuyaLocalVersion>('3.3');
   const [importCloudKey, setImportCloudKey] = useState(false);
   const [discoveryShown, setDiscoveryShown] = useState(false);
+  const [discoverySubnet, setDiscoverySubnet] = useState('');
+  const [discoveryForceScan, setDiscoveryForceScan] = useState(false);
 
   const [cloudRegion, setCloudRegion] = useState<TuyaRegion>('sg');
   const [cloudClientId, setCloudClientId] = useState('');
@@ -189,21 +180,21 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const pendingSubmittedAt =
     submission.kind === 'pending' ? submission.submittedAt : null;
 
+  const pendingTimeoutMs =
+    submission.kind === 'pending' && submission.action === 'tuya:local:discover'
+      ? DISCOVERY_TIMEOUT_MS
+      : SUBMISSION_TIMEOUT_MS;
   useEffect(() => {
     if (pendingSubmittedAt === null) return;
     const timer = window.setTimeout(() => {
       setSubmission((prev) =>
         prev.kind === 'pending' && prev.submittedAt === pendingSubmittedAt
-          ? {
-              kind: 'result',
-              tone: 'error',
-              message: 'Timed out waiting for server confirmation. Check the device and try again.',
-            }
+          ? { kind: 'result', tone: 'error', message: 'Timed out waiting for server confirmation. Check the device and try again.' }
           : prev
       );
-    }, SUBMISSION_TIMEOUT_MS);
+    }, pendingTimeoutMs);
     return () => window.clearTimeout(timer);
-  }, [pendingSubmittedAt]);
+  }, [pendingSubmittedAt, pendingTimeoutMs]);
 
   useEffect(() => {
     if (wsStatus === 'open') return;
@@ -240,7 +231,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const cloudConfigured = Boolean(coreTuyaStatus?.clientIdSet);
   const cloudUsage = coreTuyaStatus?.requestUsage ?? state.tuyaStatus?.requestUsage;
   const cloudGuard = tuyaCloudGuard(cloudUsage);
-  const discoveredLan = state.tuyaStatus?.discoveredLan ?? [];
+  const discoveredLan =
+    coreTuyaStatus?.discoveredLan ?? (selectedCore ? [] : state.tuyaStatus?.discoveredLan ?? []);
+  const discoveryDiagnostics =
+    coreTuyaStatus?.discoveryDiagnostics ??
+    (!selectedCore ? state.tuyaStatus?.discoveryDiagnostics : undefined);
   const tuyaCloudCount = state.devices.filter(
     (device) =>
       device.protocol === 'tuya_cloud' &&
@@ -271,9 +266,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     if (pending.action === 'tuya:local:discover') setDiscoveryShown(true);
     let message = 'Request confirmed.';
     switch (pending.action) {
-      case 'tuya:local:discover':
-        message = 'Scan complete.';
+      case 'tuya:local:discover': {
+        const outcome = formatDiscoveryOutcome(discoveredLan.length, discoveryDiagnostics);
+        if (outcome.tone === 'error') { setSubmission({ kind: 'result', tone: 'error', message: outcome.message }); return; }
+        message = outcome.message;
         break;
+      }
       case 'tuya:local:connect':
         message = `Connected ${pending.meta?.name || pending.meta?.deviceId || 'Tuya Local device'}.`;
         break;
@@ -338,8 +336,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const handleDiscover = () => {
     if (!validateCoreReady() || pending) return;
     setError('');
-    const traceparent = onDiscoverTuyaLocal(resolvedCoreId);
-    startPending('tuya:local:discover', traceparent);
+    const subnet = discoverySubnet.trim();
+    const opts = subnet || discoveryForceScan ? { ...(subnet ? { subnet } : {}), ...(discoveryForceScan ? { forceScan: true } : {}) } : undefined;
+    startPending('tuya:local:discover', opts ? onDiscoverTuyaLocal(resolvedCoreId, opts) : onDiscoverTuyaLocal(resolvedCoreId));
   };
 
   const applyDiscovered = (device: AppState['tuyaStatus']['discoveredLan'][number]) => {
@@ -577,6 +576,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               cloudConfigured={cloudConfigured}
               discoveryShown={discoveryShown}
               discoveredLan={discoveredLan}
+              discoveryDiagnostics={discoveryDiagnostics}
+              subnetOverride={discoverySubnet}
+              setSubnetOverride={setDiscoverySubnet}
+              forceScan={discoveryForceScan}
+              setForceScan={setDiscoveryForceScan}
               localDeviceId={localDeviceId}
               setLocalDeviceId={setLocalDeviceId}
               localKey={localKey}

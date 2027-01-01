@@ -401,8 +401,21 @@ const WS_ACTION_DESCRIPTIONS: Record<
     },
   },
   'tuya:local:discover': {
-    summary: 'Scan LAN UDP 6666/6667 broadcasts for Tuya devices',
-    dataSchema: { type: 'object', properties: { coreId: { type: 'string' } } },
+    summary: 'Scan LAN UDP 6666/6667/7000 broadcasts for Tuya devices',
+    dataSchema: {
+      type: 'object',
+      properties: {
+        coreId: { type: 'string' },
+        subnet: { type: 'string' },
+        interface: { type: 'string' },
+        timeoutMs: { type: 'number' },
+        fast: { type: 'boolean' },
+        forceScan: { type: 'boolean' },
+        scanSubnet: { type: 'string' },
+        maxHosts: { type: 'number' },
+        concurrency: { type: 'number' },
+      },
+    },
   },
   'tuya:mode:switch': {
     summary: 'Switch Tuya device control path between local TCP 6668 and Tuya Cloud',
