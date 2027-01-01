@@ -275,3 +275,60 @@ fn ir_operation_requests_are_idempotent_terminal_guarded_and_cleanup_remediable(
     let next = create_ir_operation(&db, &device_id, "AC", "Next", 15, false).unwrap();
     assert_ne!(next.id, first.id);
 }
+
+#[test]
+fn ac_climate_ir_tuple_persistence_uniqueness_and_atomic_learn() {
+    let db = memory_db();
+    let core_id = ensure_core_id(&db).unwrap();
+    let device_id = local_device(&db, &core_id, "native-ir-ac");
+    let remote = create_ir_remote_with_type(&db, &device_id, "Living AC", "ac").unwrap();
+    assert_eq!(remote.remote_type, "ac");
+
+    let cool_20 = ClimateIrState {
+        power: "on".into(),
+        mode: Some("cool".into()),
+        temp_c: Some(20),
+        fan: Some("auto".into()),
+        swing: None,
+    };
+    let op = create_ir_operation_with_climate(
+        &db,
+        &device_id,
+        "Living AC",
+        "AC Cool 20C Auto",
+        30,
+        false,
+        Some("req-ac-1"),
+        Some(&cool_20),
+    )
+    .unwrap();
+    assert_eq!(op.climate_state.as_ref(), Some(&cool_20));
+    let (completed, saved) = complete_ir_learn(
+        &db,
+        &op.id,
+        IR_ENCODING_WIFI_SYSTEM_BASE64,
+        "AQIDBA==",
+        Some("head-ac"),
+        IR_PROFILE_WIFI_SYSTEM,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(completed.state, "completed");
+    assert_eq!(saved.climate_state.as_ref(), Some(&cool_20));
+
+    // Duplicate semantic tuple with a different command name is rejected without overwrite
+    let dup_err = upsert_ir_code_with_climate(
+        &db,
+        &remote.id,
+        "Different Name Same Tuple",
+        IR_ENCODING_WIFI_SYSTEM_BASE64,
+        "BQYHCA==",
+        None,
+        IR_PROFILE_WIFI_SYSTEM,
+        false,
+        Some(&cool_20),
+    )
+    .unwrap_err();
+    assert!(dup_err.contains("TUYA_IR_CLIMATE_TUPLE_EXISTS"));
+}

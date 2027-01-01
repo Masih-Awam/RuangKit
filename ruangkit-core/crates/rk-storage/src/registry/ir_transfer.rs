@@ -1,6 +1,9 @@
 //! Portable Local IR library export/import primitives. Raw code bytes remain
 //! inside Core response/file privileges; metadata views stay unchanged.
 
+use super::ir::{
+    create_ir_remote_with_type, upsert_ir_code_with_climate, ClimateIrState,
+};
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,11 +13,13 @@ pub struct IrTransferCommand {
     pub encoding_format: String,
     pub raw_code: String,
     pub head: Option<String>,
+    pub climate_state: Option<ClimateIrState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IrTransferRemote {
     pub name: String,
+    pub remote_type: Option<String>,
     pub commands: Vec<IrTransferCommand>,
 }
 
@@ -125,16 +130,21 @@ pub fn export_ir_library(
     let mut output = Vec::new();
     for remote in selected_remotes {
         let mut commands = Vec::new();
-        let sql = "SELECT command_name,profile,encoding_format,raw_code,head FROM tuya_ir_codes WHERE remote_id=?1 ORDER BY command_name,id";
+        let sql = "SELECT command_name,profile,encoding_format,raw_code,head,climate_state_json FROM tuya_ir_codes WHERE remote_id=?1 ORDER BY command_name,id";
         let mut statement = db.prepare(sql).map_err(|error| error.to_string())?;
         let rows = statement
             .query_map([&remote.id], |row| {
+                let climate_json: Option<String> = row.get(5)?;
+                let climate_state = climate_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<ClimateIrState>(raw).ok());
                 Ok(IrTransferCommand {
                     command_name: row.get(0)?,
                     profile: row.get(1)?,
                     encoding_format: row.get(2)?,
                     raw_code: row.get(3)?,
                     head: row.get(4)?,
+                    climate_state,
                 })
             })
             .map_err(|error| error.to_string())?;
@@ -153,6 +163,7 @@ pub fn export_ir_library(
         }
         output.push(IrTransferRemote {
             name: remote.name,
+            remote_type: Some(remote.remote_type),
             commands,
         });
     }
@@ -333,14 +344,20 @@ pub fn import_ir_library(
                 remote_id_by_name(db, device_id, &remote.name)?
                     .ok_or_else(|| "IR remote disappeared during import".to_owned())?
             } else {
-                create_ir_remote(db, device_id, &remote.name)?.id
+                create_ir_remote_with_type(
+                    db,
+                    device_id,
+                    &remote.name,
+                    remote.remote_type.as_deref().unwrap_or("generic"),
+                )?
+                .id
             };
             for command in &remote.commands {
                 let existing = code_id_by_name(db, &remote_id, &command.command_name)?;
                 if existing.is_some() && mode == IrImportMode::Skip {
                     continue;
                 }
-                upsert_ir_code(
+                upsert_ir_code_with_climate(
                     db,
                     &remote_id,
                     &command.command_name,
@@ -349,6 +366,7 @@ pub fn import_ir_library(
                     command.head.as_deref(),
                     &command.profile,
                     existing.is_some() && mode == IrImportMode::Overwrite,
+                    command.climate_state.as_ref(),
                 )?;
             }
         }

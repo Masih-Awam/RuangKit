@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { listTuyaIrRemotesRequest } from '../../../src/shared/infrastructure/authClient.ts';
+import {
+  listTuyaIrCodesRequest,
+  listTuyaIrRemotesRequest,
+  sendTuyaIrCodeRequest,
+} from '../../../src/shared/infrastructure/authClient.ts';
 
 vi.mock('../../../src/shared/infrastructure/authClient.ts', async (importOriginal) => {
   const actual =
@@ -9,6 +13,8 @@ vi.mock('../../../src/shared/infrastructure/authClient.ts', async (importOrigina
   return {
     ...actual,
     listTuyaIrRemotesRequest: vi.fn(),
+    listTuyaIrCodesRequest: vi.fn(),
+    sendTuyaIrCodeRequest: vi.fn(),
   };
 });
 import {
@@ -310,6 +316,158 @@ describe('DashboardCards', () => {
     expect(screen.getByText('Core unavailable — cannot verify IR remote')).toBeInTheDocument();
     expect(screen.queryByText('Source unavailable')).toBeNull();
     offlineCoreView.unmount();
+  });
+
+  it('stabilizes IR verification on telemetry updates and dispatches sparse exact codes', async () => {
+    const mockedRemotes = vi.mocked(listTuyaIrRemotesRequest);
+    const mockedCodes = vi.mocked(listTuyaIrCodesRequest);
+    const mockedSend = vi.mocked(sendTuyaIrCodeRequest);
+    mockedRemotes.mockReset();
+    mockedCodes.mockReset();
+    mockedSend.mockReset();
+
+    mockedRemotes.mockResolvedValue({
+      remoteCount: 1,
+      remotes: [
+        {
+          id: 'rem-ac-1',
+          deviceId: 'd_0123456789abcdef01234567',
+          name: 'Living AC',
+          remoteType: 'ac',
+          createdAt: '2027-01-01T00:00:00Z',
+          updatedAt: '2027-01-01T00:00:00Z',
+        },
+      ],
+    });
+    mockedCodes.mockResolvedValue({
+      codes: [
+        {
+          id: 'code-16',
+          remoteId: 'rem-ac-1',
+          commandName: 'AC Cool 16C Auto',
+          encodingFormat: 'wifi_system_dp_base64_v1',
+          profile: 'wifi_system_dp201_202_v1',
+          climateState: { power: 'on', mode: 'cool', tempC: 16, fan: 'auto' },
+          createdAt: '2027-01-01T00:00:00Z',
+          updatedAt: '2027-01-01T00:00:00Z',
+        },
+        {
+          id: 'code-20',
+          remoteId: 'rem-ac-1',
+          commandName: 'AC Cool 20C Auto',
+          encodingFormat: 'wifi_system_dp_base64_v1',
+          profile: 'wifi_system_dp201_202_v1',
+          climateState: { power: 'on', mode: 'cool', tempC: 20, fan: 'auto' },
+          createdAt: '2027-01-01T00:00:00Z',
+          updatedAt: '2027-01-01T00:00:00Z',
+        },
+        {
+          id: 'code-off',
+          remoteId: 'rem-ac-1',
+          commandName: 'AC Off',
+          encodingFormat: 'wifi_system_dp_base64_v1',
+          profile: 'wifi_system_dp201_202_v1',
+          climateState: { power: 'off' },
+          createdAt: '2027-01-01T00:00:00Z',
+          updatedAt: '2027-01-01T00:00:00Z',
+        },
+      ],
+    });
+    mockedSend.mockResolvedValue({
+      id: 'cmd-1',
+      deviceId: 'd_0123456789abcdef01234567',
+      requestId: 'req-1',
+      capability: 'ir_code_20',
+      value: 'press',
+      status: 'dispatched',
+      createdAt: '2027-01-01T00:00:00Z',
+      updatedAt: '2027-01-01T00:00:00Z',
+      expiresAt: '2027-01-01T00:05:00Z',
+    });
+
+    const baseState = createMockAppState({
+      cores: [{ ...createMockAppState().cores[0], id: 'core-1', name: 'Home', status: 'connected' }],
+      devices: [
+        {
+          id: 'dev-ir-1',
+          name: 'IR Blaster',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_local',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: new Date().toISOString(),
+          tuyaDeviceId: 'ty-ir-1',
+          tuyaMode: 'local',
+          tuyaIrProfile: 'wifi_system_dp201_202_v1',
+          coreId: 'core-1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+        },
+      ],
+    });
+
+    const config = {
+      name: 'Living AC',
+      sourceKind: 'ir' as const,
+      coreId: 'core-1',
+      deviceId: 'dev-ir-1',
+      remoteId: 'rem-ac-1',
+      remoteName: 'Living AC',
+    };
+    const model = buildDashboardModel(baseState, 'all');
+    const view = render(
+      renderDashboardCard('hero', {
+        state: baseState,
+        token: 'tok-1',
+        model,
+        interactive: true,
+        onToggleThermostat: vi.fn(),
+        onAdjustThermostat: vi.fn(),
+        onNavigate: vi.fn(),
+        heroImage: DEFAULT_HERO_IMAGE,
+        climateConfig: config,
+      })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('16°C')).toBeInTheDocument();
+    });
+    expect(mockedRemotes).toHaveBeenCalledTimes(1);
+
+    // Unrelated telemetry update does not re-trigger IR remote verification
+    const updatedTelemetryState = {
+      ...baseState,
+      devices: baseState.devices.map((d) => ({ ...d, lastSeen: new Date().toISOString() })),
+    };
+    view.rerender(
+      renderDashboardCard('hero', {
+        state: updatedTelemetryState,
+        token: 'tok-1',
+        model: buildDashboardModel(updatedTelemetryState, 'all'),
+        interactive: true,
+        onToggleThermostat: vi.fn(),
+        onAdjustThermostat: vi.fn(),
+        onNavigate: vi.fn(),
+        heroImage: DEFAULT_HERO_IMAGE,
+        climateConfig: config,
+      })
+    );
+    expect(mockedRemotes).toHaveBeenCalledTimes(1);
+
+    // Sparse + jumps directly from 16°C to 20°C via exact code-20
+    fireEvent.click(screen.getByRole('button', { name: 'Increase target temperature' }));
+    await waitFor(() => {
+      expect(mockedSend).toHaveBeenCalledWith('tok-1', 'core-1', 'code-20', expect.any(String));
+    });
+    expect(screen.getByText(/Last sent: Cool · 20°C · Auto/)).toBeInTheDocument();
+    expect(screen.getByText(/Sent \(unconfirmed IR\)/)).toBeInTheDocument();
+
+    // Off dispatches exact code-off
+    fireEvent.click(screen.getByRole('button', { name: 'Off' }));
+    await waitFor(() => {
+      expect(mockedSend).toHaveBeenCalledWith('tok-1', 'core-1', 'code-off', expect.any(String));
+    });
   });
 
   it('uses card-specific navigation and handles missing CO2 telemetry', () => {

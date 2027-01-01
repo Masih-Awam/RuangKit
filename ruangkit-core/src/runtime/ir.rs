@@ -126,6 +126,29 @@ pub async fn start_learn(
     overwrite: bool,
     request_id: Option<&str>,
 ) -> Result<IrOperationView, IrRuntimeError> {
+    start_learn_with_climate(
+        state,
+        device_id,
+        remote_name,
+        command_name,
+        timeout_secs,
+        overwrite,
+        request_id,
+        None,
+    )
+    .await
+}
+
+pub async fn start_learn_with_climate(
+    state: AppState,
+    device_id: &str,
+    remote_name: &str,
+    command_name: &str,
+    timeout_secs: Option<u64>,
+    overwrite: bool,
+    request_id: Option<&str>,
+    climate_state: Option<registry::ClimateIrState>,
+) -> Result<IrOperationView, IrRuntimeError> {
     if !registry::valid_ir_name(remote_name) || !registry::valid_ir_name(command_name) {
         return Err(IrRuntimeError::Unprocessable(
             "Invalid IR remote or command name".into(),
@@ -193,7 +216,7 @@ pub async fn start_learn(
     }
     let operation = {
         let db = state.db.lock().await;
-        registry::create_ir_operation_with_request(
+        registry::create_ir_operation_with_climate(
             &db,
             device_id,
             remote_name,
@@ -201,6 +224,7 @@ pub async fn start_learn(
             timeout,
             overwrite,
             request_id,
+            climate_state.as_ref(),
         )
         .map_err(|error| {
             if error.contains("TUYA_IR_REQUEST_CONFLICT")

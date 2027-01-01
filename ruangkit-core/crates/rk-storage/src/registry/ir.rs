@@ -13,12 +13,105 @@ pub const MAX_IR_RAW_LEN: usize = 64 * 1024;
 pub const IR_ENCODING_WIFI_SYSTEM_BASE64: &str = "wifi_system_dp_base64_v1";
 pub const IR_PROFILE_WIFI_SYSTEM: &str = "wifi_system_dp201_202_v1";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClimateIrState {
+    pub power: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swing: Option<String>,
+}
+
+pub fn valid_remote_type(value: &str) -> bool {
+    matches!(value, "generic" | "ac")
+}
+
+pub fn canonicalize_climate_state(
+    state: &ClimateIrState,
+) -> Result<(ClimateIrState, String, String), String> {
+    let power = state.power.trim().to_ascii_lowercase();
+    if !matches!(power.as_str(), "on" | "off") {
+        return Err("Climate IR power must be 'on' or 'off'".into());
+    }
+    if power == "off" {
+        let canonical = ClimateIrState {
+            power: "off".into(),
+            mode: None,
+            temp_c: None,
+            fan: None,
+            swing: None,
+        };
+        let json = serde_json::to_string(&canonical).map_err(|e| e.to_string())?;
+        return Ok((canonical, "off".into(), json));
+    }
+    let mode = state
+        .mode
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    if let Some(ref m) = mode {
+        if !matches!(m.as_str(), "cool" | "dry" | "fan" | "auto" | "heat") {
+            return Err(format!("Unsupported climate IR mode: {m}"));
+        }
+    }
+    if let Some(temp_c) = state.temp_c {
+        if !(10..=40).contains(&temp_c) {
+            return Err("Climate IR temperature must be between 10 and 40 °C".into());
+        }
+    }
+    let fan = state
+        .fan
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    if let Some(ref f) = fan {
+        if !matches!(f.as_str(), "auto" | "low" | "medium" | "high") {
+            return Err(format!("Unsupported climate IR fan speed: {f}"));
+        }
+    }
+    let swing = state
+        .swing
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    if let Some(ref s) = swing {
+        if !matches!(s.as_str(), "off" | "on") {
+            return Err(format!("Unsupported climate IR swing: {s}"));
+        }
+    }
+    let canonical = ClimateIrState {
+        power,
+        mode: mode.clone(),
+        temp_c: state.temp_c,
+        fan: fan.clone(),
+        swing: swing.clone(),
+    };
+    let tuple_key = format!(
+        "on|{}|{}|{}|{}",
+        mode.as_deref().unwrap_or("-"),
+        state
+            .temp_c
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "-".into()),
+        fan.as_deref().unwrap_or("-"),
+        swing.as_deref().unwrap_or("-"),
+    );
+    let json = serde_json::to_string(&canonical).map_err(|e| e.to_string())?;
+    Ok((canonical, tuple_key, json))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IrRemoteView {
     pub id: String,
     pub device_id: String,
     pub name: String,
+    pub remote_type: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -33,6 +126,8 @@ pub struct IrCodeView {
     pub profile: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climate_state: Option<ClimateIrState>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -80,12 +175,17 @@ fn remote_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrRemoteView> {
         id: row.get(0)?,
         device_id: row.get(1)?,
         name: row.get(2)?,
-        created_at: row.get(3)?,
-        updated_at: row.get(4)?,
+        remote_type: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
     })
 }
 
 fn code_view_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrCodeView> {
+    let climate_json: Option<String> = row.get(8)?;
+    let climate_state = climate_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<ClimateIrState>(raw).ok());
     Ok(IrCodeView {
         id: row.get(0)?,
         remote_id: row.get(1)?,
@@ -93,22 +193,35 @@ fn code_view_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrCodeView> {
         encoding_format: row.get(3)?,
         profile: row.get(4)?,
         head: row.get(5)?,
+        climate_state,
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
     })
 }
 
-const REMOTE_COLUMNS: &str = "id,device_id,name,created_at,updated_at";
+const REMOTE_COLUMNS: &str = "id,device_id,name,remote_type,created_at,updated_at";
 const CODE_COLUMNS: &str =
-    "id,remote_id,command_name,encoding_format,profile,head,created_at,updated_at";
+    "id,remote_id,command_name,encoding_format,profile,head,created_at,updated_at,climate_state_json";
 pub fn create_ir_remote(
     db: &Connection,
     device_id: &str,
     name: &str,
 ) -> Result<IrRemoteView, String> {
+    create_ir_remote_with_type(db, device_id, name, "generic")
+}
+
+pub fn create_ir_remote_with_type(
+    db: &Connection,
+    device_id: &str,
+    name: &str,
+    remote_type: &str,
+) -> Result<IrRemoteView, String> {
     ensure_active_device(db, device_id)?;
     if !valid_ir_name(name) {
         return Err("Invalid IR remote name".into());
+    }
+    if !valid_remote_type(remote_type) {
+        return Err("Invalid IR remote type; expected 'generic' or 'ac'".into());
     }
     let count: i64 = db
         .query_row(
@@ -123,8 +236,8 @@ pub fn create_ir_remote(
     let id = opaque_id("irr_");
     let now = now_iso();
     db.execute(
-        "INSERT INTO tuya_ir_remotes(id,device_id,name,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)",
-        params![id, device_id, name, now],
+        "INSERT INTO tuya_ir_remotes(id,device_id,name,remote_type,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5)",
+        params![id, device_id, name, remote_type, now],
     )
     .map_err(|error| {
         if error.to_string().contains("UNIQUE") {
@@ -267,15 +380,46 @@ pub fn upsert_ir_code(
     profile: &str,
     overwrite: bool,
 ) -> Result<IrCodeView, String> {
+    upsert_ir_code_with_climate(
+        db,
+        remote_id,
+        command_name,
+        encoding_format,
+        raw_code,
+        head,
+        profile,
+        overwrite,
+        None,
+    )
+}
+
+pub fn upsert_ir_code_with_climate(
+    db: &Connection,
+    remote_id: &str,
+    command_name: &str,
+    encoding_format: &str,
+    raw_code: &str,
+    head: Option<&str>,
+    profile: &str,
+    overwrite: bool,
+    climate_state: Option<&ClimateIrState>,
+) -> Result<IrCodeView, String> {
     validate_code_fields(command_name, encoding_format, raw_code, profile)?;
     if head.is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control)) {
         return Err("Invalid IR head value".into());
     }
+    let climate_meta = match climate_state {
+        Some(state) => {
+            let (_, tuple_key, json) = canonicalize_climate_state(state)?;
+            Some((tuple_key, json))
+        }
+        None => None,
+    };
     let Some(remote) = get_ir_remote(db, remote_id)? else {
         return Err("IR remote not found".into());
     };
     ensure_active_device(db, &remote.device_id)?;
-    let existing: Option<String> = db
+    let existing_by_name: Option<String> = db
         .query_row(
             "SELECT id FROM tuya_ir_codes WHERE remote_id=?1 AND command_name=?2",
             params![remote_id, command_name],
@@ -283,9 +427,27 @@ pub fn upsert_ir_code(
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    if existing.is_some() && !overwrite {
+    let existing_by_tuple: Option<String> = match climate_meta.as_ref() {
+        Some((tuple_key, _)) => db
+            .query_row(
+                "SELECT id FROM tuya_ir_codes WHERE remote_id=?1 AND climate_tuple_key=?2",
+                params![remote_id, tuple_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?,
+        None => None,
+    };
+    if existing_by_tuple
+        .as_ref()
+        .is_some_and(|tuple_id| !overwrite && existing_by_name.as_deref() != Some(tuple_id.as_str()))
+    {
+        return Err("TUYA_IR_CLIMATE_TUPLE_EXISTS: climate state combination already exists in this remote; use explicit overwrite".into());
+    }
+    if existing_by_name.is_some() && !overwrite {
         return Err("TUYA_IR_COMMAND_EXISTS: command name already exists in this remote; use explicit overwrite".into());
     }
+    let existing = existing_by_name.or(existing_by_tuple.clone());
     if existing.is_none() {
         let count: i64 = db
             .query_row(
@@ -300,9 +462,19 @@ pub fn upsert_ir_code(
     }
     let now = now_iso();
     let id = existing.unwrap_or_else(|| opaque_id("irc_"));
+    if let Some(tuple_id) = existing_by_tuple.as_deref() {
+        if tuple_id != id {
+            db.execute("DELETE FROM tuya_ir_codes WHERE id=?1", [tuple_id])
+                .map_err(|error| format!("Could not replace conflicting climate IR code: {error}"))?;
+        }
+    }
+    let (tuple_key_val, climate_json_val) = match climate_meta {
+        Some((tuple_key, json)) => (Some(tuple_key), Some(json)),
+        None => (None, None),
+    };
     db.execute(
-        "INSERT INTO tuya_ir_codes(id,remote_id,command_name,encoding_format,raw_code,head,profile,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) ON CONFLICT(id) DO UPDATE SET command_name=excluded.command_name,encoding_format=excluded.encoding_format,raw_code=excluded.raw_code,head=excluded.head,profile=excluded.profile,updated_at=excluded.updated_at",
-        params![id, remote_id, command_name, encoding_format, raw_code, head, profile, now],
+        "INSERT INTO tuya_ir_codes(id,remote_id,command_name,encoding_format,raw_code,head,profile,climate_state_json,climate_tuple_key,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10) ON CONFLICT(id) DO UPDATE SET command_name=excluded.command_name,encoding_format=excluded.encoding_format,raw_code=excluded.raw_code,head=excluded.head,profile=excluded.profile,climate_state_json=excluded.climate_state_json,climate_tuple_key=excluded.climate_tuple_key,updated_at=excluded.updated_at",
+        params![id, remote_id, command_name, encoding_format, raw_code, head, profile, climate_json_val, tuple_key_val, now],
     )
     .map_err(|error| format!("Could not store IR code: {error}"))?;
     project_ir_code_action(db, &remote.device_id, &id, command_name)?;
@@ -316,7 +488,7 @@ pub fn get_ir_code(db: &Connection, id: &str) -> Result<Option<IrCodeRecord>, St
     db.query_row(&sql, [id], |row| {
         Ok(IrCodeRecord {
             view: code_view_from_row(row)?,
-            raw_code: row.get::<_, String>(8)?,
+            raw_code: row.get::<_, String>(9)?,
         })
     })
     .optional()
