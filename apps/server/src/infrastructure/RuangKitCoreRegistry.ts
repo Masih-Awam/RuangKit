@@ -223,7 +223,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
       requestedId ||
       `core-${crypto.randomUUID()}`;
 
-    const existingRecord = this.coreRepo.findById(targetId);
+    const existingRecord = await this.coreRepo.findById(targetId);
     if (input.ownerId && existingRecord && existingRecord.ownerId !== input.ownerId) {
       throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
     }

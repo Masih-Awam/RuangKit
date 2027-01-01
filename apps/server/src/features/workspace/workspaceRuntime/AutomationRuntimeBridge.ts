@@ -18,9 +18,9 @@ import { runWorkspaceSceneWithOutcome } from '../../presentation/WorkspacePresen
 import { extractMetricsFromCloudStatus, extractMetricsFromLocalDps } from '../../telemetry/tuyaMapper.ts';
 export interface AutomationRuntimeHost {
   readonly workspaceRepo: {
-    get(userId: string): AppState | undefined;
-    set(userId: string, state: AppState): void;
-    entries(): Array<{ userId: string; state: AppState }>;
+    get(userId: string): Promise<AppState | undefined>;
+    set(userId: string, state: AppState): Promise<void>;
+    entries(): Promise<Array<{ userId: string; state: AppState }>>;
   };
   hub: { broadcastWorkspaceState(userId: string, state: AppState, traceparent?: string): void } | null;
   withUserMutation<T>(userId: string, operation: () => Promise<T>): Promise<T>;

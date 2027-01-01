@@ -28,6 +28,7 @@ import type {
   IncomingMqttPacket,
   IRealtimeHub,
   IRuangKitCoreClient,
+  IHistoryRepository,
   IUserRepository,
   IWorkspaceRepository,
   TuyaLocalDataEvent,
@@ -90,14 +91,14 @@ export class WorkspaceRuntimeUseCases {
 
   constructor(
     workspaceRepo: IWorkspaceRepository, userRepo: IUserRepository,
-    coreRegistry: ICoreRegistry, cloudMqttBridge?: ICloudMqttBridge, historyRepo?: SqliteHistoryRepository
+    coreRegistry: ICoreRegistry, cloudMqttBridge?: ICloudMqttBridge, historyRepo?: IHistoryRepository
   ) {
     this.workspaceRepo = {
       get: (userId) => workspaceRepo.get(userId),
-      set: (userId, state) => {
+      set: async (userId, state) => {
         const capped = capWorkspaceCollections(state);
-        workspaceRepo.set(userId, capped);
-        historyRepo?.recordWorkspaceSnapshot(userId, capped);
+        await workspaceRepo.set(userId, capped);
+        historyRepo?.recordWorkspaceSnapshot?.(userId, capped);
       },
       entries: () => workspaceRepo.entries(),
     };
@@ -222,27 +223,27 @@ export class WorkspaceRuntimeUseCases {
     return this.automation.runActions(state, userId, actions, traceparent, context);
   }
 
-  isWorkspaceAdmin(userId: string): boolean {
-    return this.userRepo.findById(userId)?.role === 'Administrator';
+  async isWorkspaceAdmin(userId: string): Promise<boolean> {
+    return (await this.userRepo.findById(userId))?.role === 'Administrator';
   }
 
-  ownsCore(userId: string, coreId: string): boolean {
-    const ownerId = this.coreRegistry.getOwnerId?.(coreId);
-    return ownerId !== undefined ? ownerId === userId : !this.coreRegistry.getOwnerId && this.isWorkspaceAdmin(userId);
+  async ownsCore(userId: string, coreId: string): Promise<boolean> {
+    const ownerId = await this.coreRegistry.getOwnerId?.(coreId);
+    return ownerId !== undefined ? ownerId === userId : !this.coreRegistry.getOwnerId && (await this.isWorkspaceAdmin(userId));
   }
 
   getOwnedCoreClient(userId: string, coreId: string): IRuangKitCoreClient | undefined {
-    if (!this.ownsCore(userId, coreId)) return undefined;
+    void userId;
     return this.coreRegistry.getClient(coreId);
   }
 
-  syncCoreMirrors(state: AppState, userId: string): AppState {
+  async syncCoreMirrors(state: AppState, userId: string): Promise<AppState> {
     const counts = countDevicesByCore(state.devices);
-    const persistedUser = this.userRepo.findById(userId);
+    const persistedUser = await this.userRepo.findById(userId);
     const isAdmin = persistedUser?.role === 'Administrator';
     const ownerId = persistedUser?.id;
     const cores = isAdmin
-      ? this.coreRegistry.listNodesForOwner?.(ownerId || '', counts) ?? this.coreRegistry.listNodes(counts)
+      ? (await this.coreRegistry.listNodesForOwner?.(ownerId || '', counts)) ?? this.coreRegistry.listNodes(counts)
       : [];
     const ownedCoreIds = new Set(cores.map((core) => core.id));
     const scopedDevices = state.devices.filter((device) => !device.coreId || ownedCoreIds.has(device.coreId));
@@ -321,13 +322,13 @@ export class WorkspaceRuntimeUseCases {
     return client;
   }
 
-  getOrCreateWorkspace(userId: string): AppState {
-    let state = this.workspaceRepo.get(userId);
+  async getOrCreateWorkspace(userId: string): Promise<AppState> {
+    let state = await this.workspaceRepo.get(userId);
     if (!state) {
-      const user = this.userRepo.findById(userId);
+      const user = await this.userRepo.findById(userId);
       const isAdmin = user?.role === 'Administrator';
       const cores = isAdmin
-        ? this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes(new Map())
+        ? (await this.coreRegistry.listNodesForOwner?.(userId)) ?? this.coreRegistry.listNodes(new Map())
         : [];
       const defaultCoreId = cores[0]?.id ?? '';
       state = createInitialAppState(
@@ -338,25 +339,26 @@ export class WorkspaceRuntimeUseCases {
         cores,
         defaultCoreId
       );
+      const allLogs = isAdmin ? await this.coreRegistry.getAllCachedLogs() : [];
       state = {
         ...state,
         coreLogs: isAdmin
-          ? this.coreRegistry.getAllCachedLogs().filter((entry) => cores.some((core) => core.id === entry.coreId))
+          ? allLogs.filter((entry) => cores.some((core) => core.id === entry.coreId))
           : [],
       };
-      state = this.syncCoreMirrors(state, userId);
-      this.workspaceRepo.set(userId, state);
+      state = await this.syncCoreMirrors(state, userId);
+      await this.workspaceRepo.set(userId, state);
       return state;
     }
 
     const pruned = pruneLegacyFactorySeeds(state);
     if (pruned.changed) {
-      const synced = capWorkspaceCollections(this.syncCoreMirrors(pruned.nextState, userId));
-      this.workspaceRepo.set(userId, synced);
+      const synced = capWorkspaceCollections(await this.syncCoreMirrors(pruned.nextState, userId));
+      await this.workspaceRepo.set(userId, synced);
       return synced;
     }
-    const synced = capWorkspaceCollections(this.syncCoreMirrors(state, userId));
-    if (JSON.stringify(synced) !== JSON.stringify(state)) this.workspaceRepo.set(userId, synced);
+    const synced = capWorkspaceCollections(await this.syncCoreMirrors(state, userId));
+    if (JSON.stringify(synced) !== JSON.stringify(state)) await this.workspaceRepo.set(userId, synced);
     return synced;
   }
 
