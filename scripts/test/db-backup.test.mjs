@@ -26,7 +26,8 @@ test('backupDatabase creates WAL-consistent snapshot with manifest and restoreDa
   const backupDir = path.join(dir, 'backups');
 
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA user_version = 2;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA user_version = 3;');
+  db.exec('CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
   db.exec('CREATE TABLE sessions (token_hash TEXT PRIMARY KEY); INSERT INTO sessions VALUES (\'tok1\');');
   db.exec('CREATE TABLE refresh_tokens (token_hash TEXT PRIMARY KEY); INSERT INTO refresh_tokens VALUES (\'ref1\');');
   db.exec('CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes VALUES (1, \'uncheckpointed\');');
@@ -34,7 +35,7 @@ test('backupDatabase creates WAL-consistent snapshot with manifest and restoreDa
   const { backupFile, manifestFile, manifest } = backupDatabase(dbPath, backupDir);
   db.close();
 
-  assert.equal(manifest.schemaVersion, 2);
+  assert.equal(manifest.schemaVersion, 3);
   assert.ok(fs.existsSync(backupFile));
   assert.ok(fs.existsSync(manifestFile));
 
@@ -66,7 +67,7 @@ test('restoreDatabase refuses tampered backup checksum', () => {
   const backupDir = path.join(dir, 'backups');
 
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA user_version = 2; CREATE TABLE t (id INTEGER PRIMARY KEY);');
+  db.exec('PRAGMA user_version = 3; CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
   db.close();
 
   const { backupFile, manifestFile } = backupDatabase(dbPath, backupDir);
@@ -75,4 +76,42 @@ test('restoreDatabase refuses tampered backup checksum', () => {
   fs.writeFileSync(manifestFile, JSON.stringify(manifest));
 
   assert.throws(() => restoreDatabase(backupFile, dbPath, { confirm: true }), /checksum mismatch/);
+});
+
+test('restoreDatabase preserves complete WAL target on injected replacement failure and supports Core DB', () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'ruangkit.db');
+  const backupDir = path.join(dir, 'backups');
+
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA user_version = 3;');
+  db.exec('CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
+  db.exec('CREATE TABLE sessions (token_hash TEXT PRIMARY KEY); CREATE TABLE refresh_tokens (token_hash TEXT PRIMARY KEY);');
+  db.exec("INSERT INTO users VALUES ('u1');");
+  const { backupFile } = backupDatabase(dbPath, backupDir);
+  // Add an uncheckpointed WAL row to target before attempting restore with injected failure.
+  db.exec("INSERT INTO users VALUES ('u-wal-only');");
+  assert.throws(
+    () => restoreDatabase(backupFile, dbPath, { confirm: true, injectReplaceFailure: true }),
+    /Injected replacement failure/
+  );
+  db.close();
+
+  const afterFail = new DatabaseSync(dbPath, { readOnly: true });
+  const users = afterFail.prepare('SELECT id FROM users ORDER BY id').all();
+  afterFail.close();
+  assert.equal(users.length, 2);
+  assert.equal(users[0]?.id, 'u-wal-only');
+
+  // Core DB backup & restore (schema version 4).
+  const coreDbPath = path.join(dir, 'ruangkit-core.db');
+  const coreDb = new DatabaseSync(coreDbPath);
+  coreDb.exec('PRAGMA user_version = 4; CREATE TABLE core_devices (id TEXT PRIMARY KEY); CREATE TABLE zigbee_devices (ieee TEXT PRIMARY KEY); CREATE TABLE command_journal (id TEXT PRIMARY KEY);');
+  coreDb.exec("INSERT INTO core_devices VALUES ('d1');");
+  coreDb.close();
+  const coreBackup = backupDatabase(coreDbPath, backupDir, { component: 'core' });
+  assert.equal(coreBackup.manifest.component, 'core');
+  assert.equal(coreBackup.manifest.schemaVersion, 4);
+  const coreRestore = restoreDatabase(coreBackup.backupFile, coreDbPath, { confirm: true, component: 'core' });
+  assert.equal(coreRestore.component, 'core');
 });

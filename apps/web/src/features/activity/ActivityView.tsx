@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Filter, Search } from 'lucide-react';
-import { extractTraceId, formatIsoDate, formatIsoTime } from '@ruangkit/contracts';
+import { createTraceparent, extractTraceId, formatIsoDate, formatIsoTime } from '@ruangkit/contracts';
 import { ActivityBadgeTone, AppState } from '@ruangkit/contracts';
 import { filterActivityLogs, formatCsvLogs } from '../../shared/utils/iotHelpers.ts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 
 interface ActivityViewProps {
   state: AppState;
+  token?: string;
 }
 
 const ACTIVITY_PAGE_SIZES = [8, 15] as const;
@@ -19,7 +20,7 @@ const BADGE_CLASSES: Record<ActivityBadgeTone, string> = {
   blue: 'border border-info-border bg-info-bg text-info',
 };
 
-export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
+export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
@@ -29,18 +30,21 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
   const seqRef = useRef(0);
 
   useEffect(() => {
-    if (!fromDate && !toDate) {
+    if (!token || (!fromDate && !toDate)) {
       setPersistedLogs(null);
       return;
     }
     const seq = ++seqRef.current;
     const controller = new AbortController();
     const params = new URLSearchParams({ page: '1', pageSize: '100' });
-    if (fromDate) params.set('from', `${fromDate}T00:00:00.000Z`);
-    if (toDate) params.set('to', `${toDate}T23:59:59.999Z`);
+    if (fromDate) params.set('from', new Date(`${fromDate}T00:00:00`).toISOString());
+    if (toDate) params.set('to', new Date(`${toDate}T23:59:59.999`).toISOString());
     if (sourceFilter !== 'all') params.set('source', sourceFilter);
     if (query.trim()) params.set('search', query.trim());
-    fetch(`/api/v1/history/activity?${params.toString()}`, { signal: controller.signal })
+    fetch(`/api/v1/history/activity?${params.toString()}`, {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as { items: AppState['activityLogs'] };
@@ -52,7 +56,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
         if (!controller.signal.aborted && seqRef.current === seq) setPersistedLogs(null);
       });
     return () => controller.abort();
-  }, [fromDate, toDate, sourceFilter, query]);
+  }, [fromDate, toDate, sourceFilter, query, token]);
 
   const filteredLogs = useMemo(
     () => filterActivityLogs(persistedLogs ?? state.activityLogs, query, sourceFilter),

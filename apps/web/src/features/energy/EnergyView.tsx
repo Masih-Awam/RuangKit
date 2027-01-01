@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Gauge, Zap } from 'lucide-react';
-import { AppState } from '@ruangkit/contracts';
+import { AppState, createTraceparent } from '@ruangkit/contracts';
 import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../shared/utils/iotHelpers.ts';
 
 interface EnergyViewProps {
   state: AppState;
+  token?: string;
 }
 
 type EnergyPreset = 'today' | '7d' | '30d';
@@ -30,7 +31,7 @@ function presetRange(preset: EnergyPreset): { from: string; to: string; bucket: 
   return { from: new Date(now.getTime() - days * 86_400_000).toISOString(), to, bucket: 'day' };
 }
 
-export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
+export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [preset, setPreset] = useState<EnergyPreset>('7d');
   const [selectedMeter, setSelectedMeter] = useState('all');
@@ -46,13 +47,21 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
   const totalBreakdown = state.energyBreakdown.reduce((s, b) => s + b.kwhTotal, 0);
 
   useEffect(() => {
+    if (!token) {
+      setHistory(null);
+      setLoading(false);
+      return;
+    }
     const seq = ++seqRef.current;
     const controller = new AbortController();
     const { from, to, bucket } = presetRange(preset);
     const params = new URLSearchParams({ from, to, bucket, deviceId: selectedMeter });
     setLoading(true);
     setError(null);
-    fetch(`/api/v1/history/energy?${params.toString()}`, { signal: controller.signal })
+    fetch(`/api/v1/history/energy?${params.toString()}`, {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as HistoryEnergyResponse;
@@ -69,7 +78,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [preset, selectedMeter]);
+  }, [preset, selectedMeter, token]);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -162,9 +171,9 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
             <Gauge className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-ink-muted">Total Energy</div>
+            <div className="text-xs text-ink-muted">{history ? 'Period Consumption' : 'Total Energy'}</div>
             <div className="text-lg font-bold text-ink tabular-nums">
-              {summary.latestKwh} kWh
+              {history ? history.summary.totalKwh : summary.latestKwh} kWh
             </div>
           </div>
         </div>
@@ -188,7 +197,9 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state }) => {
           <h2 className="text-sm font-semibold text-ink mb-4">
             Telemetry Samples
           </h2>
-          {series.length === 0 ? (
+          {loading && <div className="text-xs text-ink-muted mb-2">Loading…</div>}
+          {error && <div className="text-xs text-error mb-2">{error}</div>}
+          {displaySeries.length === 0 ? (
             <div className="h-44 flex items-center justify-center text-xs text-ink-muted">
               Waiting for meter packets...
             </div>

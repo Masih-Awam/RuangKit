@@ -285,7 +285,17 @@ export async function startServer() {
 
   workspaceUseCases.startScheduler();
 
+  const retentionTimer = setInterval(() => {
+    try {
+      historyRepo.pruneRetention();
+    } catch (error) {
+      console.error('History retention cleanup failed:', error);
+    }
+  }, 6 * 60 * 60 * 1000);
+  retentionTimer.unref?.();
+
   const shutdown = () => {
+    clearInterval(retentionTimer);
     workspaceUseCases.stopScheduler();
     cloudMqttClient.close();
     webSocketGateway.close();

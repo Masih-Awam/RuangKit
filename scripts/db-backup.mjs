@@ -1,21 +1,31 @@
 #!/usr/bin/env node
 /**
- * Local SQLite backup and offline recovery CLI.
- * Uses SQLite VACUUM INTO for WAL-consistent online/offline backups,
- * writes a SHA-256 manifest (never containing secrets), and performs
- * offline-only restore with rollback safety and session invalidation.
+ * Local SQLite backup and offline recovery CLI (Backend & Core).
+ * Uses SQLite VACUUM INTO for WAL-consistent snapshots, writes a SHA-256 manifest
+ * (never containing secrets), and performs offline-only restore with full
+ * target+WAL rollback safety, key validation, and session/baseline reset.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const MAX_SUPPORTED_SCHEMA_VERSION = 2;
+const COMPONENT_LIMITS = {
+  backend: { maxSchemaVersion: 3, requiredTables: ['users', 'workspaces', 'core_nodes'] },
+  core: { maxSchemaVersion: 4, requiredTables: ['core_devices', 'zigbee_devices', 'command_journal'] },
+};
 
 function assertRegularFile(filePath) {
   const stat = fs.lstatSync(filePath);
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`Path must be a regular file (symlinks rejected): ${filePath}`);
+  }
+}
+
+function assertSafeSidecars(dbPath) {
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${dbPath}${suffix}`;
+    if (fs.existsSync(sidecar)) assertRegularFile(sidecar);
   }
 }
 
@@ -31,33 +41,91 @@ function secureFile(filePath) {
   }
 }
 
-function verifySqlite(dbPath) {
+function detectComponent(db, explicitComponent) {
+  if (explicitComponent && COMPONENT_LIMITS[explicitComponent]) return explicitComponent;
+  const tables = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name)
+  );
+  if (tables.has('users') && tables.has('workspaces')) return 'backend';
+  if (tables.has('core_devices') || tables.has('command_journal')) return 'core';
+  return 'backend';
+}
+
+function verifySqlite(dbPath, explicitComponent) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const integrity = db.prepare('PRAGMA integrity_check;').get();
     if (integrity?.integrity_check !== 'ok') {
       throw new Error(`SQLite integrity_check failed: ${JSON.stringify(integrity)}`);
     }
+    const component = detectComponent(db, explicitComponent);
+    const spec = COMPONENT_LIMITS[component];
     const versionRow = db.prepare('PRAGMA user_version;').get();
     const schemaVersion = Number(versionRow?.user_version ?? 0);
-    if (schemaVersion > MAX_SUPPORTED_SCHEMA_VERSION) {
+    if (schemaVersion > spec.maxSchemaVersion) {
       throw new Error(
-        `Unsupported newer schema version ${schemaVersion} (supported <= ${MAX_SUPPORTED_SCHEMA_VERSION}).`
+        `Unsupported newer ${component} schema version ${schemaVersion} (supported <= ${spec.maxSchemaVersion}).`
       );
     }
-    return schemaVersion;
+    const tables = new Set(
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name)
+    );
+    for (const reqTable of spec.requiredTables) {
+      if (!tables.has(reqTable)) {
+        throw new Error(`Database missing required ${component} table: ${reqTable}`);
+      }
+    }
+    return { component, schemaVersion };
   } finally {
     db.close();
   }
 }
 
-export function backupDatabase(sourceDbPath, outDir) {
+function validateSecretKeyIfNeeded(dbPath, secretKeyBase64) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const tables = new Set(
+      db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name)
+    );
+    if (!tables.has('core_nodes')) return;
+    const row = db
+      .prepare("SELECT token FROM core_nodes WHERE token LIKE 'rksec:v1:%' LIMIT 1")
+      .get();
+    if (!row) return;
+    if (!secretKeyBase64) {
+      throw new Error('Backup contains encrypted secrets (rksec:v1); RUANGKIT_SECRET_KEY is required.');
+    }
+    const key = Buffer.from(secretKeyBase64, 'base64');
+    if (key.length !== 32) {
+      throw new Error('RUANGKIT_SECRET_KEY must be a base64-encoded 32-byte key.');
+    }
+    const payload = Buffer.from(row.token.slice('rksec:v1:'.length), 'base64');
+    const iv = payload.subarray(0, 12);
+    const tag = payload.subarray(12, 28);
+    const ciphertext = payload.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    decipher.update(ciphertext);
+    decipher.final();
+  } catch (error) {
+    throw new Error(`Encryption key validation failed: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    db.close();
+  }
+}
+
+export function backupDatabase(sourceDbPath, outDir, options = {}) {
   assertRegularFile(sourceDbPath);
+  assertSafeSidecars(sourceDbPath);
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const baseName = path.basename(sourceDbPath, path.extname(sourceDbPath));
   const backupFile = path.join(outDir, `${baseName}-${stamp}.db`);
   const manifestFile = path.join(outDir, `${baseName}-${stamp}.manifest.json`);
+
+  if (fs.existsSync(backupFile) || fs.existsSync(manifestFile)) {
+    throw new Error(`Backup output collision: ${backupFile}`);
+  }
 
   const db = new DatabaseSync(sourceDbPath);
   try {
@@ -68,18 +136,18 @@ export function backupDatabase(sourceDbPath, outDir) {
   }
 
   secureFile(backupFile);
-  const schemaVersion = verifySqlite(backupFile);
+  const { component, schemaVersion } = verifySqlite(backupFile, options.component);
   const stat = fs.statSync(backupFile);
   const sha256 = sha256File(backupFile);
   const manifest = {
-    component: baseName,
+    component,
     schemaVersion,
     createdAt: new Date().toISOString(),
     file: path.basename(backupFile),
     sizeBytes: stat.size,
     sha256,
   };
-  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2), { mode: 0o600 });
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2), { mode: 0o600, flag: 'wx' });
   return { backupFile, manifestFile, manifest };
 }
 
@@ -87,66 +155,112 @@ export function restoreDatabase(backupDbPath, targetDbPath, options = {}) {
   if (!options.confirm) {
     throw new Error('Offline restore requires --confirm after stopping all services using the target DB.');
   }
-  assertRegularFile(backupDbPath);
-  const manifestPath = backupDbPath.replace(/\.db$/, '.manifest.json');
+  const resolvedBackup = path.resolve(backupDbPath);
+  const resolvedTarget = path.resolve(targetDbPath);
+  if (resolvedBackup === resolvedTarget) {
+    throw new Error('Backup source and restore target must not be the same file.');
+  }
+
+  assertRegularFile(resolvedBackup);
+  assertSafeSidecars(resolvedTarget);
+
+  const manifestPath = resolvedBackup.replace(/\.db$/, '.manifest.json');
+  let expectedComponent = options.component;
   if (fs.existsSync(manifestPath)) {
     assertRegularFile(manifestPath);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const actualHash = sha256File(backupDbPath);
-    if (manifest.sha256 && manifest.sha256 !== actualHash) {
+    if (!manifest.sha256 || !manifest.component || typeof manifest.schemaVersion !== 'number' || typeof manifest.sizeBytes !== 'number') {
+      throw new Error('Backup manifest is missing required fields.');
+    }
+    const stat = fs.statSync(resolvedBackup);
+    if (stat.size !== manifest.sizeBytes) {
+      throw new Error(`Backup size mismatch: expected ${manifest.sizeBytes}, got ${stat.size}`);
+    }
+    const actualHash = sha256File(resolvedBackup);
+    if (manifest.sha256 !== actualHash) {
       throw new Error(`Backup checksum mismatch: expected ${manifest.sha256}, got ${actualHash}`);
     }
+    expectedComponent = manifest.component;
   }
-  verifySqlite(backupDbPath);
 
-  const targetDir = path.dirname(targetDbPath);
+  const { component } = verifySqlite(resolvedBackup, expectedComponent);
+  if (component === 'backend') {
+    validateSecretKeyIfNeeded(resolvedBackup, options.secretKey ?? process.env.RUANGKIT_SECRET_KEY);
+  }
+
+  const targetDir = path.dirname(resolvedTarget);
   fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
-  const stagedPath = path.join(targetDir, `.restore-stage-${Date.now()}.db`);
-  const rollbackPath = `${targetDbPath}.rollback-${Date.now()}`;
+  const stamp = `${Date.now()}-${process.pid}`;
+  const stagedPath = path.join(targetDir, `.restore-stage-${stamp}.db`);
+  const rollbackPath = `${resolvedTarget}.rollback-${stamp}`;
 
-  fs.copyFileSync(backupDbPath, stagedPath);
-  secureFile(stagedPath);
-
-  // Invalidate restored sessions/refresh tokens so stale auth cannot be resurrected.
-  const stagedDb = new DatabaseSync(stagedPath);
+  let rollbackCreated = false;
   try {
-    const hasSessions = stagedDb
-      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'")
-      .get();
-    if (hasSessions) stagedDb.exec('DELETE FROM sessions;');
-    const hasRefresh = stagedDb
-      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='refresh_tokens'")
-      .get();
-    if (hasRefresh) stagedDb.exec('DELETE FROM refresh_tokens;');
-  } finally {
-    stagedDb.close();
-  }
+    fs.copyFileSync(resolvedBackup, stagedPath, fs.constants.COPYFILE_EXCL);
+    secureFile(stagedPath);
 
-  let hadTarget = false;
-  if (fs.existsSync(targetDbPath)) {
-    assertRegularFile(targetDbPath);
-    fs.copyFileSync(targetDbPath, rollbackPath);
-    secureFile(rollbackPath);
-    hadTarget = true;
-  }
+    if (component === 'backend') {
+      const stagedDb = new DatabaseSync(stagedPath);
+      try {
+        stagedDb.exec('DELETE FROM sessions;');
+        stagedDb.exec('DELETE FROM refresh_tokens;');
+        // Reset automation observation baselines so restored state never replays stale crossings.
+        const wsRows = stagedDb.prepare('SELECT user_id, state_json FROM workspaces').all();
+        const updateWs = stagedDb.prepare('UPDATE workspaces SET state_json = ? WHERE user_id = ?');
+        for (const row of wsRows) {
+          try {
+            const parsed = JSON.parse(row.state_json);
+            if (parsed && Array.isArray(parsed.automations)) {
+              parsed.automations = parsed.automations.map((rule) => ({ ...rule, conditionMet: undefined }));
+              updateWs.run(JSON.stringify(parsed), row.user_id);
+            }
+          } catch {
+            // Preserve unreadable row as-is for explicit recovery.
+          }
+        }
+      } finally {
+        stagedDb.close();
+      }
+    }
 
-  try {
+    if (fs.existsSync(resolvedTarget)) {
+      assertRegularFile(resolvedTarget);
+      // Create a WAL-consistent rollback snapshot of the current target before replacing it.
+      const currentDb = new DatabaseSync(resolvedTarget);
+      try {
+        const escapedRollback = rollbackPath.replace(/'/g, "''");
+        currentDb.exec(`VACUUM INTO '${escapedRollback}';`);
+      } finally {
+        currentDb.close();
+      }
+      secureFile(rollbackPath);
+      rollbackCreated = true;
+    }
+
+    if (options.injectReplaceFailure) {
+      throw new Error('Injected replacement failure');
+    }
+
     for (const suffix of ['-wal', '-shm']) {
-      const sidecar = `${targetDbPath}${suffix}`;
+      const sidecar = `${resolvedTarget}${suffix}`;
       if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
     }
-    fs.renameSync(stagedPath, targetDbPath);
-    secureFile(targetDbPath);
+    fs.renameSync(stagedPath, resolvedTarget);
+    secureFile(resolvedTarget);
   } catch (error) {
     if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
-    if (hadTarget && fs.existsSync(rollbackPath)) {
-      fs.copyFileSync(rollbackPath, targetDbPath);
-      secureFile(targetDbPath);
+    if (rollbackCreated && fs.existsSync(rollbackPath)) {
+      for (const suffix of ['-wal', '-shm']) {
+        const sidecar = `${resolvedTarget}${suffix}`;
+        if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+      }
+      fs.copyFileSync(rollbackPath, resolvedTarget);
+      secureFile(resolvedTarget);
     }
     throw error;
   }
 
-  return { targetDbPath, rollbackPath: hadTarget ? rollbackPath : undefined };
+  return { targetDbPath: resolvedTarget, rollbackPath: rollbackCreated ? rollbackPath : undefined, component };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
