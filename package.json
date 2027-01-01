@@ -18,6 +18,7 @@
     "build:web": "npm run build:contracts && npm run build -w @ruangkit/web",
     "build:server": "npm run build:contracts && npm run build -w @ruangkit/server",
     "test": "node scripts/run-tests.mjs",
+    "test:pg": "node scripts/test-pg.mjs",
     "test:web": "node scripts/run-tests.mjs web",
     "test:server": "node scripts/run-tests.mjs server",
     "test:contracts": "node scripts/run-tests.mjs contracts",
