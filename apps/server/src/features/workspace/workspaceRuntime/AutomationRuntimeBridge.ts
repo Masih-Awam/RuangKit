@@ -15,6 +15,7 @@ import {
 import { AutomationScheduler } from '../../automations/AutomationScheduler.ts';
 import { isSafeAutomationRule } from './helpers.ts';
 import { runWorkspaceSceneWithOutcome } from '../../presentation/WorkspacePresentationCommands.ts';
+import { extractMetricsFromCloudStatus, extractMetricsFromLocalDps } from '../../telemetry/tuyaMapper.ts';
 export interface AutomationRuntimeHost {
   readonly workspaceRepo: {
     get(userId: string): AppState | undefined;
@@ -107,51 +108,73 @@ export class AutomationRuntimeBridge {
   ): ObservedSourceScope & { targetIds: Set<string> } {
     const targetIds = new Set<string>();
     const timestampsByTarget = new Map<string, string>();
-    if (!snapshot) return { coreId, targetIds, timestampsByTarget };
+    const observedKeysByTarget = new Map<string, Set<string>>();
+    if (!snapshot) return { coreId, targetIds, timestampsByTarget, observedKeysByTarget };
     for (const pkt of Array.isArray(snapshot.mqttPackets) ? snapshot.mqttPackets : []) {
-      if (!pkt?.receivedAtIso) continue;
+      if (!pkt?.receivedAtIso || typeof pkt.payloadText !== 'string') continue;
+      let keys: string[] = [];
+      try {
+        const parsed = JSON.parse(pkt.payloadText) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          keys = Object.keys(parsed as Record<string, unknown>);
+        }
+      } catch {
+        continue;
+      }
+      if (keys.length === 0) continue;
       for (const d of state.devices) {
         if (d.coreId === coreId && d.mqttTopic === pkt.topic) {
           targetIds.add(d.id);
           timestampsByTarget.set(d.id, pkt.receivedAtIso);
+          observedKeysByTarget.set(d.id, new Set(keys));
         }
       }
       for (const m of state.microcontrollers) {
         if (m.coreId === coreId && m.mqttTopic === pkt.topic) {
           targetIds.add(m.id);
           timestampsByTarget.set(m.id, pkt.receivedAtIso);
+          observedKeysByTarget.set(m.id, new Set(keys));
         }
       }
     }
     for (const zb of Array.isArray(snapshot.zigbeeDevices) ? snapshot.zigbeeDevices : []) {
-      if (!zb?.receivedAtIso) continue;
+      if (!zb?.receivedAtIso || !zb.metrics || typeof zb.metrics !== 'object') continue;
+      const keys = Object.keys(zb.metrics);
+      if (keys.length === 0) continue;
       const dev = state.devices.find((d) => d.coreId === coreId && d.ieeeAddress === zb.ieeeAddress);
       if (dev) {
         targetIds.add(dev.id);
         timestampsByTarget.set(dev.id, zb.receivedAtIso);
+        observedKeysByTarget.set(dev.id, new Set(keys));
       }
     }
     for (const tuya of Array.isArray(snapshot.tuyaDevices) ? snapshot.tuyaDevices : []) {
-      if (!tuya?.lastSuccessAt) continue;
+      if (!tuya?.lastSuccessAt || !tuya.dps || typeof tuya.dps !== 'object') continue;
+      const keys = Object.keys(extractMetricsFromLocalDps(tuya.dps).metrics);
+      if (keys.length === 0) continue;
       const dev = state.devices.find((d) =>
         d.coreId === coreId && d.tuyaDeviceId === tuya.deviceId && (d.tuyaSource ?? d.tuyaMode) === 'local'
       );
       if (dev) {
         targetIds.add(dev.id);
         timestampsByTarget.set(dev.id, tuya.lastSuccessAt);
+        observedKeysByTarget.set(dev.id, new Set(keys));
       }
     }
     for (const cloud of Array.isArray(snapshot.tuyaCloudDevices) ? snapshot.tuyaCloudDevices : []) {
-      if (!cloud?.updatedAtIso) continue;
+      if (!cloud?.updatedAtIso || !Array.isArray(cloud.status)) continue;
+      const keys = Object.keys(extractMetricsFromCloudStatus(cloud.status).metrics);
+      if (keys.length === 0) continue;
       const dev = state.devices.find((d) =>
         d.coreId === coreId && d.tuyaDeviceId === cloud.id && (d.tuyaSource ?? d.tuyaMode) === 'cloud'
       );
       if (dev) {
         targetIds.add(dev.id);
         timestampsByTarget.set(dev.id, cloud.updatedAtIso);
+        observedKeysByTarget.set(dev.id, new Set(keys));
       }
     }
-    return { coreId, targetIds, timestampsByTarget };
+    return { coreId, targetIds, timestampsByTarget, observedKeysByTarget };
   }
 
   evaluateObservations(

@@ -50,15 +50,33 @@ export interface ObservedSourceScope {
   targetIds?: ReadonlySet<string>;
   /** Exact metric or pin keys present in this ingress event. */
   observedKeys?: ReadonlySet<string>;
+  /** Per-target observed metric/pin keys (used when a snapshot touches multiple targets). */
+  observedKeysByTarget?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Per-target observation timestamp overrides (e.g. from snapshot items). */
   timestampsByTarget?: ReadonlyMap<string, string>;
 }
+
+const VIRTUAL_PIN_ALIASES: Record<string, string> = {
+  watt: 'W',
+  total_act_power: 'W',
+  volt: 'V',
+  Voltage_A: 'V',
+  amp: 'A',
+  Current_A: 'A',
+  kwh: 'KWH',
+};
 
 function matchesObservedKey(
   source: NonNullable<ReturnType<typeof findAutomationSource>>,
   observedKeys: ReadonlySet<string>
 ): boolean {
-  if (source.targetType === 'virtualPin') return true;
+  if (source.targetType === 'virtualPin') {
+    if (observedKeys.has(source.property)) return true;
+    for (const [alias, pin] of Object.entries(VIRTUAL_PIN_ALIASES)) {
+      if (pin === source.property && observedKeys.has(alias)) return true;
+    }
+    return false;
+  }
   if (!source.observedKey) return false;
   if (observedKeys.has(source.observedKey)) return true;
   if (source.observedKey === 'isOn' && (observedKeys.has('state') || observedKeys.has('power'))) return true;
@@ -89,7 +107,8 @@ export async function evaluateObservationRules(
     const effectiveCoreId = scope?.coreId ?? coreId;
     if (!source || !original.trigger.operator || (effectiveCoreId && source.coreId !== effectiveCoreId)) continue;
     if (scope?.targetIds && !scope.targetIds.has(source.targetId)) continue;
-    if (scope?.observedKeys && !matchesObservedKey(source, scope.observedKeys)) continue;
+    const targetKeys = scope?.observedKeysByTarget?.get(source.targetId) ?? scope?.observedKeys;
+    if (scope && (!targetKeys || !matchesObservedKey(source, targetKeys))) continue;
     const ruleObservedAt = scope?.timestampsByTarget?.get(source.targetId) ?? observedAtIso;
     if (!ruleObservedAt) continue;
     const priorValue = observeAutomationSource(before, source);

@@ -245,4 +245,77 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
     expect(wsRepo.get('u1')?.automations[0]?.enabled).toBe(false);
     db.close();
   });
+
+  it('isolates individual pins on the same MCU during partial MQTT updates', async () => {
+    const core = makeMockCoreClient('core-a', 'core_one');
+    const { uc, wsRepo, db } = setupWorkspace([core]);
+    const ruleW = rule({
+      id: 'rule-w',
+      trigger: { type: 'virtualPin', sourceId: 'core-a-mcu-shelly', sourceLabel: 'Shelly', property: 'W', pin: 'W', operator: '>', threshold: 30 },
+    });
+    const ruleV = rule({
+      id: 'rule-v',
+      trigger: { type: 'virtualPin', sourceId: 'core-a-mcu-shelly', sourceLabel: 'Shelly', property: 'V', pin: 'V', operator: '>', threshold: 200 },
+    });
+    wsRepo.set('u1', {
+      ...uc.getOrCreateWorkspace('u1'), ...fullAutomationState(),
+      microcontrollers: [], automations: [ruleW, ruleV],
+    });
+
+    // Partial packet only carries total_act_power (W); V must stay undefined and unfenced.
+    await uc.handleIncomingMqttPacket('core-a', {
+      topic: 'gw/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 120 }),
+      receivedAtIso: '2026-01-01T00:00:10Z',
+    });
+    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-w')?.conditionMet).toBe(true);
+    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-v')?.conditionMet).toBeUndefined();
+
+    // Earlier timestamp for Voltage_A (V) is still accepted for V's first baseline.
+    await uc.handleIncomingMqttPacket('core-a', {
+      topic: 'gw/shelly/data',
+      payloadText: JSON.stringify({ Voltage_A: 230 }),
+      receivedAtIso: '2026-01-01T00:00:05Z',
+    });
+    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-v')?.conditionMet).toBe(true);
+    expect(core.sendDeviceCommand).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('evaluates only fresh observed fields in snapshots and skips cached-only fields', async () => {
+    const core = makeMockCoreClient('core-a', 'core_one');
+    const { uc, wsRepo, db } = setupWorkspace([core]);
+    const base = fullAutomationState();
+    const ruleL1 = rule({
+      id: 'rule-l1',
+      trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
+    });
+    const ruleL2 = rule({
+      id: 'rule-l2',
+      trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l2', operator: 'is', threshold: true },
+    });
+    wsRepo.set('u1', {
+      ...uc.getOrCreateWorkspace('u1'),
+      ...base,
+      devices: base.devices.map((d) => d.id === 'dev-zb-dual'
+        ? { ...d, metrics: { ...d.metrics, state_l1: 'ON', state_l2: 'ON' } }
+        : d),
+      automations: [ruleL1, ruleL2],
+    });
+
+    // Snapshot only reports state_l1; cached state_l2 must remain undefined and unfenced.
+    uc.handleCoreSnapshot('core-a', {
+      version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [],
+      tuyaDevices: [], tuyaCloudDevices: [], logs: [],
+      zigbeeOnline: true, zigbeePermitJoinSeconds: 0,
+      zigbeeDevices: [{
+        coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
+        online: true, metrics: { state_l1: 'ON' }, receivedAtIso: '2026-01-01T00:00:10Z',
+      }],
+    });
+    await vi.waitFor(() => expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-l1')?.conditionMet).toBe(true));
+    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-l2')?.conditionMet).toBeUndefined();
+    expect(core.sendDeviceCommand).not.toHaveBeenCalled();
+    db.close();
+  });
 });

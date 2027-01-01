@@ -54,7 +54,7 @@ Final commands and results:
 | --- | --- |
 | `npm run lint` | Pass (contracts build + all TS project/test typechecks) |
 | `npm test` | 107 test files / 468 tests passed (baseline +65 tests; final corrections +6 tests) |
-| `npm run test:server` | 47 files / 189 tests passed |
+| `npm run test:server` | 48 files / 194 tests passed |
 | `npm run test:web` | 55 files / 267 tests passed |
 | `npm run test:contracts` | 3 files / 10 tests passed |
 | `npm run build` | Pass (contracts, web Vite bundle, server tsc) |
@@ -89,6 +89,12 @@ Final commands and results:
 | # | Finding | Implementation | Behavioral regression tests | Result / limitation |
 | --- | --- | --- | --- | --- |
 | 1 | `updateWorkspaceNowOrQueue` + `queueObservationEvaluation` lost queued evaluations, merged stale snapshots, dropped Tuya journal updates, and used Core-only fencing | `WorkspaceRuntimeUseCases.ts` (`handleCoreSnapshot`, `handleCoreZigbeeData`, `handleTuyaLocalData`, `handleCloudCoreState`): single `withUserMutation` per ingress event reads current state, applies mapper, evaluates only exact affected sources, commits complete returned state (including `devices` journal), and broadcasts; `AutomationEvaluator.ts`: `ObservedSourceScope` restricts baseline/fencing to exact observed `targetIds` + `observedKeys` + per-item snapshot timestamps | `WorkspaceUseCases.observations.test.ts`: `isolates two sources on the same Core...`, `serializes concurrent Zigbee events behind a busy mutation and preserves Tuya command journal`, `orders rule disable before queued observation...` | Pass; non-automation paths unchanged; no nested queue or new event bus |
+
+## Review 41017f2 — per-pin & snapshot field freshness
+
+| # | Finding | Implementation | Behavioral regression tests | Result / limitation |
+| --- | --- | --- | --- | --- |
+| 1 | `matchesObservedKey` returned `true` for all `virtualPin`s on an MCU; snapshot scope lacked per-target `observedKeys` | `AutomationEvaluator.ts:matchesObservedKey`: checks `observedKeys` + `VIRTUAL_PIN_ALIASES` for `virtualPin`; `AutomationRuntimeBridge.ts:snapshotObservationScope`: populates `observedKeysByTarget` from timestamped snapshot payloads/metrics/DPs/status; `WorkspaceRuntimeUseCases.ts`: uses actual MQTT payload keys | `WorkspaceUseCases.observations.test.ts`: `isolates individual pins on the same MCU during partial MQTT updates`, `evaluates only fresh observed fields in snapshots and skips cached-only fields` | Pass; cached-only snapshot fields and unrelated MCU pins are skipped |
 
 ## Explicit non-goals / limitations
 
