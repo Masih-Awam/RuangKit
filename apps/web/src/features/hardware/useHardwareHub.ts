@@ -153,6 +153,7 @@ export function useHardwareHub({
     setConsoleError,
     consoleRunning,
     consoleHistory,
+    clearConsoleHistory: () => setConsoleHistory([]),
     dbTable,
     setDbTable,
     dbLoading,

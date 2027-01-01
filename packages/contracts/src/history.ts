@@ -85,4 +85,5 @@ export interface HistoryActivityResponse {
   total: number;
   page: number;
   pageSize: number;
+  nextCursor?: string | null;
 }

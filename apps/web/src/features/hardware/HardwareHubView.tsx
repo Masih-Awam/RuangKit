@@ -455,6 +455,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
                   setConsoleError={hub.setConsoleError}
                   consoleRunning={hub.consoleRunning}
                   consoleHistory={hub.consoleHistory}
+                  clearConsoleHistory={hub.clearConsoleHistory}
                   runConsole={hub.runConsole}
                   onNotifyError={onNotifyError}
                 />

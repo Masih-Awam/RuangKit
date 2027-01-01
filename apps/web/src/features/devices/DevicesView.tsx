@@ -2,7 +2,9 @@ import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'rea
 import {
   Cpu,
   Gauge,
+  LayoutGrid,
   Lightbulb,
+  List,
   Plus,
   Power,
   Search,
@@ -17,6 +19,7 @@ import { TUYA_IR_PROFILE_WIFI_SYSTEM } from '@ruangkit/contracts';
 import { LazyChunkError, ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
 import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+import { DeviceListView } from './DeviceListView.tsx';
 
 const TuyaIrModal = lazy(() =>
   import('./TuyaIrModal.tsx').then((module) => ({ default: module.TuyaIrModal }))
@@ -44,7 +47,17 @@ interface DevicesViewProps {
   token?: string | null;
 }
 
-const DEVICE_PAGE_SIZES = [12, 24, 48] as const;
+const DEVICE_PAGE_SIZES = [12, 24, 50] as const;
+
+type AdapterFilter = 'all' | 'tuya-local' | 'tuya-cloud' | 'zigbee' | 'mqtt';
+
+function matchesAdapter(device: Device, adapter: AdapterFilter): boolean {
+  if (adapter === 'all') return true;
+  if (adapter === 'tuya-local') return device.protocol === 'tuya_local' || (Boolean(device.tuyaDeviceId) && device.tuyaMode !== 'cloud');
+  if (adapter === 'tuya-cloud') return device.protocol === 'tuya_cloud' || (Boolean(device.tuyaDeviceId) && device.tuyaMode === 'cloud');
+  if (adapter === 'zigbee') return device.protocol === 'zigbee2mqtt';
+  return device.protocol === adapter;
+}
 
 const CATEGORIES: Array<{ id: 'all' | DeviceCategory; label: string }> = [
   { id: 'all', label: 'All' },
@@ -101,6 +114,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   token = null,
 }) => {
   const [category, setCategory] = useState<'all' | DeviceCategory>('all');
+  const [adapterFilter, setAdapterFilter] = useState<AdapterFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
+  const [coreFilter, setCoreFilter] = useState<'all' | string>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [query, setQuery] = useState('');
   const [irDeviceId, setIrDeviceId] = useState<string | null>(null);
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
@@ -211,6 +228,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
       state.devices.filter((d) => {
         if (selectedRoomId !== 'all' && d.roomId !== selectedRoomId) return false;
         if (category !== 'all' && d.category !== category) return false;
+        if (!matchesAdapter(d, adapterFilter)) return false;
+        if (statusFilter === 'online' && !d.online) return false;
+        if (statusFilter === 'offline' && d.online) return false;
+        if (coreFilter !== 'all' && d.coreId !== coreFilter) return false;
         if (!normalizedQuery) return true;
         const roomName = roomNameById.get(d.roomId) ?? 'Unassigned';
         return [
@@ -222,7 +243,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           d.tuyaDeviceId ?? '',
         ].some((value) => value.toLowerCase().includes(normalizedQuery));
       }),
-    [category, normalizedQuery, roomNameById, selectedRoomId, state.devices]
+    [adapterFilter, category, coreFilter, normalizedQuery, roomNameById, selectedRoomId, state.devices, statusFilter]
   );
   const pagination = usePagination({
     totalItems: filtered.length,
@@ -278,22 +299,102 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       )}
 
-      {/* Search + Category Filters (applied before pagination) */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="relative w-full sm:max-w-xs">
-          <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
+      {/* Search + Filters + View Mode (applied before pagination) */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
+            <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                pagination.resetPage();
+              }}
+              placeholder="Search devices..."
+              aria-label="Search devices"
+              className="w-full pl-10 pr-4 py-2 rounded-full bg-surface text-xs text-ink placeholder:text-ink-subtle rk-pill-shadow"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by adapter"
+            value={adapterFilter}
+            onChange={(e) => {
+              setAdapterFilter(e.target.value as AdapterFilter);
               pagination.resetPage();
             }}
-            placeholder="Search devices..."
-            aria-label="Search devices"
-            className="w-full pl-10 pr-4 py-2 rounded-full bg-surface text-xs text-ink placeholder:text-ink-subtle rk-pill-shadow"
-          />
+            className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
+          >
+            <option value="all">All adapters</option>
+            <option value="tuya-local">Tuya Local</option>
+            <option value="tuya-cloud">Tuya Cloud</option>
+            <option value="zigbee">Zigbee</option>
+            <option value="mqtt">MQTT</option>
+          </select>
+
+          <select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as 'all' | 'online' | 'offline');
+              pagination.resetPage();
+            }}
+            className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
+          >
+            <option value="all">All statuses</option>
+            <option value="online">Online</option>
+            <option value="offline">Offline</option>
+          </select>
+
+          {state.cores.length > 0 && (
+            <select
+              aria-label="Filter by Core node"
+              value={coreFilter}
+              onChange={(e) => {
+                setCoreFilter(e.target.value);
+                pagination.resetPage();
+              }}
+              className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
+            >
+              <option value="all">All Cores</option>
+              {state.cores.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="inline-flex rounded-full bg-surface border border-border p-0.5 rk-pill-shadow ml-auto">
+            <button
+              type="button"
+              aria-label="Grid view"
+              aria-pressed={viewMode === 'grid'}
+              onClick={() => setViewMode('grid')}
+              className={`p-1.5 rounded-full transition-colors ${
+                viewMode === 'grid' ? 'bg-selected text-accent' : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="List view"
+              aria-pressed={viewMode === 'list'}
+              onClick={() => {
+                setViewMode('list');
+                if (pagination.pageSize === 12) pagination.setPageSize(50);
+              }}
+              className={`p-1.5 rounded-full transition-colors ${
+                viewMode === 'list' ? 'bg-selected text-accent' : 'text-ink-muted hover:text-ink'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
+
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
           {CATEGORIES.map((c) => (
             <button
@@ -342,11 +443,20 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
       )}
 
-      {/* Devices Grid */}
+      {/* Devices Grid or Compact List */}
       {filtered.length === 0 ? (
         <div className="rk-card p-10 text-center text-xs text-ink-muted">
           No live devices yet.
         </div>
+      ) : viewMode === 'list' ? (
+        <DeviceListView
+          devices={visibleDevices}
+          roomNameById={roomNameById}
+          getIcon={getIcon}
+          formatMetrics={formatMetrics}
+          onToggleDevice={onToggleDevice}
+          onDeleteDevice={onDeleteDevice}
+        />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {visibleDevices.map((device) => {

@@ -10,7 +10,7 @@ interface ActivityViewProps {
   token?: string;
 }
 
-const ACTIVITY_PAGE_SIZES = [8, 15] as const;
+const ACTIVITY_PAGE_SIZES = [8, 15, 25, 50, 100] as const;
 
 const BADGE_CLASSES: Record<ActivityBadgeTone, string> = {
   yellow: 'border border-warning-border bg-warning-bg text-warning',
@@ -28,14 +28,17 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
   const [toDate, setToDate] = useState('');
   const [persistedPage, setPersistedPage] = useState<HistoryActivityResponse | null>(null);
   const [serverPage, setServerPage] = useState(1);
-  const [serverPageSize, setServerPageSize] = useState<number>(8);
+  const [serverPageSize, setServerPageSize] = useState<number>(25);
+  const [activeCursor, setActiveCursor] = useState<string | null>(null);
+  const [cursorTrail, setCursorTrail] = useState<Array<string | null>>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const seqRef = useRef(0);
 
-  const buildActivityParams = (page: number, pageSize: number) => {
+  const buildActivityParams = (page: number, pageSize: number, cursor?: string | null) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+    if (cursor) params.set('cursor', cursor);
     if (fromDate) params.set('from', new Date(`${fromDate}T00:00:00`).toISOString());
     if (toDate) params.set('to', new Date(`${toDate}T23:59:59.999`).toISOString());
     if (sourceFilter !== 'all') params.set('source', sourceFilter);
@@ -51,7 +54,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
     }
     const seq = ++seqRef.current;
     const controller = new AbortController();
-    const params = buildActivityParams(serverPage, serverPageSize);
+    const params = buildActivityParams(serverPage, serverPageSize, activeCursor);
     setLoading(true);
     setError(null);
     fetch(`/api/v1/history/activity?${params.toString()}`, {
@@ -75,7 +78,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [fromDate, toDate, sourceFilter, query, token, serverPage, serverPageSize, retryNonce]);
+  }, [fromDate, toDate, sourceFilter, query, token, serverPage, serverPageSize, activeCursor, retryNonce]);
 
   const filteredLogs = useMemo(
     () => (token ? (persistedPage?.items ?? []) : filterActivityLogs(state.activityLogs, query, sourceFilter)),
@@ -318,13 +321,29 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
             totalItems={token ? (persistedPage?.total ?? 0) : filteredLogs.length}
             pageSizeOptions={ACTIVITY_PAGE_SIZES}
             onPageChange={(p) => {
-              if (token) setServerPage(p);
-              else pagination.setPage(p);
+              if (token) {
+                if (p === serverPage + 1 && persistedPage?.nextCursor) {
+                  setCursorTrail((prev) => [...prev, activeCursor]);
+                  setActiveCursor(persistedPage.nextCursor);
+                } else if (p === serverPage - 1 && cursorTrail.length > 0) {
+                  const prevCursor = cursorTrail[cursorTrail.length - 1] ?? null;
+                  setCursorTrail((prev) => prev.slice(0, -1));
+                  setActiveCursor(prevCursor);
+                } else {
+                  setCursorTrail([]);
+                  setActiveCursor(null);
+                }
+                setServerPage(p);
+              } else {
+                pagination.setPage(p);
+              }
             }}
             onPageSizeChange={(s) => {
               if (token) {
                 setServerPageSize(s);
                 setServerPage(1);
+                setActiveCursor(null);
+                setCursorTrail([]);
               } else {
                 pagination.setPageSize(s);
               }

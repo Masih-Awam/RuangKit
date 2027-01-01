@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, Pause, Play, Trash2 } from 'lucide-react';
 import type { CoreConsoleResult } from '@ruangkit/contracts';
 
 interface HardwareCoreConsolePaneProps {
@@ -12,6 +13,7 @@ interface HardwareCoreConsolePaneProps {
   setConsoleError: (value: string) => void;
   consoleRunning: boolean;
   consoleHistory: CoreConsoleResult[];
+  clearConsoleHistory?: () => void;
   runConsole: (command: string) => Promise<void>;
   onNotifyError: (title: string, message?: string) => void;
 }
@@ -29,26 +31,81 @@ export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = (
   setConsoleError,
   consoleRunning,
   consoleHistory,
+  clearConsoleHistory,
   runConsole,
   onNotifyError,
-}) => (
-  <div className="space-y-3">
-    <div className="flex flex-wrap gap-1.5">
-      {PRESETS.map((preset) => (
-        <button
-          key={preset}
-          type="button"
-          disabled={!hasActiveCore || !connected || consoleRunning}
-          onClick={async () => {
-            setConsoleCmd(preset);
-            await runConsole(preset);
-          }}
-          className="px-2.5 py-1 rounded-full bg-secondary text-[11px] font-mono font-semibold text-ink hover:bg-secondary-hover disabled:opacity-40 transition-colors"
-        >
-          {preset}
-        </button>
-      ))}
-    </div>
+}) => {
+  const [pauseScroll, setPauseScroll] = useState(false);
+  const [copiedAll, setCopiedAll] = useState(false);
+  const outputRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!pauseScroll && outputRef.current) {
+      outputRef.current.scrollTop = 0;
+    }
+  }, [consoleHistory.length, pauseScroll]);
+
+  const handleCopyAll = () => {
+    const text = consoleHistory.map((item) => `$ ${item.command}\n${item.output}`).join('\n\n');
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedAll(true);
+    window.setTimeout(() => setCopiedAll(false), 1500);
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          {PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={!hasActiveCore || !connected || consoleRunning}
+              onClick={async () => {
+                setConsoleCmd(preset);
+                await runConsole(preset);
+              }}
+              className="px-2.5 py-1 rounded-full bg-secondary text-[11px] font-mono font-semibold text-ink hover:bg-secondary-hover disabled:opacity-40 transition-colors"
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setPauseScroll((v) => !v)}
+            aria-pressed={pauseScroll}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-secondary text-[11px] font-semibold text-ink hover:bg-secondary-hover"
+          >
+            {pauseScroll ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+            {pauseScroll ? 'Resume Scroll' : 'Pause Scroll'}
+          </button>
+          {consoleHistory.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopyAll}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-secondary text-[11px] font-semibold text-ink hover:bg-secondary-hover"
+              >
+                {copiedAll ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
+                {copiedAll ? 'Copied' : 'Copy'}
+              </button>
+              {clearConsoleHistory && (
+                <button
+                  type="button"
+                  onClick={clearConsoleHistory}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-secondary text-[11px] font-semibold text-ink-muted hover:text-error"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
 
     <form
       onSubmit={async (e) => {
@@ -91,6 +148,7 @@ export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = (
 
     {/* Intentionally dark terminal surface remains fixed in both themes for console legibility. */}
     <div
+      ref={outputRef}
       aria-busy={consoleRunning}
       className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-xs max-h-[380px] overflow-y-auto space-y-3 border border-[#24322A]"
     >
@@ -120,4 +178,5 @@ export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = (
       )}
     </div>
   </div>
-);
+  );
+};

@@ -2,6 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download, Gauge, Zap } from 'lucide-react';
 import { AppState, createTraceparent, type HistoryEnergyResponse } from '@ruangkit/contracts';
 import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../shared/utils/iotHelpers.ts';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+
+const METER_PAGE_SIZES = [6, 12, 24] as const;
+const MAX_CHART_BARS = 24;
+
+function downsampleSeries<T>(items: T[], maxBars: number): T[] {
+  if (items.length <= maxBars) return items;
+  const step = Math.ceil(items.length / maxBars);
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i += step) {
+    out.push(items[i]);
+  }
+  return out.slice(0, maxBars);
+}
 
 interface EnergyViewProps {
   state: AppState;
@@ -37,6 +51,12 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
   const activeWatts = calculateActiveWatts(state.devices);
 
   const totalBreakdown = state.energyBreakdown.reduce((s, b) => s + b.kwhTotal, 0);
+  const meterPagination = usePagination({
+    totalItems: state.energyBreakdown.length,
+    initialPageSize: 6,
+    pageSizeOptions: METER_PAGE_SIZES,
+  });
+  const visibleMeters = meterPagination.slicePage(state.energyBreakdown);
 
   useEffect(() => {
     if (!token) {
@@ -90,6 +110,8 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
         return { label: localLabel, timestamp: p.timestamp, sourceKey: p.sourceKey, kwh: p.kwhDelta, watt: p.avgWatt, minWatt: p.minWatt, maxWatt: p.maxWatt, hasReset: p.hasReset, hasGap: p.hasGap, maxKwh };
       })
     : (token || error ? [] : series.map((p) => ({ label: p.label, timestamp: p.label, sourceKey: 'live', kwh: p.kwh as number | null, watt: p.watt as number | null, minWatt: null as number | null, maxWatt: null as number | null, hasReset: false, hasGap: false, maxKwh: p.maxKwh })));
+
+  const chartSeries = downsampleSeries(displaySeries, MAX_CHART_BARS);
 
   const handleExport = () => {
     const csv = serializeCsvRows([
@@ -223,13 +245,13 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
               </button>
             </div>
           )}
-          {displaySeries.length === 0 ? (
+          {chartSeries.length === 0 ? (
             <div className="h-44 flex items-center justify-center text-xs text-ink-muted">
               {token ? 'No persisted energy history for this range.' : 'Waiting for meter packets...'}
             </div>
           ) : (
             <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-44 pt-4">
-              {displaySeries.map((pt, idx) => {
+              {chartSeries.map((pt, idx) => {
                 const kwhVal = pt.kwh ?? 0;
                 const wattVal = pt.watt ?? 0;
                 const metricPct = pt.kwh !== null
@@ -263,7 +285,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
             <div className="text-xs text-ink-muted">No meter telemetry yet.</div>
           ) : (
             <div className="space-y-3">
-              {state.energyBreakdown.map((item) => {
+              {visibleMeters.map((item) => {
                 const pct = totalBreakdown > 0 ? Math.round((item.kwhTotal / totalBreakdown) * 100) : 0;
                 return (
                   <div key={item.id} className="rounded-2xl bg-surface-subtle p-3.5 space-y-1.5">
@@ -284,6 +306,15 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
                   </div>
                 );
               })}
+              <Pagination
+                page={meterPagination.page}
+                pageCount={meterPagination.pageCount}
+                pageSize={meterPagination.pageSize}
+                totalItems={state.energyBreakdown.length}
+                pageSizeOptions={METER_PAGE_SIZES}
+                onPageChange={meterPagination.setPage}
+                onPageSizeChange={meterPagination.setPageSize}
+              />
             </div>
           )}
         </section>

@@ -546,7 +546,7 @@ export interface IHistoryRepository {
   ): Promise<import('@ruangkit/contracts').HistorySelectionResponse | void>;
   queryActivity(
     ownerId: string,
-    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number }
+    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number; cursor?: string }
   ): Promise<import('@ruangkit/contracts').HistoryActivityResponse>;
   queryEnergy(
     ownerId: string,
