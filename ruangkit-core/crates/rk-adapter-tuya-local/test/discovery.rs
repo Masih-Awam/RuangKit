@@ -238,9 +238,10 @@ async fn v35_6699_packet_fixture_and_zero_result_completion_subnets() {
     let subnet = Ipv4Cidr::parse("10.10.1.0/24").unwrap();
     let peer: SocketAddr = "10.10.1.55:7000".parse().unwrap();
     let key = udp_discovery_key();
-    let payload = br#"{"gwId":"v35-wifi-dev","ip":"10.10.1.55","version":"3.5","productKey":"pk1"}"#;
-    let framed = crate::tuya::encode_frame(TuyaProtocolVersion::V35, 1, 0x00, payload, &key, None)
-        .unwrap();
+    let payload =
+        br#"{"gwId":"v35-wifi-dev","ip":"10.10.1.55","version":"3.5","productKey":"pk1"}"#;
+    let framed =
+        crate::tuya::encode_frame(TuyaProtocolVersion::V35, 1, 0x00, payload, &key, None).unwrap();
     let (id, parsed) = parse_discovery_packet(&framed, peer, &[subnet], false).unwrap();
     assert_eq!(id, "v35-wifi-dev");
     assert_eq!(parsed["version"], "3.5");
@@ -282,7 +283,8 @@ fn rejects_invalid_explicit_interface_and_keeps_wider_udp_cidr_separate_from_bou
         "255.255.252.0".parse().unwrap(), // /22
     )];
     // Invalid explicit interface must error instead of falling back to route_local_ip.
-    let err = select_private_subnets_with_cidrs(None, Some("nonexistent0"), Some(&cidrs)).unwrap_err();
+    let err =
+        select_private_subnets_with_cidrs(None, Some("nonexistent0"), Some(&cidrs)).unwrap_err();
     assert_eq!(err.code, TuyaLocalErrorCode::InvalidRequest);
 
     // UDP discovery uses actual /22 interface CIDR (192.168.0.0/22).
@@ -313,8 +315,7 @@ fn parses_independent_tinytuya_wire_format_fixtures() {
     let mut padded = json_body.to_vec();
     padded.resize(json_body.len() + pad_len, pad_len as u8);
     let enc = aes::Aes128::new(&key.into());
-    for chunk in padded.chunks_exact_mut(16) {
-        let block: &mut [u8; 16] = chunk.try_into().unwrap();
+    for block in padded.as_chunks_mut::<16>().0 {
         enc.encrypt_block(block.into());
     }
     let mut pkt55aa = Vec::new();
@@ -347,14 +348,22 @@ fn parses_independent_tinytuya_wire_format_fixtures() {
     let ct = cipher
         .encrypt(
             (&nonce_bytes).into(),
-            aes_gcm::aead::Payload { msg: &plain6699, aad: &aad },
+            aes_gcm::aead::Payload {
+                msg: &plain6699,
+                aad: &aad,
+            },
         )
         .unwrap();
     pkt6699.extend_from_slice(&nonce_bytes);
     pkt6699.extend_from_slice(&ct);
     pkt6699.extend_from_slice(&0x0000_9966u32.to_be_bytes());
-    let (id66, v66) =
-        parse_discovery_packet(&pkt6699, "10.10.1.77:7000".parse().unwrap(), &[subnet], false).unwrap();
+    let (id66, v66) = parse_discovery_packet(
+        &pkt6699,
+        "10.10.1.77:7000".parse().unwrap(),
+        &[subnet],
+        false,
+    )
+    .unwrap();
     assert_eq!(id66, "v35indep01");
     assert_eq!(v66["version"], "3.5");
 }
