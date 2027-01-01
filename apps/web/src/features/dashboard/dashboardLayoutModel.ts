@@ -1,5 +1,5 @@
 import { moveElement, verticalCompactor, type LayoutItem } from 'react-grid-layout';
-import defaultHeroImageUrl from '../../assets/images/hero-home.svg';
+import defaultHeroImageUrl from '../../assets/images/living_room_cam_1797130440409.jpg';
 import {
   buildEntityLabels,
   buildKnownDynamicIds,

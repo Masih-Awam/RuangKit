@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff, Lock, Mail, User } from 'lucide-react';
 import type { ProblemDetail } from '@ruangkit/contracts';
 import { RuangKitLogo } from '../../shared/ui/Primitives.tsx';
-import authHeroImageUrl from '../../assets/images/auth-smart-home.svg';
 
 interface AuthViewProps {
   loading: boolean;
@@ -91,7 +90,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         <section className="lg:col-span-6 rounded-[24px] sm:rounded-[28px] min-h-[164px] sm:min-h-[240px] lg:min-h-[460px] bg-gradient-to-br from-[#65A30D] via-[#4C8724] to-[#2F5B16] text-white shadow-[0_16px_42px_rgba(32,68,24,0.22)] flex flex-col justify-between relative overflow-hidden p-5 sm:p-8">
           {!heroImgFailed && (
             <img
-              src={authHeroImageUrl}
+              src="/src/assets/images/auth_smart_home_1797130434545.jpg"
               alt="RuangKit smart home interior"
               width={896}
               height={1200}
