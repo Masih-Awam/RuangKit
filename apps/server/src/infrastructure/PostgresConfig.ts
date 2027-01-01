@@ -33,6 +33,8 @@ export function redactDatabaseUrl(url: string): string {
   }
 }
 
+const URL_TLS_PARAMS = ['ssl', 'sslmode', 'sslcert', 'sslkey', 'sslrootcert', 'sslcrl', 'sslpassword', 'uselibpqssl'] as const;
+
 export function resolvePostgresConfig(env: NodeJS.ProcessEnv = process.env): PostgresPoolConfig {
   const connectionString = env.DATABASE_URL?.trim();
   if (!connectionString) {
@@ -48,12 +50,13 @@ export function resolvePostgresConfig(env: NodeJS.ProcessEnv = process.env): Pos
     throw new Error('DATABASE_URL must use postgres:// or postgresql:// protocol');
   }
 
-  const sslMode = (env.PG_SSL_MODE?.trim() || 'disable').toLowerCase();
-  const urlSslMode = parsedUrl.searchParams.get('sslmode')?.trim().toLowerCase();
-  if (urlSslMode && sslMode !== 'disable' && ['disable', 'allow', 'prefer', 'no-verify'].includes(urlSslMode)) {
-    throw new Error(`DATABASE_URL sslmode=${urlSslMode} cannot weaken PG_SSL_MODE=${sslMode}`);
+  for (const param of URL_TLS_PARAMS) {
+    if (parsedUrl.searchParams.has(param)) {
+      throw new Error(`DATABASE_URL must not set "${param}"; configure TLS via PG_SSL_MODE and PG_SSL_CA_PATH`);
+    }
   }
-  parsedUrl.searchParams.delete('sslmode');
+
+  const sslMode = (env.PG_SSL_MODE?.trim() || 'disable').toLowerCase();
 
   let ssl: PostgresPoolConfig['ssl'] = false;
   if (sslMode === 'require' || sslMode === 'verify-full' || sslMode === 'verify-ca') {

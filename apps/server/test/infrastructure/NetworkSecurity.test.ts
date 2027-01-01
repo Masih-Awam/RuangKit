@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { hasUnsafeJsonShape } from '../../src/app/http.ts';
 import { loadServerEnv, validateBrokerUrl, validateCoreUrl } from '../../src/infrastructure/envConfig.ts';
 import { redactDatabaseUrl, resolvePostgresConfig } from '../../src/infrastructure/PostgresConfig.ts';
+import { PostgresDatabase } from '../../src/infrastructure/PostgresDatabase.ts';
 
 describe('server/infrastructure/NetworkSecurity', () => {
   it('redacts userinfo and query parameters in database URLs', () => {
@@ -11,20 +12,25 @@ describe('server/infrastructure/NetworkSecurity', () => {
     expect(redacted).toContain('sslpassword=***');
   });
 
-  it('enforces rejectUnauthorized=true for PG_SSL_MODE=require and blocks sslmode downgrade in URL', () => {
+  it('enforces single TLS config source and passes effective Pool ssl config', async () => {
     const cfg = resolvePostgresConfig({
-      DATABASE_URL: 'postgresql://u:p@db.example.com:5432/app?sslmode=verify-full',
+      DATABASE_URL: 'postgresql://u:p@db.example.com:5432/app',
       PG_SSL_MODE: 'require',
     });
     expect(cfg.ssl).toEqual({ rejectUnauthorized: true });
-    expect(cfg.connectionString).not.toContain('sslmode=');
+    const db = new PostgresDatabase(cfg);
+    const pool = (db as unknown as { pool: { options: { ssl: unknown } } }).pool;
+    expect(pool.options.ssl).toEqual({ rejectUnauthorized: true });
+    await db.close();
 
-    expect(() =>
-      resolvePostgresConfig({
-        DATABASE_URL: 'postgresql://u:p@db.example.com:5432/app?sslmode=disable',
-        PG_SSL_MODE: 'require',
-      })
-    ).toThrow(/cannot weaken PG_SSL_MODE/);
+    for (const param of ['sslmode=disable', 'sslcert=/tmp/c', 'sslkey=/tmp/k', 'sslrootcert=/tmp/ca', 'ssl=true']) {
+      expect(() =>
+        resolvePostgresConfig({
+          DATABASE_URL: `postgresql://u:p@db.example.com:5432/app?${param}`,
+          PG_SSL_MODE: 'require',
+        })
+      ).toThrow(/must not set/);
+    }
   });
 
   it('rejects oversized URLs and wildcard TRUSTED_PROXY', () => {

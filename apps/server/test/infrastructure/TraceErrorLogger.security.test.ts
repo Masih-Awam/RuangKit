@@ -3,18 +3,33 @@ import { sanitizeDiagnosticText, TraceErrorLogger } from '../../src/infrastructu
 import type { PostgresDatabase } from '../../src/infrastructure/PostgresDatabase.ts';
 
 describe('server/infrastructure/TraceErrorLogger.security', () => {
-  it('redacts bearer tokens, URL credentials, rksec ciphertexts, and secret fields', () => {
+  it('redacts bearer tokens, URL credentials, rksec ciphertexts, multiword quoted secrets, and location query params', () => {
     const raw =
       'Bearer eyJhbGciOiJFUzI1NiJ9.abc.def failed connecting postgresql://admin:supersecret@db.internal:5432/app ' +
-      'with rksec:v1:nonce123:tag456:body789 and "clientSecret":"tuya-secret-123"';
+      'with rksec:v1:nonce123:tag456:body789 and "password": "my multi word secret" and "cookie": "ruangkit_refresh=xyz; other=1"';
     const clean = sanitizeDiagnosticText(raw);
     expect(clean).not.toContain('eyJhbGciOiJFUzI1NiJ9');
     expect(clean).not.toContain('supersecret');
     expect(clean).not.toContain('body789');
-    expect(clean).not.toContain('tuya-secret-123');
+    expect(clean).not.toContain('my multi word secret');
+    expect(clean).not.toContain('ruangkit_refresh=xyz');
     expect(clean).toContain('Bearer [REDACTED]');
     expect(clean).toContain('postgresql://***:***@db.internal:5432/app');
     expect(clean).toContain('rksec:v1:[REDACTED]');
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logger = new TraceErrorLogger();
+    const rec = logger.record({
+      status: 500,
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      source: 'http',
+      location: 'GET /api/callback?token=secret123&code=abc',
+      error: new Error('boom'),
+    });
+    expect(rec.location).not.toContain('secret123');
+    expect(rec.location).not.toContain('abc');
+    expect(rec.location).toContain('token=[REDACTED]');
+    errSpy.mockRestore();
   });
 
   it('caps message length and handles trace persistence failure non-recursively', async () => {
