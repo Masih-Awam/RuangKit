@@ -27,8 +27,8 @@ export function applyTuyaDiscoveryTelemetry(
   const completedIds = targetCore?.tuyaStatus.discoveryDiagnostics?.completedRequestIds;
 
   if (pkt.kind === 'tuya_local_discovery' && pkt.device) {
-    if (pkt.requestId && completedIds?.includes(pkt.requestId)) {
-      return null; // Ignore late telemetry for an already-completed scan.
+    if (!pkt.requestId || completedIds?.includes(pkt.requestId)) {
+      return null; // Reject untagged legacy packets and late telemetry for completed scans.
     }
     const raw = pkt.device;
     const isTcpOnly =
@@ -71,6 +71,7 @@ export function applyTuyaDiscoveryTelemetry(
   }
 
   if (pkt.kind === 'tuya_local_discovery_complete') {
+    if (!pkt.requestId) return null;
     const priorIds = completedIds ?? [];
     const nextIds = pkt.requestId
       ? [...priorIds.filter((id) => id !== pkt.requestId), pkt.requestId].slice(-16)

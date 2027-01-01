@@ -603,25 +603,25 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
-  private activeDiscoveryCount = 0;
   private latestDiscoverySeq = 0;
 
   async discoverTuyaLan(traceparent = createTraceparent(), options?: TuyaLanDiscoveryOptions): Promise<TuyaLanDiscoveryResult> {
     const body = buildTuyaDiscoveryBody(options);
     const seq = ++this.latestDiscoverySeq;
-    this.activeDiscoveryCount += 1;
     const updateStatus = (result: TuyaLanDiscoveryResult) => {
-      if (seq >= this.latestDiscoverySeq) this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: result.devices, discoveryDiagnostics: result.diagnostics };
+      if (seq === this.latestDiscoverySeq) this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: result.devices, discoveryDiagnostics: result.diagnostics };
     };
+    const runMqtt = () => discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
+    if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) return runMqtt();
     try {
-      if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
-        return await discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, isConcurrent: () => this.activeDiscoveryCount > 1, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
-      }
-      const { data } = await this.requestWithCloudFallback<HttpDiscoveryPayload>({ method: 'POST', path: '/api/v1/tuya/discover', traceparent, body, timeoutMs: 32_000, cloudAction: 'tuya:local:discover', cloudPayload: body, fallbackData: { devices: this.tuyaStatus.discoveredLan, subnets: [], partialErrors: [], portDiagnostics: [] } });
+      const { data } = await this.request<HttpDiscoveryPayload>('POST', '/api/v1/tuya/discover', traceparent, body, 32_000);
       const result = parseHttpDiscoveryResponse(data);
       updateStatus(result);
       return result;
-    } finally { this.activeDiscoveryCount = Math.max(0, this.activeDiscoveryCount - 1); }
+    } catch (err) {
+      if (err instanceof CoreHttpTransportError && this.canFallbackViaCloudMqtt()) return runMqtt();
+      throw err;
+    }
   }
 
   async connectTuyaLocal(

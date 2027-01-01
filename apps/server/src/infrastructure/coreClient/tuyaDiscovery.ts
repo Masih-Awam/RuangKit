@@ -60,7 +60,6 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
   ownerId?: string;
   traceparent: string;
   body: Record<string, unknown>;
-  isConcurrent?: () => boolean;
   dispatchCloudCommand: (
     action: string,
     payload: Record<string, unknown>,
@@ -75,7 +74,6 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
     ownerId,
     traceparent,
     body,
-    isConcurrent,
     dispatchCloudCommand,
     onResult,
   } = params;
@@ -92,6 +90,7 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
   const requestedTimeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : 10_000;
   const waitMs = Math.min(requestedTimeoutMs + 7_000, 32_000);
   const collected = new Map<string, TuyaDiscoveredLanDevice>();
+  let sawUntaggedLegacyPacket = false;
 
   return new Promise<TuyaLanDiscoveryResult>((resolve, reject) => {
     let settled = false;
@@ -109,12 +108,19 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
     const timer = setTimeout(() => {
       finish(() =>
         reject(
-          new AppError(
-            504,
-            'Tuya LAN Discovery Timeout',
-            'Timed out waiting for Core discovery completion.',
-            'tuya-discovery-timeout'
-          )
+          sawUntaggedLegacyPacket
+            ? new AppError(
+                501,
+                'Legacy Core Discovery Unsupported',
+                'Core emitted untagged discovery packets without correlated completion. Upgrade Core or use direct HTTP transport.',
+                'tuya-discovery-legacy-unsupported'
+              )
+            : new AppError(
+                504,
+                'Tuya LAN Discovery Timeout',
+                'Timed out waiting for Core discovery completion.',
+                'tuya-discovery-timeout'
+              )
         )
       );
     }, waitMs);
@@ -125,15 +131,19 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
       if (ownerId && workspaceId && workspaceId !== ownerId) return;
       for (const pkt of batch.packets) {
         if (pkt.kind === 'tuya_local_discovery' && pkt.device) {
-          if (pkt.requestId) {
-            if (pkt.requestId !== requestId) continue;
-          } else if (isConcurrent?.()) {
-            // Legacy Core compatibility: untagged packets cannot be safely attributed during concurrent scans.
-            continue;
+          if (!pkt.requestId) {
+            sawUntaggedLegacyPacket = true;
+            continue; // Never mix untagged legacy packets into a correlated scan.
           }
+          if (pkt.requestId !== requestId) continue;
           const key = pkt.device.id || (pkt.device.ip ? `tcp:${pkt.device.ip}` : '');
           if (key) collected.set(key, pkt.device);
-        } else if (pkt.kind === 'tuya_local_discovery_complete' && pkt.requestId === requestId) {
+        } else if (pkt.kind === 'tuya_local_discovery_complete') {
+          if (!pkt.requestId) {
+            sawUntaggedLegacyPacket = true;
+            continue;
+          }
+          if (pkt.requestId !== requestId) continue;
           const devices = Array.from(collected.values());
           const diagnostics: TuyaDiscoveryDiagnostics = {
             subnets: Array.isArray(pkt.subnets) ? pkt.subnets : [],

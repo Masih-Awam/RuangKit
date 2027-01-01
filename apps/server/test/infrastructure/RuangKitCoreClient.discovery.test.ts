@@ -227,4 +227,241 @@ describe('RuangKitCoreClient.discoverTuyaLan Cloud MQTT correlation & isolation'
     );
     expect(late).toBeNull();
   });
+
+  it('does not mix untagged legacy packets into correlated scans and rejects unsupported legacy completion explicitly', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bridge, telemetryListeners } = makeCloudBridge();
+      const client = new RuangKitCoreClient({
+        id: 'core-1',
+        name: 'Legacy Core',
+        cloudMqtt: bridge,
+        coreKey: 'core-a',
+        transportMode: 'cloud-mqtt',
+        ownerId: 'ws-1',
+      });
+
+      const promise = client.discoverTuyaLan('00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', {
+        timeoutMs: 1_000,
+      });
+      const rejection = expect(promise).rejects.toMatchObject({
+        status: 501,
+        title: 'Legacy Core Discovery Unsupported',
+      });
+
+      for (const listener of telemetryListeners) {
+        listener(
+          'core-a',
+          {
+            coreKey: 'core-a',
+            sentAtIso: '2027-01-01T00:00:01Z',
+            packets: [
+              {
+                kind: 'tuya_local_discovery',
+                device: { id: 'legacy-untagged', ip: '10.10.1.70', version: '3.3' },
+                receivedAtIso: '2027-01-01T00:00:01Z',
+              },
+            ],
+          },
+          'ws-1'
+        );
+      }
+
+      await vi.advanceTimersByTimeAsync(9_000);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects with 504 on timeout and resolves cleanly with zero results when completion has 0 candidates', async () => {
+    const { bridge, telemetryListeners, published } = makeCloudBridge();
+    const client = new RuangKitCoreClient({
+      id: 'core-1',
+      name: 'Home Core',
+      cloudMqtt: bridge,
+      coreKey: 'core-a',
+      transportMode: 'cloud-mqtt',
+      ownerId: 'ws-1',
+    });
+
+    const zeroPromise = client.discoverTuyaLan('00-0123456789abcdef0123456789abcdef-0123456789abcdef-01');
+    const reqId = String(published.find((p) => p.action === 'tuya:local:discover')?.payload.requestId);
+    for (const listener of telemetryListeners) {
+      listener(
+        'core-a',
+        {
+          coreKey: 'core-a',
+          sentAtIso: '2027-01-01T00:00:01Z',
+          packets: [
+            {
+              kind: 'tuya_local_discovery_complete',
+              requestId: reqId,
+              subnets: ['10.10.1.0/24'],
+              partialErrors: [],
+              portDiagnostics: [{ port: 6667, bound: true, errorCode: null }],
+              candidateCount: 0,
+              receivedAtIso: '2027-01-01T00:00:01Z',
+            },
+          ],
+        },
+        'ws-1'
+      );
+    }
+    const zeroResult = await zeroPromise;
+    expect(zeroResult.devices).toEqual([]);
+    expect(zeroResult.diagnostics.subnets).toEqual(['10.10.1.0/24']);
+
+    vi.useFakeTimers();
+    try {
+      const timeoutPromise = client.discoverTuyaLan('00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', {
+        timeoutMs: 1_000,
+      });
+      const timeoutRejection = expect(timeoutPromise).rejects.toMatchObject({
+        status: 504,
+        title: 'Tuya LAN Discovery Timeout',
+      });
+      await vi.advanceTimersByTimeAsync(9_000);
+      await timeoutRejection;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents overlapping older scan or pre-await state from overwriting newer workspace state, and waits on HTTP-to-MQTT fallback', async () => {
+    const { discoverWorkspaceTuyaLocal } = await import(
+      '../../src/features/integrations/WorkspaceTuyaCommands.ts'
+    );
+    const { createInitialAppState, DEFAULT_TUYA_STATUS } = await import(
+      '../../src/domain/workspaceFactory.ts'
+    );
+    const base = createInitialAppState({ name: 'Tester', email: 'tester@ruangkit.local' });
+    const preAwaitState = {
+      ...base,
+      activeCoreId: 'core-1',
+      cores: [
+        {
+          id: 'core-1',
+          name: 'Core 1',
+          transportMode: 'hybrid' as const,
+          status: 'connected' as const,
+          urlSet: true,
+          tokenSet: true,
+          mqttStatus: base.mqttStatus,
+          tuyaStatus: { ...DEFAULT_TUYA_STATUS },
+          zigbeeOnline: false,
+          zigbeePermitJoinSeconds: 0,
+          deviceCount: 0,
+        },
+      ],
+    };
+    const newerLatestState = {
+      ...preAwaitState,
+      rooms: [...preAwaitState.rooms, { id: 'room-new', homeId: 'home-1', name: 'Office', floor: '2F', targetTemp: 23, icon: 'laptop' as const, mapX: 10, mapY: 10 }],
+    };
+
+    let resolveFirst!: (val: { devices: Array<{ id: string; ip: string; version: '3.3' }>; diagnostics: { subnets: string[]; partialErrors: string[]; portDiagnostics: [] } }) => void;
+    let call = 0;
+    const fakeClient = {
+      discoverTuyaLan: vi.fn(() => {
+        call += 1;
+        if (call === 1) {
+          return new Promise<{ devices: Array<{ id: string; ip: string; version: '3.3' }>; diagnostics: { subnets: string[]; partialErrors: string[]; portDiagnostics: [] } }>((r) => {
+            resolveFirst = r;
+          });
+        }
+        return Promise.resolve({
+          devices: [{ id: 'newer-dev', ip: '10.10.1.20', version: '3.3' as const }],
+          diagnostics: { subnets: ['10.10.1.0/24'], partialErrors: [], portDiagnostics: [] },
+        });
+      }),
+    };
+
+    const p1 = discoverWorkspaceTuyaLocal(
+      preAwaitState,
+      'u1',
+      'core-1',
+      'tp-1',
+      () => fakeClient as never,
+      undefined,
+      async () => newerLatestState
+    );
+    const s2 = await discoverWorkspaceTuyaLocal(
+      preAwaitState,
+      'u1',
+      'core-1',
+      'tp-2',
+      () => fakeClient as never,
+      undefined,
+      async () => newerLatestState
+    );
+    expect(s2.rooms.some((r) => r.id === 'room-new')).toBe(true);
+    expect(s2.cores[0]?.tuyaStatus.discoveredLan[0]?.id).toBe('newer-dev');
+
+    resolveFirst({
+      devices: [{ id: 'older-dev', ip: '10.10.1.10', version: '3.3' }],
+      diagnostics: { subnets: ['192.168.10.0/24'], partialErrors: [], portDiagnostics: [] },
+    });
+    const s1 = await p1;
+    // Scan 1 must NOT overwrite Scan 2 or drop room-new.
+    expect(s1.rooms.some((r) => r.id === 'room-new')).toBe(true);
+    expect(s1.cores[0]?.tuyaStatus.discoveredLan).toEqual([]);
+
+    // HTTP-to-MQTT transport fallback must await correlated Cloud MQTT completion instead of returning cached stale results.
+    const { bridge, telemetryListeners, published } = makeCloudBridge();
+    const hybridClient = new RuangKitCoreClient({
+      id: 'core-h',
+      name: 'Hybrid Core',
+      url: 'http://198.51.100.10:3001',
+      token: 'tok',
+      cloudMqtt: bridge,
+      coreKey: 'core-a',
+      transportMode: 'hybrid',
+      ownerId: 'ws-1',
+    });
+    vi.spyOn(
+      hybridClient as unknown as { request: (...args: unknown[]) => Promise<unknown> },
+      'request'
+    ).mockRejectedValueOnce(
+      new (await import('../../src/infrastructure/coreClient/http.ts')).CoreHttpTransportError(
+        'fetch failed'
+      )
+    );
+    const fallbackPromise = hybridClient.discoverTuyaLan('00-0123456789abcdef0123456789abcdef-0123456789abcdef-01');
+    await vi.waitFor(() =>
+      expect(published.some((p) => p.action === 'tuya:local:discover')).toBe(true)
+    );
+    const fbReqId = String(
+      published.find((p) => p.action === 'tuya:local:discover')?.payload.requestId
+    );
+    for (const listener of telemetryListeners) {
+      listener(
+        'core-a',
+        {
+          coreKey: 'core-a',
+          sentAtIso: '2027-01-01T00:00:02Z',
+          packets: [
+            {
+              kind: 'tuya_local_discovery',
+              requestId: fbReqId,
+              device: { id: 'fb-dev-1', ip: '10.10.1.91', version: '3.3' },
+              receivedAtIso: '2027-01-01T00:00:02Z',
+            },
+            {
+              kind: 'tuya_local_discovery_complete',
+              requestId: fbReqId,
+              subnets: ['10.10.1.0/24'],
+              partialErrors: [],
+              portDiagnostics: [],
+              candidateCount: 1,
+              receivedAtIso: '2027-01-01T00:00:02Z',
+            },
+          ],
+        },
+        'ws-1'
+      );
+    }
+    const fbResult = await fallbackPromise;
+    expect(fbResult.devices).toEqual([{ id: 'fb-dev-1', ip: '10.10.1.91', version: '3.3' }]);
+  });
 });

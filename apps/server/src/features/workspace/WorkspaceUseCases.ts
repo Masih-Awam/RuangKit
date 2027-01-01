@@ -590,6 +590,7 @@ export class WorkspaceUseCases {
           traceparent,
           (owner, id) => this.runtime.requireCoreClient(owner, id),
           discoveryOptions,
+          () => this.runtime.workspaceRepo.get(userId),
         );
         break;
       }

@@ -24,6 +24,8 @@ export async function syncWorkspaceTuyaCloud(
   }
 }
 
+const authoritativeScanSeq = new Map<string, number>();
+
 export async function discoverWorkspaceTuyaLocal(
   state: AppState,
   userId: string,
@@ -31,9 +33,17 @@ export async function discoverWorkspaceTuyaLocal(
   traceparent: string,
   requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
   options?: TuyaLanDiscoveryOptions,
+  getLatestState?: () => Promise<AppState | undefined>,
 ): Promise<AppState> {
+  const scopeKey = `${userId}::${coreId}`;
+  const scanSeq = (authoritativeScanSeq.get(scopeKey) ?? 0) + 1;
+  authoritativeScanSeq.set(scopeKey, scanSeq);
   const result = await requireCoreClient(userId, coreId).discoverTuyaLan(traceparent, options);
-  const cores = state.cores.map((core) =>
+  const latest = (await getLatestState?.()) ?? state;
+  if (authoritativeScanSeq.get(scopeKey) !== scanSeq) {
+    return latest;
+  }
+  const cores = latest.cores.map((core) =>
     core.id === coreId
       ? {
           ...core,
@@ -45,17 +55,17 @@ export async function discoverWorkspaceTuyaLocal(
         }
       : core
   );
-  const updateGlobal = !state.activeCoreId || state.activeCoreId === coreId;
+  const updateGlobal = !latest.activeCoreId || latest.activeCoreId === coreId;
   return {
-    ...state,
+    ...latest,
     cores,
     tuyaStatus: updateGlobal
       ? {
-          ...state.tuyaStatus,
+          ...latest.tuyaStatus,
           discoveredLan: result.devices,
           discoveryDiagnostics: result.diagnostics,
         }
-      : state.tuyaStatus,
+      : latest.tuyaStatus,
   };
 }
 
