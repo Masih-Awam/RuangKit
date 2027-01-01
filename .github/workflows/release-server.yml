@@ -20,6 +20,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: publish-ruangkit-server
+  cancel-in-progress: false
+
 jobs:
   verify-and-build:
     runs-on: ubuntu-26.04
@@ -115,6 +119,7 @@ jobs:
           VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
           ACTUAL_SHA: ${{ steps.meta.outputs.sha }}
           SERVER_DIGEST: ${{ steps.build-server.outputs.digest }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
           mkdir -p ops-bundle
@@ -125,7 +130,9 @@ jobs:
               versionTag: process.env.VERSION_TAG,
               commitSha: process.env.ACTUAL_SHA,
               images: {
-                server: process.env.SERVER_DIGEST || null,
+                server: process.env.SERVER_DIGEST
+                  ? `ghcr.io/${process.env.GITHUB_REPOSITORY_OWNER || "farismnrr"}/ruangkit-server@${process.env.SERVER_DIGEST}`
+                  : null,
               },
             }, null, 2));
           '
