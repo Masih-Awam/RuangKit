@@ -184,7 +184,11 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             "refresh_cooldown_seconds",
             "INTEGER NOT NULL DEFAULT 5",
         ),
-        ("tuya_ir_remotes", "remote_type", "TEXT NOT NULL DEFAULT 'generic'"),
+        (
+            "tuya_ir_remotes",
+            "remote_type",
+            "TEXT NOT NULL DEFAULT 'generic'",
+        ),
         ("tuya_ir_codes", "climate_state_json", "TEXT"),
         ("tuya_ir_codes", "climate_tuple_key", "TEXT"),
         ("tuya_ir_operations", "climate_state_json", "TEXT"),

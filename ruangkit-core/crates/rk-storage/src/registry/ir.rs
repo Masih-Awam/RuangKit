@@ -439,10 +439,9 @@ pub fn upsert_ir_code_with_climate(
             .map_err(|error| error.to_string())?,
         None => None,
     };
-    if existing_by_tuple
-        .as_ref()
-        .is_some_and(|tuple_id| !overwrite && existing_by_name.as_deref() != Some(tuple_id.as_str()))
-    {
+    if existing_by_tuple.as_ref().is_some_and(|tuple_id| {
+        !overwrite && existing_by_name.as_deref() != Some(tuple_id.as_str())
+    }) {
         return Err("TUYA_IR_CLIMATE_TUPLE_EXISTS: climate state combination already exists in this remote; use explicit overwrite".into());
     }
     if existing_by_name.is_some() && !overwrite {
@@ -466,7 +465,9 @@ pub fn upsert_ir_code_with_climate(
     if let Some(tuple_id) = existing_by_tuple.as_deref() {
         if tuple_id != id {
             db.execute("DELETE FROM tuya_ir_codes WHERE id=?1", [tuple_id])
-                .map_err(|error| format!("Could not replace conflicting climate IR code: {error}"))?;
+                .map_err(|error| {
+                    format!("Could not replace conflicting climate IR code: {error}")
+                })?;
         }
     }
     let (tuple_key_val, climate_json_val) = match climate_meta {

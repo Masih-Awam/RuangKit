@@ -66,13 +66,13 @@ jobs:
           npm run check:boundaries
           npm test
 
-      - name: Install Mosquitto for runtime integration
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mosquitto mosquitto-clients
+      - name: Pull pinned Mosquitto image for runtime integration
+        run: docker pull docker.io/library/eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 
       - name: Real Mosquitto runtime integration
         env:
+          RUANGKIT_CONTAINER_RUNTIME: docker
+          RUANGKIT_MOSQUITTO_IMAGE: docker.io/library/eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
           RUANGKIT_CORE_BIN: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core
           RUANGKIT_CORE_PROVENANCE: ${{ github.workspace }}/ruangkit-core/target/verified-core/ruangkit-core.provenance.json
           RUANGKIT_CORE_PROFILE: debug

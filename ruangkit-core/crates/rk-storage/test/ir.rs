@@ -351,7 +351,9 @@ fn v4_to_v5_migration_preserves_generic_ir_remotes_and_codes() {
             CREATE TABLE tuya_ir_operations(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, remote_name TEXT NOT NULL, command_name TEXT, state TEXT NOT NULL, error_code TEXT, cleanup_required INTEGER NOT NULL DEFAULT 0, overwrite INTEGER NOT NULL DEFAULT 0, request_id TEXT NOT NULL DEFAULT '', timeout_seconds INTEGER NOT NULL DEFAULT 30, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deadline_at TEXT NOT NULL);
             PRAGMA user_version = 4;"
         ).unwrap();
-        let dev_id: String = conn.query_row("SELECT id FROM devices LIMIT 1", [], |r| r.get(0)).unwrap();
+        let dev_id: String = conn
+            .query_row("SELECT id FROM devices LIMIT 1", [], |r| r.get(0))
+            .unwrap();
         conn.execute(
             "INSERT INTO tuya_ir_remotes(id, device_id, name, created_at, updated_at) VALUES('irr_1', ?1, 'TV', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
             [&dev_id],
@@ -362,7 +364,9 @@ fn v4_to_v5_migration_preserves_generic_ir_remotes_and_codes() {
         ).unwrap();
     }
     let migrated = crate::persistence::open_with_secrets(&db_path, &store).unwrap();
-    let dev_id: String = migrated.query_row("SELECT id FROM devices LIMIT 1", [], |r| r.get(0)).unwrap();
+    let dev_id: String = migrated
+        .query_row("SELECT id FROM devices LIMIT 1", [], |r| r.get(0))
+        .unwrap();
     let remotes = list_ir_remotes(&migrated, &dev_id).unwrap();
     assert_eq!(remotes.len(), 1);
     assert_eq!(remotes[0].remote_type, "generic");

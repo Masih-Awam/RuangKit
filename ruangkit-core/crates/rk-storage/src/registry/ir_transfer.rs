@@ -1,9 +1,7 @@
 //! Portable Local IR library export/import primitives. Raw code bytes remain
 //! inside Core response/file privileges; metadata views stay unchanged.
 
-use super::ir::{
-    create_ir_remote_with_type, upsert_ir_code_with_climate, ClimateIrState,
-};
+use super::ir::{create_ir_remote_with_type, upsert_ir_code_with_climate, ClimateIrState};
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
