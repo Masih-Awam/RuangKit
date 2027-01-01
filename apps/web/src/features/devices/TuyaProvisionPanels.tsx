@@ -175,21 +175,27 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
         {visibleLan.length === 0 ? (
           <p className="text-[11px] text-ink-muted">No matching discovered devices.</p>
         ) : (
-          visibleLan.map((device) => (
-            <button
-              key={device.id}
-              type="button"
-              onClick={() => onSelectDiscovered(device)}
-              className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
-            >
-              <span className="text-[11px] font-mono text-ink truncate">
-                {device.id}
-              </span>
-              <span className="text-[10px] text-ink-muted shrink-0">
-                {device.ip} · v{device.version}
-              </span>
-            </button>
-          ))
+          visibleLan.map((device) => {
+            const isTcpOnly =
+              !device.id || device.identityConfidence === 'open_port_only_unverified';
+            return (
+              <button
+                key={device.id || `tcp-${device.ip}`}
+                type="button"
+                onClick={() => onSelectDiscovered(device)}
+                className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
+              >
+                <span className="text-[11px] font-mono text-ink truncate">
+                  {isTcpOnly ? `${device.ip} (TCP 6668 open · unverified)` : device.id}
+                </span>
+                <span className="text-[10px] text-ink-muted shrink-0">
+                  {isTcpOnly
+                    ? 'Enter Device ID'
+                    : `${device.ip} · v${device.version || '3.3'} · unverified`}
+                </span>
+              </button>
+            );
+          })
         )}
         {filteredLan.length > MAX_DISCOVERED_CHOICES && (
           <p className="text-[10px] text-ink-muted">

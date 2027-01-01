@@ -13,27 +13,40 @@ function normalizeDiscoveredVersion(version: string | undefined): TuyaLocalVersi
   return '3.3';
 }
 
+function candidateKey(device: TuyaDiscoveredLanDevice): string {
+  return device.id || `tcp:${device.ip}`;
+}
+
 export function applyTuyaDiscoveryTelemetry(
   state: AppState,
   coreId: string,
   pkt: CloudTelemetryBatchItem,
   receivedAtIso: string
 ): AppState | null {
+  const targetCore = state.cores.find((core) => core.id === coreId);
+  const completedIds = targetCore?.tuyaStatus.discoveryDiagnostics?.completedRequestIds;
+
   if (pkt.kind === 'tuya_local_discovery' && pkt.device) {
+    if (pkt.requestId && completedIds?.includes(pkt.requestId)) {
+      return null; // Ignore late telemetry for an already-completed scan.
+    }
     const raw = pkt.device;
-    if (
-      typeof raw.id !== 'string' ||
-      !/^[A-Za-z0-9_-]{4,64}$/.test(raw.id) ||
-      typeof raw.ip !== 'string'
-    ) {
+    const isTcpOnly =
+      raw.id === '' &&
+      raw.identityConfidence === 'open_port_only_unverified' &&
+      typeof raw.ip === 'string' &&
+      raw.ip.length > 0;
+    const hasValidId = typeof raw.id === 'string' && /^[A-Za-z0-9_-]{4,64}$/.test(raw.id);
+    if ((!hasValidId && !isTcpOnly) || typeof raw.ip !== 'string') {
       return null;
     }
     const device: TuyaDiscoveredLanDevice = {
       ...raw,
       version: normalizeDiscoveredVersion(raw.version),
     };
+    const key = candidateKey(device);
     const updateList = (list: TuyaDiscoveredLanDevice[]) =>
-      [...list.filter((item) => item.id !== device.id), device].slice(-256);
+      [...list.filter((item) => candidateKey(item) !== key), device].slice(-256);
     const updateActive = !state.activeCoreId || state.activeCoreId === coreId;
     return {
       ...state,
@@ -58,11 +71,16 @@ export function applyTuyaDiscoveryTelemetry(
   }
 
   if (pkt.kind === 'tuya_local_discovery_complete') {
+    const priorIds = completedIds ?? [];
+    const nextIds = pkt.requestId
+      ? [...priorIds.filter((id) => id !== pkt.requestId), pkt.requestId].slice(-16)
+      : priorIds;
     const diagnostics: TuyaDiscoveryDiagnostics = {
       subnets: Array.isArray(pkt.subnets) ? pkt.subnets : [],
       partialErrors: Array.isArray(pkt.partialErrors) ? pkt.partialErrors : [],
       portDiagnostics: Array.isArray(pkt.portDiagnostics) ? pkt.portDiagnostics : [],
       scannedAtIso: receivedAtIso,
+      completedRequestIds: nextIds,
     };
     const updateActive = !state.activeCoreId || state.activeCoreId === coreId;
     return {

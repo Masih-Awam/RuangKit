@@ -87,7 +87,6 @@ async fn discover_inner(state: AppState, body: Value, trace: String, named: bool
             let devices: Vec<Value> = outcome
                 .candidates
                 .iter()
-                .filter(|candidate| !candidate.id.is_empty())
                 .map(|candidate| {
                     json!({
                         "id": candidate.id,
@@ -99,6 +98,7 @@ async fn discover_inner(state: AppState, body: Value, trace: String, named: bool
                         "verified": false,
                         "identityConfidence": candidate.identity_confidence,
                         "conflict": candidate.conflict,
+                        "tcpOpen": candidate.tcp_open,
                     })
                 })
                 .collect();

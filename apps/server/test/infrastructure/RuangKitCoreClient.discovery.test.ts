@@ -144,4 +144,87 @@ describe('RuangKitCoreClient.discoverTuyaLan Cloud MQTT correlation & isolation'
     ]);
     expect(result.diagnostics.subnets).toEqual(['10.10.1.0/24']);
   });
+
+  it('rejects late discovery telemetry after completion and preserves TCP-only unverified candidates', async () => {
+    const { applyTuyaDiscoveryTelemetry } = await import(
+      '../../src/features/telemetry/tuyaDiscoveryTelemetry.ts'
+    );
+    const { createInitialAppState, DEFAULT_CORE_STATUS, DEFAULT_TUYA_STATUS } = await import(
+      '../../src/domain/workspaceFactory.ts'
+    );
+    let state = createInitialAppState({ name: 'Tester', email: 'tester@ruangkit.local' });
+    state = {
+      ...state,
+      activeCoreId: 'core-1',
+      cores: [
+        {
+          id: 'core-1',
+          name: 'Core 1',
+          transportMode: 'cloud-mqtt',
+          status: 'connected',
+          urlSet: false,
+          tokenSet: false,
+          mqttStatus: state.mqttStatus,
+          tuyaStatus: { ...DEFAULT_TUYA_STATUS },
+          zigbeeOnline: false,
+          zigbeePermitJoinSeconds: 0,
+          deviceCount: 0,
+        },
+      ],
+      coreStatus: { ...DEFAULT_CORE_STATUS, status: 'connected' },
+    };
+
+    const tcpOnly = applyTuyaDiscoveryTelemetry(
+      state,
+      'core-1',
+      {
+        kind: 'tuya_local_discovery',
+        requestId: 'req-done',
+        device: {
+          id: '',
+          ip: '10.10.1.60',
+          version: '3.3',
+          source: 'force_scan',
+          verified: false,
+          identityConfidence: 'open_port_only_unverified',
+          tcpOpen: true,
+        },
+        receivedAtIso: '2027-01-01T00:00:01Z',
+      },
+      '2027-01-01T00:00:01Z'
+    )!;
+    expect(tcpOnly.cores[0]?.tuyaStatus.discoveredLan).toHaveLength(1);
+    expect(tcpOnly.cores[0]?.tuyaStatus.discoveredLan[0]?.identityConfidence).toBe(
+      'open_port_only_unverified'
+    );
+
+    const completed = applyTuyaDiscoveryTelemetry(
+      tcpOnly,
+      'core-1',
+      {
+        kind: 'tuya_local_discovery_complete',
+        requestId: 'req-done',
+        subnets: ['10.10.1.0/24'],
+        partialErrors: [],
+        portDiagnostics: [],
+        candidateCount: 1,
+        receivedAtIso: '2027-01-01T00:00:02Z',
+      },
+      '2027-01-01T00:00:02Z'
+    )!;
+
+    // Late packet for req-done must be ignored.
+    const late = applyTuyaDiscoveryTelemetry(
+      completed,
+      'core-1',
+      {
+        kind: 'tuya_local_discovery',
+        requestId: 'req-done',
+        device: { id: 'late-dev', ip: '10.10.1.61', version: '3.3' },
+        receivedAtIso: '2027-01-01T00:00:05Z',
+      },
+      '2027-01-01T00:00:05Z'
+    );
+    expect(late).toBeNull();
+  });
 });

@@ -4,33 +4,15 @@ import {
   type ProblemDetail,
 } from '@ruangkit/contracts';
 import type {
-  CoreCloudMqttStatus,
-  CoreCommandSubmission,
-  CoreConnectionState,
-  CoreLogEntry,
-  CoreNode,
-  MqttConnectionState,
-  TuyaConnectionState,
-  TuyaDiscoveredLanDevice,
+  CoreCloudMqttStatus, CoreCommandSubmission, CoreConnectionState, CoreLogEntry,
+  CoreNode, MqttConnectionState, TuyaConnectionState, TuyaDiscoveredLanDevice,
 } from '@ruangkit/contracts';
 import { AppError, validationError } from '../domain/errors.ts';
 import type {
-  CloudCoreStateEnvelope,
-  CoreConfigureInput,
-  CoreConsoleResult,
-  CoreDbInspection,
-  CoreStateSnapshot,
-  CoreZigbeeDeviceEvent,
-  ICloudMqttBridge,
-  IncomingMqttPacket,
-  IRuangKitCoreClient,
-  TuyaCloudConfig,
-  TuyaCloudDeviceSnapshot,
-  TuyaLanDiscoveryOptions,
-  TuyaLanDiscoveryResult,
-  TuyaLocalConnectResult,
-  TuyaLocalDataEvent,
-  TuyaLocalDeviceConfig,
+  CloudCoreStateEnvelope, CoreConfigureInput, CoreConsoleResult, CoreDbInspection,
+  CoreStateSnapshot, CoreZigbeeDeviceEvent, ICloudMqttBridge, IncomingMqttPacket,
+  IRuangKitCoreClient, TuyaCloudConfig, TuyaCloudDeviceSnapshot, TuyaLanDiscoveryOptions,
+  TuyaLanDiscoveryResult, TuyaLocalConnectResult, TuyaLocalDataEvent, TuyaLocalDeviceConfig,
 } from '../domain/ports.ts';
 import {
   buildTuyaDiscoveryBody,
@@ -621,18 +603,25 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
+  private activeDiscoveryCount = 0;
+  private latestDiscoverySeq = 0;
+
   async discoverTuyaLan(traceparent = createTraceparent(), options?: TuyaLanDiscoveryOptions): Promise<TuyaLanDiscoveryResult> {
     const body = buildTuyaDiscoveryBody(options);
+    const seq = ++this.latestDiscoverySeq;
+    this.activeDiscoveryCount += 1;
     const updateStatus = (result: TuyaLanDiscoveryResult) => {
-      this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: result.devices, discoveryDiagnostics: result.diagnostics };
+      if (seq >= this.latestDiscoverySeq) this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: result.devices, discoveryDiagnostics: result.diagnostics };
     };
-    if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
-      return discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
-    }
-    const { data } = await this.requestWithCloudFallback<HttpDiscoveryPayload>({ method: 'POST', path: '/api/v1/tuya/discover', traceparent, body, timeoutMs: 32_000, cloudAction: 'tuya:local:discover', cloudPayload: body, fallbackData: { devices: this.tuyaStatus.discoveredLan, subnets: [], partialErrors: [], portDiagnostics: [] } });
-    const result = parseHttpDiscoveryResponse(data);
-    updateStatus(result);
-    return result;
+    try {
+      if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
+        return await discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, isConcurrent: () => this.activeDiscoveryCount > 1, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
+      }
+      const { data } = await this.requestWithCloudFallback<HttpDiscoveryPayload>({ method: 'POST', path: '/api/v1/tuya/discover', traceparent, body, timeoutMs: 32_000, cloudAction: 'tuya:local:discover', cloudPayload: body, fallbackData: { devices: this.tuyaStatus.discoveredLan, subnets: [], partialErrors: [], portDiagnostics: [] } });
+      const result = parseHttpDiscoveryResponse(data);
+      updateStatus(result);
+      return result;
+    } finally { this.activeDiscoveryCount = Math.max(0, this.activeDiscoveryCount - 1); }
   }
 
   async connectTuyaLocal(

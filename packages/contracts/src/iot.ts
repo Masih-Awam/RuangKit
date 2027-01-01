@@ -354,6 +354,7 @@ export interface TuyaDiscoveryDiagnostics {
   partialErrors: string[];
   portDiagnostics: TuyaDiscoveryPortDiagnostic[];
   scannedAtIso?: string;
+  completedRequestIds?: string[];
 }
 
 export interface TuyaConnectionState {

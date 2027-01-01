@@ -60,6 +60,7 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
   ownerId?: string;
   traceparent: string;
   body: Record<string, unknown>;
+  isConcurrent?: () => boolean;
   dispatchCloudCommand: (
     action: string,
     payload: Record<string, unknown>,
@@ -67,8 +68,17 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
   ) => Promise<void>;
   onResult: (result: TuyaLanDiscoveryResult) => void;
 }): Promise<TuyaLanDiscoveryResult> {
-  const { cloudMqtt, coreKey, coreName, ownerId, traceparent, body, dispatchCloudCommand, onResult } =
-    params;
+  const {
+    cloudMqtt,
+    coreKey,
+    coreName,
+    ownerId,
+    traceparent,
+    body,
+    isConcurrent,
+    dispatchCloudCommand,
+    onResult,
+  } = params;
   if (!cloudMqtt || !coreKey) {
     throw new AppError(
       400,
@@ -115,8 +125,14 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
       if (ownerId && workspaceId && workspaceId !== ownerId) return;
       for (const pkt of batch.packets) {
         if (pkt.kind === 'tuya_local_discovery' && pkt.device) {
-          if (pkt.requestId && pkt.requestId !== requestId) continue;
-          if (pkt.device.id) collected.set(pkt.device.id, pkt.device);
+          if (pkt.requestId) {
+            if (pkt.requestId !== requestId) continue;
+          } else if (isConcurrent?.()) {
+            // Legacy Core compatibility: untagged packets cannot be safely attributed during concurrent scans.
+            continue;
+          }
+          const key = pkt.device.id || (pkt.device.ip ? `tcp:${pkt.device.ip}` : '');
+          if (key) collected.set(key, pkt.device);
         } else if (pkt.kind === 'tuya_local_discovery_complete' && pkt.requestId === requestId) {
           const devices = Array.from(collected.values());
           const diagnostics: TuyaDiscoveryDiagnostics = {

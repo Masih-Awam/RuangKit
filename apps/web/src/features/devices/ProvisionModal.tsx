@@ -225,6 +225,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   );
   useEffect(() => {
     setDiscoveryShown(false);
+    setSubmission((prev) => (prev.kind === 'pending' && prev.action === 'tuya:local:discover' ? { kind: 'idle' } : prev));
   }, [resolvedCoreId]);
   const prerequisite = selectedCore ? getCorePrerequisite(selectedCore, state) : null;
   const coreTuyaStatus = selectedCore?.tuyaStatus;
@@ -342,9 +343,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   };
 
   const applyDiscovered = (device: AppState['tuyaStatus']['discoveredLan'][number]) => {
-    setLocalDeviceId(device.id);
+    if (device.id) setLocalDeviceId(device.id);
     setLocalIp(device.ip);
-    setLocalVersion(device.version);
+    if (device.version) setLocalVersion(device.version);
     setError('');
   };
 

@@ -180,7 +180,7 @@ describe('ProvisionModal Tuya Local flow', () => {
     );
     expect(screen.getByRole('status')).toHaveTextContent(/Scan complete/i);
     expect(screen.getByText('lan-1')).toBeInTheDocument();
-    expect(screen.getByText('192.168.1.50 · v3.4')).toBeInTheDocument();
+    expect(screen.getByText(/192\.168\.1\.50 · v3\.4/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('lan-1').closest('button')!);
     expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('lan-1');

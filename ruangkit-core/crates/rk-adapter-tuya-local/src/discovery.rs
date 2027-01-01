@@ -371,7 +371,7 @@ pub async fn discover(options: DiscoveryOptions) -> Result<DiscoveryOutcome, Tuy
             .or(options.subnet.as_deref())
             .map(str::to_owned);
         let scan_cidr = match scan_text {
-            Some(value) => if let Some(parsed) = Ipv4Cidr::parse(&value) {
+            Some(value) => if let Some(parsed) = Ipv4Cidr::parse_bounded_tcp_scan(&value) {
                 Some(parsed)
             } else if options.allow_loopback_test {
                 value
@@ -390,7 +390,7 @@ pub async fn discover(options: DiscoveryOptions) -> Result<DiscoveryOutcome, Tuy
                 )
             })?
             .into(),
-            None => subnets.first().copied(),
+            None => subnets.first().copied().map(Ipv4Cidr::bounded_tcp_cidr),
         };
         if let Some(cidr) = scan_cidr {
             let max_hosts = options.max_scan_hosts.clamp(1, 1024);

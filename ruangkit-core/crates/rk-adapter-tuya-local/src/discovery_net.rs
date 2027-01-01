@@ -39,6 +39,10 @@ impl Ipv4Cidr {
         }
     }
 
+    pub fn parse_bounded_tcp_scan(value: &str) -> Option<Self> {
+        Self::parse(value)
+    }
+
     pub fn from_interface(ip: Ipv4Addr) -> Option<Self> {
         Self::from_interface_with_mask(ip, Ipv4Addr::new(255, 255, 255, 0))
     }
@@ -49,14 +53,9 @@ impl Ipv4Cidr {
         }
         let mask_u32 = u32::from(mask);
         let raw_prefix = mask_u32.leading_ones() as u8;
-        let contiguous = raw_prefix > 0
-            && raw_prefix <= 32
+        let contiguous = (8..=32).contains(&raw_prefix)
             && mask_u32 == if raw_prefix == 32 { u32::MAX } else { u32::MAX << (32 - raw_prefix) };
-        let effective_prefix = if contiguous && raw_prefix >= 24 {
-            raw_prefix
-        } else {
-            24
-        };
+        let effective_prefix = if contiguous { raw_prefix } else { 24 };
         let eff_mask = if effective_prefix == 32 {
             u32::MAX
         } else {
@@ -66,6 +65,17 @@ impl Ipv4Cidr {
             network: u32::from(ip) & eff_mask,
             prefix: effective_prefix,
         })
+    }
+
+    /// Bounds any wider interface CIDR to `/24` around its network base for TCP probing.
+    pub fn bounded_tcp_cidr(self) -> Self {
+        if self.prefix >= 24 {
+            return self;
+        }
+        Self {
+            network: self.network & 0xffff_ff00,
+            prefix: 24,
+        }
     }
 
     pub fn broadcast(self) -> Ipv4Addr {
@@ -216,8 +226,12 @@ fn enumerate_interface_cidrs() -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
             break;
         }
         let row = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset) as *const MibIpAddrRow) };
-        let ip = Ipv4Addr::from(u32::from_be(row.dw_addr));
-        let mask = Ipv4Addr::from(u32::from_be(row.dw_mask));
+        // Skip deleted (0x0008) or transient (0x0040) Windows IP rows.
+        if (row.w_type & 0x0048) != 0 {
+            continue;
+        }
+        let ip = Ipv4Addr::from(row.dw_addr.to_ne_bytes());
+        let mask = Ipv4Addr::from(row.dw_mask.to_ne_bytes());
         if !ip.is_loopback() && !ip.is_unspecified() {
             output.push((format!("if_{}", row.dw_index), ip, mask));
         }
@@ -267,6 +281,13 @@ pub fn select_private_subnets_with_cidrs(
         }
     }
     if subnets.is_empty() {
+        if let Some(wanted) = interface.filter(|value| !value.trim().is_empty()) {
+            return Err(TuyaLocalError::new(
+                TuyaLocalErrorCode::InvalidRequest,
+                "discovery_interface",
+                format!("interface '{wanted}' has no active private IPv4 address"),
+            ));
+        }
         if let Some(ip) = route_local_ip() {
             if let Some(cidr) = Ipv4Cidr::from_interface(ip) {
                 return Ok(vec![cidr]);

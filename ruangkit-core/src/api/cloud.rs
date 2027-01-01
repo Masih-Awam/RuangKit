@@ -358,17 +358,13 @@ pub(super) async fn dispatch_cloud_command(
             let outcome = crate::tuya_discovery::discover(options)
                 .await
                 .map_err(|err| err.detail)?;
-            let candidate_count = outcome
-                .candidates
-                .iter()
-                .filter(|c| !c.id.is_empty())
-                .count();
+            let candidate_count = outcome.candidates.len();
             if let Some(sender) = state.telemetry.lock().await.clone() {
-                for candidate in outcome.candidates.iter().filter(|c| !c.id.is_empty()) {
+                for candidate in &outcome.candidates {
                     let device = candidate.to_json();
                     sender
                         .send(
-                            format!("tuya_local_discovery::{}:", candidate.id),
+                            format!("tuya_local_discovery::{}:{}", candidate.id, candidate.ip),
                             json!({"kind":"tuya_local_discovery","requestId":request_id,"device":device,"receivedAtIso":now_iso()}),
                         )
                         .await
