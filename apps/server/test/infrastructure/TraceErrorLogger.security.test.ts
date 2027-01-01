@@ -53,4 +53,27 @@ describe('server/infrastructure/TraceErrorLogger.security', () => {
     expect(mockDb.query).toHaveBeenCalledTimes(1);
     errSpy.mockRestore();
   });
+
+  it('bounds pending trace DB writes to 32 during outage', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const pending: Array<() => void> = [];
+    const mockDb = {
+      query: vi.fn(() => new Promise<void>((resolve) => { pending.push(resolve); })),
+    } as unknown as PostgresDatabase;
+
+    const logger = new TraceErrorLogger(mockDb);
+    for (let i = 0; i < 45; i += 1) {
+      logger.record({
+        status: 500,
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        source: 'http',
+        location: 'GET /api/test',
+        error: new Error(`err-${i}`),
+      });
+    }
+    expect(mockDb.query).toHaveBeenCalledTimes(32);
+    while (pending.length > 0) pending.shift()!();
+    await new Promise((r) => setTimeout(r, 10));
+    errSpy.mockRestore();
+  });
 });

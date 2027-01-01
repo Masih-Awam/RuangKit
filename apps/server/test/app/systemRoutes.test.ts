@@ -57,4 +57,37 @@ describe('server/app/systemRoutes', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('coalesces concurrent /api/ready DB probes and rechecks shuttingDown after await', async () => {
+    let calls = 0;
+    let shuttingDown = false;
+    let resolveProbe!: (ok: boolean) => void;
+    const app = express();
+    registerSystemRoutes(app, {}, {
+      checkDatabaseReady: () => {
+        calls += 1;
+        return new Promise<boolean>((r) => { resolveProbe = r; });
+      },
+      isShuttingDown: () => shuttingDown,
+    });
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const p1 = fetch(`${base}/api/ready`);
+      const p2 = fetch(`${base}/api/ready`);
+      const p3 = fetch(`${base}/api/ready`);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(calls).toBe(1);
+
+      // Shutdown begins mid-probe -> all coalesced probes must return 503
+      shuttingDown = true;
+      resolveProbe(true);
+      const responses = await Promise.all([p1, p2, p3]);
+      expect(responses.every((r) => r.status === 503)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
