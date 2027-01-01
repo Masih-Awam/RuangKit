@@ -414,6 +414,7 @@ export interface StoredUserRecord {
 export interface StoredSessionRecord {
   tokenHash: string;
   userId: string;
+  familyId?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -427,6 +428,7 @@ export interface ISessionRepository {
   rotateRefreshToken?(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): Promise<{ userId: string; familyId: string } | null>;
   revokeRefreshFamily?(familyId: string): Promise<void>;
   revokeRefreshToken?(tokenHash: string): Promise<string | null>;
+  isRefreshFamilyRevoked?(familyId: string): Promise<boolean>;
 }
 
 export interface StoredCloudMqttConfig {

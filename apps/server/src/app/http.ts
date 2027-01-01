@@ -24,14 +24,35 @@ export function readCookie(req: Request, name: string): string | undefined {
   return undefined;
 }
 
-export function isSameOriginRequest(req: Request, publicBaseUrl?: string): boolean {
-  const origin = req.headers.origin;
-  if (!origin) return true;
+export function isSameOriginRequest(
+  req: Request,
+  publicBaseUrl?: string,
+  allowedOrigins: string[] = []
+): boolean {
+  const secFetchSite = req.headers['sec-fetch-site'];
+  if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
+    return false;
+  }
+  const candidate = req.headers.origin || req.headers.referer;
+  if (!candidate) {
+    // Allow non-browser / native / CLI clients that do not send Origin, Referer, or cross-site Sec-Fetch-Site.
+    return true;
+  }
   try {
-    const requestOrigin = publicBaseUrl
-      ? new URL(publicBaseUrl).origin
-      : `${req.protocol}://${req.get('host')}`;
-    return new URL(origin).origin === requestOrigin;
+    const candidateOrigin = new URL(candidate).origin;
+    if (publicBaseUrl) {
+      return candidateOrigin === new URL(publicBaseUrl).origin;
+    }
+    if (allowedOrigins.includes(candidateOrigin)) {
+      return true;
+    }
+    if (process.env.NODE_ENV !== 'production') {
+      const host = req.get('host') || '';
+      if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) {
+        return candidateOrigin === `${req.protocol}://${host}`;
+      }
+    }
+    return false;
   } catch {
     return false;
   }

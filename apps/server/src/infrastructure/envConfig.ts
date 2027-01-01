@@ -13,6 +13,7 @@ export interface ServerEnvConfig {
   bootstrapAdminPassword: string;
   publicBaseUrl: string;
   allowedOrigins: string[];
+  allowPublicRegistration: boolean;
 }
 
 export function loadServerEnv(): ServerEnvConfig {
@@ -26,6 +27,7 @@ export function loadServerEnv(): ServerEnvConfig {
     bootstrapAdminPassword: process.env.BOOTSTRAP_ADMIN_PASSWORD || '',
     publicBaseUrl: process.env.PUBLIC_BASE_URL?.trim() || '',
     allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((value) => value.trim()).filter(Boolean),
+    allowPublicRegistration: process.env.ALLOW_PUBLIC_REGISTRATION?.trim().toLowerCase() !== 'false',
   };
 }
 
