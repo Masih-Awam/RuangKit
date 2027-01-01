@@ -334,7 +334,7 @@ describe('src/components/views/HardwareHubView', () => {
     // Empty Nodes
     fireEvent.click(screen.getByRole('tab', { name: 'Hardware' }));
     expect(screen.getByText('No hardware nodes registered yet')).toBeInTheDocument();
-    expect(screen.getByText('Select a node.')).toBeInTheDocument();
+    expect(screen.queryByText('Select a node.')).toBeNull();
 
     // Empty MQTT stream
     fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
@@ -647,11 +647,53 @@ describe('HardwareHubView pagination and bounded preview', () => {
     );
     expect(screen.getByRole('heading', { name: 'Hubs' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText('Not configured')).toBeInTheDocument();
+    expect(screen.getAllByText('Not configured').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Pair your first RuangKitCore hub')).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Settings → Connections' })[0]);
     expect(onOpenConnections).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getAllByRole('button', { name: 'Observability' })[0]);
     expect(onOpenObservability).toHaveBeenCalledTimes(1);
+
+    // Accessible tablist keyboard navigation (ArrowRight / End / Home)
+    const overviewTab = screen.getByRole('tab', { name: 'Overview' });
+    fireEvent.keyDown(overviewTab, { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Hardware' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Hardware' }), { key: 'End' });
+    expect(screen.getByRole('tab', { name: 'Advanced' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Advanced' }), { key: 'Home' });
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('distinguishes unknown integration telemetry from offline and not-configured states', () => {
+    const base = createMockAppState();
+    const stateWithUnknowns = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [{ ...createMockCoreNode({ id: 'core-1', name: 'Home', status: 'connected' }), zigbeeOnline: undefined as unknown as boolean }],
+      coreStatus: {
+        ...base.coreStatus,
+        status: 'connected',
+        tuyaLocalOnline: undefined as unknown as number,
+        zigbeeOnline: undefined as unknown as boolean,
+      },
+      tuyaStatus: { ...base.tuyaStatus, clientIdSet: false, localDevicesOnline: 0 },
+      cloudMqtt: undefined,
+    });
+    render(
+      <HardwareHubView
+        state={stateWithUnknowns}
+        onUpdateVirtualPin={vi.fn()}
+        onPublishMqtt={vi.fn()}
+        onAddCore={vi.fn()}
+        onConfigureCore={vi.fn()}
+        onSyncCore={vi.fn()}
+        onClearCoreLogs={vi.fn()}
+        onInspectCoreDb={vi.fn(async () => null)}
+        onRunCoreConsole={vi.fn(async () => null)}
+        onStartPermitJoin={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getAllByText('Unknown')).toHaveLength(2);
+    expect(screen.queryByText('Offline')).toBeNull();
   });
 });
