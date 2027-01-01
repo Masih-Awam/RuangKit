@@ -230,4 +230,20 @@ describe('server/infrastructure/JwksService', () => {
     })();
     expect(jwksWithKid.verifyJwt(badArrayClaimsTok)).toBeNull();
   });
+
+  it('fails closed when stored active key decrypts to malformed JWK instead of regenerating', async () => {
+    const { SecretStore } = await import('../../src/infrastructure/SecretStore.ts');
+    const secrets = new SecretStore(crypto.randomBytes(32).toString('base64'));
+    const malformedCipher = secrets.encrypt('{not-a-valid-ec-jwk');
+    const pgDb = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM jwks_keys')) {
+          return { rows: [{ private_jwk: malformedCipher }] };
+        }
+        return { rows: [] };
+      },
+    } as never;
+
+    await expect(JwksService.create(undefined, pgDb, secrets)).rejects.toThrow(/malformed/i);
+  });
 });

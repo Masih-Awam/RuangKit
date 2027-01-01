@@ -9,38 +9,51 @@ export interface HistoryObservationScope {
   timestampsByTarget?: ReadonlyMap<string, string>;
 }
 
+const WATT_KEYS = new Set(['wattage', 'watt', 'power', 'cur_power']);
+const KWH_KEYS = new Set(['kwh', 'energy', 'energy_total']);
+
 export function recordTopActivityIfNew(
   historyRepo: IHistoryRepository | undefined,
   userId: string,
   prevTopLogId: string | undefined,
-  nextTopLog: ActivityLog | undefined
+  nextLogs: readonly ActivityLog[]
 ): void {
-  if (!historyRepo?.recordActivity || !nextTopLog || nextTopLog.id === prevTopLogId) return;
-  void historyRepo.recordActivity({
-    bucketTimeIso: nextTopLog.timestamp,
-    ownerId: userId,
-    eventId: nextTopLog.id,
-    kind: nextTopLog.source,
-    title: nextTopLog.deviceOrPlace,
-    detail: nextTopLog.sourceDetail,
-    outcome: nextTopLog.statusLabel,
-    badgeTone: nextTopLog.badgeTone,
-    roomName: nextTopLog.roomName,
-    traceId: nextTopLog.traceparent,
-    sourceId: nextTopLog.roomName,
-  }).catch((err) => {
-    console.error('Activity history recording failed:', err instanceof Error ? err.message : String(err));
-  });
+  if (!historyRepo?.recordActivity || nextLogs.length === 0) return;
+  for (const log of nextLogs) {
+    if (log.id === prevTopLogId) break;
+    void historyRepo.recordActivity({
+      bucketTimeIso: log.timestamp,
+      ownerId: userId,
+      eventId: log.id,
+      kind: log.source,
+      title: log.deviceOrPlace,
+      detail: log.sourceDetail,
+      outcome: log.statusLabel,
+      badgeTone: log.badgeTone,
+      roomName: log.roomName,
+      traceId: log.traceparent,
+      sourceId: log.roomName,
+    }).catch((err) => {
+      console.error('Activity history recording failed:', err instanceof Error ? err.message : String(err));
+    });
+  }
 }
 
 function resolveAdapterMode(dev: Device): string {
+  if (dev.protocol === 'tuya_cloud' || dev.tuyaSource === 'cloud' || dev.tuyaMode === 'cloud') {
+    return 'tuya_cloud';
+  }
+  if (dev.protocol === 'tuya_local' || dev.tuyaSource === 'local' || dev.tuyaMode === 'local') {
+    return 'tuya_local';
+  }
   return dev.protocol || 'mqtt';
 }
 
-function readKwhCounter(dev: Device): number | undefined {
+function readObservedKwhCounter(dev: Device, observedKeys: ReadonlySet<string>): number | undefined {
   const metrics = dev.metrics;
   if (!metrics) return undefined;
-  for (const key of ['kwh', 'energy', 'energy_total']) {
+  for (const key of KWH_KEYS) {
+    if (!observedKeys.has(key)) continue;
     const val = metrics[key];
     if (typeof val === 'number' && Number.isFinite(val)) return val;
   }
@@ -48,8 +61,8 @@ function readKwhCounter(dev: Device): number | undefined {
 }
 
 /**
- * Extracts only freshly observed numeric samples matching `scope` and valid observation timestamps.
- * Never resamples un-observed devices or invents timestamps when none were observed.
+ * Extracts only freshly observed numeric samples matching `scope` and valid fresh observation timestamps.
+ * Never falls back to cached `lastSeen`/`lastUpdated` or un-scoped device state.
  */
 export function extractObservedHistorySamples(
   after: AppState,
@@ -75,52 +88,57 @@ export function extractObservedHistorySamples(
     const ts =
       scope?.timestampsByTarget?.get(dev.id) ||
       (dev.tuyaDeviceId ? scope?.timestampsByTarget?.get(dev.tuyaDeviceId) : undefined) ||
-      observedAtIso ||
-      dev.lastSeen;
+      observedAtIso;
     if (!ts || !Number.isFinite(Date.parse(ts))) continue;
 
     const perTargetKeys =
       scope?.observedKeysByTarget?.get(dev.id) ??
       (dev.tuyaDeviceId ? scope?.observedKeysByTarget?.get(dev.tuyaDeviceId) : undefined) ??
       scope?.observedKeys;
-    const adapterMode = resolveAdapterMode(dev);
-    const kwhCounter = readKwhCounter(dev);
+    if (!perTargetKeys || perTargetKeys.size === 0) continue;
 
-    if (typeof dev.wattage === 'number' && Number.isFinite(dev.wattage)) {
-      const wattObserved =
-        !perTargetKeys ||
-        perTargetKeys.size === 0 ||
-        perTargetKeys.has('wattage') ||
-        perTargetKeys.has('watt') ||
-        perTargetKeys.has('power') ||
-        perTargetKeys.has('cur_power');
-      if (wattObserved) {
-        samples.push({
-          targetType: 'device',
-          coreId: dev.coreId ?? '',
-          adapterMode,
-          targetId: dev.id,
-          propertyKey: 'wattage',
-          value: dev.wattage,
-          ...(kwhCounter !== undefined ? { kwhCounter } : {}),
-          observedAtIso: ts,
-        });
-      }
+    const adapterMode = resolveAdapterMode(dev);
+    const kwhCounter = readObservedKwhCounter(dev, perTargetKeys);
+    const wattObserved = [...WATT_KEYS].some((k) => perTargetKeys.has(k));
+
+    if (wattObserved && typeof dev.wattage === 'number' && Number.isFinite(dev.wattage)) {
+      samples.push({
+        targetType: 'device',
+        coreId: dev.coreId ?? '',
+        adapterMode,
+        targetId: dev.id,
+        propertyKey: 'wattage',
+        endpoint: '',
+        value: dev.wattage,
+        ...(kwhCounter !== undefined ? { kwhCounter } : {}),
+        observedAtIso: ts,
+      });
+    } else if (kwhCounter !== undefined) {
+      samples.push({
+        targetType: 'device',
+        coreId: dev.coreId ?? '',
+        adapterMode,
+        targetId: dev.id,
+        propertyKey: 'kwh',
+        endpoint: '',
+        value: kwhCounter,
+        kwhCounter,
+        observedAtIso: ts,
+      });
     }
 
     for (const [key, val] of Object.entries(dev.metrics ?? {})) {
       if (typeof val !== 'number' || !Number.isFinite(val)) continue;
-      if (perTargetKeys && perTargetKeys.size > 0 && !perTargetKeys.has(key)) continue;
+      if (!perTargetKeys.has(key)) continue;
+      if (WATT_KEYS.has(key) || KWH_KEYS.has(key)) continue;
       samples.push({
         targetType: 'device',
         coreId: dev.coreId ?? '',
         adapterMode,
         targetId: dev.id,
         propertyKey: key,
+        endpoint: '',
         value: val,
-        ...(kwhCounter !== undefined && (key === 'watt' || key === 'power' || key === 'wattage')
-          ? { kwhCounter }
-          : {}),
         observedAtIso: ts,
       });
     }
@@ -131,13 +149,16 @@ export function extractObservedHistorySamples(
     if (scope?.targetIds && !scope.targetIds.has(mcu.id)) continue;
 
     const perTargetKeys = scope?.observedKeysByTarget?.get(mcu.id) ?? scope?.observedKeys;
+    if (!perTargetKeys || perTargetKeys.size === 0) continue;
+
+    const ts = scope?.timestampsByTarget?.get(mcu.id) || observedAtIso;
+    if (!ts || !Number.isFinite(Date.parse(ts))) continue;
+
     const adapterMode = mcu.boardModel === 'Zigbee2MQTT' ? 'zigbee' : 'mqtt';
 
     for (const pin of mcu.pins) {
       if (typeof pin.value !== 'number' || !Number.isFinite(pin.value)) continue;
-      if (perTargetKeys && perTargetKeys.size > 0 && !perTargetKeys.has(pin.pin)) continue;
-      const ts = scope?.timestampsByTarget?.get(mcu.id) || observedAtIso || pin.lastUpdated;
-      if (!ts || !Number.isFinite(Date.parse(ts))) continue;
+      if (!perTargetKeys.has(pin.pin)) continue;
 
       samples.push({
         targetType: 'virtualPin',
@@ -145,6 +166,7 @@ export function extractObservedHistorySamples(
         adapterMode,
         targetId: mcu.id,
         propertyKey: pin.pin,
+        endpoint: '',
         value: pin.value,
         observedAtIso: ts,
       });

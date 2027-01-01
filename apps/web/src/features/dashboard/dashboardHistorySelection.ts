@@ -101,9 +101,10 @@ export function deriveHistorySelectionFromVisibleCards(
       if (dev.category === 'meters' || typeof dev.wattage === 'number' || typeof dev.metrics?.watt === 'number') {
         addUnique(out, seen, { targetType: 'device', targetId: dev.id, propertyKey: 'wattage' });
       }
-      for (const [k, v] of Object.entries(dev.metrics ?? {})) {
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          addUnique(out, seen, { targetType: 'device', targetId: dev.id, propertyKey: k });
+      for (const prop of ['volt', 'temperature', 'humidity', 'co2'] as const) {
+        const val = dev.metrics?.[prop];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          addUnique(out, seen, { targetType: 'device', targetId: dev.id, propertyKey: prop });
         }
       }
     }

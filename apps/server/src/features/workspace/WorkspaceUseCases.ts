@@ -153,7 +153,7 @@ export class WorkspaceUseCases {
     const state = await this.runtime.withUserMutation(userId, () =>
       this.executeCommandSerial(userId, action, data, traceparent)
     );
-    recordTopActivityIfNew(this.runtime.historyRepo, userId, prevTopLogId, state.activityLogs[0]);
+    recordTopActivityIfNew(this.runtime.historyRepo, userId, prevTopLogId, state.activityLogs);
     this.runtime.schedulePendingTuyaReconciliation(userId);
     return state;
   }
@@ -523,19 +523,37 @@ export class WorkspaceUseCases {
       }
 
       case 'tuya:cloud:sync': {
+        const beforeDevices = new Map(state.devices.map((d) => [d.id, d.lastSeen]));
         state = await syncWorkspaceTuyaCloud(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
         if (this.runtime.historyRepo?.recordObservedSamples) {
-          const samples = extractObservedHistorySamples(state, '', requestedCoreId);
-          if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+          const changedTimestamps = new Map<string, string>();
+          for (const d of state.devices) {
+            if (d.lastSeen && d.lastSeen !== beforeDevices.get(d.id)) changedTimestamps.set(d.id, d.lastSeen);
+          }
+          if (changedTimestamps.size > 0) {
+            const samples = extractObservedHistorySamples(state, '', requestedCoreId, {
+              targetIds: new Set(changedTimestamps.keys()),
+              timestampsByTarget: changedTimestamps,
+              observedKeys: new Set(['wattage', 'watt', 'power', 'kwh', 'energy', 'energy_total', 'volt', 'temperature', 'humidity', 'co2']),
+            });
+            if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+          }
         }
         break;
       }
 
       case 'tuya:cloud:refresh': {
+        const prevLastSeen = typeof data.deviceId === 'string' ? state.devices.find((d) => d.id === data.deviceId)?.lastSeen : undefined;
         state = await refreshWorkspaceTuyaCloudDevice(state, userId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
         if (this.runtime.historyRepo?.recordObservedSamples && typeof data.deviceId === 'string') {
-          const samples = extractObservedHistorySamples(state, '', requestedCoreId, { targetIds: new Set([data.deviceId]) });
-          if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+          const nextDev = state.devices.find((d) => d.id === data.deviceId);
+          if (nextDev?.lastSeen && nextDev.lastSeen !== prevLastSeen) {
+            const samples = extractObservedHistorySamples(state, nextDev.lastSeen, requestedCoreId, {
+              targetIds: new Set([nextDev.id]),
+              observedKeys: new Set(['wattage', 'watt', 'power', 'kwh', 'energy', 'energy_total', 'volt', 'temperature', 'humidity', 'co2']),
+            });
+            if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+          }
         }
         break;
       }

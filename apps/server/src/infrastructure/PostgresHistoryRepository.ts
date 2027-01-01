@@ -2,8 +2,6 @@ import type {
   ActivityLog,
   DashboardHistorySourceDto,
   HistoryActivityResponse,
-  HistoryEnergyMeterDto,
-  HistoryEnergyPointDto,
   HistoryEnergyResponse,
   HistorySelectionResponse,
   HistorySensorPointDto,
@@ -16,7 +14,7 @@ import type {
   ObservedHistorySample,
 } from '../domain/ports.ts';
 import type { PostgresDatabase } from './PostgresDatabase.ts';
-import { aggregateEnergyPointsByDay, normalizeActivityTone } from './historyAggregation.ts';
+import { executeEnergyQuery, normalizeActivityTone } from './historyAggregation.ts';
 
 export type DashboardHistorySource = DashboardHistorySourceDto;
 
@@ -101,6 +99,7 @@ function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void
 
 export class PostgresHistoryRepository implements IHistoryRepository {
   private readonly selectionCache = new Map<string, Map<string, DashboardHistorySourceDto>>();
+  private readonly selectionEpoch = new Map<string, number>();
   private readonly loadingSelections = new Map<string, Promise<Map<string, DashboardHistorySourceDto>>>();
   private readonly sensorAccumulators = new Map<string, SensorAccumulator>();
   private readonly energyAccumulators = new Map<string, EnergyAccumulator>();
@@ -115,7 +114,9 @@ export class PostgresHistoryRepository implements IHistoryRepository {
   startFlushTimer(intervalMs = 60_000): void {
     if (this.flushTimer) return;
     this.flushTimer = setInterval(() => {
-      void this.flushCompletedHours().catch(() => undefined);
+      void this.flushCompletedHours().catch((err) => {
+        console.error('Hourly history flush failed:', err instanceof Error ? err.message : String(err));
+      });
     }, intervalMs);
     this.flushTimer.unref?.();
   }
@@ -132,8 +133,12 @@ export class PostgresHistoryRepository implements IHistoryRepository {
     if (cached) return cached;
     const inflight = this.loadingSelections.get(ownerId);
     if (inflight) return inflight;
+    const startEpoch = this.selectionEpoch.get(ownerId) ?? 0;
     const loadPromise = this.getDashboardHistorySources(ownerId)
       .then((sources) => {
+        if ((this.selectionEpoch.get(ownerId) ?? 0) !== startEpoch) {
+          return this.selectionCache.get(ownerId) ?? new Map(sources.map((s) => [s.sourceKey, s]));
+        }
         const map = new Map(sources.map((s) => [s.sourceKey, s]));
         setBounded(this.selectionCache, ownerId, map, MAX_CACHED_OWNERS);
         return map;
@@ -154,14 +159,15 @@ export class PostgresHistoryRepository implements IHistoryRepository {
     for (const src of selected.values()) {
       if (src.targetType !== sample.targetType) continue;
       if (src.targetId !== sample.targetId) continue;
-      if (src.coreId && sample.coreId && src.coreId !== sample.coreId) continue;
-      if (src.endpoint && sampleEndpoint && src.endpoint !== sampleEndpoint) continue;
+      if (src.coreId !== sample.coreId) continue;
+      if (src.adapterMode !== sample.adapterMode) continue;
+      if (src.endpoint !== sampleEndpoint) continue;
       const propertyMatches =
         src.propertyKey === sample.propertyKey ||
         (src.kind === 'energy' &&
           (sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt' ||
-           sample.propertyKey === 'kwh' || sample.propertyKey === 'energy') &&
-          (src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'kwh'));
+           sample.propertyKey === 'kwh' || sample.propertyKey === 'energy' || sample.propertyKey === 'energy_total') &&
+          (src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'kwh' || src.unit === 'W' || src.unit === 'kWh'));
       if (propertyMatches) matches.push(src);
     }
     return matches;
@@ -185,13 +191,16 @@ export class PostgresHistoryRepository implements IHistoryRepository {
 
       for (const src of matched) {
         const dedupeKey = `${ownerId}\u0000${src.sourceKey}`;
-        const prevObs = this.lastObservedAt.get(dedupeKey);
+        const isKwhOnlyProp = sample.propertyKey === 'kwh' || sample.propertyKey === 'energy' || sample.propertyKey === 'energy_total' || (src.targetType === 'virtualPin' && src.unit === 'kWh');
+        const isWattsProp = sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt' || (src.targetType === 'virtualPin' && src.unit === 'W');
+        const obsRoleKey = `${dedupeKey}\u0000${isKwhOnlyProp ? 'kwh' : 'val'}`;
+        const prevObs = this.lastObservedAt.get(obsRoleKey);
         if (prevObs !== undefined && observedAtMs <= prevObs) continue;
 
         const lastFlushed = this.lastFlushedBucket.get(dedupeKey);
         if (lastFlushed !== undefined && bucketStartMs <= lastFlushed) continue;
 
-        setBounded(this.lastObservedAt, dedupeKey, observedAtMs, MAX_TRACKED_SOURCES);
+        setBounded(this.lastObservedAt, obsRoleKey, observedAtMs, MAX_TRACKED_SOURCES);
         const accKey = `${dedupeKey}\u0000${bucketTimeIso}`;
 
         if (src.kind === 'sensor') {
@@ -244,8 +253,6 @@ export class PostgresHistoryRepository implements IHistoryRepository {
           setBounded(this.energyAccumulators, accKey, acc, MAX_ACCUMULATORS);
         }
 
-        const isWattsProp = sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt';
-        const isKwhProp = sample.propertyKey === 'kwh' || sample.propertyKey === 'energy';
         if (isWattsProp) {
           acc.wattsMin = acc.wattsMin === null ? sample.value : Math.min(acc.wattsMin, sample.value);
           acc.wattsMax = acc.wattsMax === null ? sample.value : Math.max(acc.wattsMax, sample.value);
@@ -257,7 +264,7 @@ export class PostgresHistoryRepository implements IHistoryRepository {
         const kwhReading =
           sample.kwhCounter !== undefined && Number.isFinite(sample.kwhCounter)
             ? sample.kwhCounter
-            : isKwhProp
+            : isKwhOnlyProp
               ? sample.value
               : undefined;
 
@@ -383,17 +390,43 @@ export class PostgresHistoryRepository implements IHistoryRepository {
   }
 
   async getDashboardHistorySelection(ownerId: string): Promise<HistorySelectionResponse> {
-    const [revRes, sources] = await Promise.all([
-      this.db.query<{ revision: string }>(
+    return this.db.withTransaction(async (client) => {
+      const revRes = await client.query<{ revision: string }>(
         'SELECT revision::text AS revision FROM dashboard_history_revisions WHERE owner_id = $1',
         [ownerId]
-      ),
-      this.getDashboardHistorySources(ownerId),
-    ]);
-    return {
-      revision: Number(revRes.rows[0]?.revision ?? 0),
-      sources,
-    };
+      );
+      const srcRes = await client.query<{
+        source_key: string;
+        target_type: string;
+        core_id: string;
+        adapter_mode: string;
+        target_id: string;
+        property_key: string;
+        endpoint: string;
+        unit: string;
+        kind: string;
+      }>(
+        `SELECT source_key, target_type, core_id, adapter_mode, target_id, property_key, endpoint, unit, kind
+         FROM dashboard_history_sources
+         WHERE owner_id = $1
+         ORDER BY id ASC`,
+        [ownerId]
+      );
+      return {
+        revision: Number(revRes.rows[0]?.revision ?? 0),
+        sources: srcRes.rows.map((r) => ({
+          sourceKey: r.source_key,
+          targetType: r.target_type === 'virtualPin' ? 'virtualPin' : 'device',
+          coreId: r.core_id,
+          adapterMode: r.adapter_mode,
+          targetId: r.target_id,
+          propertyKey: r.property_key,
+          endpoint: r.endpoint,
+          unit: r.unit,
+          kind: r.kind === 'energy' ? 'energy' : 'sensor',
+        })),
+      };
+    });
   }
 
   async setDashboardHistorySources(
@@ -412,28 +445,30 @@ export class PostgresHistoryRepository implements IHistoryRepository {
     }
 
     const nextRevision = await this.db.withTransaction(async (client) => {
-      if (expectedRevision !== undefined) {
-        const revRow = await client.query<{ revision: string }>(
-          'SELECT revision::text AS revision FROM dashboard_history_revisions WHERE owner_id = $1 FOR UPDATE',
-          [ownerId]
+      await client.query(
+        `INSERT INTO dashboard_history_revisions (owner_id, revision, updated_at)
+         VALUES ($1, 0, NOW())
+         ON CONFLICT (owner_id) DO NOTHING`,
+        [ownerId]
+      );
+      const revRow = await client.query<{ revision: string }>(
+        'SELECT revision::text AS revision FROM dashboard_history_revisions WHERE owner_id = $1 FOR UPDATE',
+        [ownerId]
+      );
+      const currentRev = Number(revRow.rows[0]?.revision ?? 0);
+      if (expectedRevision !== undefined && currentRev !== expectedRevision) {
+        throw new AppError(
+          409,
+          'Conflict',
+          'Dashboard history selection was updated by another session; reload and retry.',
+          'history-selection-conflict'
         );
-        const currentRev = Number(revRow.rows[0]?.revision ?? 0);
-        if (currentRev !== expectedRevision) {
-          throw new AppError(
-            409,
-            'Conflict',
-            'Dashboard history selection was updated by another session; reload and retry.',
-            'history-selection-conflict'
-          );
-        }
       }
 
       const upsertedRev = await client.query<{ revision: string }>(
-        `INSERT INTO dashboard_history_revisions (owner_id, revision, updated_at)
-         VALUES ($1, 1, NOW())
-         ON CONFLICT (owner_id) DO UPDATE SET
-           revision = dashboard_history_revisions.revision + 1,
-           updated_at = NOW()
+        `UPDATE dashboard_history_revisions
+         SET revision = revision + 1, updated_at = NOW()
+         WHERE owner_id = $1
          RETURNING revision::text AS revision`,
         [ownerId]
       );
@@ -462,6 +497,7 @@ export class PostgresHistoryRepository implements IHistoryRepository {
     });
 
     // Update cache and discard pending incomplete buckets for removed sources ONLY after commit.
+    this.selectionEpoch.set(ownerId, (this.selectionEpoch.get(ownerId) ?? 0) + 1);
     setBounded(this.selectionCache, ownerId, deduped, MAX_CACHED_OWNERS);
     const prefix = `${ownerId}\u0000`;
     for (const [key, acc] of this.sensorAccumulators.entries()) {
@@ -530,8 +566,8 @@ export class PostgresHistoryRepository implements IHistoryRepository {
 
   async recordActivity(entry: ActivityHistoryRecord): Promise<void> {
     await this.db.query(
-      `INSERT INTO activity_history (bucket_time, owner_id, event_id, kind, title, detail, outcome, trace_id, source_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO activity_history (bucket_time, owner_id, event_id, kind, title, detail, outcome, trace_id, source_id, badge_tone)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (bucket_time, owner_id, event_id) DO NOTHING`,
       [
         entry.bucketTimeIso,
@@ -542,7 +578,8 @@ export class PostgresHistoryRepository implements IHistoryRepository {
         entry.detail,
         entry.outcome,
         entry.traceId ?? null,
-        entry.sourceId ?? null,
+        entry.roomName ?? entry.sourceId ?? null,
+        entry.badgeTone ?? null,
       ]
     );
   }
@@ -593,8 +630,9 @@ export class PostgresHistoryRepository implements IHistoryRepository {
       outcome: string;
       trace_id: string | null;
       source_id: string | null;
+      badge_tone: string | null;
     }>(
-      `SELECT bucket_time, event_id, kind, title, detail, outcome, trace_id, source_id
+      `SELECT bucket_time, event_id, kind, title, detail, outcome, trace_id, source_id, badge_tone
        FROM activity_history
        WHERE ${where}
        ORDER BY bucket_time DESC, event_id DESC
@@ -610,7 +648,9 @@ export class PostgresHistoryRepository implements IHistoryRepository {
       source: r.kind,
       sourceDetail: r.detail,
       statusLabel: r.outcome,
-      badgeTone: normalizeActivityTone(r.outcome.toLowerCase().includes('fail') || r.outcome.toLowerCase().includes('error') ? 'red' : r.outcome.toLowerCase().includes('skip') ? 'yellow' : 'green'),
+      badgeTone: r.badge_tone
+        ? normalizeActivityTone(r.badge_tone)
+        : normalizeActivityTone(r.outcome.toLowerCase().includes('fail') || r.outcome.toLowerCase().includes('error') ? 'red' : r.outcome.toLowerCase().includes('skip') ? 'yellow' : 'green'),
       ...(r.trace_id ? { traceparent: r.trace_id } : {}),
     }));
 
@@ -681,100 +721,7 @@ export class PostgresHistoryRepository implements IHistoryRepository {
     ownerId: string,
     opts: { from?: string; to?: string; sourceKey?: string; deviceId?: string; bucket?: 'hour' | 'day'; limit?: number }
   ): Promise<HistoryEnergyResponse> {
-    const limit = Math.min(2000, Math.max(1, opts.limit ?? 720));
-    const bucket = opts.bucket === 'hour' ? 'hour' : 'day';
-    const allSources = await this.getDashboardHistorySources(ownerId);
-    const energySources = allSources.filter((s) => s.kind === 'energy');
-    const meters: HistoryEnergyMeterDto[] = energySources.map((s) => ({
-      sourceKey: s.sourceKey,
-      deviceId: s.targetId,
-      deviceName: s.targetId,
-      unit: s.unit || 'W',
-    }));
-
-    const conditions = ['owner_id = $1'];
-    const params: unknown[] = [ownerId];
-    let idx = 2;
-
-    if (opts.from) {
-      conditions.push(`bucket_time >= $${idx++}`);
-      params.push(opts.from);
-    }
-    if (opts.to) {
-      conditions.push(`bucket_time <= $${idx++}`);
-      params.push(opts.to);
-    }
-    if (opts.sourceKey) {
-      conditions.push(`source_key = $${idx++}`);
-      params.push(opts.sourceKey);
-    } else if (opts.deviceId && opts.deviceId !== 'all') {
-      const matchingKeys = energySources.filter((s) => s.targetId === opts.deviceId).map((s) => s.sourceKey);
-      if (matchingKeys.length > 0) {
-        conditions.push(`source_key = ANY($${idx++})`);
-        params.push(matchingKeys);
-      } else {
-        conditions.push(`source_key = $${idx++}`);
-        params.push(opts.deviceId);
-      }
-    }
-
-    const res = await this.db.query<{
-      bucket_time: Date;
-      source_key: string;
-      watts_avg: number | null;
-      watts_min: number | null;
-      watts_max: number | null;
-      watts_last: number | null;
-      kwh_delta: number | null;
-      sample_count: number;
-      has_reset: boolean;
-      has_gap: boolean;
-    }>(
-      `SELECT bucket_time, source_key, watts_avg, watts_min, watts_max, watts_last,
-              kwh_delta, sample_count, has_reset, has_gap
-       FROM energy_history
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY bucket_time ASC
-       LIMIT $${idx}`,
-      [...params, limit]
-    );
-
-    const rawSeries: HistoryEnergyPointDto[] = res.rows.map((r) => {
-      const iso = r.bucket_time.toISOString();
-      return {
-        bucketKey: bucket === 'hour' ? iso.slice(0, 13) + ':00Z' : iso.slice(0, 10),
-        timestamp: iso,
-        sourceKey: r.source_key,
-        avgWatt: r.watts_avg,
-        minWatt: r.watts_min,
-        maxWatt: r.watts_max,
-        lastWatt: r.watts_last,
-        kwhDelta: r.kwh_delta,
-        sampleCount: r.sample_count,
-        hasReset: r.has_reset,
-        hasGap: r.has_gap,
-      };
-    });
-
-    const series = bucket === 'day' ? aggregateEnergyPointsByDay(rawSeries) : rawSeries;
-
-    const validWatts = series.map((s) => s.avgWatt).filter((v): v is number => v !== null);
-    const validMaxWatts = series.map((s) => s.maxWatt).filter((v): v is number => v !== null);
-    const validKwh = series.map((s) => s.kwhDelta).filter((v): v is number => v !== null);
-
-    return {
-      from: opts.from ?? (series[0]?.timestamp ?? new Date().toISOString()),
-      to: opts.to ?? (series[series.length - 1]?.timestamp ?? new Date().toISOString()),
-      bucket,
-      meters,
-      summary: {
-        avgWatt: validWatts.length > 0 ? validWatts.reduce((a, b) => a + b, 0) / validWatts.length : null,
-        peakWatt: validMaxWatts.length > 0 ? Math.max(...validMaxWatts) : null,
-        totalKwh: validKwh.length > 0 ? validKwh.reduce((a, b) => a + b, 0) : null,
-        hasGap: series.some((s) => s.hasGap),
-        hasReset: series.some((s) => s.hasReset),
-      },
-      series,
-    };
+    const energySources = (await this.getDashboardHistorySources(ownerId)).filter((s) => s.kind === 'energy');
+    return executeEnergyQuery(this.db, ownerId, energySources, opts);
   }
 }

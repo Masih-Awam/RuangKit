@@ -137,4 +137,39 @@ describe.skipIf(!TEST_DATABASE_URL)('PostgresRepositories (real PostgreSQL)', ()
     const healthy = await workspaces.entries();
     expect(healthy.map((e) => e.userId)).toEqual(['u-good']);
   });
+
+  it('roundtrips all CoreTransportMode values and preserves Core log metadata', async () => {
+    for (const mode of ['http', 'cloud-mqtt', 'hybrid'] as const) {
+      const id = `core-mode-${mode}`;
+      await cores.upsert({
+        id,
+        ownerId: 'u-a',
+        name: `Core ${mode}`,
+        url: 'http://192.168.1.20:8080',
+        token: `tok-${mode}`,
+        coreKey: `ck-${mode}`,
+        transportMode: mode,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      const loaded = await cores.findById(id);
+      expect(loaded?.transportMode).toBe(mode);
+    }
+
+    await cores.appendLog('core-mode-hybrid', {
+      id: 'log-1',
+      coreId: 'core-mode-hybrid',
+      level: 'warn',
+      module: 'zigbee',
+      deviceId: 'dev-z1',
+      traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+      message: 'Zigbee interview timeout',
+      timestamp: '2027-01-01T00:00:00Z',
+    });
+    const logs = await cores.listLogs('core-mode-hybrid', 10);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.module).toBe('zigbee');
+    expect(logs[0]?.deviceId).toBe('dev-z1');
+    expect(logs[0]?.traceparent).toBe('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');
+  });
 });

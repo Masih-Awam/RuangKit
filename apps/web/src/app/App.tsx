@@ -124,6 +124,15 @@ export default function App() {
           }),
         });
         if (!res.ok) {
+          if (res.status === 409) {
+            const latestRes = await fetch('/api/v1/history/selection', {
+              headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+            }).catch(() => null);
+            if (latestRes?.ok) {
+              const latestData = (await latestRes.json()) as HistorySelectionResponse;
+              historyRevisionRef.current = latestData.revision;
+            }
+          }
           const problem = (await res.json().catch(() => null)) as { detail?: string; title?: string } | null;
           return {
             ok: false as const,

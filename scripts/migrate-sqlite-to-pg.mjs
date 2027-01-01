@@ -106,12 +106,22 @@ function sanitizeWorkspaceJson(rawJson, userId) {
   return JSON.stringify(parsed);
 }
 
+function normalizeTransportMode(raw) {
+  if (!raw || raw === 'local' || raw === 'http') return 'http';
+  if (raw === 'cloud' || raw === 'cloud-mqtt') return 'cloud-mqtt';
+  if (raw === 'hybrid') return 'hybrid';
+  throw new Error(`Unsupported core transport_mode: ${raw}`);
+}
+
 export async function migrateSqliteToPostgres(opts) {
   const resolvedSource = assertSafeRegularSqliteFile(opts.source);
   const keyBuf = parseSecretKey(opts.secretKey || process.env.RUANGKIT_SECRET_KEY?.trim() || '');
   const sqlite = new DatabaseSync(resolvedSource, { readOnly: true });
+  let inReadTxn = false;
 
   try {
+    sqlite.exec('BEGIN');
+    inReadTxn = true;
     const integrity = sqlite.prepare('PRAGMA integrity_check').get();
     if (integrity?.integrity_check !== 'ok') {
       throw new Error(`SQLite integrity_check failed: ${integrity?.integrity_check ?? 'unknown'}`);
@@ -132,10 +142,17 @@ export async function migrateSqliteToPostgres(opts) {
 
     const countTable = (t) => (tables.includes(t) ? Number(sqlite.prepare(`SELECT COUNT(*) AS c FROM ${t}`).get()?.c ?? 0) : 0);
 
-    // Validate all rows (JSON, secrets, JWKS, FKs) in bounded batches for both dry-run and apply
+    // Validate all rows (JSON, secrets, JWKS, FKs, emails, roles, transport) in bounded batches for both dry-run and apply
     const userIds = new Set();
-    for (const u of sqlite.prepare('SELECT id, email FROM users').iterate()) {
+    const seenEmails = new Set();
+    for (const u of sqlite.prepare('SELECT id, email, role FROM users').iterate()) {
       if (!u.id || !u.email) throw new Error('Invalid user row with missing id or email');
+      const normEmail = String(u.email).trim().toLowerCase();
+      if (seenEmails.has(normEmail)) throw new Error(`Duplicate normalized email in source: ${normEmail}`);
+      seenEmails.add(normEmail);
+      if (u.role !== 'Administrator' && u.role !== 'Member') {
+        throw new Error(`Unsupported user role "${u.role}" for user ${u.id}`);
+      }
       userIds.add(u.id);
     }
     for (const w of sqlite.prepare('SELECT user_id, state_json FROM workspaces').iterate()) {
@@ -143,8 +160,9 @@ export async function migrateSqliteToPostgres(opts) {
       sanitizeWorkspaceJson(w.state_json, w.user_id);
     }
     if (tables.includes('core_nodes')) {
-      for (const c of sqlite.prepare('SELECT id, owner_id, token FROM core_nodes').iterate()) {
+      for (const c of sqlite.prepare('SELECT id, owner_id, token, transport_mode FROM core_nodes').iterate()) {
         if (c.owner_id && !userIds.has(c.owner_id)) throw new Error(`Orphan core_nodes owner_id: ${c.owner_id}`);
+        normalizeTransportMode(c.transport_mode);
         normalizeAndVerifySecret(c.token ?? '', keyBuf);
       }
     }
@@ -161,6 +179,7 @@ export async function migrateSqliteToPostgres(opts) {
       for (const k of sqlite.prepare(`SELECT kid, ${privCol} AS priv FROM jwks_keys`).iterate()) {
         const plainJwk = decryptRksec(k.priv, keyBuf);
         derivePublicJwk(plainJwk, k.kid);
+        normalizeAndVerifySecret(k.priv, keyBuf);
       }
     }
 
@@ -178,6 +197,10 @@ export async function migrateSqliteToPostgres(opts) {
         sessions: { count: countTable('sessions'), reason: 'invalidated_at_cutover' },
         refreshTokens: { count: countTable('refresh_tokens'), reason: 'invalidated_at_cutover' },
         legacyEnergyRows: { count: countTable('energy_history'), reason: 'legacy_unverified_energy_excluded' },
+        coreLogs: { count: countTable('core_logs'), reason: 'ephemeral_operational_logs_excluded' },
+        traceErrors: { count: countTable('trace_errors'), reason: 'ephemeral_trace_logs_excluded' },
+        activityHistory: { count: countTable('activity_history'), reason: 'legacy_activity_excluded' },
+        dashboardHistorySources: { count: countTable('dashboard_history_sources'), reason: 'explicit_dashboard_save_required' },
       },
     };
 
@@ -189,7 +212,22 @@ export async function migrateSqliteToPostgres(opts) {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(728391045)');
 
-      const targetTables = ['users', 'workspaces', 'core_nodes', 'cloud_mqtt_config', 'jwks_keys', 'activity_history', 'energy_history', 'sensor_history_hourly', 'dashboard_history_sources'];
+      const targetTables = [
+        'users',
+        'sessions',
+        'refresh_tokens',
+        'workspaces',
+        'core_nodes',
+        'cloud_mqtt_config',
+        'core_logs',
+        'trace_errors',
+        'jwks_keys',
+        'dashboard_history_sources',
+        'dashboard_history_revisions',
+        'activity_history',
+        'energy_history',
+        'sensor_history_hourly',
+      ];
       for (const tbl of targetTables) {
         const res = await client.query(`SELECT COUNT(*)::int AS c FROM ${tbl}`);
         if ((res.rows[0]?.c ?? 0) > 0) {
@@ -240,7 +278,7 @@ export async function migrateSqliteToPostgres(opts) {
               c.url,
               encToken,
               c.core_key ?? '',
-              c.transport_mode ?? 'local',
+              normalizeTransportMode(c.transport_mode),
               c.created_at || new Date().toISOString(),
               c.updated_at || new Date().toISOString(),
             ]
@@ -289,7 +327,16 @@ export async function migrateSqliteToPostgres(opts) {
       // Verify inserted counts inside transaction before commit
       const pgUsers = Number((await client.query('SELECT COUNT(*)::int AS c FROM users')).rows[0]?.c ?? 0);
       const pgWorkspaces = Number((await client.query('SELECT COUNT(*)::int AS c FROM workspaces')).rows[0]?.c ?? 0);
-      if (pgUsers !== summary.counts.users || pgWorkspaces !== summary.counts.workspaces) {
+      const pgCores = Number((await client.query('SELECT COUNT(*)::int AS c FROM core_nodes')).rows[0]?.c ?? 0);
+      const pgMqtt = Number((await client.query('SELECT COUNT(*)::int AS c FROM cloud_mqtt_config')).rows[0]?.c ?? 0);
+      const pgJwks = Number((await client.query('SELECT COUNT(*)::int AS c FROM jwks_keys')).rows[0]?.c ?? 0);
+      if (
+        pgUsers !== summary.counts.users ||
+        pgWorkspaces !== summary.counts.workspaces ||
+        pgCores !== summary.counts.coreNodes ||
+        pgMqtt !== Math.min(1, summary.counts.cloudMqttConfig) ||
+        pgJwks !== summary.counts.jwksKeys
+      ) {
         throw new Error('Post-migration count verification failed inside transaction');
       }
 
@@ -303,6 +350,9 @@ export async function migrateSqliteToPostgres(opts) {
       await pool.end();
     }
   } finally {
+    if (inReadTxn) {
+      try { sqlite.exec('ROLLBACK'); } catch { /* ignore */ }
+    }
     sqlite.close();
   }
 }

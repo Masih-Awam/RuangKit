@@ -83,9 +83,11 @@ function resolveCatalogSource(
   const adapterMode = resolveDeviceAdapterMode(dev);
 
   const caps = [...(dev.capabilities ?? []), ...(dev.tuyaCapabilities ?? [])];
-  const matchedCap = caps.find(
-    (c) => c.id === prop && (!endpoint || (c.endpoint ?? '') === endpoint)
-  );
+  const matchingCaps = caps.filter((c) => c.id === prop && (c.endpoint ?? '') === endpoint);
+  const matchedCap = matchingCaps.length === 1 ? matchingCaps[0] : undefined;
+  if (caps.some((c) => c.id === prop) && !matchedCap) {
+    return null;
+  }
   if (matchedCap) {
     if (!matchedCap.access.includes('r') && matchedCap.access !== 'ro' && matchedCap.access !== 'rw') {
       return null;
@@ -108,6 +110,7 @@ function resolveCatalogSource(
     };
   }
 
+  if (endpoint) return null;
   const isWattageProp = prop === 'wattage' && (dev.category === 'meters' || typeof dev.wattage === 'number' || typeof dev.metrics?.watt === 'number');
   const metricVal = dev.metrics?.[prop];
   const isNumericMetric = typeof metricVal === 'number' && Number.isFinite(metricVal);

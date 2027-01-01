@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * PostgreSQL + TimescaleDB native backup and staged restore CLI.
- * Uses pg_dump (-Fc) and pg_restore with official TimescaleDB
- * timescaledb_pre_restore() / timescaledb_post_restore() hooks.
+ * Uses pg_dump (-Fc) and pg_restore --exit-on-error with official TimescaleDB
+ * timescaledb_pre_restore() / timescaledb_post_restore() hooks and streaming I/O.
  */
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -10,16 +10,43 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Pool } from 'pg';
 
-function sha256File(filePath) {
-  const hash = crypto.createHash('sha256');
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest('hex');
+const COMMAND_TIMEOUT_MS = 120_000;
+
+async function sha256FileStream(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
 }
 
 function secureFile(filePath) {
   if (process.platform !== 'win32' && fs.existsSync(filePath)) {
     fs.chmodSync(filePath, 0o600);
   }
+}
+
+function normalizeDbTarget(rawUrl) {
+  const parsed = new URL(rawUrl);
+  const port = parsed.port || '5432';
+  return `${parsed.hostname.toLowerCase()}:${port}${parsed.pathname}`;
+}
+
+function decryptRksecSample(ciphertext, secretKeyBase64) {
+  if (!secretKeyBase64) {
+    throw new Error('Encrypted rksec:v1 secrets present in restored DB but RUANGKIT_SECRET_KEY is missing');
+  }
+  const keyBuf = Buffer.from(secretKeyBase64, 'base64');
+  if (keyBuf.length !== 32) {
+    throw new Error('Invalid RUANGKIT_SECRET_KEY: must be base64-encoded 32 bytes');
+  }
+  const parts = ciphertext.split(':');
+  if (parts.length !== 5) throw new Error('Malformed rksec:v1 ciphertext in restored DB');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, Buffer.from(parts[2], 'base64url'));
+  decipher.setAuthTag(Buffer.from(parts[3], 'base64url'));
+  Buffer.concat([decipher.update(Buffer.from(parts[4], 'base64url')), decipher.final()]);
 }
 
 export async function backupPostgres({ databaseUrl, outDir, container }) {
@@ -43,18 +70,27 @@ export async function backupPostgres({ databaseUrl, outDir, container }) {
 
   const prevUmask = process.platform !== 'win32' ? process.umask(0o077) : undefined;
   try {
-    const args = container
-      ? ['exec', container, 'pg_dump', '-Fc', '--no-owner', '--no-acl', databaseUrl]
-      : ['pg_dump', '-Fc', '--no-owner', '--no-acl', '-f', dumpPath, databaseUrl];
-    const cmd = container ? 'docker' : args.shift();
-    const res = container
-      ? spawnSync(cmd, args, { encoding: null })
-      : spawnSync(cmd, args, { stdio: 'inherit' });
-    if (res.status !== 0) {
-      throw new Error(`pg_dump failed with exit code ${res.status}`);
-    }
     if (container) {
-      fs.writeFileSync(dumpPath, res.stdout, { mode: 0o600 });
+      const fd = fs.openSync(dumpPath, 'w', 0o600);
+      try {
+        const res = spawnSync('docker', ['exec', container, 'pg_dump', '-Fc', '--no-owner', '--no-acl', databaseUrl], {
+          stdio: ['ignore', fd, 'pipe'],
+          timeout: COMMAND_TIMEOUT_MS,
+        });
+        if (res.status !== 0) {
+          throw new Error(`pg_dump failed with exit code ${res.status}`);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } else {
+      const res = spawnSync('pg_dump', ['-Fc', '--no-owner', '--no-acl', '-f', dumpPath, databaseUrl], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        timeout: COMMAND_TIMEOUT_MS,
+      });
+      if (res.status !== 0) {
+        throw new Error(`pg_dump failed with exit code ${res.status}`);
+      }
     }
     secureFile(dumpPath);
   } finally {
@@ -66,7 +102,7 @@ export async function backupPostgres({ databaseUrl, outDir, container }) {
     schemaVersion,
     timescaledbVersion,
     utcTimestamp: new Date().toISOString(),
-    sha256: sha256File(dumpPath),
+    sha256: await sha256FileStream(dumpPath),
     format: 'pg_dump_custom',
   };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
@@ -74,7 +110,18 @@ export async function backupPostgres({ databaseUrl, outDir, container }) {
   return { dumpPath, manifestPath, manifest };
 }
 
-export async function restorePostgresToStaged({ dumpPath, stagedDatabaseUrl, container }) {
+export async function restorePostgresToStaged({
+  dumpPath,
+  stagedDatabaseUrl,
+  liveDatabaseUrl,
+  secretKey = process.env.RUANGKIT_SECRET_KEY?.trim() || '',
+  container,
+}) {
+  if (!stagedDatabaseUrl) throw new Error('stagedDatabaseUrl is required');
+  if (liveDatabaseUrl && normalizeDbTarget(stagedDatabaseUrl) === normalizeDbTarget(liveDatabaseUrl)) {
+    throw new Error('Refusing restore: staged database URL matches live database URL');
+  }
+
   const manifestPath = `${dumpPath}.manifest.json`;
   if (!fs.existsSync(dumpPath) || !fs.existsSync(manifestPath)) {
     throw new Error('Backup dump or manifest file missing');
@@ -83,37 +130,79 @@ export async function restorePostgresToStaged({ dumpPath, stagedDatabaseUrl, con
   if (manifest.component !== 'backend-postgres') {
     throw new Error(`Component mismatch: expected backend-postgres, got ${manifest.component}`);
   }
-  const actualHash = sha256File(dumpPath);
+  const actualHash = await sha256FileStream(dumpPath);
   if (actualHash !== manifest.sha256) {
     throw new Error('Backup checksum mismatch: archive may be tampered or corrupted');
   }
 
-  const pool = new Pool({ connectionString: stagedDatabaseUrl });
+  // Guard: staged DB must be empty before running CREATE EXTENSION / pre_restore
+  const prePool = new Pool({ connectionString: stagedDatabaseUrl });
   try {
-    await pool.query('CREATE EXTENSION IF NOT EXISTS timescaledb');
-    await pool.query('SELECT timescaledb_pre_restore()');
+    const existingTables = await prePool.query(
+      "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('schema_migrations','users','workspaces','core_nodes')"
+    );
+    if (existingTables.rows.length > 0) {
+      throw new Error('Staged database is not empty; provide a fresh disposable staged database.');
+    }
+    await prePool.query('CREATE EXTENSION IF NOT EXISTS timescaledb');
+    await prePool.query('SELECT timescaledb_pre_restore()');
   } finally {
-    await pool.end();
+    await prePool.end();
   }
 
-  const res = container
-    ? spawnSync('docker', ['exec', '-i', container, 'pg_restore', '--no-owner', '--no-acl', '-d', stagedDatabaseUrl], {
-        input: fs.readFileSync(dumpPath),
-        stdio: ['pipe', 'inherit', 'inherit'],
-      })
-    : spawnSync('pg_restore', ['--no-owner', '--no-acl', '-d', stagedDatabaseUrl, dumpPath], {
-        stdio: 'inherit',
-      });
+  let restoreStatus = 1;
+  if (container) {
+    const fd = fs.openSync(dumpPath, 'r');
+    try {
+      const res = spawnSync(
+        'docker',
+        ['exec', '-i', container, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '-d', stagedDatabaseUrl],
+        { stdio: [fd, 'ignore', 'pipe'], timeout: COMMAND_TIMEOUT_MS }
+      );
+      restoreStatus = res.status ?? 1;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else {
+    const res = spawnSync(
+      'pg_restore',
+      ['--exit-on-error', '--no-owner', '--no-acl', '-d', stagedDatabaseUrl, dumpPath],
+      { stdio: ['ignore', 'ignore', 'pipe'], timeout: COMMAND_TIMEOUT_MS }
+    );
+    restoreStatus = res.status ?? 1;
+  }
 
   const postPool = new Pool({ connectionString: stagedDatabaseUrl });
   try {
     await postPool.query('SELECT timescaledb_post_restore()');
-    if (res.status !== 0) {
-      throw new Error(`pg_restore failed with exit code ${res.status}`);
+    if (restoreStatus !== 0) {
+      throw new Error(`pg_restore failed with exit code ${restoreStatus}; staged database left quarantined`);
     }
+
+    const ext = await postPool.query("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'");
+    if (!ext.rows[0]) {
+      throw new Error('Restored database is missing timescaledb extension');
+    }
+    const mig = await postPool.query('SELECT COALESCE(MAX(version), 0)::int AS v FROM schema_migrations');
+    const restoredSchemaVersion = mig.rows[0]?.v ?? 0;
+    if (restoredSchemaVersion !== manifest.schemaVersion) {
+      throw new Error(`Restored schema version ${restoredSchemaVersion} does not match manifest ${manifest.schemaVersion}`);
+    }
+
+    // Verify encrypted secrets can be decrypted with matching RUANGKIT_SECRET_KEY
+    const encCore = await postPool.query("SELECT token FROM core_nodes WHERE token LIKE 'rksec:v1:%' LIMIT 1");
+    if (encCore.rows[0]?.token) {
+      decryptRksecSample(encCore.rows[0].token, secretKey);
+    }
+    const encJwks = await postPool.query("SELECT private_jwk FROM jwks_keys WHERE private_jwk LIKE 'rksec:v1:%' LIMIT 1");
+    if (encJwks.rows[0]?.private_jwk) {
+      decryptRksecSample(encJwks.rows[0].private_jwk, secretKey);
+    }
+
     await postPool.query('TRUNCATE TABLE sessions, refresh_tokens');
     const usersCount = Number((await postPool.query('SELECT COUNT(*)::int AS c FROM users')).rows[0]?.c ?? 0);
-    return { ok: true, usersCount, schemaVersion: manifest.schemaVersion };
+    const workspacesCount = Number((await postPool.query('SELECT COUNT(*)::int AS c FROM workspaces')).rows[0]?.c ?? 0);
+    return { ok: true, usersCount, workspacesCount, schemaVersion: restoredSchemaVersion };
   } finally {
     await postPool.end();
   }
@@ -138,6 +227,7 @@ if (isMain) {
       const result = await restorePostgresToStaged({
         dumpPath: getArg('--dump'),
         stagedDatabaseUrl: getArg('--staged-url'),
+        liveDatabaseUrl: getArg('--live-url') || process.env.DATABASE_URL?.trim(),
         container: getArg('--container'),
       });
       console.log(JSON.stringify(result, null, 2));

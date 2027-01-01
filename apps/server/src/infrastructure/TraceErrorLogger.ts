@@ -62,7 +62,18 @@ export class TraceErrorLogger {
             entry.timestamp,
           ]
         )
-        .catch(() => {});
+        .then(() =>
+          this.db!.query(
+            `DELETE FROM trace_errors
+             WHERE id NOT IN (
+               SELECT id FROM trace_errors ORDER BY created_at DESC, id DESC LIMIT $1
+             )`,
+            [MAX_TRACES]
+          )
+        )
+        .catch((dbErr) => {
+          console.error('Failed to persist trace error:', dbErr instanceof Error ? dbErr.message : String(dbErr));
+        });
     }
 
     // Structured W3C + ISO 8601 server log (never returned to client on 5xx)
@@ -93,7 +104,7 @@ export class TraceErrorLogger {
       status: number;
       error_message: string;
       stack: string | null;
-      created_at: string;
+      created_at: Date | string;
     }>(
       `SELECT trace_id, traceparent, source, location, status, error_message, stack, created_at
        FROM trace_errors WHERE LOWER(trace_id) = $1 LIMIT 1`,
@@ -109,7 +120,7 @@ export class TraceErrorLogger {
       status: row.status,
       originalMessage: row.error_message,
       stack: row.stack ?? undefined,
-      timestamp: row.created_at,
+      timestamp: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     };
   }
 
@@ -126,7 +137,7 @@ export class TraceErrorLogger {
       status: number;
       error_message: string;
       stack: string | null;
-      created_at: string;
+      created_at: Date | string;
     }>(
       `SELECT trace_id, traceparent, source, location, status, error_message, stack, created_at
        FROM trace_errors ORDER BY created_at DESC LIMIT $1`,
@@ -140,7 +151,7 @@ export class TraceErrorLogger {
       status: row.status,
       originalMessage: row.error_message,
       stack: row.stack ?? undefined,
-      timestamp: row.created_at,
+      timestamp: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     }));
   }
 }

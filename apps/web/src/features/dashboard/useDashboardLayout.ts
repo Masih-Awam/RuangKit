@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   clampLayoutItem,
   clonePreferences,
@@ -105,6 +105,9 @@ export function useDashboardLayout({ accountId, homeId, entities, onCommitVisibl
     () => getLegacyDashboardPreferences(scope) !== null
   );
   const [pendingLegacyImport, setPendingLegacyImport] = useState(false);
+  const savingRef = useRef(false);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
 
   useEffect(() => {
     setCommitted(loadDashboardPreferences(scope));
@@ -171,34 +174,46 @@ export function useDashboardLayout({ accountId, homeId, entities, onCommitVisibl
 
   const saveEditAndSync = useCallback(async (): Promise<SaveDashboardResult> => {
     if (!draft) return { ok: true };
+    if (savingRef.current) return { ok: false, error: 'Save already in progress.' };
+    savingRef.current = true;
+    const activeScopeKey = scopeKey;
     setSaveError(null);
-    const toSave = reconcilePreferencesWithEntities(draft, entities).preferences;
-    const prevCards = reconciledCommitted.visibleCards;
-    const cardsChanged =
-      toSave.visibleCards.length !== prevCards.length ||
-      toSave.visibleCards.some((id, idx) => id !== prevCards[idx]);
+    try {
+      const toSave = reconcilePreferencesWithEntities(draft, entities).preferences;
+      const prevCards = reconciledCommitted.visibleCards;
+      const cardsChanged =
+        toSave.visibleCards.length !== prevCards.length ||
+        toSave.visibleCards.some((id, idx) => id !== prevCards[idx]);
 
-    if (onCommitVisibleCards && (cardsChanged || pendingLegacyImport)) {
-      const syncResult = await onCommitVisibleCards(toSave.visibleCards);
-      if (!syncResult.ok) {
-        setSaveError(syncResult.error);
-        return syncResult;
+      const localResult = saveDashboardPreferences(scope, toSave, undefined, {
+        consumeLegacy: pendingLegacyImport,
+      });
+      if (!localResult.ok) {
+        setSaveError(localResult.error);
+        return { ok: false, error: localResult.error };
       }
-    }
 
-    const result = saveDashboardPreferences(scope, toSave, undefined, {
-      consumeLegacy: pendingLegacyImport,
-    });
-    if (!result.ok) {
-      setSaveError(result.error);
-      return { ok: false, error: result.error };
+      if (onCommitVisibleCards && (cardsChanged || pendingLegacyImport)) {
+        const syncResult = await onCommitVisibleCards(toSave.visibleCards);
+        if (scopeKeyRef.current !== activeScopeKey) {
+          return { ok: false, error: 'Account or home changed during save.' };
+        }
+        if (!syncResult.ok) {
+          saveDashboardPreferences(scope, committed);
+          setSaveError(syncResult.error);
+          return syncResult;
+        }
+      }
+
+      setCommitted(localResult.preferences);
+      setDraft(null);
+      setPendingLegacyImport(false);
+      setLegacyImportAvailable(false);
+      return { ok: true };
+    } finally {
+      savingRef.current = false;
     }
-    setCommitted(result.preferences);
-    setDraft(null);
-    setPendingLegacyImport(false);
-    setLegacyImportAvailable(false);
-    return { ok: true };
-  }, [draft, entities, onCommitVisibleCards, pendingLegacyImport, reconciledCommitted.visibleCards, scope]);
+  }, [committed, draft, entities, onCommitVisibleCards, pendingLegacyImport, reconciledCommitted.visibleCards, scope, scopeKey]);
 
   const updateDraft = useCallback(
     (updater: (current: DashboardPreferences) => DashboardPreferences) => {
