@@ -9,6 +9,7 @@ import { ObservabilityRepository } from '../../../src/infrastructure/observabili
 import { ObservabilityService } from '../../../src/infrastructure/observability/ObservabilityService.ts';
 import { registerObservabilityRoutes } from '../../../src/features/observability/observabilityRoutes.ts';
 import { runWithTraceContext } from '../../../src/infrastructure/observability/ObservabilityContext.ts';
+import { RuangKitCoreClient } from '../../../src/infrastructure/RuangKitCoreClient.ts';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
 
@@ -17,6 +18,8 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
   let server: http.Server;
   let baseUrl = '';
   let obsSvc: ObservabilityService;
+  let mockCoreServer: http.Server;
+  let mockCoreClient: RuangKitCoreClient;
   const schemaName = `test_obs_routes_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
   const membershipMap = new Map<string, 'owner' | 'collaborator'>([
@@ -37,13 +40,60 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
     const obsRepo = new ObservabilityRepository(db);
     obsSvc = new ObservabilityService({ repo: obsRepo, flushIntervalMs: 60_000 });
 
+    const coreApp = express();
+    coreApp.get('/api/v1/logs', (req, res) => {
+      const tp = typeof req.headers.traceparent === 'string' ? req.headers.traceparent : '';
+      res.json({
+        logs: [
+          {
+            id: 'core-err-1',
+            coreId: 'core-mock-1',
+            timestamp: '2027-01-01T11:50:00.000Z',
+            level: 'error',
+            module: 'tuya_local',
+            deviceId: 'dev-1',
+            message: 'Tuya LAN socket reset by peer',
+            traceparent: tp,
+          },
+          {
+            id: 'core-info-2',
+            coreId: 'core-mock-1',
+            timestamp: '2027-01-01T11:49:58.000Z',
+            level: 'info',
+            module: 'mqtt',
+            message: 'Local broker connected (no traceparent)',
+            traceparent: '',
+          },
+        ],
+      });
+    });
+    coreApp.get('/api/v1/state', (_req, res) => {
+      res.status(500).json({ title: 'Core State Error', detail: 'SQLite busy on core_logs' });
+    });
+    await new Promise<void>((resolve) => {
+      mockCoreServer = coreApp.listen(0, '127.0.0.1', () => {
+        const addr = mockCoreServer.address() as { port: number };
+        mockCoreClient = new RuangKitCoreClient({
+          id: 'core-mock-1',
+          name: 'Mock Core',
+          url: `http://127.0.0.1:${addr.port}`,
+          token: 'core-tok',
+          transportMode: 'http',
+          allowLoopbackForTest: true,
+        });
+        resolve();
+      });
+    });
+
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
-      const tp = createTraceparent();
-      (req as express.Request & { traceparent?: string }).traceparent = tp;
+      const incoming = typeof req.headers.traceparent === 'string' && /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/i.test(req.headers.traceparent)
+        ? req.headers.traceparent
+        : createTraceparent();
+      (req as express.Request & { traceparent?: string }).traceparent = incoming;
       runWithTraceContext(
-        { traceId: tp.split('-')[1], traceparent: tp, spanId: tp.split('-')[2], scope: 'operator' },
+        { traceId: incoming.split('-')[1], traceparent: incoming, spanId: incoming.split('-')[2], scope: 'operator' },
         next
       );
     });
@@ -60,6 +110,10 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
       },
       observabilityRepo: obsRepo,
       observabilityService: obsSvc,
+      coreRegistry: {
+        getOwnerId: vi.fn((coreId: string) => (coreId === 'core-mock-1' ? 'ws-a' : undefined)),
+        getClient: vi.fn((coreId: string) => (coreId === 'core-mock-1' ? mockCoreClient : undefined)),
+      },
     });
 
     await new Promise<void>((resolve) => {
@@ -73,6 +127,7 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
 
   afterAll(async () => {
     await obsSvc?.close().catch(() => {});
+    if (mockCoreServer) await new Promise<void>((resolve) => mockCoreServer.close(() => resolve()));
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     if (db) {
       await db.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`).catch(() => {});
@@ -155,5 +210,60 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
       headers: { Authorization: 'Bearer tok-collab', 'x-workspace-id': 'ws-a' },
     });
     expect(revokedRes.status).toBe(403);
+  });
+
+  it('retrieves real Core logs on demand and correlates App-observed core_http error spans with Core logs', async () => {
+    const tp = createTraceparent();
+    const traceId = tp.split('-')[1];
+
+    // 1. Trigger App-to-Core error (GET /api/v1/state -> 500) under traced workspace context
+    await obsSvc.withSpan(
+      { kind: 'http', name: 'POST /api/cores/core-mock-1/sync', traceparent: tp, workspaceId: 'ws-a', actorUserId: 'user-a' },
+      async () => {
+        await expect(mockCoreClient.syncState(tp)).rejects.toThrow();
+      }
+    );
+
+    // 2. Pull actual Core logs on demand with the same traceparent
+    const pullRes = await fetch(`${baseUrl}/api/observability/core-logs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer tok-a',
+        'x-workspace-id': 'ws-a',
+        'Content-Type': 'application/json',
+        traceparent: tp,
+      },
+      body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
+    });
+    expect(pullRes.status).toBe(200);
+    const pullJson = (await pullRes.json()) as { available: boolean; fetched: number; ingested: number };
+    expect(pullJson).toMatchObject({ available: true, fetched: 2, ingested: 2 });
+
+    await obsSvc.flush();
+
+    // 3. Inspect correlated trace: App http + App-observed core_http spans + real Core log event
+    const detailRes = await fetch(`${baseUrl}/api/observability/traces/${traceId}`, {
+      headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a' },
+    });
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as {
+      traceId: string;
+      spans: Array<{ kind: string; name: string; status: string; isRemoteObserved?: boolean }>;
+      logs: Array<{ source: string; originLabel?: string; message: string; occurredAt: string; ingestedAt?: string }>;
+      incomplete: boolean;
+      incompleteReasons: string[];
+    };
+
+    expect(detail.traceId).toBe(traceId);
+    const coreHttpSpans = detail.spans.filter((s) => s.kind === 'core_http');
+    expect(coreHttpSpans.length).toBeGreaterThanOrEqual(2);
+    expect(coreHttpSpans.every((s) => s.isRemoteObserved === true)).toBe(true);
+    expect(coreHttpSpans.some((s) => s.status === 'error' && s.name === 'core GET /api/v1/state')).toBe(true);
+
+    const coreLogs = detail.logs.filter((l) => l.source === 'core');
+    expect(coreLogs).toHaveLength(1);
+    expect(coreLogs[0].originLabel).toBe('core_event');
+    expect(coreLogs[0].occurredAt).toBe('2027-01-01T11:50:00.000Z');
+    expect(coreLogs[0].message).toContain('Tuya LAN socket reset by peer');
   });
 });

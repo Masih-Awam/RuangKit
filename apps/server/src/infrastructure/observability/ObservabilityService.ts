@@ -12,7 +12,7 @@ import {
   type ObservabilitySpan,
   type ObservabilitySpanKind,
 } from '@ruangkit/contracts';
-import { getTraceContext, runWithTraceContext } from './ObservabilityContext.ts';
+import { getTraceContext, runWithTraceContext, setGlobalSpanRecorder } from './ObservabilityContext.ts';
 import type {
   ObservabilityLogRecord,
   ObservabilityRepository,
@@ -121,6 +121,7 @@ export class ObservabilityService {
     this.onPersistedEvent = options.onPersistedEvent;
 
     if (this.repo) {
+      setGlobalSpanRecorder((span) => this.recordSpan(span));
       this.flushTimer = setInterval(() => {
         void this.flush();
       }, this.flushIntervalMs);
@@ -141,13 +142,14 @@ export class ObservabilityService {
 
   logEvent(input: LogEventInput): ObservabilityLogEvent {
     const ctx = getTraceContext();
-    const tp = input.traceparent ?? ctx?.traceparent;
+    const isCoreEvent = input.originLabel === 'core_event';
+    const tp = isCoreEvent ? input.traceparent : (input.traceparent ?? ctx?.traceparent);
     const fullTraceId =
       input.traceId ||
       (tp ? extractFullTraceId(tp) : '') ||
-      ctx?.traceId ||
+      (isCoreEvent ? '' : ctx?.traceId) ||
       undefined;
-    const spanId = input.spanId ?? ctx?.spanId;
+    const spanId = isCoreEvent ? input.spanId : (input.spanId ?? ctx?.spanId);
     const parentSpanId = input.parentSpanId ?? undefined;
 
     const workspaceId = input.workspaceId ?? ctx?.workspaceId;

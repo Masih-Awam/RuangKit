@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { ObservabilityScope } from '@ruangkit/contracts';
+import type { ObservabilityScope, ObservabilitySpan } from '@ruangkit/contracts';
 
 export interface ObservabilityTraceContext {
   traceId: string;
@@ -12,6 +12,15 @@ export interface ObservabilityTraceContext {
 }
 
 const traceStorage = new AsyncLocalStorage<ObservabilityTraceContext>();
+let spanRecorder: ((span: ObservabilitySpan) => void) | null = null;
+
+export function setGlobalSpanRecorder(recorder: ((span: ObservabilitySpan) => void) | null): void {
+  spanRecorder = recorder;
+}
+
+export function recordContextSpan(span: ObservabilitySpan): void {
+  spanRecorder?.(span);
+}
 
 export function runWithTraceContext<T>(ctx: ObservabilityTraceContext, fn: () => T): T {
   return traceStorage.run(ctx, fn);

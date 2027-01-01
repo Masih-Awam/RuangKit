@@ -1,7 +1,9 @@
-import type { ProblemDetail } from '@ruangkit/contracts';
+import crypto from 'node:crypto';
+import { extractFullTraceId, nowIso, type ProblemDetail } from '@ruangkit/contracts';
 import type { MqttConnectionState, TuyaConnectionState } from '@ruangkit/contracts';
 import { AppError, badGatewayError } from '../../domain/errors.ts';
 import { createPinnedPublicDispatcher } from '../envConfig.ts';
+import { getTraceContext, recordContextSpan } from '../observability/ObservabilityContext.ts';
 
 export const DEFAULT_MQTT_STATUS: MqttConnectionState = {
   status: 'needs_credentials',
@@ -80,7 +82,33 @@ export async function performCoreHttpRequest<T>(opts: {
       );
     }
 
+    const startedAt = nowIso();
     const started = Date.now();
+    const ctx = getTraceContext();
+    const traceId = extractFullTraceId(traceparent) || ctx?.traceId || '';
+    const emitCoreSpan = (status: 'ok' | 'error', statusCode?: number, errorType?: string, errorMessage?: string) => {
+      if (!traceId || !ctx?.workspaceId) return;
+      recordContextSpan({
+        spanId: crypto.randomBytes(8).toString('hex'),
+        parentSpanId: ctx.spanId,
+        traceId,
+        traceparent,
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorUserId,
+        scope: ctx.scope,
+        kind: 'core_http',
+        name: `core ${method} ${path.split('?')[0]}`,
+        status,
+        ...(statusCode !== undefined ? { statusCode } : {}),
+        startedAt,
+        endedAt: nowIso(),
+        durationMs: Math.max(0, Date.now() - started),
+        ...(errorType ? { errorType } : {}),
+        ...(errorMessage ? { errorMessage } : {}),
+        attributes: { coreName: name, method, path: path.split('?')[0] },
+        isRemoteObserved: true,
+      });
+    };
     let res: Response;
     const dispatcher = allowLoopbackForTest
       ? undefined
@@ -102,6 +130,7 @@ export async function performCoreHttpRequest<T>(opts: {
     } catch (err) {
       await dispatcher?.close().catch(() => {});
       const rawMsg = err instanceof Error ? err.message : String(err);
+      emitCoreSpan('error', undefined, 'CoreHttpTransportError', rawMsg.slice(0, 300));
       throw new CoreHttpTransportError(`Core "${name}" unreachable on ${path}: ${rawMsg}`);
     }
     const latencyMs = Date.now() - started;
@@ -124,6 +153,7 @@ export async function performCoreHttpRequest<T>(opts: {
         retryable?: boolean;
       };
       const { detail, isHtmlProxyError } = summarizeUpstreamError(res, text, parsed);
+      emitCoreSpan('error', res.status, 'CoreHttpError', detail);
       if (isHtmlProxyError && res.status >= 502 && res.status <= 504) {
         throw new CoreHttpTransportError(
           `Core "${name}" HTTP ${res.status} on ${path}: ${detail}`
@@ -148,6 +178,7 @@ export async function performCoreHttpRequest<T>(opts: {
       );
     }
 
+    emitCoreSpan('ok', res.status);
     return { data: parsed as T, latencyMs, status: res.status };
   
 }
