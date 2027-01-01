@@ -1,5 +1,15 @@
-import { extractTraceId, nowIso } from '@ruangkit/contracts';
+import { extractFullTraceId, extractTraceId, nowIso, type ObservabilityScope } from '@ruangkit/contracts';
 import type { PostgresDatabase } from './PostgresDatabase.ts';
+import type { ObservabilityService } from './observability/ObservabilityService.ts';
+import { getTraceContext } from './observability/ObservabilityContext.ts';
+import {
+  extractErrorDetails,
+  sanitizeDiagnosticText,
+  MAX_DIAGNOSTIC_MESSAGE_CHARS,
+  MAX_DIAGNOSTIC_STACK_CHARS,
+} from './observability/redaction.ts';
+
+export { sanitizeDiagnosticText };
 
 export interface ServerTraceRecord {
   traceId: string;
@@ -9,33 +19,25 @@ export interface ServerTraceRecord {
   source: 'http' | 'ws' | 'core-proxy';
   location: string;
   originalMessage: string;
+  errorType?: string;
   stack?: string;
   userId?: string;
+  workspaceId?: string;
 }
 
 const MAX_TRACES = 500;
 const MAX_PENDING_TRACE_WRITES = 32;
-const MAX_MESSAGE_CHARS = 1000;
-const MAX_STACK_CHARS = 4000;
-
-export function sanitizeDiagnosticText(raw: string, maxChars = MAX_MESSAGE_CHARS): string {
-  const redacted = raw
-    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/((?:postgres|postgresql|mqtt|mqtts|ws|wss|http|https):\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1***:***@')
-    .replace(/rksec:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+/g, 'rksec:v1:[REDACTED]')
-    .replace(/([?&][^=&\s]+=)([^&\s]+)/g, '$1[REDACTED]')
-    .replace(/(["']?(?:password|clientSecret|localKey|secret|token|authorization|cookie|rawCode)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi, '$1[REDACTED]');
-  return redacted.length > maxChars ? `${redacted.slice(0, maxChars)}…` : redacted;
-}
 
 export class TraceErrorLogger {
   private readonly db?: PostgresDatabase;
+  private readonly observability?: ObservabilityService;
   private readonly ring: ServerTraceRecord[] = [];
   private persistingErrorLogged = false;
   private pendingWrites = 0;
 
-  constructor(db?: PostgresDatabase) {
+  constructor(db?: PostgresDatabase, observability?: ObservabilityService) {
     this.db = db;
+    this.observability = observability;
   }
 
   record(params: {
@@ -45,8 +47,16 @@ export class TraceErrorLogger {
     location: string;
     error: unknown;
     userId?: string;
+    workspaceId?: string;
+    scope?: ObservabilityScope;
+    method?: string;
+    routeTemplate?: string;
+    durationMs?: number;
   }): ServerTraceRecord {
-    const errObj = params.error instanceof Error ? params.error : new Error(String(params.error));
+    const ctx = getTraceContext();
+    const details = extractErrorDetails(params.error);
+    const actorUserId = params.userId ?? ctx?.actorUserId;
+    const workspaceId = params.workspaceId ?? ctx?.workspaceId;
     const entry: ServerTraceRecord = {
       traceId: extractTraceId(params.traceparent),
       traceparent: params.traceparent,
@@ -54,14 +64,37 @@ export class TraceErrorLogger {
       status: params.status,
       source: params.source,
       location: sanitizeDiagnosticText(params.location, 300),
-      originalMessage: sanitizeDiagnosticText(errObj.message || 'Unknown error', MAX_MESSAGE_CHARS),
-      stack: errObj.stack ? sanitizeDiagnosticText(errObj.stack, MAX_STACK_CHARS) : undefined,
-      userId: params.userId,
+      originalMessage: details.message.slice(0, MAX_DIAGNOSTIC_MESSAGE_CHARS),
+      errorType: details.errorType,
+      stack: details.stack ? details.stack.slice(0, MAX_DIAGNOSTIC_STACK_CHARS) : undefined,
+      userId: actorUserId,
+      workspaceId,
     };
 
     this.ring.unshift(entry);
     if (this.ring.length > MAX_TRACES) {
       this.ring.length = MAX_TRACES;
+    }
+
+    if (this.observability) {
+      const obsSource = params.source === 'core-proxy' ? 'core' : params.source;
+      this.observability.logEvent({
+        severity: params.status >= 500 ? 'error' : 'warn',
+        source: obsSource,
+        eventName: `${obsSource}.error`,
+        message: `${entry.location}: ${entry.originalMessage}`,
+        error: params.error,
+        traceparent: params.traceparent,
+        traceId: extractFullTraceId(params.traceparent) || ctx?.traceId,
+        workspaceId,
+        actorUserId,
+        scope: params.scope ?? (workspaceId ? 'workspace' : actorUserId ? 'actor' : 'operator'),
+        method: params.method,
+        routeTemplate: params.routeTemplate ?? entry.location,
+        status: params.status,
+        durationMs: params.durationMs,
+        emitStdout: false,
+      });
     }
 
     if (this.db && this.pendingWrites < MAX_PENDING_TRACE_WRITES) {

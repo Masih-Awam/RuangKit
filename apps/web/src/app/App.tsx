@@ -26,6 +26,7 @@ const HardwareHubView = lazy(() => import('../features/hardware/HardwareHubView.
 const EnergyView = lazy(() => import('../features/energy/EnergyView.tsx').then((m) => ({ default: m.EnergyView })));
 const ActivityView = lazy(() => import('../features/activity/ActivityView.tsx').then((m) => ({ default: m.ActivityView })));
 const ProfileSettingsView = lazy(() => import('../features/profile/ProfileSettingsView.tsx').then((m) => ({ default: m.ProfileSettingsView })));
+const ObservabilityView = lazy(() => import('../features/observability/ObservabilityView.tsx').then((m) => ({ default: m.ObservabilityView })));
 const ProvisionModal = lazy(() => import('../features/devices/ProvisionModal.tsx').then((m) => ({ default: m.ProvisionModal })));
 const WidgetBuilderModal = lazy(() => import('../features/presentation/WidgetBuilderModal.tsx').then((m) => ({ default: m.WidgetBuilderModal })));
 const RoomManagerModal = lazy(() => import('../features/presentation/RoomManagerModal.tsx').then((m) => ({ default: m.RoomManagerModal })));
@@ -195,6 +196,8 @@ export default function App() {
   }, [theme]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [settingsSection, setSettingsSection] = useState<'general' | 'observability'>('general');
+  const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string | 'all'>('all');
   const [customizeMode, setCustomizeMode] = useState(false);
 
@@ -368,14 +371,30 @@ export default function App() {
     if (sessionLoading) {
       return (
         <>
-          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+          <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onInspectTrace={(traceId) => {
+          setInspectTraceId(traceId);
+          setSettingsSection('observability');
+          setActiveTab('profile');
+        }}
+      />
           <AuthBootSkeleton />
         </>
       );
     }
     return (
       <>
-        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onInspectTrace={(traceId) => {
+          setInspectTraceId(traceId);
+          setSettingsSection('observability');
+          setActiveTab('profile');
+        }}
+      />
         <Suspense fallback={<AuthBootSkeleton label="Loading sign in" />}>
           <AuthView
             loading={authLoading}
@@ -395,7 +414,15 @@ export default function App() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-canvas text-ink overflow-x-clip transition-colors">
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onInspectTrace={(traceId) => {
+          setInspectTraceId(traceId);
+          setSettingsSection('observability');
+          setActiveTab('profile');
+        }}
+      />
 
       <div className="mx-auto flex min-h-0 w-full max-w-[1440px] flex-1 flex-col px-3 pt-3 pb-4 sm:px-6 sm:pt-5">
         <TopBar
@@ -554,26 +581,59 @@ export default function App() {
               {activeTab === 'activity' && <ActivityView state={state} token={token ?? undefined} />}
 
               {activeTab === 'profile' && (
-                <ProfileSettingsView
-                  state={state}
-                  user={user}
-                  token={token ?? ''}
-                  workspaces={workspaces}
-                  activeWorkspaceId={activeWorkspaceId}
-                  pendingInvitations={pendingInvitations}
-                  onSwitchWorkspace={workspaceActions.switchWorkspace}
-                  onRefreshWorkspaces={workspaceActions.refreshWorkspaces}
-                  onUpdateProfile={actions.updateProfile}
-                  onAddMember={actions.addMember}
-                  onRemoveMember={actions.removeMember}
-                  onOpenMqttConnect={openMqttModal}
-                  onOpenCoreConnect={openEditCoreModal}
-                  onSyncCore={actions.syncCore}
-                  onRemoveCore={actions.removeCore}
-                  onResetWorkspace={actions.resetWorkspace}
-                  onLogout={handleLogout}
-                  onNotifyError={notifyFormError}
-                />
+                <div className="space-y-4">
+                  <div className="inline-flex rounded-full bg-surface rk-pill-shadow p-1 border border-border">
+                    <button
+                      type="button"
+                      onClick={() => setSettingsSection('general')}
+                      className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                        settingsSection === 'general' ? 'bg-selected text-accent ring-1 ring-selected-border' : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      General &amp; Workspace
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsSection('observability')}
+                      className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                        settingsSection === 'observability' ? 'bg-selected text-accent ring-1 ring-selected-border' : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      Observability
+                    </button>
+                  </div>
+
+                  {settingsSection === 'observability' ? (
+                    <ObservabilityView
+                      token={token ?? ''}
+                      workspaceId={activeWorkspaceId}
+                      cores={state.cores}
+                      initialTraceId={inspectTraceId}
+                      onNotifyError={notifyFormError}
+                    />
+                  ) : (
+                    <ProfileSettingsView
+                      state={state}
+                      user={user}
+                      token={token ?? ''}
+                      workspaces={workspaces}
+                      activeWorkspaceId={activeWorkspaceId}
+                      pendingInvitations={pendingInvitations}
+                      onSwitchWorkspace={workspaceActions.switchWorkspace}
+                      onRefreshWorkspaces={workspaceActions.refreshWorkspaces}
+                      onUpdateProfile={actions.updateProfile}
+                      onAddMember={actions.addMember}
+                      onRemoveMember={actions.removeMember}
+                      onOpenMqttConnect={openMqttModal}
+                      onOpenCoreConnect={openEditCoreModal}
+                      onSyncCore={actions.syncCore}
+                      onRemoveCore={actions.removeCore}
+                      onResetWorkspace={actions.resetWorkspace}
+                      onLogout={handleLogout}
+                      onNotifyError={notifyFormError}
+                    />
+                  )}
+                </div>
               )}
               </Suspense>
               </ErrorBoundary>

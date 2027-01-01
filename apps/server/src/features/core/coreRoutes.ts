@@ -4,6 +4,7 @@ import type { IWorkspaceRepository } from '../../domain/ports.ts';
 import type { AuthUseCases } from '../auth/AuthUseCases.ts';
 import type { RuangKitCoreRegistry } from '../../infrastructure/RuangKitCoreRegistry.ts';
 import type { TraceErrorLogger } from '../../infrastructure/TraceErrorLogger.ts';
+import { updateTraceContext } from '../../infrastructure/observability/ObservabilityContext.ts';
 
 export interface CoreRouteDeps {
   auth: Pick<AuthUseCases, 'authenticateBearer'>;
@@ -31,21 +32,19 @@ async function resolveWorkspaceAccess(
     sendProblem(req, res, 403, 'Forbidden', 'Workspace membership required.', 'forbidden');
     return null;
   }
+  updateTraceContext({ workspaceId, actorUserId: user.id, scope: 'workspace' });
   return { userId: user.id, workspaceId, role };
 }
 
 export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
-  const { auth: authUseCases, coreRegistry, traceLogger } = deps;
+  const { coreRegistry, traceLogger } = deps;
 
-  // W3C Trace lookup endpoint (scoped to actor's own traces)
+  // W3C Trace lookup endpoint (strictly workspace-scoped; never returns ownerless/cross-tenant traces)
   app.get('/api/admin/traces/:traceId', async (req: TracedRequest, res: Response) => {
-    const user = await authUseCases.authenticateBearer(extractBearer(req));
-    if (!user) {
-      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-      return;
-    }
+    const access = await resolveWorkspaceAccess(req, res, deps);
+    if (!access) return;
     const trace = await traceLogger.getByTraceId(String(req.params.traceId));
-    if (!trace || !trace.userId || trace.userId !== user.id) {
+    if (!trace || !trace.workspaceId || trace.workspaceId !== access.workspaceId) {
       sendProblem(req, res, 404, 'Not Found', 'Trace ID not found.', 'trace-not-found');
       return;
     }

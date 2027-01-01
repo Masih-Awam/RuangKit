@@ -64,6 +64,9 @@ async function main() {
       'apps/server/test/infrastructure/PostgresMigration.test.ts',
       'apps/server/test/infrastructure/PostgresAuthConcurrency.test.ts',
       'apps/server/test/infrastructure/PostgresBackupRestore.test.ts',
+      'apps/server/test/infrastructure/observability/ObservabilityPostgres.test.ts',
+      'apps/server/test/infrastructure/observability/ObservabilityRetentionAndLimits.test.ts',
+      'apps/server/test/features/observability/observabilityRoutes.test.ts',
       'apps/server/test/server.test.ts',
     ],
     { TEST_DATABASE_URL: DB_URL, TEST_PG_CONTAINER: manageContainer ? CONTAINER : '' }

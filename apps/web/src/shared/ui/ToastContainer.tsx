@@ -12,9 +12,10 @@ export interface ToastItem {
 interface ToastContainerProps {
   toasts: ToastItem[];
   onDismiss: (id: string) => void;
+  onInspectTrace?: (traceId: string) => void;
 }
 
-export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss }) => {
+export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismiss, onInspectTrace }) => {
   if (toasts.length === 0) return null;
 
   return (
@@ -58,9 +59,19 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
                 </div>
               )}
               {t.traceId && (
-                <div className="mt-1 inline-block px-2 py-0.5 rounded-full bg-ink/5 dark:bg-ink/10 text-[10px] font-mono">
-                  Trace: {t.traceId}
-                </div>
+                onInspectTrace ? (
+                  <button
+                    type="button"
+                    onClick={() => onInspectTrace(t.traceId!)}
+                    className="mt-1 inline-block px-2 py-0.5 rounded-full bg-ink/10 hover:bg-ink/20 text-[10px] font-mono underline"
+                  >
+                    Trace: {t.traceId}
+                  </button>
+                ) : (
+                  <div className="mt-1 inline-block px-2 py-0.5 rounded-full bg-ink/5 dark:bg-ink/10 text-[10px] font-mono">
+                    Trace: {t.traceId}
+                  </div>
+                )
               )}
             </div>
 

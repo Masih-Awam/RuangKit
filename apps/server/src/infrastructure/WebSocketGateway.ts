@@ -412,6 +412,8 @@ export class WebSocketGateway implements IRealtimeHub {
                 location: `/ws#${action}`,
                 error: err,
                 userId: session.userId,
+                workspaceId: session.workspaceId ?? session.userId,
+                scope: 'workspace',
               });
             }
             return;
@@ -425,6 +427,8 @@ export class WebSocketGateway implements IRealtimeHub {
             location: `/ws#${action}`,
             error: err,
             userId: session.userId,
+            workspaceId: session.workspaceId ?? session.userId,
+            scope: 'workspace',
           });
           this.sendProblem(
             clientId,

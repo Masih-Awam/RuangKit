@@ -1,0 +1,159 @@
+import http from 'node:http';
+import express from 'express';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createTraceparent } from '@ruangkit/contracts';
+import { PostgresDatabase } from '../../../src/infrastructure/PostgresDatabase.ts';
+import { resolvePostgresConfig } from '../../../src/infrastructure/PostgresConfig.ts';
+import { ALL_MIGRATIONS } from '../../../src/infrastructure/migrations/index.ts';
+import { ObservabilityRepository } from '../../../src/infrastructure/observability/ObservabilityRepository.ts';
+import { ObservabilityService } from '../../../src/infrastructure/observability/ObservabilityService.ts';
+import { registerObservabilityRoutes } from '../../../src/features/observability/observabilityRoutes.ts';
+import { runWithTraceContext } from '../../../src/infrastructure/observability/ObservabilityContext.ts';
+
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
+
+describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation (real DB)', () => {
+  let db: PostgresDatabase;
+  let server: http.Server;
+  let baseUrl = '';
+  let obsSvc: ObservabilityService;
+  const schemaName = `test_obs_routes_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const membershipMap = new Map<string, 'owner' | 'collaborator'>([
+    ['ws-a:user-a', 'owner'],
+    ['ws-a:user-collab', 'collaborator'],
+    ['ws-b:user-b', 'owner'],
+  ]);
+
+  beforeAll(async () => {
+    const setupDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
+    await setupDb.query(`CREATE SCHEMA ${schemaName}`);
+    await setupDb.close();
+
+    const config = resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL });
+    db = new PostgresDatabase({ ...config, searchPath: schemaName });
+    await db.runMigrations(ALL_MIGRATIONS);
+
+    const obsRepo = new ObservabilityRepository(db);
+    obsSvc = new ObservabilityService({ repo: obsRepo, flushIntervalMs: 60_000 });
+
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const tp = createTraceparent();
+      (req as express.Request & { traceparent?: string }).traceparent = tp;
+      runWithTraceContext(
+        { traceId: tp.split('-')[1], traceparent: tp, spanId: tp.split('-')[2], scope: 'operator' },
+        next
+      );
+    });
+
+    registerObservabilityRoutes(app, {
+      authenticateBearer: vi.fn(async (token?: string) => {
+        if (token === 'tok-a') return { id: 'user-a', email: 'a@example.com', name: 'A', role: 'Member' as const };
+        if (token === 'tok-collab') return { id: 'user-collab', email: 'c@example.com', name: 'C', role: 'Member' as const };
+        if (token === 'tok-b') return { id: 'user-b', email: 'b@example.com', name: 'B', role: 'Member' as const };
+        return null;
+      }),
+      workspaceRepo: {
+        getMemberRole: vi.fn(async (wsId: string, userId: string) => membershipMap.get(`${wsId}:${userId}`) ?? null),
+      },
+      observabilityRepo: obsRepo,
+      observabilityService: obsSvc,
+    });
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as { port: number };
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  afterAll(async () => {
+    await obsSvc?.close().catch(() => {});
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (db) {
+      await db.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`).catch(() => {});
+      await db.close();
+    }
+  });
+
+  it('enforces auth, workspace isolation, invited collaborator access, revocation, client-error sanitization, and export', async () => {
+    const tpA = createTraceparent();
+    await obsSvc.withSpan(
+      { kind: 'http', name: 'POST /api/devices/1/toggle', traceparent: tpA, workspaceId: 'ws-a', actorUserId: 'user-a' },
+      async () => {
+        obsSvc.logEvent({
+          severity: 'error',
+          source: 'http',
+          eventName: 'http.error',
+          message: 'Switch failed for device 1',
+          error: new Error('Core timeout'),
+          status: 502,
+          emitStdout: false,
+        });
+      }
+    );
+    await obsSvc.flush();
+
+    // Unauthenticated rejected
+    const unauth = await fetch(`${baseUrl}/api/observability/logs`);
+    expect(unauth.status).toBe(401);
+
+    // Collaborator in ws-a can read logs & trace
+    const collabLogs = await fetch(`${baseUrl}/api/observability/logs`, {
+      headers: { Authorization: 'Bearer tok-collab', 'x-workspace-id': 'ws-a' },
+    });
+    expect(collabLogs.status).toBe(200);
+    const collabJson = (await collabLogs.json()) as { items: Array<{ message: string }> };
+    expect(collabJson.items.some((i) => i.message === 'Switch failed for device 1')).toBe(true);
+
+    // User B cannot read ws-a logs or trace
+    const bOnA = await fetch(`${baseUrl}/api/observability/logs`, {
+      headers: { Authorization: 'Bearer tok-b', 'x-workspace-id': 'ws-a' },
+    });
+    expect(bOnA.status).toBe(403);
+
+    const bTraceA = await fetch(`${baseUrl}/api/observability/traces/${tpA.split('-')[1]}`, {
+      headers: { Authorization: 'Bearer tok-b', 'x-workspace-id': 'ws-b' },
+    });
+    expect(bTraceA.status).toBe(404);
+
+    // Client error ingestion sanitizes secrets and labels browser_untrusted
+    const clientErrRes = await fetch(`${baseUrl}/api/observability/client-errors`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer tok-a',
+        'x-workspace-id': 'ws-a',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: 'UI crash Bearer my-secret-token',
+        name: 'TypeError',
+        route: '/settings',
+        component: 'ObservabilityTab',
+        traceId: tpA.split('-')[1],
+      }),
+    });
+    expect(clientErrRes.status).toBe(202);
+    await obsSvc.flush();
+
+    // Export returns bounded sanitized logs
+    const exportRes = await fetch(`${baseUrl}/api/observability/export`, {
+      headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a' },
+    });
+    expect(exportRes.status).toBe(200);
+    const exportText = await exportRes.text();
+    expect(exportText).not.toContain('my-secret-token');
+    expect(exportText).toContain('browser_untrusted');
+
+    // Membership revocation immediately blocks subsequent reads
+    membershipMap.delete('ws-a:user-collab');
+    const revokedRes = await fetch(`${baseUrl}/api/observability/logs`, {
+      headers: { Authorization: 'Bearer tok-collab', 'x-workspace-id': 'ws-a' },
+    });
+    expect(revokedRes.status).toBe(403);
+  });
+});
