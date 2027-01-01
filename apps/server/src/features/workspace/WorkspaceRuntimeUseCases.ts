@@ -558,10 +558,11 @@ export class WorkspaceRuntimeUseCases {
           const mcuIds = mapped.microcontrollers
             .filter((m) => m.coreId === client.id && m.mqttTopic === pkt.topic)
             .map((m) => m.id);
+          const payloadKeys = Object.keys(JSON.parse(pkt.payloadText) as Record<string, unknown>);
           currentState = await this.evaluateObservations(userId, prior, mapped, result.traceparent, receivedAtIso, client.id, {
             coreId: client.id,
             targetIds: new Set([result.packetLog.deviceId, `${client.id}-${result.packetLog.deviceId}`, ...mcuIds]),
-            observedKeys: new Set(Object.keys(result.packetLog.metrics)),
+            observedKeys: new Set(payloadKeys),
           });
           lastDeltaLog = result.packetLog;
           mutated = true;
@@ -684,10 +685,10 @@ export class WorkspaceRuntimeUseCases {
       const mcuIds = observed.microcontrollers
         .filter((m) => m.coreId === coreId && m.mqttTopic === packet.topic)
         .map((m) => m.id);
+      const payloadKeys = Object.keys(JSON.parse(packet.payloadText) as Record<string, unknown>);
       const scope: ObservedSourceScope = {
-        coreId,
+        coreId, observedKeys: new Set(payloadKeys),
         targetIds: new Set([result.packetLog.deviceId, `${coreId}-${result.packetLog.deviceId}`, ...mcuIds]),
-        observedKeys: new Set(Object.keys(result.packetLog.metrics)),
       };
       const nextState = await this.evaluateObservations(userId, state, observed, result.traceparent, packet.receivedAtIso || nowIso(), coreId, scope);
 
