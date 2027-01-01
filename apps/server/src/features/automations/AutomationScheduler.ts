@@ -2,10 +2,10 @@ import { createTraceparent, type AppState, type AutomationRule } from '@ruangkit
 import { describeDefinitionIssue, validateSchedule } from '../../domain/automationCatalog.ts';
 
 export interface AutomationSchedulerDeps {
-  entries(): Array<{ userId: string; state: AppState }>;
+  entries(): Promise<Array<{ userId: string; state: AppState }>>;
   withUserMutation<T>(userId: string, operation: () => Promise<T>): Promise<T>;
-  getState(userId: string): AppState | undefined;
-  setState(userId: string, state: AppState): void;
+  getState(userId: string): Promise<AppState | undefined>;
+  setState(userId: string, state: AppState): Promise<void>;
   executeDueRule(
     state: AppState,
     userId: string,
@@ -106,11 +106,11 @@ export class AutomationScheduler {
     if (this.tickRunning || this.stopped) return;
     this.tickRunning = true;
     try {
-      for (const { userId } of this.deps.entries()) {
+      for (const { userId } of await this.deps.entries()) {
         if (this.stopped) return;
         try {
           await this.deps.withUserMutation(userId, async () => {
-            const state = this.deps.getState(userId);
+            const state = await this.deps.getState(userId);
             if (!state) return;
             let current = state;
             let touched = false;
@@ -138,12 +138,12 @@ export class AutomationScheduler {
                   item.id === rule.id ? { ...item, lastScheduleSlot: slot } : item
                 ),
               };
-              this.deps.setState(userId, current);
+              await this.deps.setState(userId, current);
               touched = true;
               try {
                 const traceparent = createTraceparent();
                 current = await this.deps.executeDueRule(current, userId, rule, traceparent);
-                this.deps.setState(userId, current);
+                await this.deps.setState(userId, current);
               } catch {
                 // A failing rule/workspace must not prevent later rules or workspaces from running.
               }

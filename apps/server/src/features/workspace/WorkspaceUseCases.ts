@@ -28,6 +28,7 @@ import type {
   IncomingMqttPacket,
   IRealtimeHub,
   IRuangKitCoreClient,
+  IHistoryRepository,
   IUserRepository,
   IWorkspaceRepository,
   TuyaLocalDataEvent,
@@ -71,7 +72,7 @@ export class WorkspaceUseCases {
     userRepo: IUserRepository,
     coreRegistry: ICoreRegistry,
     cloudMqttBridge?: ICloudMqttBridge,
-    historyRepo?: SqliteHistoryRepository
+    historyRepo?: IHistoryRepository
   ) {
     this.runtime = new WorkspaceRuntimeUseCases(
       workspaceRepo,
@@ -240,7 +241,7 @@ export class WorkspaceUseCases {
 
       case 'core:remove': {
         const coreId = String(data.coreId ?? '').trim();
-        state = removeWorkspaceCore(state, userId, coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
+        state = await removeWorkspaceCore(state, userId, coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
         break;
       }
 
@@ -250,7 +251,7 @@ export class WorkspaceUseCases {
       }
 
       case 'core:logs:clear': {
-        state = clearWorkspaceCoreLogs(state, userId, data.coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
+        state = await clearWorkspaceCoreLogs(state, userId, data.coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
         break;
       }
 
@@ -554,7 +555,7 @@ export class WorkspaceUseCases {
         break;
     }
 
-    state = this.runtime.syncCoreMirrors(state, userId);
+    state = await this.runtime.syncCoreMirrors(state, userId);
     await this.runtime.workspaceRepo.set(userId, state);
     this.runtime.hub?.broadcastWorkspaceState(userId, state, traceparent);
     return state;
