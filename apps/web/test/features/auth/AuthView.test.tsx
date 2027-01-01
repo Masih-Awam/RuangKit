@@ -3,8 +3,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { AuthView } from '../../../src/features/auth/AuthView.tsx';
 
-describe('src/components/views/AuthView', () => {
-  it('renders Nexus SSO sign-in, pairing code state, error handling, and hero image fallback', async () => {
+describe('src/features/auth/AuthView', () => {
+  it('renders centered Nexus card, pairing code state, error handling, and loading state', async () => {
     const onStartNexusSignIn = vi.fn(async () => {});
     const onCancelNexusSignIn = vi.fn(async () => {});
     const onClearError = vi.fn();
@@ -20,10 +20,11 @@ describe('src/components/views/AuthView', () => {
       />
     );
 
-    fireEvent.error(screen.getByAltText('RuangKit smart home interior'));
-    expect(screen.queryByAltText('RuangKit smart home interior')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'RuangKit' })).toBeInTheDocument();
+    expect(screen.getByText('Manage your smart home in one place.')).toBeInTheDocument();
+    expect(screen.getByText('by Masih Awam')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Sign in with Masih Awam Nexus/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Continue with Nexus/i }));
     expect(onStartNexusSignIn).toHaveBeenCalledTimes(1);
 
     rerender(
@@ -64,7 +65,7 @@ describe('src/components/views/AuthView', () => {
       />
     );
     expect(screen.getByText('ABCD-1234')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Open Masih Awam Nexus/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Open Nexus/i })).toHaveAttribute(
       'href',
       'https://masihawam.com/oidc/device?user_code=ABCD-1234'
     );
@@ -82,6 +83,6 @@ describe('src/components/views/AuthView', () => {
       />
     );
     expect(screen.getByText('Internal service error.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Starting Nexus sign-in/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Connecting to Nexus/i })).toBeDisabled();
   });
 });
