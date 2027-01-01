@@ -126,6 +126,7 @@ jobs:
           set -euo pipefail
           mkdir -p ops-bundle
           cp docker-compose.prod.yml .env.example docs/production-readiness-runbook.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ops-bundle/
+          node scripts/generate-third-party-notices.mjs --target app --out ops-bundle/THIRD_PARTY_NOTICES_APP.txt
           node -e '
             const fs = require("node:fs");
             const owner = (process.env.GITHUB_REPOSITORY_OWNER || "masih-awam").toLowerCase();

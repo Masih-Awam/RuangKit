@@ -31,6 +31,8 @@
     "test:scripts": "node --test scripts/test/*.test.mjs",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "affected": "node scripts/affected.mjs",
+    "generate:notices:app": "node scripts/generate-third-party-notices.mjs --target app --out THIRD_PARTY_NOTICES_APP.txt",
+    "generate:notices:core": "node scripts/generate-third-party-notices.mjs --target core --out THIRD_PARTY_NOTICES_CORE.txt",
     "test:mosquitto": "node scripts/mosquitto-runtime-test.mjs",
     "test:homeassistant": "node scripts/home-assistant-runtime-test.mjs",
     "test:resource-sim": "node scripts/resource-simulation.mjs"

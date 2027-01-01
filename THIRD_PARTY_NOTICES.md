@@ -26,10 +26,12 @@ Declared in `package-lock.json` (audited after removing non-OSI `agentation`):
   not shipped in the `ruangkit-server` production runtime image after
   `npm prune --omit=dev`).
 
-For full per-package license texts and copyright notices in installed npm
-dependencies, inspect `node_modules/<package>/LICENSE*` in source builds.
-The `ruangkit-server` container image includes `LICENSE`, `NOTICE`, and this
-file in `/app/`.
+For full verbatim upstream license and copyright texts for every shipped npm
+dependency in `ruangkit-server` and `@ruangkit/web`, see
+`THIRD_PARTY_NOTICES_APP.txt`, which is reproducibly generated during build and
+release packaging via `scripts/generate-third-party-notices.mjs --target app`
+and included in `/app/` of the `ruangkit-server` container image and in the
+App ops bundle.
 
 ## 3. Rust Cargo Workspace (`ruangkit-core`)
 
@@ -44,7 +46,10 @@ Declared in `ruangkit-core/Cargo.lock` (424 resolved packages):
 
 Every Core release archive (`release-core.yml`), Debian package
 (`/usr/share/doc/ruangkit-core/`), and `ruangkit-server` container image
-includes `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
+includes `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, and the generated
+per-package attribution bundle (`THIRD_PARTY_NOTICES_CORE.txt` for Core
+releases/packages; `THIRD_PARTY_NOTICES_APP.txt` for App image/ops bundles),
+reproducibly generated via `scripts/generate-third-party-notices.mjs`.
 
 ## 4. Container Base Images & Optional Sidecars
 

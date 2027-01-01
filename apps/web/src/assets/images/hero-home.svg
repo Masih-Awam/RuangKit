@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 896" width="1200" height="896" role="img" aria-label="RuangKit smart home architectural illustration">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3A2F"/>
+      <stop offset="55%" stop-color="#2F5B16"/>
+      <stop offset="100%" stop-color="#65A30D"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#D9F99D" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#D9F99D" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="896" fill="url(#sky)"/>
+  <circle cx="940" cy="210" r="220" fill="url(#glow)"/>
+  <path d="M120 620 L480 340 L840 620 V820 H120 Z" fill="#132A1F" opacity="0.65"/>
+  <path d="M420 620 L760 360 L1100 620 V820 H420 Z" fill="#0F2319" opacity="0.8"/>
+  <rect x="240" y="540" width="160" height="140" rx="12" fill="#84CC16" opacity="0.25"/>
+  <rect x="700" y="520" width="220" height="160" rx="14" fill="#BEF264" opacity="0.22"/>
+  <circle cx="480" cy="480" r="28" fill="#BEF264" opacity="0.5"/>
+  <circle cx="760" cy="470" r="24" fill="#D9F99D" opacity="0.55"/>
+</svg>

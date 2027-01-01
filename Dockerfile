@@ -15,10 +15,12 @@ COPY packages/contracts/src ./packages/contracts/src
 COPY apps/server/src ./apps/server/src
 COPY apps/web/index.html apps/web/vite.config.ts ./apps/web/
 COPY apps/web/src ./apps/web/src
+COPY scripts/generate-third-party-notices.mjs ./scripts/
 
 RUN npm run build:contracts \
   && npm run build -w @ruangkit/web \
   && npx tsc --project apps/server/tsconfig.json --noEmit false --emitDeclarationOnly false --rewriteRelativeImportExtensions true --outDir apps/server/dist \
+  && node scripts/generate-third-party-notices.mjs --target app --out /app/THIRD_PARTY_NOTICES_APP.txt \
   && npm prune --omit=dev
 
 FROM ${NODE_IMAGE} AS runtime
@@ -43,6 +45,7 @@ COPY --from=builder --chown=node:node /app/apps/web/dist ./apps/web/dist
 COPY --from=builder --chown=node:node /app/apps/server/package.json ./apps/server/package.json
 COPY --from=builder --chown=node:node /app/apps/server/dist ./apps/server/dist
 COPY --chown=node:node LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
+COPY --from=builder --chown=node:node /app/THIRD_PARTY_NOTICES_APP.txt ./THIRD_PARTY_NOTICES_APP.txt
 COPY --chown=node:node scripts/pg-backup.mjs scripts/migrate-sqlite-to-pg.mjs ./scripts/
 
 USER node
