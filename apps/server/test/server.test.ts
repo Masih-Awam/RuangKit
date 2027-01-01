@@ -8,7 +8,11 @@ import { AppError } from '../src/domain/errors.ts';
 import { createTraceparent } from '@ruangkit/contracts';
 import { GcsInstallerPublisher } from '../src/features/installer/GcsInstallerPublisher.ts';
 import { CoreInstallerService } from '../src/features/installer/CoreInstallerService.ts';
+import { PostgresDatabase } from '../src/infrastructure/PostgresDatabase.ts';
+import { resolvePostgresConfig } from '../src/infrastructure/PostgresConfig.ts';
 import { startServer } from '../src/server.ts';
+
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
 
 async function allocateFreePort(): Promise<number> {
   const probe = net.createServer();
@@ -21,16 +25,33 @@ async function allocateFreePort(): Promise<number> {
   return address.port;
 }
 
-describe('server.ts', () => {
+describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
   const origEnv = { ...process.env };
   const cleanups: Array<() => Promise<void>> = [];
 
+  async function resetTestDatabase() {
+    if (!TEST_DATABASE_URL) return;
+    const db = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
+    try {
+      await db.query(
+        `DO $$ DECLARE r RECORD; BEGIN
+           FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('users','sessions','refresh_tokens','workspaces','core_nodes','cloud_mqtt_config','core_logs','trace_errors','jwks_keys','dashboard_history_sources','activity_history','energy_history','sensor_history_hourly')) LOOP
+             EXECUTE 'TRUNCATE TABLE ' || quote_ident(r.tablename) || ' CASCADE';
+           END LOOP;
+         END $$;`
+      );
+    } finally {
+      await db.close();
+    }
+  }
+
   async function bootTestServer(nodeEnv: 'production' | 'development') {
+    await resetTestDatabase();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-srv-'));
     const port = await allocateFreePort();
     process.env.NODE_ENV = nodeEnv;
     process.env.PORT = String(port);
-    process.env.RUANGKIT_DB_PATH = ':memory:';
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
     process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 7).toString('base64');
     process.env.GCS_USE_ADC = 'false';
     if (nodeEnv === 'production') {
@@ -64,12 +85,8 @@ describe('server.ts', () => {
 
     cleanups.push(async () => {
       srv.shutdown();
-      await new Promise((r) => setTimeout(r, 60));
-      try {
-        srv.db.close();
-      } catch {
-        // already closed
-      }
+      await new Promise((r) => setTimeout(r, 80));
+      await srv.db.close().catch(() => {});
       fs.rmSync(tmpDir, { recursive: true, force: true });
       exitSpy.mockRestore();
     });
@@ -381,7 +398,7 @@ describe('server.ts', () => {
     await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [memberRow.id]);
     await srv.db.query(
       `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
-       VALUES ('c1', $1, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026', '2026')`,
+       VALUES ('c1', $1, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
       [memberRow.id]
     );
     expect(
@@ -434,13 +451,8 @@ describe('server.ts', () => {
       })),
     };
     vi.spyOn(srv.coreRegistry, 'getClient').mockReturnValue(mockCoreClient as never);
-    expect(
-      (
-        await fetch(`${baseUrl}/api/cores/c1/db?table=users&limit=10`, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
-      ).status
-    ).toBe(200);
+    vi.spyOn(srv.coreRegistry, 'getOwnerId').mockImplementation((coreId) => (coreId === 'c1' ? memberRow.id : undefined));
+    expect((await fetch(`${baseUrl}/api/cores/c1/db?table=users&limit=10`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
     mockCoreClient.inspectDatabase.mockRejectedValueOnce(new AppError(400, 'Bad', 'bad table', 'bad-table'));
     expect(
       (await fetch(`${baseUrl}/api/cores/c1/db`, { headers: { Authorization: `Bearer ${token}` } })).status
@@ -647,20 +659,17 @@ describe('server.ts', () => {
     expect(lastStatus).toBe(429);
   });
 
-  it('persists and recovers local SQLite data across server restarts without GCS database configuration', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-local-persist-'));
-    const originalCwd = process.cwd();
+  it('persists and recovers PostgreSQL data across server restarts', async () => {
+    await resetTestDatabase();
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never);
     vi.spyOn(console, 'log').mockImplementation(() => {});
 
     process.env.NODE_ENV = 'production';
-    process.env.RUANGKIT_DB_PATH = 'data/local.db';
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
     process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 9).toString('base64');
     process.env.PUBLIC_BASE_URL = 'https://ruangkit.test';
     process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
     process.env.GCS_USE_ADC = 'false';
-    delete process.env.GCS_SQLITE_BUCKET;
-    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
     delete process.env.CLOUD_MQTT_URL;
 
     const waitListening = (server: http.Server) =>
@@ -671,7 +680,6 @@ describe('server.ts', () => {
       });
     let srv: Awaited<ReturnType<typeof startServer>> | undefined;
     try {
-      process.chdir(tmpDir);
       process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
       await waitListening(srv.httpServer);
@@ -683,14 +691,9 @@ describe('server.ts', () => {
       });
       expect(registration.status).toBe(201);
       srv.shutdown();
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await srv.db.close().catch(() => {});
       srv = undefined;
-
-      const dbFile = path.join(tmpDir, 'data', 'local.db');
-      expect(fs.existsSync(dbFile)).toBe(true);
-      if (process.platform !== 'win32') {
-        expect(fs.statSync(dbFile).mode & 0o777).toBe(0o600);
-      }
 
       process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
@@ -706,7 +709,8 @@ describe('server.ts', () => {
       expect(loginBody.user.email).toBe('local@ruangkit.test');
       expect(loginBody.state.profile.email).toBe('local@ruangkit.test');
       srv.shutdown();
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await srv.db.close().catch(() => {});
       expect(exitSpy).toHaveBeenCalled();
       srv = undefined;
     } finally {
@@ -717,14 +721,8 @@ describe('server.ts', () => {
         } catch {
           // ignore cleanup shutdown failure
         }
-        try {
-          srv.db.close();
-        } catch {
-          // already closed
-        }
+        await srv.db.close().catch(() => {});
       }
-      process.chdir(originalCwd);
-      fs.rmSync(tmpDir, { recursive: true, force: true });
       exitSpy.mockRestore();
     }
   }, 25_000);
@@ -736,18 +734,20 @@ describe('server.ts', () => {
   });
 
   it('auto-starts when imported outside Vitest environment', async () => {
+    await resetTestDatabase();
     const origVitest = process.env.VITEST;
     const origPublicBaseUrl = process.env.PUBLIC_BASE_URL;
     const origAllowedOrigins = process.env.ALLOWED_ORIGINS;
     const origSecretKey = process.env.RUANGKIT_SECRET_KEY;
     const origGcsUseAdc = process.env.GCS_USE_ADC;
+    const origDatabaseUrl = process.env.DATABASE_URL;
     process.env.NODE_ENV = 'production';
     process.env.PUBLIC_BASE_URL = 'https://ruangkit.test';
     process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
     process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 7).toString('base64');
     process.env.GCS_USE_ADC = 'false';
     process.env.PORT = String(await allocateFreePort());
-    process.env.RUANGKIT_DB_PATH = ':memory:';
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
     delete process.env.CLOUD_MQTT_URL;
 
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -776,17 +776,14 @@ describe('server.ts', () => {
       });
       expect(autoServer?.listening).toBe(true);
     } finally {
-      if (origVitest !== undefined) {
-        process.env.VITEST = origVitest;
-      }
-      if (origPublicBaseUrl === undefined) delete process.env.PUBLIC_BASE_URL;
-      else process.env.PUBLIC_BASE_URL = origPublicBaseUrl;
-      if (origAllowedOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
-      else process.env.ALLOWED_ORIGINS = origAllowedOrigins;
-      if (origSecretKey === undefined) delete process.env.RUANGKIT_SECRET_KEY;
-      else process.env.RUANGKIT_SECRET_KEY = origSecretKey;
-      if (origGcsUseAdc === undefined) delete process.env.GCS_USE_ADC;
-      else process.env.GCS_USE_ADC = origGcsUseAdc;
+      const restore = (k: string, v: string | undefined) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+      restore('VITEST', origVitest);
+      restore('PUBLIC_BASE_URL', origPublicBaseUrl);
+      restore('ALLOWED_ORIGINS', origAllowedOrigins);
+      restore('SECRET_KEY', origSecretKey);
+      restore('RUANGKIT_SECRET_KEY', origSecretKey);
+      restore('GCS_USE_ADC', origGcsUseAdc);
+      restore('DATABASE_URL', origDatabaseUrl);
       createServerSpy.mockRestore();
       autoServer?.closeAllConnections?.();
       await new Promise<void>((resolve) => {

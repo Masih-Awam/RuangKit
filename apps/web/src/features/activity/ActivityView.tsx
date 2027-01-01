@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Filter, Search } from 'lucide-react';
-import { createTraceparent, extractTraceId, formatIsoDate, formatIsoTime } from '@ruangkit/contracts';
+import { createTraceparent, extractTraceId, formatIsoDate, formatIsoTime, type HistoryActivityResponse } from '@ruangkit/contracts';
 import { ActivityBadgeTone, AppState } from '@ruangkit/contracts';
 import { filterActivityLogs, formatCsvLogs } from '../../shared/utils/iotHelpers.ts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
@@ -26,48 +26,67 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
   const [sourceFilter, setSourceFilter] = useState('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [persistedLogs, setPersistedLogs] = useState<AppState['activityLogs'] | null>(null);
+  const [persistedPage, setPersistedPage] = useState<HistoryActivityResponse | null>(null);
+  const [serverPage, setServerPage] = useState(1);
+  const [serverPageSize, setServerPageSize] = useState<number>(8);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const seqRef = useRef(0);
 
-  useEffect(() => {
-    if (!token || (!fromDate && !toDate)) {
-      setPersistedLogs(null);
-      return;
-    }
-    const seq = ++seqRef.current;
-    const controller = new AbortController();
-    const params = new URLSearchParams({ page: '1', pageSize: '100' });
+  const buildActivityParams = (page: number, pageSize: number) => {
+    const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (fromDate) params.set('from', new Date(`${fromDate}T00:00:00`).toISOString());
     if (toDate) params.set('to', new Date(`${toDate}T23:59:59.999`).toISOString());
     if (sourceFilter !== 'all') params.set('source', sourceFilter);
     if (query.trim()) params.set('search', query.trim());
+    return params;
+  };
+
+  useEffect(() => {
+    if (!token) {
+      setPersistedPage(null);
+      setLoading(false);
+      return;
+    }
+    const seq = ++seqRef.current;
+    const controller = new AbortController();
+    const params = buildActivityParams(serverPage, serverPageSize);
+    setLoading(true);
+    setError(null);
     fetch(`/api/v1/history/activity?${params.toString()}`, {
       signal: controller.signal,
       headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
     })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as { items: AppState['activityLogs'] };
+        return (await res.json()) as HistoryActivityResponse;
       })
       .then((data) => {
-        if (seqRef.current === seq) setPersistedLogs(data.items);
+        if (seqRef.current === seq) {
+          setPersistedPage(data);
+          setLoading(false);
+        }
       })
-      .catch(() => {
-        if (!controller.signal.aborted && seqRef.current === seq) setPersistedLogs(null);
+      .catch((err) => {
+        if (controller.signal.aborted || seqRef.current !== seq) return;
+        setPersistedPage(null);
+        setError(err instanceof Error ? err.message : 'Failed to load activity history');
+        setLoading(false);
       });
     return () => controller.abort();
-  }, [fromDate, toDate, sourceFilter, query, token]);
+  }, [fromDate, toDate, sourceFilter, query, token, serverPage, serverPageSize, retryNonce]);
 
   const filteredLogs = useMemo(
-    () => filterActivityLogs(persistedLogs ?? state.activityLogs, query, sourceFilter),
-    [persistedLogs, state.activityLogs, query, sourceFilter]
+    () => (token ? (persistedPage?.items ?? []) : filterActivityLogs(state.activityLogs, query, sourceFilter)),
+    [token, persistedPage, state.activityLogs, query, sourceFilter]
   );
   const pagination = usePagination({
-    totalItems: filteredLogs.length,
+    totalItems: token ? (persistedPage?.total ?? 0) : filteredLogs.length,
     initialPageSize: 8,
     pageSizeOptions: ACTIVITY_PAGE_SIZES,
   });
-  const pageLogs = pagination.slicePage(filteredLogs);
+  const pageLogs = token ? filteredLogs : pagination.slicePage(filteredLogs);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -77,8 +96,26 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
     revokeTimersRef.current.clear();
   }, []);
 
-  const handleDownloadCsv = () => {
-    const csv = formatCsvLogs(filteredLogs);
+  const handleDownloadCsv = async () => {
+    let exportItems = filteredLogs;
+    if (token) {
+      const collected: AppState['activityLogs'] = [];
+      let page = 1;
+      const pageSize = 1000;
+      while (page <= 10) {
+        const params = buildActivityParams(page, pageSize);
+        const res = await fetch(`/api/v1/history/activity?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+        });
+        if (!res.ok) break;
+        const data = (await res.json()) as HistoryActivityResponse;
+        collected.push(...data.items);
+        if (collected.length >= data.total || data.items.length < pageSize) break;
+        page += 1;
+      }
+      exportItems = collected;
+    }
+    const csv = formatCsvLogs(exportItems);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -106,6 +143,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
+              setServerPage(1);
               pagination.resetPage();
             }}
             placeholder="Search..."
@@ -122,6 +160,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
               value={sourceFilter}
               onChange={(e) => {
                 setSourceFilter(e.target.value);
+                setServerPage(1);
                 pagination.resetPage();
               }}
               className="text-xs font-medium text-ink bg-transparent"
@@ -139,6 +178,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
             value={fromDate}
             onChange={(e) => {
               setFromDate(e.target.value);
+              setServerPage(1);
               pagination.resetPage();
             }}
             aria-label="From date"
@@ -149,6 +189,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
             value={toDate}
             onChange={(e) => {
               setToDate(e.target.value);
+              setServerPage(1);
               pagination.resetPage();
             }}
             aria-label="To date"
@@ -166,6 +207,15 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
       </div>
 
       <div className="rk-card overflow-hidden">
+        {loading && <div className="px-5 pt-3 text-xs text-ink-muted">Loading…</div>}
+        {error && (
+          <div className="px-5 pt-3 text-xs text-error flex items-center gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => setRetryNonce((n) => n + 1)} className="underline font-semibold">
+              Retry
+            </button>
+          </div>
+        )}
         <div className="md:hidden divide-y divide-border">
           {pageLogs.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-ink-muted">
@@ -262,18 +312,29 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
 
         <div className="border-t border-border px-5 py-3 space-y-1.5 text-xs text-ink-muted">
           <Pagination
-            page={pagination.page}
-            pageCount={pagination.pageCount}
-            pageSize={pagination.pageSize}
-            totalItems={filteredLogs.length}
+            page={token ? serverPage : pagination.page}
+            pageCount={token ? Math.max(1, Math.ceil((persistedPage?.total ?? 0) / serverPageSize)) : pagination.pageCount}
+            pageSize={token ? serverPageSize : pagination.pageSize}
+            totalItems={token ? (persistedPage?.total ?? 0) : filteredLogs.length}
             pageSizeOptions={ACTIVITY_PAGE_SIZES}
-            onPageChange={pagination.setPage}
-            onPageSizeChange={pagination.setPageSize}
+            onPageChange={(p) => {
+              if (token) setServerPage(p);
+              else pagination.setPage(p);
+            }}
+            onPageSizeChange={(s) => {
+              if (token) {
+                setServerPageSize(s);
+                setServerPage(1);
+              } else {
+                pagination.setPageSize(s);
+              }
+            }}
             hideWhenSinglePage={false}
           />
           <p className="text-[10px] text-ink-muted">
-            Retained workspace cache (latest events, not full history). CSV export includes all
-            filtered cached records, not only this page.
+            {token
+              ? 'Persisted server history. CSV export fetches all matching filtered records.'
+              : 'Retained workspace cache (latest events, not full history). CSV export includes all filtered cached records, not only this page.'}
           </p>
         </div>
       </div>

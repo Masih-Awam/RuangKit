@@ -244,6 +244,7 @@ export async function startServer() {
   registerHistoryRoutes(app, {
     authenticateBearer: (token) => authUseCases.authenticateBearer(token),
     historyRepo,
+    workspaceRepo,
     traceLogger,
   });
 
@@ -292,16 +293,10 @@ export async function startServer() {
   });
 
   workspaceUseCases.startScheduler();
-
-  const retentionTimer = setInterval(() => {
-    void historyRepo.flushCompletedHours().catch((error) => {
-      console.error('History flush failed:', error);
-    });
-  }, 5 * 60 * 1000);
-  retentionTimer.unref?.();
+  historyRepo.startFlushTimer(60_000);
 
   const shutdown = () => {
-    clearInterval(retentionTimer);
+    historyRepo.shutdown();
     workspaceUseCases.stopScheduler();
     cloudMqttClient.close();
     webSocketGateway.close();

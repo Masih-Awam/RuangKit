@@ -14,6 +14,8 @@ import {
   type SkeletonVariant,
 } from '../shared/ui/Skeleton.tsx';
 import { useDashboardLayout } from '../features/dashboard/useDashboardLayout.ts';
+import { deriveHistorySelectionFromVisibleCards } from '../features/dashboard/dashboardHistorySelection.ts';
+import { createTraceparent, type HistorySelectionResponse } from '@ruangkit/contracts';
 import { makeWidgetCardId, type DashboardCardId } from '../features/dashboard/dashboardLayoutModel.ts';
 import type { DashboardWidget } from '@ruangkit/contracts';
 const AuthView = lazy(() => import('../features/auth/AuthView.tsx').then((m) => ({ default: m.AuthView })));
@@ -83,24 +85,63 @@ export default function App() {
     actions,
   } = useRuangKitStore();
   const [dismissedFeedbackTrace, setDismissedFeedbackTrace] = useState<string | null>(null);
+  const historyRevisionRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (!token || !state) return;
-    const sources = state.widgets
-      .filter((w) => w.mcuId && w.virtualPin)
-      .map((w) => ({ targetType: 'virtualPin' as const, targetId: w.mcuId, property: w.virtualPin }));
+    if (!token) {
+      historyRevisionRef.current = undefined;
+      return;
+    }
     const controller = new AbortController();
     void fetch('/api/v1/history/selection', {
-      method: 'PUT',
       signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ sources }),
-    }).catch(() => undefined);
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as HistorySelectionResponse;
+        historyRevisionRef.current = data.revision;
+      })
+      .catch(() => undefined);
     return () => controller.abort();
-  }, [token, state?.widgets]);
+  }, [token]);
+
+  const commitHistorySelection = useCallback(
+    async (visibleCards: readonly DashboardCardId[]) => {
+      if (!token || !state) return { ok: true as const };
+      const sources = deriveHistorySelectionFromVisibleCards(visibleCards, state);
+      try {
+        const res = await fetch('/api/v1/history/selection', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            traceparent: createTraceparent(),
+          },
+          body: JSON.stringify({
+            sources,
+            ...(historyRevisionRef.current !== undefined ? { expectedRevision: historyRevisionRef.current } : {}),
+          }),
+        });
+        if (!res.ok) {
+          const problem = (await res.json().catch(() => null)) as { detail?: string; title?: string } | null;
+          return {
+            ok: false as const,
+            error: problem?.detail || problem?.title || `Failed to sync history selection (HTTP ${res.status}). Retry Save.`,
+          };
+        }
+        const data = (await res.json()) as HistorySelectionResponse;
+        historyRevisionRef.current = data.revision;
+        return { ok: true as const };
+      } catch (err) {
+        return {
+          ok: false as const,
+          error: err instanceof Error ? err.message : 'Failed to sync history selection. Retry Save.',
+        };
+      }
+    },
+    [token, state]
+  );
 
   const dashboardEntities = useMemo(
     () => ({
@@ -114,6 +155,7 @@ export default function App() {
     accountId: user?.id ?? '',
     homeId: state?.activeHomeId ?? '',
     entities: dashboardEntities,
+    onCommitVisibleCards: token ? commitHistorySelection : undefined,
   });
   const pendingWidgetBaselineRef = useRef<Set<string> | null>(null);
 
@@ -235,14 +277,14 @@ export default function App() {
     setCustomizeMode(true);
   }, [dashboardLayout.beginEdit]);
 
-  const handleDoneDashboardEdit = useCallback(() => {
-    const result = dashboardLayout.saveEdit();
+  const handleDoneDashboardEdit = useCallback(async () => {
+    const result = await dashboardLayout.saveEditAndSync();
     if (result.ok) {
       setCustomizeMode(false);
     } else {
       notifyFormError('Dashboard not saved', result.error);
     }
-  }, [dashboardLayout.saveEdit, notifyFormError]);
+  }, [dashboardLayout.saveEditAndSync, notifyFormError]);
 
   const handleCancelDashboardEdit = useCallback(() => {
     dashboardLayout.cancelEdit();

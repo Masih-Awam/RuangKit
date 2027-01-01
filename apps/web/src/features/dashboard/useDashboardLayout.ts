@@ -53,6 +53,7 @@ export interface UseDashboardLayoutOptions {
   accountId: string;
   homeId: string;
   entities?: DashboardEntities;
+  onCommitVisibleCards?: (visibleCards: readonly DashboardCardId[]) => Promise<SaveDashboardResult>;
 }
 
 export type SetHeroImageResult = { ok: true } | { ok: false; error: string };
@@ -89,7 +90,7 @@ function preferencesEqual(a: DashboardPreferences, b: DashboardPreferences): boo
   );
 }
 
-export function useDashboardLayout({ accountId, homeId, entities }: UseDashboardLayoutOptions) {
+export function useDashboardLayout({ accountId, homeId, entities, onCommitVisibleCards }: UseDashboardLayoutOptions) {
   const scope = useMemo<DashboardScope>(
     () => ({ accountId, homeId: homeId || 'default' }),
     [accountId, homeId]
@@ -167,6 +168,37 @@ export function useDashboardLayout({ accountId, homeId, entities }: UseDashboard
     setLegacyImportAvailable(false);
     return { ok: true };
   }, [draft, entities, pendingLegacyImport, scope]);
+
+  const saveEditAndSync = useCallback(async (): Promise<SaveDashboardResult> => {
+    if (!draft) return { ok: true };
+    setSaveError(null);
+    const toSave = reconcilePreferencesWithEntities(draft, entities).preferences;
+    const prevCards = reconciledCommitted.visibleCards;
+    const cardsChanged =
+      toSave.visibleCards.length !== prevCards.length ||
+      toSave.visibleCards.some((id, idx) => id !== prevCards[idx]);
+
+    if (onCommitVisibleCards && (cardsChanged || pendingLegacyImport)) {
+      const syncResult = await onCommitVisibleCards(toSave.visibleCards);
+      if (!syncResult.ok) {
+        setSaveError(syncResult.error);
+        return syncResult;
+      }
+    }
+
+    const result = saveDashboardPreferences(scope, toSave, undefined, {
+      consumeLegacy: pendingLegacyImport,
+    });
+    if (!result.ok) {
+      setSaveError(result.error);
+      return { ok: false, error: result.error };
+    }
+    setCommitted(result.preferences);
+    setDraft(null);
+    setPendingLegacyImport(false);
+    setLegacyImportAvailable(false);
+    return { ok: true };
+  }, [draft, entities, onCommitVisibleCards, pendingLegacyImport, reconciledCommitted.visibleCards, scope]);
 
   const updateDraft = useCallback(
     (updater: (current: DashboardPreferences) => DashboardPreferences) => {
@@ -352,6 +384,7 @@ export function useDashboardLayout({ accountId, homeId, entities }: UseDashboard
     beginEdit,
     cancelEdit,
     saveEdit,
+    saveEditAndSync,
     hideCard,
     showCard,
     resetLayout,
