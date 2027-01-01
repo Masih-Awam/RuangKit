@@ -69,7 +69,7 @@ import {
   readTuyaJournalUpdates,
 } from '../devices/TuyaCommandReconciler.ts';
 import { applyCommandFeedback } from '../../domain/commandFeedback.ts';
-import type { SqliteHistoryRepository } from '../../infrastructure/SqliteHistoryRepository.ts';
+import { extractObservedHistorySamples, recordTopActivityIfNew } from '../../domain/historyObservationExtractor.ts';
 import {
   MAX_CLOUD_TELEMETRY_PACKETS,
   capWorkspaceCollections,
@@ -88,17 +88,17 @@ export class WorkspaceRuntimeUseCases {
   readonly automationCooldowns = new Map<string, number>();
   readonly automation: AutomationRuntimeBridge;
   private readonly tuyaReconcileKeys = new Set<string>();
+  private stopped = false;
 
   constructor(
     workspaceRepo: IWorkspaceRepository, userRepo: IUserRepository,
-    coreRegistry: ICoreRegistry, cloudMqttBridge?: ICloudMqttBridge, historyRepo?: IHistoryRepository
+    coreRegistry: ICoreRegistry, cloudMqttBridge?: ICloudMqttBridge, readonly historyRepo?: IHistoryRepository
   ) {
     this.workspaceRepo = {
       get: (userId) => workspaceRepo.get(userId),
       set: async (userId, state) => {
         const capped = capWorkspaceCollections(state);
         await workspaceRepo.set(userId, capped);
-        historyRepo?.recordWorkspaceSnapshot?.(userId, capped);
       },
       entries: () => workspaceRepo.entries(),
     };
@@ -154,6 +154,7 @@ export class WorkspaceRuntimeUseCases {
   private readonly pendingTuyaTimers = new Set<ReturnType<typeof setTimeout>>();
 
   shutdownAutomationRuntime(): void {
+    this.stopped = true;
     this.scheduler.stop();
     this.automationCooldowns.clear();
     for (const timer of this.pendingTuyaTimers) {
@@ -212,7 +213,17 @@ export class WorkspaceRuntimeUseCases {
     userId: string, before: AppState, after: AppState, traceparent: string,
     observedAtIso?: string, coreId?: string, scope?: ObservedSourceScope
   ): Promise<AppState> {
-    return this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId, scope);
+    if (this.historyRepo?.recordObservedSamples) {
+      const samples = extractObservedHistorySamples(after, observedAtIso ?? '', coreId, scope);
+      if (samples.length > 0) {
+        await this.historyRepo.recordObservedSamples(userId, samples).catch((err) => {
+          console.error('History observation recording failed:', err instanceof Error ? err.message : String(err));
+        });
+      }
+    }
+    const next = await this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId, scope);
+    recordTopActivityIfNew(this.historyRepo, userId, after.activityLogs[0]?.id, next.activityLogs[0]);
+    return next;
   }
 
   async runAutomationActions(
@@ -700,60 +711,45 @@ export class WorkspaceRuntimeUseCases {
     }
   }
 
-  async dispatchDeviceSwitch(
-    core: IRuangKitCoreClient,
-    dev: Device,
-    nextOn: boolean,
-    traceparent: string
-  ): Promise<TuyaControlOutcome | null> {
+  async dispatchDeviceSwitch(core: IRuangKitCoreClient, dev: Device, nextOn: boolean, traceparent: string): Promise<TuyaControlOutcome | null> {
     const command = resolvePowerCommand(dev);
     requireCommandCore(dev, core);
-    if (command.kind === 'tuya') {
-      return sendTuyaSwitchControl(core, dev, nextOn, traceparent);
-    }
+    if (command.kind === 'tuya') return sendTuyaSwitchControl(core, dev, nextOn, traceparent);
     await publishPowerCommand(core, command, nextOn, traceparent);
     return null;
   }
 
   /** Broker PubAck is transport acceptance, not device execution; reported state stays authoritative. */
-  applyDevicePower(
-    state: AppState,
-    _dev: Device,
-    _isOn: boolean,
-    _source: string,
-    _traceparent: string
-  ): AppState {
+  applyDevicePower(state: AppState, _dev: Device, _isOn: boolean, _source: string, _traceparent: string): AppState {
     return state;
   }
 
   async schedulePendingTuyaReconciliation(userId: string): Promise<void> {
+    if (this.stopped) return;
     const state = await this.workspaceRepo.get(userId);
-    if (!state) return;
+    if (!state || this.stopped) return;
     const delays = [750, 2_500, 6_000, 15_000, 30_000];
     for (const pending of listPendingTuyaCommands(state)) {
       const key = `${userId}:${pending.coreId}:${pending.commandId}`;
       if (this.tuyaReconcileKeys.has(key)) continue;
       this.tuyaReconcileKeys.add(key);
       const schedule = (index: number) => {
+        if (this.stopped) { this.tuyaReconcileKeys.delete(key); return; }
         const timer = setTimeout(async () => {
           this.pendingTuyaTimers.delete(timer);
+          if (this.stopped) { this.tuyaReconcileKeys.delete(key); return; }
           try {
             const current = await this.workspaceRepo.get(userId);
+            if (this.stopped) { this.tuyaReconcileKeys.delete(key); return; }
             const stillPending = Boolean(current && listPendingTuyaCommands(current, pending.coreId)
               .some((entry) => entry.commandId === pending.commandId));
-            if (!stillPending) {
-              this.tuyaReconcileKeys.delete(key);
-              return;
-            }
+            if (!stillPending) { this.tuyaReconcileKeys.delete(key); return; }
             await this.reconcilePendingTuyaCommands(userId, pending.coreId);
           } catch {
             // Bounded best-effort reconciliation; never emit unhandled rejection.
           }
-          if (index + 1 < delays.length) {
-            schedule(index + 1);
-          } else {
-            this.tuyaReconcileKeys.delete(key);
-          }
+          if (!this.stopped && index + 1 < delays.length) schedule(index + 1);
+          else this.tuyaReconcileKeys.delete(key);
         }, delays[index]);
         this.pendingTuyaTimers.add(timer);
         timer.unref?.();
@@ -793,12 +789,8 @@ export class WorkspaceRuntimeUseCases {
   }
 
   executeAutomationRule(
-    userId: string,
-    state: AppState,
-    rule: AutomationRule,
-    traceparent: string,
-    manual = true,
-    context: AutomationExecutionContext = this.automationContext
+    userId: string, state: AppState, rule: AutomationRule, traceparent: string,
+    manual = true, context: AutomationExecutionContext = this.automationContext
   ): Promise<{ state: AppState; outcome: ActionOutcome }> {
     return this.automation.executeRule(userId, state, rule, traceparent, manual, context);
   }

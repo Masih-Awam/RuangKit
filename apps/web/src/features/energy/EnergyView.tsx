@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Gauge, Zap } from 'lucide-react';
-import { AppState, createTraceparent } from '@ruangkit/contracts';
+import { AppState, createTraceparent, type HistoryEnergyResponse } from '@ruangkit/contracts';
 import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../shared/utils/iotHelpers.ts';
 
 interface EnergyViewProps {
@@ -9,15 +9,6 @@ interface EnergyViewProps {
 }
 
 type EnergyPreset = 'today' | '7d' | '30d';
-
-interface HistoryEnergyResponse {
-  from: string;
-  to: string;
-  bucket: 'hour' | 'day';
-  meters: Array<{ deviceId: string; deviceName: string }>;
-  summary: { avgWatt: number; peakWatt: number; totalKwh: number };
-  series: Array<{ bucketKey: string; timestamp: string; avgWatt: number; peakWatt: number; kwh: number; sampleCount: number }>;
-}
 
 function presetRange(preset: EnergyPreset): { from: string; to: string; bucket: 'hour' | 'day' } {
   const now = new Date();
@@ -38,6 +29,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
   const [history, setHistory] = useState<HistoryEnergyResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const seqRef = useRef(0);
 
   const series = state.energySeries;
@@ -74,11 +66,12 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
       })
       .catch((err) => {
         if (controller.signal.aborted || seqRef.current !== seq) return;
+        setHistory(null);
         setError(err instanceof Error ? err.message : 'Failed to load energy history');
         setLoading(false);
       });
     return () => controller.abort();
-  }, [preset, selectedMeter, token]);
+  }, [preset, selectedMeter, token, retryNonce]);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -89,11 +82,29 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
   }, []);
 
   const displaySeries = history
-    ? history.series.map((p) => ({ label: p.bucketKey, kwh: p.kwh, watt: p.avgWatt, maxKwh: Math.max(0.1, ...history.series.map((x) => x.kwh)) }))
-    : (error ? [] : series);
+    ? history.series.map((p) => {
+        const localLabel = p.timestamp
+          ? new Date(p.timestamp).toLocaleString([], preset === 'today' ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric' })
+          : p.bucketKey;
+        const maxKwh = Math.max(0.1, ...history.series.map((x) => x.kwhDelta ?? 0));
+        return { label: localLabel, timestamp: p.timestamp, sourceKey: p.sourceKey, kwh: p.kwhDelta, watt: p.avgWatt, minWatt: p.minWatt, maxWatt: p.maxWatt, hasReset: p.hasReset, hasGap: p.hasGap, maxKwh };
+      })
+    : (token || error ? [] : series.map((p) => ({ label: p.label, timestamp: p.label, sourceKey: 'live', kwh: p.kwh as number | null, watt: p.watt as number | null, minWatt: null as number | null, maxWatt: null as number | null, hasReset: false, hasGap: false, maxKwh: p.maxKwh })));
 
   const handleExport = () => {
-    const csv = serializeCsvRows([['Timestamp', 'kWh', 'Watt'], ...displaySeries.map((p) => [p.label, p.kwh, p.watt])]);
+    const csv = serializeCsvRows([
+      ['Timestamp', 'Source', 'kWh Delta', 'Avg Watt', 'Min Watt', 'Max Watt', 'Reset', 'Gap'],
+      ...displaySeries.map((p) => [
+        p.timestamp,
+        p.sourceKey,
+        p.kwh === null ? '' : p.kwh,
+        p.watt === null ? '' : p.watt,
+        p.minWatt === null ? '' : p.minWatt,
+        p.maxWatt === null ? '' : p.maxWatt,
+        p.hasReset ? 'yes' : 'no',
+        p.hasGap ? 'yes' : 'no',
+      ]),
+    ]);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -173,7 +184,9 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
           <div>
             <div className="text-xs text-ink-muted">{history ? 'Period Consumption' : 'Total Energy'}</div>
             <div className="text-lg font-bold text-ink tabular-nums">
-              {history ? history.summary.totalKwh : summary.latestKwh} kWh
+              {history
+                ? (history.summary.totalKwh !== null ? `${history.summary.totalKwh.toFixed(2)} kWh` : '—')
+                : `${summary.latestKwh} kWh`}
             </div>
           </div>
         </div>
@@ -198,28 +211,43 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
             Telemetry Samples
           </h2>
           {loading && <div className="text-xs text-ink-muted mb-2">Loading…</div>}
-          {error && <div className="text-xs text-error mb-2">{error}</div>}
+          {error && (
+            <div className="text-xs text-error mb-2 flex items-center gap-2">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="underline font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {displaySeries.length === 0 ? (
             <div className="h-44 flex items-center justify-center text-xs text-ink-muted">
-              Waiting for meter packets...
+              {token ? 'No persisted energy history for this range.' : 'Waiting for meter packets...'}
             </div>
           ) : (
             <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-44 pt-4">
               {displaySeries.map((pt, idx) => {
-                const pct = pt.kwh <= 0 ? 0 : Math.min(100, (pt.kwh / Math.max(0.001, pt.maxKwh)) * 100);
-                const isPeak = pct >= 80;
+                const kwhVal = pt.kwh ?? 0;
+                const wattVal = pt.watt ?? 0;
+                const metricPct = pt.kwh !== null
+                  ? (kwhVal <= 0 ? 0 : Math.min(100, (kwhVal / Math.max(0.001, pt.maxKwh)) * 100))
+                  : (wattVal <= 0 ? 0 : Math.min(100, (wattVal / Math.max(1, history?.summary.peakWatt ?? wattVal)) * 100));
+                const isPeak = metricPct >= 80;
                 return (
                   <div key={`${pt.label}-${idx}`} className="flex flex-col items-center h-full justify-end">
                     <div className="w-full max-w-[28px] h-32 rounded-xl bg-secondary flex items-end p-0.5">
                       <div
-                        style={{ height: `${pct}%` }}
+                        style={{ height: `${metricPct}%` }}
                         className={`w-full rounded-[10px] ${
                           isPeak ? 'bg-error' : 'bg-accent'
                         }`}
                       />
                     </div>
                     <span className="text-[9px] text-ink-muted mt-1.5 font-mono truncate max-w-full">
-                      {pt.label.slice(0, 5)}
+                      {pt.label.slice(0, 6)}
                     </span>
                   </div>
                 );

@@ -61,6 +61,7 @@ async function main() {
       'apps/server/test/infrastructure/PostgresDatabase.test.ts',
       'apps/server/test/infrastructure/PostgresRepositories.test.ts',
       'apps/server/test/infrastructure/PostgresHistoryRepository.test.ts',
+      'apps/server/test/server.test.ts',
     ],
     { TEST_DATABASE_URL: DB_URL }
   );

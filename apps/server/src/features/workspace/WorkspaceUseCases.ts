@@ -34,7 +34,6 @@ import type {
   TuyaLocalDataEvent,
 } from '../../domain/ports.ts';
 import { isValidCoreKey } from '../../infrastructure/envConfig.ts';
-import type { SqliteHistoryRepository } from '../../infrastructure/SqliteHistoryRepository.ts';
 import type {
   ActivityBadgeTone,
   ActivityLog,
@@ -51,6 +50,7 @@ import type {
 } from '@ruangkit/contracts';
 
 import { WorkspaceRuntimeUseCases } from './WorkspaceRuntimeUseCases.ts';
+import { extractObservedHistorySamples, recordTopActivityIfNew } from '../../domain/historyObservationExtractor.ts';
 import { getRoomName, makeLog } from './workspaceRuntime/helpers.ts';
 import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from '../settings/WorkspaceProfileCommands.ts';
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
@@ -149,9 +149,11 @@ export class WorkspaceUseCases {
     data: Record<string, unknown>,
     traceparent = createTraceparent()
   ): Promise<AppState> {
+    const prevTopLogId = (await this.runtime.workspaceRepo.get(userId))?.activityLogs[0]?.id;
     const state = await this.runtime.withUserMutation(userId, () =>
       this.executeCommandSerial(userId, action, data, traceparent)
     );
+    recordTopActivityIfNew(this.runtime.historyRepo, userId, prevTopLogId, state.activityLogs[0]);
     this.runtime.schedulePendingTuyaReconciliation(userId);
     return state;
   }
@@ -522,11 +524,19 @@ export class WorkspaceUseCases {
 
       case 'tuya:cloud:sync': {
         state = await syncWorkspaceTuyaCloud(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        if (this.runtime.historyRepo?.recordObservedSamples) {
+          const samples = extractObservedHistorySamples(state, '', requestedCoreId);
+          if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+        }
         break;
       }
 
       case 'tuya:cloud:refresh': {
         state = await refreshWorkspaceTuyaCloudDevice(state, userId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        if (this.runtime.historyRepo?.recordObservedSamples && typeof data.deviceId === 'string') {
+          const samples = extractObservedHistorySamples(state, '', requestedCoreId, { targetIds: new Set([data.deviceId]) });
+          if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+        }
         break;
       }
 

@@ -475,37 +475,54 @@ export interface IWorkspaceRepository {
   entries(): Promise<Array<{ userId: string; state: AppState }>>;
 }
 
+export interface ObservedHistorySample {
+  targetType: 'device' | 'virtualPin';
+  coreId: string;
+  adapterMode: string;
+  targetId: string;
+  propertyKey: string;
+  endpoint?: string;
+  value: number;
+  kwhCounter?: number;
+  observedAtIso: string;
+}
+
+export interface ActivityHistoryRecord {
+  bucketTimeIso: string;
+  ownerId: string;
+  eventId: string;
+  kind: string;
+  title: string;
+  detail: string;
+  outcome: string;
+  badgeTone?: import('@ruangkit/contracts').ActivityBadgeTone;
+  roomName?: string;
+  traceId?: string;
+  sourceId?: string;
+}
+
 export interface IHistoryRepository {
-  recordWorkspaceSnapshot?(userId: string, state: AppState): void;
-  flushCompletedHours?(): Promise<void>;
-  getDashboardHistorySources(ownerId: string): Promise<Array<{
-    sourceKey: string;
-    targetType: string;
-    coreId: string;
-    adapterMode: string;
-    targetId: string;
-    propertyKey: string;
-    endpoint: string;
-    unit: string;
-    kind: 'sensor' | 'energy';
-  }>>;
-  setDashboardHistorySources(ownerId: string, sources: Array<{
-    sourceKey: string;
-    targetType: string;
-    coreId: string;
-    adapterMode: string;
-    targetId: string;
-    propertyKey: string;
-    endpoint: string;
-    unit: string;
-    kind: 'sensor' | 'energy';
-  }>): Promise<void>;
+  recordObservedSamples?(ownerId: string, samples: readonly ObservedHistorySample[]): Promise<void>;
+  flushCompletedHours?(nowIso?: string): Promise<void>;
+  recordActivity?(entry: ActivityHistoryRecord): Promise<void>;
+  shutdown?(): void;
+  getDashboardHistorySources(ownerId: string): Promise<import('@ruangkit/contracts').DashboardHistorySourceDto[]>;
+  getDashboardHistorySelection?(ownerId: string): Promise<import('@ruangkit/contracts').HistorySelectionResponse>;
+  setDashboardHistorySources(
+    ownerId: string,
+    sources: import('@ruangkit/contracts').DashboardHistorySourceDto[],
+    expectedRevision?: number
+  ): Promise<import('@ruangkit/contracts').HistorySelectionResponse | void>;
   queryActivity(
     ownerId: string,
     opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number }
-  ): Promise<{ items: unknown[]; total: number; page: number; pageSize: number }>;
+  ): Promise<import('@ruangkit/contracts').HistoryActivityResponse>;
   queryEnergy(
     ownerId: string,
     opts: { from?: string; to?: string; sourceKey?: string; deviceId?: string; bucket?: 'hour' | 'day'; limit?: number }
-  ): Promise<unknown>;
+  ): Promise<import('@ruangkit/contracts').HistoryEnergyResponse>;
+  querySensor?(
+    ownerId: string,
+    opts: { from?: string; to?: string; sourceKey?: string; limit?: number }
+  ): Promise<import('@ruangkit/contracts').HistorySensorResponse>;
 }

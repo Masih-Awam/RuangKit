@@ -1,16 +1,24 @@
+import type {
+  ActivityLog,
+  DashboardHistorySourceDto,
+  HistoryActivityResponse,
+  HistoryEnergyMeterDto,
+  HistoryEnergyPointDto,
+  HistoryEnergyResponse,
+  HistorySelectionResponse,
+  HistorySensorPointDto,
+  HistorySensorResponse,
+} from '@ruangkit/contracts';
+import { AppError } from '../domain/errors.ts';
+import type {
+  ActivityHistoryRecord,
+  IHistoryRepository,
+  ObservedHistorySample,
+} from '../domain/ports.ts';
 import type { PostgresDatabase } from './PostgresDatabase.ts';
+import { aggregateEnergyPointsByDay, normalizeActivityTone } from './historyAggregation.ts';
 
-export interface DashboardHistorySource {
-  sourceKey: string;
-  targetType: string;
-  coreId: string;
-  adapterMode: string;
-  targetId: string;
-  propertyKey: string;
-  endpoint: string;
-  unit: string;
-  kind: 'sensor' | 'energy';
-}
+export type DashboardHistorySource = DashboardHistorySourceDto;
 
 export interface HourlySensorSample {
   bucketTimeIso: string;
@@ -40,16 +48,17 @@ export interface HourlyEnergySample {
   hasGap: boolean;
 }
 
-export interface ActivityRecord {
-  bucketTimeIso: string;
+interface SensorAccumulator {
   ownerId: string;
-  eventId: string;
-  kind: string;
-  title: string;
-  detail: string;
-  outcome: string;
-  traceId?: string;
-  sourceId?: string;
+  sourceKey: string;
+  bucketTimeIso: string;
+  bucketStartMs: number;
+  min: number;
+  max: number;
+  sum: number;
+  last: number;
+  count: number;
+  unit: string;
 }
 
 interface EnergyAccumulator {
@@ -57,136 +66,284 @@ interface EnergyAccumulator {
   sourceKey: string;
   bucketTimeIso: string;
   bucketStartMs: number;
-  deviceId: string;
-  deviceName: string;
-  roomName: string;
-  minWatts: number;
-  maxWatts: number;
-  sumWatts: number;
+  wattsMin: number | null;
+  wattsMax: number | null;
+  wattsSum: number;
+  wattsCount: number;
+  wattsLast: number | null;
+  counterStart: number | null;
+  counterEnd: number | null;
+  lastCounter: number | null;
+  kwhDelta: number | null;
   sampleCount: number;
-  lastWatts: number;
-  firstKwh?: number;
-  lastKwh?: number;
-  kwhDelta: number;
+  hasReset: boolean;
   hasGap: boolean;
 }
 
-export class PostgresHistoryRepository {
+const MAX_CACHED_OWNERS = 500;
+const MAX_ACCUMULATORS = 5000;
+const MAX_TRACKED_SOURCES = 5000;
+const HOUR_MS = 3_600_000;
+
+function utcHourStartMs(ms: number): number {
+  return Math.floor(ms / HOUR_MS) * HOUR_MS;
+}
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+export class PostgresHistoryRepository implements IHistoryRepository {
+  private readonly selectionCache = new Map<string, Map<string, DashboardHistorySourceDto>>();
+  private readonly loadingSelections = new Map<string, Promise<Map<string, DashboardHistorySourceDto>>>();
+  private readonly sensorAccumulators = new Map<string, SensorAccumulator>();
   private readonly energyAccumulators = new Map<string, EnergyAccumulator>();
-  private readonly seenActivityIds = new Map<string, Set<string>>();
+  private readonly lastObservedAt = new Map<string, number>();
+  private readonly lastFlushedBucket = new Map<string, number>();
+  private readonly lastCounterBySource = new Map<string, { bucketStartMs: number; counter: number }>();
   private flushInFlight: Promise<void> | null = null;
+  private flushTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly db: PostgresDatabase) {}
 
-  recordWorkspaceSnapshot(userId: string, state: unknown): void {
-    const appState = state as {
-      devices?: Array<{
-        id: string;
-        name: string;
-        roomId: string;
-        wattage?: number;
-        online?: boolean;
-        metrics?: Record<string, unknown>;
-      }>;
-      rooms?: Array<{ id: string; name: string }>;
-      activityLogs?: Array<{
-        id: string;
-        timestamp: string;
-        deviceOrPlace: string;
-        roomName: string;
-        source: string;
-        sourceDetail: string;
-        statusLabel: string;
-      }>;
-    };
-    if (!appState || typeof appState !== 'object') return;
+  startFlushTimer(intervalMs = 60_000): void {
+    if (this.flushTimer) return;
+    this.flushTimer = setInterval(() => {
+      void this.flushCompletedHours().catch(() => undefined);
+    }, intervalMs);
+    this.flushTimer.unref?.();
+  }
 
-    const nowMs = Date.now();
-    const bucketDate = new Date(nowMs);
-    bucketDate.setUTCMinutes(0, 0, 0);
-    const bucketStartMs = bucketDate.getTime();
-    const bucketTimeIso = bucketDate.toISOString();
+  shutdown(): void {
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+  }
 
-    const roomNames = new Map((appState.rooms ?? []).map((r) => [r.id, r.name]));
-    for (const dev of appState.devices ?? []) {
-      if (!dev.online) continue;
-      const watts = typeof dev.wattage === 'number' && Number.isFinite(dev.wattage) ? dev.wattage : undefined;
-      if (watts === undefined) continue;
-      const key = `${userId}::${dev.id}::${bucketTimeIso}`;
-      const existing = this.energyAccumulators.get(key);
-      if (existing) {
-        existing.minWatts = Math.min(existing.minWatts, watts);
-        existing.maxWatts = Math.max(existing.maxWatts, watts);
-        existing.sumWatts += watts;
-        existing.sampleCount += 1;
-        existing.lastWatts = watts;
-      } else if (this.energyAccumulators.size < 5000) {
-        this.energyAccumulators.set(key, {
-          ownerId: userId,
-          sourceKey: dev.id,
-          bucketTimeIso,
-          bucketStartMs,
-          deviceId: dev.id,
-          deviceName: dev.name,
-          roomName: roomNames.get(dev.roomId) ?? '',
-          minWatts: watts,
-          maxWatts: watts,
-          sumWatts: watts,
-          sampleCount: 1,
-          lastWatts: watts,
-          kwhDelta: 0,
-          hasGap: false,
-        });
+  private async getSelectedMap(ownerId: string): Promise<Map<string, DashboardHistorySourceDto>> {
+    const cached = this.selectionCache.get(ownerId);
+    if (cached) return cached;
+    const inflight = this.loadingSelections.get(ownerId);
+    if (inflight) return inflight;
+    const loadPromise = this.getDashboardHistorySources(ownerId)
+      .then((sources) => {
+        const map = new Map(sources.map((s) => [s.sourceKey, s]));
+        setBounded(this.selectionCache, ownerId, map, MAX_CACHED_OWNERS);
+        return map;
+      })
+      .finally(() => {
+        this.loadingSelections.delete(ownerId);
+      });
+    this.loadingSelections.set(ownerId, loadPromise);
+    return loadPromise;
+  }
+
+  private matchSelectedSources(
+    selected: Map<string, DashboardHistorySourceDto>,
+    sample: ObservedHistorySample
+  ): DashboardHistorySourceDto[] {
+    const matches: DashboardHistorySourceDto[] = [];
+    const sampleEndpoint = sample.endpoint ?? '';
+    for (const src of selected.values()) {
+      if (src.targetType !== sample.targetType) continue;
+      if (src.targetId !== sample.targetId) continue;
+      if (src.coreId && sample.coreId && src.coreId !== sample.coreId) continue;
+      if (src.endpoint && sampleEndpoint && src.endpoint !== sampleEndpoint) continue;
+      const propertyMatches =
+        src.propertyKey === sample.propertyKey ||
+        (src.kind === 'energy' &&
+          (sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt' ||
+           sample.propertyKey === 'kwh' || sample.propertyKey === 'energy') &&
+          (src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'kwh'));
+      if (propertyMatches) matches.push(src);
+    }
+    return matches;
+  }
+
+  async recordObservedSamples(ownerId: string, samples: readonly ObservedHistorySample[]): Promise<void> {
+    if (!samples.length) return;
+    const selected = await this.getSelectedMap(ownerId);
+    if (selected.size === 0) return;
+
+    for (const sample of samples) {
+      if (!Number.isFinite(sample.value)) continue;
+      const observedAtMs = Date.parse(sample.observedAtIso);
+      if (!Number.isFinite(observedAtMs)) continue;
+
+      const matched = this.matchSelectedSources(selected, sample);
+      if (matched.length === 0) continue;
+
+      const bucketStartMs = utcHourStartMs(observedAtMs);
+      const bucketTimeIso = new Date(bucketStartMs).toISOString();
+
+      for (const src of matched) {
+        const dedupeKey = `${ownerId}\u0000${src.sourceKey}`;
+        const prevObs = this.lastObservedAt.get(dedupeKey);
+        if (prevObs !== undefined && observedAtMs <= prevObs) continue;
+
+        const lastFlushed = this.lastFlushedBucket.get(dedupeKey);
+        if (lastFlushed !== undefined && bucketStartMs <= lastFlushed) continue;
+
+        setBounded(this.lastObservedAt, dedupeKey, observedAtMs, MAX_TRACKED_SOURCES);
+        const accKey = `${dedupeKey}\u0000${bucketTimeIso}`;
+
+        if (src.kind === 'sensor') {
+          const existing = this.sensorAccumulators.get(accKey);
+          if (existing) {
+            existing.min = Math.min(existing.min, sample.value);
+            existing.max = Math.max(existing.max, sample.value);
+            existing.sum += sample.value;
+            existing.last = sample.value;
+            existing.count += 1;
+          } else {
+            const acc: SensorAccumulator = {
+              ownerId,
+              sourceKey: src.sourceKey,
+              bucketTimeIso,
+              bucketStartMs,
+              min: sample.value,
+              max: sample.value,
+              sum: sample.value,
+              last: sample.value,
+              count: 1,
+              unit: src.unit,
+            };
+            setBounded(this.sensorAccumulators, accKey, acc, MAX_ACCUMULATORS);
+          }
+          continue;
+        }
+
+        // Energy source
+        let acc = this.energyAccumulators.get(accKey);
+        if (!acc) {
+          acc = {
+            ownerId,
+            sourceKey: src.sourceKey,
+            bucketTimeIso,
+            bucketStartMs,
+            wattsMin: null,
+            wattsMax: null,
+            wattsSum: 0,
+            wattsCount: 0,
+            wattsLast: null,
+            counterStart: null,
+            counterEnd: null,
+            lastCounter: null,
+            kwhDelta: null,
+            sampleCount: 0,
+            hasReset: false,
+            hasGap: false,
+          };
+          setBounded(this.energyAccumulators, accKey, acc, MAX_ACCUMULATORS);
+        }
+
+        const isWattsProp = sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt';
+        const isKwhProp = sample.propertyKey === 'kwh' || sample.propertyKey === 'energy';
+        if (isWattsProp) {
+          acc.wattsMin = acc.wattsMin === null ? sample.value : Math.min(acc.wattsMin, sample.value);
+          acc.wattsMax = acc.wattsMax === null ? sample.value : Math.max(acc.wattsMax, sample.value);
+          acc.wattsSum += sample.value;
+          acc.wattsCount += 1;
+          acc.wattsLast = sample.value;
+        }
+
+        const kwhReading =
+          sample.kwhCounter !== undefined && Number.isFinite(sample.kwhCounter)
+            ? sample.kwhCounter
+            : isKwhProp
+              ? sample.value
+              : undefined;
+
+        if (kwhReading !== undefined) {
+          if (acc.lastCounter === null) {
+            const prevBaseline = this.lastCounterBySource.get(dedupeKey);
+            if (prevBaseline && prevBaseline.bucketStartMs === bucketStartMs - HOUR_MS) {
+              acc.counterStart = prevBaseline.counter;
+              if (kwhReading >= prevBaseline.counter) {
+                acc.kwhDelta = (acc.kwhDelta ?? 0) + (kwhReading - prevBaseline.counter);
+              } else {
+                acc.hasReset = true;
+                acc.hasGap = true;
+                acc.kwhDelta = (acc.kwhDelta ?? 0) + kwhReading;
+              }
+            } else {
+              if (prevBaseline && prevBaseline.bucketStartMs < bucketStartMs - HOUR_MS) {
+                acc.hasGap = true;
+              }
+              acc.counterStart = kwhReading;
+              acc.kwhDelta = acc.kwhDelta ?? 0;
+            }
+          } else if (kwhReading >= acc.lastCounter) {
+            acc.kwhDelta = (acc.kwhDelta ?? 0) + (kwhReading - acc.lastCounter);
+          } else {
+            acc.hasReset = true;
+            acc.hasGap = true;
+            acc.kwhDelta = (acc.kwhDelta ?? 0) + kwhReading;
+          }
+          acc.lastCounter = kwhReading;
+          acc.counterEnd = kwhReading;
+          setBounded(this.lastCounterBySource, dedupeKey, { bucketStartMs, counter: kwhReading }, MAX_TRACKED_SOURCES);
+        }
+
+        acc.sampleCount += 1;
       }
-    }
-
-    let seen = this.seenActivityIds.get(userId);
-    if (!seen) {
-      seen = new Set();
-      this.seenActivityIds.set(userId, seen);
-    }
-    for (const log of (appState.activityLogs ?? []).slice(0, 20)) {
-      if (!log.id || seen.has(log.id)) continue;
-      if (seen.size > 500) seen.clear();
-      seen.add(log.id);
-      void this.recordActivity({
-        bucketTimeIso: log.timestamp || new Date(nowMs).toISOString(),
-        ownerId: userId,
-        eventId: log.id,
-        kind: log.source || 'system',
-        title: log.deviceOrPlace || 'Event',
-        detail: log.sourceDetail || log.statusLabel || '',
-        outcome: log.statusLabel || 'ok',
-        sourceId: log.deviceOrPlace,
-      }).catch(() => undefined);
     }
   }
 
   async flushCompletedHours(nowIso = new Date().toISOString()): Promise<void> {
     if (this.flushInFlight) return this.flushInFlight;
     this.flushInFlight = (async () => {
-      const nowDate = new Date(nowIso);
-      nowDate.setUTCMinutes(0, 0, 0);
-      const currentHourStartMs = nowDate.getTime();
-      for (const [key, acc] of this.energyAccumulators.entries()) {
+      const nowMs = Date.parse(nowIso);
+      if (!Number.isFinite(nowMs)) return;
+      const currentHourStartMs = utcHourStartMs(nowMs);
+
+      for (const [key, acc] of [...this.sensorAccumulators.entries()]) {
         if (acc.bucketStartMs >= currentHourStartMs) continue;
-        const avgWatts = acc.sampleCount > 0 ? acc.sumWatts / acc.sampleCount : 0;
+        await this.upsertHourlySensor({
+          bucketTimeIso: acc.bucketTimeIso,
+          ownerId: acc.ownerId,
+          sourceKey: acc.sourceKey,
+          valueAvg: acc.count > 0 ? acc.sum / acc.count : null,
+          valueMin: acc.min,
+          valueMax: acc.max,
+          valueLast: acc.last,
+          sampleCount: acc.count,
+          unit: acc.unit,
+        });
+        this.sensorAccumulators.delete(key);
+        const dedupeKey = `${acc.ownerId}\u0000${acc.sourceKey}`;
+        const prev = this.lastFlushedBucket.get(dedupeKey) ?? -Infinity;
+        setBounded(this.lastFlushedBucket, dedupeKey, Math.max(prev, acc.bucketStartMs), MAX_TRACKED_SOURCES);
+      }
+
+      for (const [key, acc] of [...this.energyAccumulators.entries()]) {
+        if (acc.bucketStartMs >= currentHourStartMs) continue;
         await this.upsertHourlyEnergy({
           bucketTimeIso: acc.bucketTimeIso,
           ownerId: acc.ownerId,
           sourceKey: acc.sourceKey,
-          wattsAvg: avgWatts,
-          wattsMin: acc.minWatts,
-          wattsMax: acc.maxWatts,
-          wattsLast: acc.lastWatts,
+          wattsAvg: acc.wattsCount > 0 ? acc.wattsSum / acc.wattsCount : null,
+          wattsMin: acc.wattsMin,
+          wattsMax: acc.wattsMax,
+          wattsLast: acc.wattsLast,
           kwhDelta: acc.kwhDelta,
-          counterStart: null,
-          counterEnd: null,
+          counterStart: acc.counterStart,
+          counterEnd: acc.counterEnd,
           sampleCount: acc.sampleCount,
-          hasReset: false,
+          hasReset: acc.hasReset,
           hasGap: acc.hasGap,
         });
         this.energyAccumulators.delete(key);
+        const dedupeKey = `${acc.ownerId}\u0000${acc.sourceKey}`;
+        const prev = this.lastFlushedBucket.get(dedupeKey) ?? -Infinity;
+        setBounded(this.lastFlushedBucket, dedupeKey, Math.max(prev, acc.bucketStartMs), MAX_TRACKED_SOURCES);
       }
     })().finally(() => {
       this.flushInFlight = null;
@@ -194,7 +351,7 @@ export class PostgresHistoryRepository {
     return this.flushInFlight;
   }
 
-  async getDashboardHistorySources(ownerId: string): Promise<DashboardHistorySource[]> {
+  async getDashboardHistorySources(ownerId: string): Promise<DashboardHistorySourceDto[]> {
     const res = await this.db.query<{
       source_key: string;
       target_type: string;
@@ -214,7 +371,7 @@ export class PostgresHistoryRepository {
     );
     return res.rows.map((r) => ({
       sourceKey: r.source_key,
-      targetType: r.target_type,
+      targetType: r.target_type === 'virtualPin' ? 'virtualPin' : 'device',
       coreId: r.core_id,
       adapterMode: r.adapter_mode,
       targetId: r.target_id,
@@ -225,8 +382,26 @@ export class PostgresHistoryRepository {
     }));
   }
 
-  async setDashboardHistorySources(ownerId: string, sources: DashboardHistorySource[]): Promise<void> {
-    const deduped = new Map<string, DashboardHistorySource>();
+  async getDashboardHistorySelection(ownerId: string): Promise<HistorySelectionResponse> {
+    const [revRes, sources] = await Promise.all([
+      this.db.query<{ revision: string }>(
+        'SELECT revision::text AS revision FROM dashboard_history_revisions WHERE owner_id = $1',
+        [ownerId]
+      ),
+      this.getDashboardHistorySources(ownerId),
+    ]);
+    return {
+      revision: Number(revRes.rows[0]?.revision ?? 0),
+      sources,
+    };
+  }
+
+  async setDashboardHistorySources(
+    ownerId: string,
+    sources: DashboardHistorySourceDto[],
+    expectedRevision?: number
+  ): Promise<HistorySelectionResponse> {
+    const deduped = new Map<string, DashboardHistorySourceDto>();
     for (const src of sources) {
       if (!src.sourceKey || !src.targetType || !src.targetId || !src.propertyKey) {
         throw new Error('Invalid dashboard history source: missing required identity fields');
@@ -236,7 +411,33 @@ export class PostgresHistoryRepository {
       }
     }
 
-    await this.db.withTransaction(async (client) => {
+    const nextRevision = await this.db.withTransaction(async (client) => {
+      if (expectedRevision !== undefined) {
+        const revRow = await client.query<{ revision: string }>(
+          'SELECT revision::text AS revision FROM dashboard_history_revisions WHERE owner_id = $1 FOR UPDATE',
+          [ownerId]
+        );
+        const currentRev = Number(revRow.rows[0]?.revision ?? 0);
+        if (currentRev !== expectedRevision) {
+          throw new AppError(
+            409,
+            'Conflict',
+            'Dashboard history selection was updated by another session; reload and retry.',
+            'history-selection-conflict'
+          );
+        }
+      }
+
+      const upsertedRev = await client.query<{ revision: string }>(
+        `INSERT INTO dashboard_history_revisions (owner_id, revision, updated_at)
+         VALUES ($1, 1, NOW())
+         ON CONFLICT (owner_id) DO UPDATE SET
+           revision = dashboard_history_revisions.revision + 1,
+           updated_at = NOW()
+         RETURNING revision::text AS revision`,
+        [ownerId]
+      );
+
       await client.query('DELETE FROM dashboard_history_sources WHERE owner_id = $1', [ownerId]);
       for (const src of deduped.values()) {
         await client.query(
@@ -257,7 +458,30 @@ export class PostgresHistoryRepository {
           ]
         );
       }
+      return Number(upsertedRev.rows[0]?.revision ?? 1);
     });
+
+    // Update cache and discard pending incomplete buckets for removed sources ONLY after commit.
+    setBounded(this.selectionCache, ownerId, deduped, MAX_CACHED_OWNERS);
+    const prefix = `${ownerId}\u0000`;
+    for (const [key, acc] of this.sensorAccumulators.entries()) {
+      if (key.startsWith(prefix) && !deduped.has(acc.sourceKey)) {
+        this.sensorAccumulators.delete(key);
+      }
+    }
+    for (const [key, acc] of this.energyAccumulators.entries()) {
+      if (key.startsWith(prefix) && !deduped.has(acc.sourceKey)) {
+        this.energyAccumulators.delete(key);
+      }
+    }
+    for (const key of this.lastObservedAt.keys()) {
+      if (key.startsWith(prefix) && !deduped.has(key.slice(prefix.length))) {
+        this.lastObservedAt.delete(key);
+        this.lastCounterBySource.delete(key);
+      }
+    }
+
+    return { revision: nextRevision, sources: [...deduped.values()] };
   }
 
   async upsertHourlySensor(sample: HourlySensorSample): Promise<void> {
@@ -265,13 +489,7 @@ export class PostgresHistoryRepository {
       `INSERT INTO sensor_history_hourly
         (bucket_time, owner_id, source_key, value_avg, value_min, value_max, value_last, sample_count, unit)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       ON CONFLICT (bucket_time, owner_id, source_key) DO UPDATE SET
-         value_avg = EXCLUDED.value_avg,
-         value_min = EXCLUDED.value_min,
-         value_max = EXCLUDED.value_max,
-         value_last = EXCLUDED.value_last,
-         sample_count = EXCLUDED.sample_count,
-         unit = EXCLUDED.unit`,
+       ON CONFLICT (bucket_time, owner_id, source_key) DO NOTHING`,
       [
         sample.bucketTimeIso,
         sample.ownerId,
@@ -291,17 +509,7 @@ export class PostgresHistoryRepository {
       `INSERT INTO energy_history
         (bucket_time, owner_id, source_key, watts_avg, watts_min, watts_max, watts_last, kwh_delta, counter_start, counter_end, sample_count, has_reset, has_gap)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-       ON CONFLICT (bucket_time, owner_id, source_key) DO UPDATE SET
-         watts_avg = EXCLUDED.watts_avg,
-         watts_min = EXCLUDED.watts_min,
-         watts_max = EXCLUDED.watts_max,
-         watts_last = EXCLUDED.watts_last,
-         kwh_delta = EXCLUDED.kwh_delta,
-         counter_start = EXCLUDED.counter_start,
-         counter_end = EXCLUDED.counter_end,
-         sample_count = EXCLUDED.sample_count,
-         has_reset = EXCLUDED.has_reset,
-         has_gap = EXCLUDED.has_gap`,
+       ON CONFLICT (bucket_time, owner_id, source_key) DO NOTHING`,
       [
         sample.bucketTimeIso,
         sample.ownerId,
@@ -320,7 +528,7 @@ export class PostgresHistoryRepository {
     );
   }
 
-  async recordActivity(entry: ActivityRecord): Promise<void> {
+  async recordActivity(entry: ActivityHistoryRecord): Promise<void> {
     await this.db.query(
       `INSERT INTO activity_history (bucket_time, owner_id, event_id, kind, title, detail, outcome, trace_id, source_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -342,9 +550,9 @@ export class PostgresHistoryRepository {
   async queryActivity(
     ownerId: string,
     opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number }
-  ): Promise<{ items: ActivityRecord[]; total: number; page: number; pageSize: number }> {
+  ): Promise<HistoryActivityResponse> {
     const page = Math.max(1, opts.page ?? 1);
-    const pageSize = Math.min(100, Math.max(1, opts.pageSize ?? 20));
+    const pageSize = Math.min(1000, Math.max(1, opts.pageSize ?? 20));
     const offset = (page - 1) * pageSize;
 
     const conditions = ['owner_id = $1'];
@@ -360,11 +568,11 @@ export class PostgresHistoryRepository {
       params.push(opts.to);
     }
     if (opts.source) {
-      conditions.push(`source_id = $${idx++}`);
+      conditions.push(`kind = $${idx++}`);
       params.push(opts.source);
     }
     if (opts.search) {
-      conditions.push(`(title ILIKE $${idx} OR detail ILIKE $${idx})`);
+      conditions.push(`(title ILIKE $${idx} OR detail ILIKE $${idx} OR outcome ILIKE $${idx})`);
       params.push(`%${opts.search}%`);
       idx++;
     }
@@ -378,7 +586,6 @@ export class PostgresHistoryRepository {
 
     const rowsRes = await this.db.query<{
       bucket_time: Date;
-      owner_id: string;
       event_id: string;
       kind: string;
       title: string;
@@ -387,7 +594,7 @@ export class PostgresHistoryRepository {
       trace_id: string | null;
       source_id: string | null;
     }>(
-      `SELECT bucket_time, owner_id, event_id, kind, title, detail, outcome, trace_id, source_id
+      `SELECT bucket_time, event_id, kind, title, detail, outcome, trace_id, source_id
        FROM activity_history
        WHERE ${where}
        ORDER BY bucket_time DESC, event_id DESC
@@ -395,29 +602,27 @@ export class PostgresHistoryRepository {
       [...params, pageSize, offset]
     );
 
-    return {
-      items: rowsRes.rows.map((r) => ({
-        bucketTimeIso: r.bucket_time.toISOString(),
-        ownerId: r.owner_id,
-        eventId: r.event_id,
-        kind: r.kind,
-        title: r.title,
-        detail: r.detail,
-        outcome: r.outcome,
-        ...(r.trace_id ? { traceId: r.trace_id } : {}),
-        ...(r.source_id ? { sourceId: r.source_id } : {}),
-      })),
-      total,
-      page,
-      pageSize,
-    };
+    const items: ActivityLog[] = rowsRes.rows.map((r) => ({
+      id: r.event_id,
+      timestamp: r.bucket_time.toISOString(),
+      deviceOrPlace: r.title,
+      roomName: r.source_id ?? '',
+      source: r.kind,
+      sourceDetail: r.detail,
+      statusLabel: r.outcome,
+      badgeTone: normalizeActivityTone(r.outcome.toLowerCase().includes('fail') || r.outcome.toLowerCase().includes('error') ? 'red' : r.outcome.toLowerCase().includes('skip') ? 'yellow' : 'green'),
+      ...(r.trace_id ? { traceparent: r.trace_id } : {}),
+    }));
+
+    return { items, total, page, pageSize };
   }
 
-  async queryEnergy(
+  async querySensor(
     ownerId: string,
     opts: { from?: string; to?: string; sourceKey?: string; limit?: number }
-  ): Promise<HourlyEnergySample[]> {
+  ): Promise<HistorySensorResponse> {
     const limit = Math.min(2000, Math.max(1, opts.limit ?? 720));
+    const sources = (await this.getDashboardHistorySources(ownerId)).filter((s) => s.kind === 'sensor');
     const conditions = ['owner_id = $1'];
     const params: unknown[] = [ownerId];
     let idx = 2;
@@ -437,21 +642,96 @@ export class PostgresHistoryRepository {
 
     const res = await this.db.query<{
       bucket_time: Date;
-      owner_id: string;
+      source_key: string;
+      value_avg: number | null;
+      value_min: number | null;
+      value_max: number | null;
+      value_last: number | null;
+      sample_count: number;
+      unit: string;
+    }>(
+      `SELECT bucket_time, source_key, value_avg, value_min, value_max, value_last, sample_count, unit
+       FROM sensor_history_hourly
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY bucket_time ASC
+       LIMIT $${idx}`,
+      [...params, limit]
+    );
+
+    const series: HistorySensorPointDto[] = res.rows.map((r) => ({
+      bucketTimeIso: r.bucket_time.toISOString(),
+      sourceKey: r.source_key,
+      valueAvg: r.value_avg,
+      valueMin: r.value_min,
+      valueMax: r.value_max,
+      valueLast: r.value_last,
+      sampleCount: r.sample_count,
+      unit: r.unit,
+    }));
+
+    return {
+      from: opts.from ?? (series[0]?.bucketTimeIso ?? new Date().toISOString()),
+      to: opts.to ?? (series[series.length - 1]?.bucketTimeIso ?? new Date().toISOString()),
+      sources,
+      series,
+    };
+  }
+
+  async queryEnergy(
+    ownerId: string,
+    opts: { from?: string; to?: string; sourceKey?: string; deviceId?: string; bucket?: 'hour' | 'day'; limit?: number }
+  ): Promise<HistoryEnergyResponse> {
+    const limit = Math.min(2000, Math.max(1, opts.limit ?? 720));
+    const bucket = opts.bucket === 'hour' ? 'hour' : 'day';
+    const allSources = await this.getDashboardHistorySources(ownerId);
+    const energySources = allSources.filter((s) => s.kind === 'energy');
+    const meters: HistoryEnergyMeterDto[] = energySources.map((s) => ({
+      sourceKey: s.sourceKey,
+      deviceId: s.targetId,
+      deviceName: s.targetId,
+      unit: s.unit || 'W',
+    }));
+
+    const conditions = ['owner_id = $1'];
+    const params: unknown[] = [ownerId];
+    let idx = 2;
+
+    if (opts.from) {
+      conditions.push(`bucket_time >= $${idx++}`);
+      params.push(opts.from);
+    }
+    if (opts.to) {
+      conditions.push(`bucket_time <= $${idx++}`);
+      params.push(opts.to);
+    }
+    if (opts.sourceKey) {
+      conditions.push(`source_key = $${idx++}`);
+      params.push(opts.sourceKey);
+    } else if (opts.deviceId && opts.deviceId !== 'all') {
+      const matchingKeys = energySources.filter((s) => s.targetId === opts.deviceId).map((s) => s.sourceKey);
+      if (matchingKeys.length > 0) {
+        conditions.push(`source_key = ANY($${idx++})`);
+        params.push(matchingKeys);
+      } else {
+        conditions.push(`source_key = $${idx++}`);
+        params.push(opts.deviceId);
+      }
+    }
+
+    const res = await this.db.query<{
+      bucket_time: Date;
       source_key: string;
       watts_avg: number | null;
       watts_min: number | null;
       watts_max: number | null;
       watts_last: number | null;
       kwh_delta: number | null;
-      counter_start: number | null;
-      counter_end: number | null;
       sample_count: number;
       has_reset: boolean;
       has_gap: boolean;
     }>(
-      `SELECT bucket_time, owner_id, source_key, watts_avg, watts_min, watts_max, watts_last,
-              kwh_delta, counter_start, counter_end, sample_count, has_reset, has_gap
+      `SELECT bucket_time, source_key, watts_avg, watts_min, watts_max, watts_last,
+              kwh_delta, sample_count, has_reset, has_gap
        FROM energy_history
        WHERE ${conditions.join(' AND ')}
        ORDER BY bucket_time ASC
@@ -459,20 +739,42 @@ export class PostgresHistoryRepository {
       [...params, limit]
     );
 
-    return res.rows.map((r) => ({
-      bucketTimeIso: r.bucket_time.toISOString(),
-      ownerId: r.owner_id,
-      sourceKey: r.source_key,
-      wattsAvg: r.watts_avg,
-      wattsMin: r.watts_min,
-      wattsMax: r.watts_max,
-      wattsLast: r.watts_last,
-      kwhDelta: r.kwh_delta,
-      counterStart: r.counter_start,
-      counterEnd: r.counter_end,
-      sampleCount: r.sample_count,
-      hasReset: r.has_reset,
-      hasGap: r.has_gap,
-    }));
+    const rawSeries: HistoryEnergyPointDto[] = res.rows.map((r) => {
+      const iso = r.bucket_time.toISOString();
+      return {
+        bucketKey: bucket === 'hour' ? iso.slice(0, 13) + ':00Z' : iso.slice(0, 10),
+        timestamp: iso,
+        sourceKey: r.source_key,
+        avgWatt: r.watts_avg,
+        minWatt: r.watts_min,
+        maxWatt: r.watts_max,
+        lastWatt: r.watts_last,
+        kwhDelta: r.kwh_delta,
+        sampleCount: r.sample_count,
+        hasReset: r.has_reset,
+        hasGap: r.has_gap,
+      };
+    });
+
+    const series = bucket === 'day' ? aggregateEnergyPointsByDay(rawSeries) : rawSeries;
+
+    const validWatts = series.map((s) => s.avgWatt).filter((v): v is number => v !== null);
+    const validMaxWatts = series.map((s) => s.maxWatt).filter((v): v is number => v !== null);
+    const validKwh = series.map((s) => s.kwhDelta).filter((v): v is number => v !== null);
+
+    return {
+      from: opts.from ?? (series[0]?.timestamp ?? new Date().toISOString()),
+      to: opts.to ?? (series[series.length - 1]?.timestamp ?? new Date().toISOString()),
+      bucket,
+      meters,
+      summary: {
+        avgWatt: validWatts.length > 0 ? validWatts.reduce((a, b) => a + b, 0) / validWatts.length : null,
+        peakWatt: validMaxWatts.length > 0 ? Math.max(...validMaxWatts) : null,
+        totalKwh: validKwh.length > 0 ? validKwh.reduce((a, b) => a + b, 0) : null,
+        hasGap: series.some((s) => s.hasGap),
+        hasReset: series.some((s) => s.hasReset),
+      },
+      series,
+    };
   }
 }
