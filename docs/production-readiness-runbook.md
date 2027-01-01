@@ -14,9 +14,12 @@
 
 ## 2. Cloud App + Local Native Core E2E Topology & Auth Direction
 
-- **Supported Cross-NAT Topology (`cloud-mqtt` — recommended for local native Core behind NAT):**
+- **Supported Cross-NAT Topology (`cloud-mqtt` — Cloud App + Local Native Core behind NAT):**
   - Cloud App (`ruangkit-server` + `postgres` in cloud) and local native `ruangkit-core` both connect **outbound** over TLS (`mqtts://` or `wss://`) to a shared TLS MQTT broker (`CLOUD_MQTT_URL`, `CLOUD_MQTT_USER`, `CLOUD_MQTT_PASS`).
-  - Local Core identifies itself with `CLOUD_MQTT_CORE_KEY` (`3–48` chars `[a-zA-Z0-9_-]`) and verifies/signs downlinks on `ruangkit/v1/cores/<coreKey>/cmd` using shared HMAC-SHA256 key `CLOUD_MQTT_COMMAND_KEY` (`>= 32` bytes). No inbound port forwarding to the owner's LAN is required.
+  - **Per-Core Broker ACL Isolation:** Configure broker ACLs so each Core `<coreKey>` can only publish `ruangkit/v1/cores/<coreKey>/telemetry`, `ruangkit/v1/cores/<coreKey>/state`, `ruangkit/v1/cores/<coreKey>/ack` and subscribe to `ruangkit/v1/cores/<coreKey>/cmd`. Cloud App subscribes via `$share/<clientGroup>/ruangkit/v1/cores/+/(telemetry|state|ack)` and publishes HMAC-SHA256-signed downlinks (shared `CLOUD_MQTT_COMMAND_KEY`, `>= 32` bytes) to `ruangkit/v1/cores/<coreKey>/cmd`. No inbound LAN port forwarding is required.
+  - **Capability Scope (`cloud-mqtt` vs Direct HTTP):**
+    - Supported over `cloud-mqtt` (cross-NAT): `cloud-mqtt:configure`, `cloud-mqtt:sync`, `core:add`/`core:configure`/`core:remove` (`coreKey` only), `mqtt:publish`, `mcu:pin:set`, `device:toggle`/`device:level`, `zigbee:permit-join`, `tuya:local:discover`/`tuya:local:connect`, `tuya:cloud:configure`/`tuya:cloud:sync`/`tuya:cloud:refresh`, `scene:run`, `automation:test`, dashboard selected hourly history, and reboot/reconnect.
+    - Direct HTTP-only (not proxied over `cloud-mqtt`): `/api/cores/:coreId/db`, `/api/cores/:coreId/console`, and `/api/cores/:coreId/tuya/ir/*` (IR learn/send/export/import). These require `http`/`hybrid` mode (public HTTPS Core URL + `CORE_AUTH_TOKEN` authenticating App-to-Core), or local verification directly against Core's `http://127.0.0.1:8080/api/v1/tuya/local/ir/*`.
 - **Direct HTTP Mode (`http` / `hybrid`):**
   - `CORE_AUTH_TOKEN` (`Authorization: Bearer <token>`) authenticates **App-to-Core** requests (`RuangKitCoreClient` → Core `/api/v1/*`), NOT Core-to-App. Because Cloud App enforces SSRF protection blocking private/LAN IPs, `http`/`hybrid` mode requires Core to be exposed via a public HTTPS domain.
 
@@ -65,14 +68,16 @@
    - `docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d`
    - Verify `curl -fsS http://127.0.0.1:3000/api/ready` returns `{"status":"ready",...}`.
 4. **Backup & Staged Restore (Private `ruangkit_backups:/backups` Volume, `uid 1000`):**
-   - Backup (while running or stopped):
-     `docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint node server scripts/pg-backup.mjs backup --database-url "$DATABASE_URL" --out-dir /backups`
+   - Backup (expands container's `$DATABASE_URL` inside `server` container):
+     `docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint sh server -c 'node scripts/pg-backup.mjs backup --database-url "$DATABASE_URL" --out-dir /backups'`
+   - Create Staged DB (once, or drop/recreate before each restore):
+     `docker compose -f docker-compose.prod.yml exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE DATABASE ruangkit_staged;"'`
    - Staged Restore (stop `server` before mutating live DB):
      `docker compose -f docker-compose.prod.yml stop server`
-     `docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint node server scripts/pg-backup.mjs restore --dump /backups/<file>.dump --staged-url "$STAGED_DATABASE_URL" --live-url "$DATABASE_URL"`
+     `docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint sh server -c 'STAGED_URL="${DATABASE_URL%/*}/ruangkit_staged"; node scripts/pg-backup.mjs restore --dump /backups/<file>.dump --staged-url "$STAGED_URL" --live-url "$DATABASE_URL"'`
      `docker compose -f docker-compose.prod.yml up -d server`
 5. **Rollback:**
-   - Run `docker compose -f docker-compose.prod.yml stop server`, restore the pre-upgrade `.dump` into a clean DB using the `run --rm ... pg-backup.mjs restore` command above, pin `RUANGKIT_SERVER_IMAGE` back to the prior `@sha256:<digest>`, and run `docker compose -f docker-compose.prod.yml up -d server`.
+   - Run `docker compose -f docker-compose.prod.yml stop server`, restore the pre-upgrade `.dump` using the `run --rm ... sh server -c ... restore` command above, pin `RUANGKIT_SERVER_IMAGE` back to the prior `@sha256:<digest>`, and run `docker compose -f docker-compose.prod.yml up -d server`.
 
 ## 6. Incident Troubleshooting
 
@@ -84,14 +89,22 @@
 
 ## 7. Owner Real-Device E2E Handoff Checklist
 
-Execute against published candidate artifacts and disposable data (never commit real secrets):
+Execute against published candidate artifacts and disposable data (never commit real secrets). Note: Cloud verification exercised debug GNU `x86_64` Core startup; release musl `amd64`/`arm64` binaries are verified during the approved `release-core.yml` run.
 
-1. **Core Transports (Direct / Cloud-MQTT / Hybrid)**: WS `core:add` / `core:configure` → `core:sync`. Expect `command:ok`, `core_nodes` status `connected`/`linked`, `GET /api/ready` = `200`.
-2. **MQTT MCU Numeric Pin**: Publish numeric JSON on MCU topic; expect `telemetry:delta` with updated pin value. Send WS `mcu:pin:set`; expect `command:ok` and reported state update.
+### Local Native Core Artifact Setup (No Source Checkout)
+1. Download the official GitHub Release `<core_version>` asset (`ruangkit-core-linux-x86_64-musl` or `ruangkit-core-linux-aarch64-musl`), `.sha256`, and `.sig`.
+2. Verify checksum (`sha256sum -c ruangkit-core-<target>.sha256`) and Ed25519 signature against `CORE_SIGNING_PUBLIC_KEY`.
+3. Create local `.env` with `PORT=8080`, `CORE_BIND_HOST=127.0.0.1`, `CORE_AUTH_TOKEN=<local-admin-token>`, `CLOUD_MQTT_URL=mqtts://<broker>:8883`, `CLOUD_MQTT_USER=<core-mqtt-user>`, `CLOUD_MQTT_PASS=<core-mqtt-pass>`, `CLOUD_MQTT_CORE_KEY=<coreKey>`, `CLOUD_MQTT_COMMAND_KEY=<shared-32B-hmac-key>`.
+4. Start `chmod +x ./ruangkit-core && ./ruangkit-core serve` and verify `curl -fsS http://127.0.0.1:8080/health`.
+5. In Cloud App UI/WS: run `cloud-mqtt:configure` (`brokerUrl`, `username`, `password`) then `core:add` (`name`, `coreKey`, no `url` for `cloud-mqtt` cross-NAT mode).
+
+### E2E Scenarios
+1. **Cloud-MQTT Cross-NAT Link**: WS `core:add` (`coreKey` only) → `cloud-mqtt:sync`. Expect `core_nodes` status `linked`/`connected`, `GET /api/ready` = `200`.
+2. **MQTT MCU Numeric Pin**: Publish numeric JSON on MCU topic; expect `telemetry:delta`. Send WS `mcu:pin:set`; expect `command:ok` and reported state update.
 3. **Zigbee**: WS `zigbee:permit-join` (`60s`), pair multi-endpoint device, send WS `device:toggle` per endpoint; expect `command:ok` and reported state.
 4. **Tuya Local (LAN)**: WS `tuya:local:discover` → `tuya:local:connect` (deviceId, localKey, LAN IPv4). Send WS `device:toggle`; expect `tuya_local` delta. Disconnect LAN and verify error without Cloud fallback.
 5. **Tuya Cloud (Manual)**: WS `tuya:cloud:configure` → `tuya:cloud:sync` → `tuya:cloud:refresh` (mind daily API quota). Expect updated device snapshot.
-6. **IR Learn / Send / Import / Export**: `POST /api/cores/:coreId/tuya/ir/learn`, `POST /api/cores/:coreId/tuya/ir/codes/:codeId/send`, `POST /api/cores/:coreId/tuya/ir/export`, `POST /api/cores/:coreId/tuya/ir/import/preview` → `import`. Expect `200`/`201` and saved/sent code ack.
+6. **IR Learn / Send / Import / Export**: Direct HTTP mode (`http`/`hybrid` with public HTTPS Core URL) via `POST /api/cores/:coreId/tuya/ir/(learn|codes/:codeId/send|export|import/preview|import)`, or locally against `http://127.0.0.1:8080/api/v1/tuya/local/ir/*` using `CORE_AUTH_TOKEN`.
 7. **Scenes & Automations**: WS `scene:add` + `automation:add` → `scene:run` + `automation:test`. Expect `command:ok` and durable slot execution.
 8. **Dashboard Selected Hourly History**: `PUT /api/v1/history/selection` with numeric device/pin sources; observe samples across a UTC hour boundary; query `GET /api/v1/history/energy` and `/api/v1/history/sensor`. Expect only selected sources.
-9. **Reboot / Reconnect / Unknown Command / Backup & Restore**: Restart `server` + `core`; send unknown WS action (expect `400` problem, no crash); run `pg-backup.mjs backup` and `pg-backup.mjs restore --dump ... --staged-url ... --live-url ...` on disposable DB and verify readback.
+9. **Reboot / Reconnect / Unknown Command / Backup & Restore**: Restart `server` + `ruangkit-core`; send unknown WS action (expect `400` problem, no crash); run container `pg-backup.mjs backup` and `restore` on `ruangkit_staged` and verify readback.
