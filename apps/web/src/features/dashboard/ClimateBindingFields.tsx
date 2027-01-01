@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  TUYA_IR_PROFILE_WIFI_SYSTEM,
-  type AppState,
-  type Device,
-  type TuyaIrRemote,
-} from '@ruangkit/contracts';
+import type { AppState, TuyaIrRemote } from '@ruangkit/contracts';
 import { listTuyaIrRemotesRequest } from '../../shared/infrastructure/authClient.ts';
 import { Select } from '../../shared/ui/Select.tsx';
+import {
+  hasTemperatureSensor,
+  isIrBlaster,
+  isNativeClimateDevice,
+  type IrRemoteValidationState,
+} from './climateBindingHelpers.ts';
 import type { ClimateCardConfig, ClimateSourceKind } from './dashboardLayoutModel.ts';
 
 interface ClimateBindingFieldsProps {
@@ -14,23 +15,7 @@ interface ClimateBindingFieldsProps {
   token?: string | null;
   draft: ClimateCardConfig;
   setDraft: React.Dispatch<React.SetStateAction<ClimateCardConfig>>;
-}
-
-function isIrBlaster(device: Device): boolean {
-  return (
-    device.tuyaMode === 'local' &&
-    device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM &&
-    Boolean(device.tuyaCanonicalDeviceId && /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId))
-  );
-}
-
-function isNativeClimateDevice(device: Device): boolean {
-  return device.category === 'climate' && device.tuyaIrProfile !== TUYA_IR_PROFILE_WIFI_SYSTEM;
-}
-
-function hasTemperatureSensor(device: Device): boolean {
-  if (device.metrics?.temperature !== undefined) return true;
-  return Boolean(device.capabilities?.some((cap) => cap.id === 'temperature'));
+  onRemoteValidationChange?: (validation: IrRemoteValidationState) => void;
 }
 
 export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
@@ -38,6 +23,7 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
   token = null,
   draft,
   setDraft,
+  onRemoteValidationChange,
 }) => {
   const [remotes, setRemotes] = useState<TuyaIrRemote[]>([]);
   const [remotesLoading, setRemotesLoading] = useState(false);
@@ -75,43 +61,66 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
   );
 
   useEffect(() => {
-    if (
-      draft.sourceKind !== 'ir' ||
-      !selectedBlaster?.tuyaCanonicalDeviceId ||
-      !effectiveCoreId ||
-      !token
-    ) {
+    if (draft.sourceKind !== 'ir' || !selectedBlaster?.tuyaCanonicalDeviceId || !effectiveCoreId) {
       setRemotes([]);
       setRemotesError(null);
       setRemotesLoading(false);
+      onRemoteValidationChange?.({ loading: false, error: null, validRemoteIds: [] });
       return;
     }
-    let cancelled = false;
+    if (!token) {
+      setRemotes([]);
+      setRemotesError('Sign in required to verify learned IR remotes.');
+      setRemotesLoading(false);
+      onRemoteValidationChange?.({
+        loading: false,
+        error: 'Sign in required to verify learned IR remotes.',
+        validRemoteIds: [],
+      });
+      return;
+    }
+    const controller = new AbortController();
+    const canonicalId = selectedBlaster.tuyaCanonicalDeviceId;
     setRemotesLoading(true);
     setRemotesError(null);
+    onRemoteValidationChange?.({ loading: true, error: null, validRemoteIds: [] });
     listTuyaIrRemotesRequest(
       token,
       selectedBlaster.tuyaCanonicalCoreId || effectiveCoreId,
-      selectedBlaster.tuyaCanonicalDeviceId
+      canonicalId,
+      controller.signal
     )
       .then((res) => {
-        if (cancelled) return;
-        setRemotes(res.remotes);
+        if (controller.signal.aborted) return;
+        const owned = res.remotes.filter((r) => r.deviceId === canonicalId);
+        setRemotes(owned);
+        onRemoteValidationChange?.({
+          loading: false,
+          error: null,
+          validRemoteIds: owned.map((r) => r.id),
+        });
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
+        const message = err instanceof Error ? err.message : 'Failed to load IR remotes.';
         setRemotes([]);
-        setRemotesError(err instanceof Error ? err.message : 'Failed to load IR remotes.');
+        setRemotesError(message);
+        onRemoteValidationChange?.({
+          loading: false,
+          error: message,
+          validRemoteIds: [],
+        });
       })
       .finally(() => {
-        if (!cancelled) setRemotesLoading(false);
+        if (!controller.signal.aborted) setRemotesLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     draft.sourceKind,
     effectiveCoreId,
+    onRemoteValidationChange,
     selectedBlaster?.tuyaCanonicalCoreId,
     selectedBlaster?.tuyaCanonicalDeviceId,
     token,
@@ -271,22 +280,30 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
                         Open IR Remote.
                       </p>
                     ) : (
-                      <Select
-                        ariaLabel="IR remote"
-                        value={draft.remoteId ?? ''}
-                        onChange={(nextRemoteId) => {
-                          const found = remotes.find((r) => r.id === nextRemoteId);
-                          setDraft((prev) => ({
-                            ...prev,
-                            remoteId: nextRemoteId || undefined,
-                            remoteName: found?.name,
-                          }));
-                        }}
-                        options={[
-                          { value: '', label: 'Select IR remote…' },
-                          ...remotes.map((r) => ({ value: r.id, label: r.name })),
-                        ]}
-                      />
+                      <>
+                        {draft.remoteId && !remotes.some((r) => r.id === draft.remoteId) && (
+                          <p role="alert" className="text-[11px] text-warning">
+                            Previously bound IR remote is missing on {selectedBlaster.name}. Select
+                            an existing remote or choose Unbound.
+                          </p>
+                        )}
+                        <Select
+                          ariaLabel="IR remote"
+                          value={draft.remoteId ?? ''}
+                          onChange={(nextRemoteId) => {
+                            const found = remotes.find((r) => r.id === nextRemoteId);
+                            setDraft((prev) => ({
+                              ...prev,
+                              remoteId: nextRemoteId || undefined,
+                              remoteName: found?.name,
+                            }));
+                          }}
+                          options={[
+                            { value: '', label: 'Select IR remote…' },
+                            ...remotes.map((r) => ({ value: r.id, label: r.name })),
+                          ]}
+                        />
+                      </>
                     )}
                   </div>
                 )}

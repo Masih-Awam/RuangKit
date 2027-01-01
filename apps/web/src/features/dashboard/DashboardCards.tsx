@@ -13,7 +13,13 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AppState } from '@ruangkit/contracts';
+import { listTuyaIrRemotesRequest } from '../../shared/infrastructure/authClient.ts';
 import type { NavTab } from '../../shared/navigation.ts';
+import {
+  getSensorFreshness,
+  isIrBlaster,
+  isNativeClimateDevice,
+} from './climateBindingHelpers.ts';
 import type { buildDashboardModel } from './model.ts';
 import {
   DEFAULT_CLIMATE_CONFIG,
@@ -25,6 +31,7 @@ import {
 export interface DashboardCardProps {
   cardId: DashboardCardId;
   state: AppState;
+  token?: string | null;
   model: ReturnType<typeof buildDashboardModel>;
   interactive: boolean;
   onToggleThermostat: () => void;
@@ -37,8 +44,16 @@ export interface DashboardCardProps {
 
 const disabledButtonClass = 'disabled:opacity-40 disabled:cursor-default';
 
+type IrRemoteVerificationStatus =
+  | 'idle'
+  | 'loading'
+  | 'verified'
+  | 'deleted'
+  | 'core_unavailable';
+
 const HeroCard: React.FC<DashboardCardProps> = ({
   state,
+  token = null,
   model: m,
   interactive,
   heroImage,
@@ -46,6 +61,7 @@ const HeroCard: React.FC<DashboardCardProps> = ({
   onConfigureClimate,
 }) => {
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
+  const [remoteStatus, setRemoteStatus] = React.useState<IrRemoteVerificationStatus>('idle');
   const resolvedHeroSrc = failedSrc === heroImage ? DEFAULT_HERO_IMAGE : heroImage;
   const cardTitle = climateConfig.name || 'Home Climate';
 
@@ -60,6 +76,15 @@ const HeroCard: React.FC<DashboardCardProps> = ({
             (!climateConfig.coreId || d.coreId === climateConfig.coreId)
         )
       : undefined;
+  const deviceCompatible = Boolean(
+    boundDevice &&
+      (climateConfig.sourceKind === 'native'
+        ? isNativeClimateDevice(boundDevice)
+        : climateConfig.sourceKind === 'ir'
+          ? isIrBlaster(boundDevice)
+          : false)
+  );
+  const corePresent = !climateConfig.coreId || Boolean(boundCore);
   const boundSensor = climateConfig.sensorDeviceId
     ? state.devices.find(
         (d) =>
@@ -67,12 +92,73 @@ const HeroCard: React.FC<DashboardCardProps> = ({
           (!climateConfig.sensorCoreId || d.coreId === climateConfig.sensorCoreId)
       )
     : undefined;
-  const sensorTemp = boundSensor?.metrics?.temperature;
-  const hasSensorTemp = typeof sensorTemp === 'number' && Number.isFinite(sensorTemp);
+  const sensorFreshness = getSensorFreshness(boundSensor, climateConfig.sensorDeviceId);
+
+  React.useEffect(() => {
+    if (
+      climateConfig.sourceKind !== 'ir' ||
+      !boundDevice ||
+      !deviceCompatible ||
+      !climateConfig.remoteId ||
+      !corePresent
+    ) {
+      setRemoteStatus('idle');
+      return;
+    }
+    if (!token) {
+      setRemoteStatus('idle');
+      return;
+    }
+    if (boundCore && boundCore.status !== 'connected') {
+      setRemoteStatus('core_unavailable');
+      return;
+    }
+    const targetCoreId =
+      boundDevice.tuyaCanonicalCoreId || climateConfig.coreId || boundDevice.coreId || '';
+    const canonicalId = boundDevice.tuyaCanonicalDeviceId;
+    if (!targetCoreId || !canonicalId) {
+      setRemoteStatus('idle');
+      return;
+    }
+    const controller = new AbortController();
+    setRemoteStatus('loading');
+    listTuyaIrRemotesRequest(token, targetCoreId, canonicalId, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const match = res.remotes.some(
+          (r) => r.id === climateConfig.remoteId && r.deviceId === canonicalId
+        );
+        setRemoteStatus(match ? 'verified' : 'deleted');
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setRemoteStatus('core_unavailable');
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [
+    boundCore,
+    boundDevice,
+    climateConfig.coreId,
+    climateConfig.remoteId,
+    climateConfig.sourceKind,
+    corePresent,
+    deviceCompatible,
+    token,
+  ]);
+
   const isUnbound = climateConfig.sourceKind === 'none';
   const isMissingSource =
     !isUnbound &&
-    (!boundDevice || (climateConfig.sourceKind === 'ir' && !climateConfig.remoteId));
+    (!corePresent ||
+      !boundDevice ||
+      !deviceCompatible ||
+      (climateConfig.sourceKind === 'ir' &&
+        (!climateConfig.remoteId || remoteStatus === 'deleted')));
+  const isRemoteLoading = !isUnbound && !isMissingSource && remoteStatus === 'loading';
+  const isCoreUnavailable =
+    !isUnbound && !isMissingSource && remoteStatus === 'core_unavailable';
 
   return (
   <section
@@ -149,17 +235,19 @@ const HeroCard: React.FC<DashboardCardProps> = ({
           )}
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center pt-2 text-center px-2">
-          <span className="text-[26px] leading-none font-bold text-ink tabular-nums">
-            {hasSensorTemp ? `${sensorTemp}°C` : '--°C'}
+          <span
+            className={`text-[26px] leading-none font-bold tabular-nums ${
+              sensorFreshness.hasValue && !sensorFreshness.isCurrent ? 'text-ink-muted' : 'text-ink'
+            }`}
+          >
+            {sensorFreshness.hasValue ? `${sensorFreshness.temperature}°C` : '--°C'}
           </span>
           <span className="text-[11px] font-medium text-ink-muted mt-1 truncate max-w-full">
             {isUnbound
               ? 'Unconfigured'
               : isMissingSource
                 ? 'Source unavailable'
-                : hasSensorTemp
-                  ? `Room · ${boundSensor?.name}`
-                  : 'No room sensor'}
+                : sensorFreshness.label}
           </span>
         </div>
       </div>
@@ -184,7 +272,9 @@ const HeroCard: React.FC<DashboardCardProps> = ({
         ) : isMissingSource ? (
           <>
             <p className="text-[11px] text-warning font-medium">
-              Bound device or IR remote is missing.
+              {remoteStatus === 'deleted'
+                ? 'Bound IR remote was deleted or mismatched.'
+                : 'Bound device or IR remote is missing.'}
             </p>
             {onConfigureClimate && (
               <button
@@ -207,9 +297,13 @@ const HeroCard: React.FC<DashboardCardProps> = ({
                 : ''}
             </div>
             <div>
-              {climateConfig.sourceKind === 'ir'
-                ? `IR Blaster ${boundDevice?.online ? 'Online' : 'Offline'} · Awaiting AC mapping`
-                : `${boundDevice?.online ? 'Online' : 'Offline'} · Controls pending mapping`}
+              {isRemoteLoading
+                ? 'Verifying IR remote…'
+                : isCoreUnavailable
+                  ? 'Core unavailable — cannot verify IR remote'
+                  : climateConfig.sourceKind === 'ir'
+                    ? `IR Blaster ${boundDevice?.online ? 'Online' : 'Offline'} · Awaiting AC mapping`
+                    : `${boundDevice?.online ? 'Online' : 'Offline'} · Controls pending mapping`}
             </div>
           </div>
         )}

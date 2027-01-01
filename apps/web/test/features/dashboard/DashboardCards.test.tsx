@@ -1,6 +1,16 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { listTuyaIrRemotesRequest } from '../../../src/shared/infrastructure/authClient.ts';
+
+vi.mock('../../../src/shared/infrastructure/authClient.ts', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../../src/shared/infrastructure/authClient.ts')>();
+  return {
+    ...actual,
+    listTuyaIrRemotesRequest: vi.fn(),
+  };
+});
 import {
   renderDashboardCard,
   type DashboardCardProps,
@@ -109,7 +119,7 @@ describe('DashboardCards', () => {
           isOn: false,
           isFavorite: false,
           online: true,
-          lastSeen: '2027-01-01T20:00:00Z',
+          lastSeen: new Date().toISOString(),
           coreId: 'core-1',
           metrics: { temperature: 26.4 },
         },
@@ -134,8 +144,172 @@ describe('DashboardCards', () => {
     expect(screen.getByText(/Home · IR AC Rumah \(Bedroom AC\)/)).toBeInTheDocument();
     boundView.unmount();
 
+    // F10: stale, offline, cached, and missing sensor freshness states
+    const staleState = createMockAppState({
+      cores: [{ ...createMockAppState().cores[0], id: 'core-1', name: 'Home', status: 'connected' }],
+      devices: [
+        {
+          id: 'dev-native-1',
+          name: 'Living AC',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'zigbee2mqtt',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: new Date().toISOString(),
+          coreId: 'core-1',
+        },
+        {
+          id: 'dev-sensor-stale',
+          name: 'Stale Sensor',
+          roomId: 'room-1',
+          category: 'sensors',
+          protocol: 'zigbee2mqtt',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2026-01-01T00:00:00Z',
+          coreId: 'core-1',
+          metrics: { temperature: 25.1 },
+        },
+        {
+          id: 'dev-sensor-cached-offline',
+          name: 'Cloud Sensor',
+          roomId: 'room-1',
+          category: 'sensors',
+          protocol: 'tuya_cloud',
+          tuyaDeviceId: 'ty-c-1',
+          tuyaMode: 'cloud',
+          isOn: false,
+          isFavorite: false,
+          online: false,
+          lastSeen: new Date().toISOString(),
+          coreId: 'core-1',
+          metrics: { temperature: 28.0 },
+        },
+      ],
+    });
+    const staleView = renderCard('hero', {
+      state: staleState,
+      climateConfig: {
+        name: 'Home Climate',
+        sourceKind: 'native',
+        coreId: 'core-1',
+        deviceId: 'dev-native-1',
+        sensorCoreId: 'core-1',
+        sensorDeviceId: 'dev-sensor-stale',
+      },
+    });
+    expect(screen.getByText('25.1°C')).toBeInTheDocument();
+    expect(screen.getByText('Stale · Stale Sensor')).toBeInTheDocument();
+    staleView.unmount();
+
+    const cachedOfflineView = renderCard('hero', {
+      state: staleState,
+      climateConfig: {
+        name: 'Home Climate',
+        sourceKind: 'native',
+        coreId: 'core-1',
+        deviceId: 'dev-native-1',
+        sensorCoreId: 'core-1',
+        sensorDeviceId: 'dev-sensor-cached-offline',
+      },
+    });
+    expect(screen.getByText('28°C')).toBeInTheDocument();
+    expect(screen.getByText('Cached offline · Cloud Sensor')).toBeInTheDocument();
+    cachedOfflineView.unmount();
+
+    const missingSensorView = renderCard('hero', {
+      state: staleState,
+      climateConfig: {
+        name: 'Home Climate',
+        sourceKind: 'native',
+        coreId: 'core-1',
+        deviceId: 'dev-native-1',
+        sensorCoreId: 'core-1',
+        sensorDeviceId: 'deleted-sensor',
+      },
+    });
+    expect(screen.getByText('--°C')).toBeInTheDocument();
+    expect(screen.getByText('Sensor unavailable')).toBeInTheDocument();
+    missingSensorView.unmount();
+
     renderCard('indoor_climate', { interactive: false });
     expect(screen.getByText('Indoor Climate').closest('[role="button"]')).toBeNull();
+  });
+
+  it('distinguishes loading, Core unavailable, and confirmed deleted IR remote (F09)', async () => {
+    const mockedList = vi.mocked(listTuyaIrRemotesRequest);
+    const irConfig = {
+      name: 'Bedroom AC',
+      sourceKind: 'ir' as const,
+      coreId: 'core-1',
+      deviceId: 'dev-ir-1',
+      remoteId: 'rem-deleted',
+      remoteName: 'Daikin',
+    };
+    const connectedState = createMockAppState({
+      cores: [{ ...createMockAppState().cores[0], id: 'core-1', name: 'Home', status: 'connected' }],
+      devices: [
+        {
+          id: 'dev-ir-1',
+          name: 'IR Blaster',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_local',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: new Date().toISOString(),
+          tuyaDeviceId: 'ty-ir-1',
+          tuyaMode: 'local',
+          tuyaIrProfile: 'wifi_system_dp201_202_v1',
+          coreId: 'core-1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+        },
+      ],
+    });
+
+    // Confirmed deletion -> Source unavailable + Rebind Climate
+    mockedList.mockResolvedValueOnce({
+      remoteCount: 1,
+      remotes: [
+        {
+          id: 'rem-other',
+          deviceId: 'd_0123456789abcdef01234567',
+          name: 'Other',
+          createdAt: '2027-01-01T00:00:00Z',
+          updatedAt: '2027-01-01T00:00:00Z',
+        },
+      ],
+    });
+    const deletedView = renderCard('hero', {
+      state: connectedState,
+      token: 'tok-1',
+      climateConfig: irConfig,
+      onConfigureClimate: vi.fn(),
+    });
+    expect(screen.getByText('Verifying IR remote…')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Source unavailable')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Rebind Climate' })).toBeInTheDocument();
+    deletedView.unmount();
+
+    // Disconnected Core -> Core unavailable (not falsely labeled deleted)
+    const offlineCoreState = {
+      ...connectedState,
+      cores: [{ ...connectedState.cores[0], status: 'disconnected' as const }],
+    };
+    const offlineCoreView = renderCard('hero', {
+      state: offlineCoreState,
+      token: 'tok-1',
+      climateConfig: irConfig,
+    });
+    expect(screen.getByText('Core unavailable — cannot verify IR remote')).toBeInTheDocument();
+    expect(screen.queryByText('Source unavailable')).toBeNull();
+    offlineCoreView.unmount();
   });
 
   it('uses card-specific navigation and handles missing CO2 telemetry', () => {

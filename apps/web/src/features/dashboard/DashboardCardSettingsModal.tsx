@@ -19,6 +19,10 @@ import {
   type DashboardCardId,
 } from './dashboardLayoutModel.ts';
 import { ClimateBindingFields } from './ClimateBindingFields.tsx';
+import {
+  validateClimateConfig,
+  type IrRemoteValidationState,
+} from './climateBindingHelpers.ts';
 import type { UpdateWidgetPatch } from './DashboardDynamicCards.tsx';
 
 interface DashboardCardSettingsModalProps {
@@ -75,6 +79,11 @@ const HeroSettingsForm: React.FC<{
   const mountedRef = useRef(true);
   const [imageDraft, setImageDraft] = useState(heroImage);
   const [climateDraft, setClimateDraft] = useState<ClimateCardConfig>(climateConfig);
+  const [remoteValidation, setRemoteValidation] = useState<IrRemoteValidationState>({
+    loading: false,
+    error: null,
+    validRemoteIds: [],
+  });
   const [urlDraft, setUrlDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isReading, setIsReading] = useState(false);
@@ -169,12 +178,13 @@ const HeroSettingsForm: React.FC<{
   };
 
   const handleApplySettings = () => {
-    if (climateDraft.sourceKind === 'native' && !climateDraft.deviceId) {
-      setError('Select a native climate device or choose Unbound.');
-      return;
-    }
-    if (climateDraft.sourceKind === 'ir' && (!climateDraft.deviceId || !climateDraft.remoteId)) {
-      setError('Select both a Local IR blaster and a learned IR remote, or choose Unbound.');
+    const validationError = validateClimateConfig(
+      climateDraft,
+      state,
+      climateDraft.sourceKind === 'ir' ? remoteValidation : undefined
+    );
+    if (validationError) {
+      setError(validationError);
       return;
     }
     const result =
@@ -197,6 +207,7 @@ const HeroSettingsForm: React.FC<{
           token={token}
           draft={climateDraft}
           setDraft={setClimateDraft}
+          onRemoteValidationChange={setRemoteValidation}
         />
         <div className="rounded-2xl bg-surface-subtle p-3.5 space-y-3">
           <div className="flex items-center gap-3 min-w-0">

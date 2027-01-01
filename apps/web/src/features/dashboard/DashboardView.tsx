@@ -109,6 +109,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
     return renderDashboardCard(cardId, {
       state,
+      token,
       model: m,
       interactive: !editing,
       onToggleThermostat,

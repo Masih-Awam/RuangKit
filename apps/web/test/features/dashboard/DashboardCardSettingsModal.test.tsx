@@ -133,6 +133,48 @@ describe('DashboardCardSettingsModal', () => {
     );
   });
 
+  it('blocks applying an IR binding when remote compatibility cannot be verified (F11)', () => {
+    const onSetClimateConfig = vi.fn();
+    const irState = createMockAppState({
+      cores: [{ ...state.cores[0], id: 'core-1', name: 'Home Core', status: 'connected' }],
+      devices: [
+        {
+          id: 'dev-ir-1',
+          coreId: 'core-1',
+          roomId: 'room-1',
+          name: 'IR Blaster',
+          category: 'climate',
+          protocol: 'tuya_local',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: new Date().toISOString(),
+          tuyaDeviceId: 'ty-ir-1',
+          tuyaMode: 'local',
+          tuyaIrProfile: 'wifi_system_dp201_202_v1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+        },
+      ],
+    });
+    renderModal({
+      state: irState,
+      token: null,
+      climateConfig: {
+        name: 'Bedroom AC',
+        sourceKind: 'ir',
+        coreId: 'core-1',
+        deviceId: 'dev-ir-1',
+        remoteId: 'rem-stale',
+        remoteName: 'Deleted Remote',
+      },
+      onSetClimateConfig,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Settings' }));
+    expect(screen.getByText(/Cannot verify IR remote compatibility/)).toBeInTheDocument();
+    expect(onSetClimateConfig).not.toHaveBeenCalled();
+  });
+
   it('validates uploaded hero images and keeps the previous preview on decode failure', () => {
     class MockFileReader {
       result: string | null = null;
