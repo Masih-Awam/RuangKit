@@ -56,7 +56,7 @@ export class AuthUseCases {
       !cleanName || cleanName.length < 2 ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ||
       password.length < 8 || password.length > 128 ||
-      this.userRepo.hasAdministrator() || this.userRepo.findByEmail(cleanEmail)
+      (await this.userRepo.hasAdministrator()) || (await this.userRepo.findByEmail(cleanEmail))
     ) {
       return false;
     }
@@ -95,7 +95,7 @@ export class AuthUseCases {
       };
     }
 
-    if (this.userRepo.findByEmail(cleanEmail)) {
+    if (await this.userRepo.findByEmail(cleanEmail)) {
       return {
         ok: false,
         status: 409,
@@ -114,9 +114,9 @@ export class AuthUseCases {
       role: 'Member',
     };
 
-    this.userRepo.save(record);
+    await this.userRepo.save(record);
     const user = this.toPublicUser(record);
-    const issued = this.issueSession(user);
+    const issued = await this.issueSession(user);
     return {
       ok: true,
       token: issued.token,
@@ -150,7 +150,7 @@ export class AuthUseCases {
       };
     }
 
-    const stored = this.userRepo.findByEmail(cleanEmail);
+    const stored = await this.userRepo.findByEmail(cleanEmail);
     const passwordMatches = stored
       ? await this.verifyPassword(password, stored.passwordHash)
       : await this.verifyPassword(password, DUMMY_PASSWORD_HASH);
@@ -166,7 +166,7 @@ export class AuthUseCases {
     }
 
     const user = this.toPublicUser(stored);
-    const issued = this.issueSession(user);
+    const issued = await this.issueSession(user);
     return {
       ok: true,
       token: issued.token,
@@ -178,71 +178,71 @@ export class AuthUseCases {
     };
   }
 
-  refresh(refreshToken: string | undefined): AuthOutcome {
+  async refresh(refreshToken: string | undefined): Promise<AuthOutcome> {
     if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken) || !this.sessionRepo.rotateRefreshToken) {
       return this.invalidRefresh();
     }
     const now = Date.now();
     const replacement = crypto.randomBytes(48).toString('base64url');
-    const rotated = this.sessionRepo.rotateRefreshToken(
+    const rotated = await this.sessionRepo.rotateRefreshToken(
       this.hashToken(refreshToken), this.hashToken(replacement), now, now + REFRESH_TTL_MS
     );
     if (!rotated) return this.invalidRefresh();
-    const stored = this.userRepo.findById(rotated.userId);
+    const stored = await this.userRepo.findById(rotated.userId);
     if (!stored) {
-      this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
+      await this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
       return this.invalidRefresh();
     }
     const user = this.toPublicUser(stored);
-    return { ok: true, token: this.issueAccessJwt(user), tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
+    return { ok: true, token: await this.issueAccessJwt(user), tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
       jwksUri: '/.well-known/jwks.json', user, refreshToken: replacement };
   }
 
-  logoutRefresh(refreshToken: string | undefined): void {
+  async logoutRefresh(refreshToken: string | undefined): Promise<void> {
     if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken)) return;
-    this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken));
+    await this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken));
   }
 
-  authenticateBearer(token: string | undefined): AuthUser | null {
+  async authenticateBearer(token: string | undefined): Promise<AuthUser | null> {
     if (!token) return null;
     const claims = this.jwks.verifyJwt(token);
     if (!claims) return null;
 
     const now = Date.now();
-    const sess = this.sessionRepo.findByTokenHash(this.hashToken(claims.jti));
+    const sess = await this.sessionRepo.findByTokenHash(this.hashToken(claims.jti));
     if (!sess || sess.userId !== claims.sub) return null;
     if (sess.expiresAt <= now) {
-      this.sessionRepo.deleteByTokenHash(sess.tokenHash);
+      await this.sessionRepo.deleteByTokenHash(sess.tokenHash);
       return null;
     }
 
-    const user = this.userRepo.findById(claims.sub);
+    const user = await this.userRepo.findById(claims.sub);
     return user ? this.toPublicUser(user) : null;
   }
 
-  logout(token: string | undefined): void {
+  async logout(token: string | undefined): Promise<void> {
     if (!token) return;
     const claims = this.jwks.verifyJwt(token);
     if (!claims) return;
-    this.sessionRepo.deleteByTokenHash(this.hashToken(claims.jti));
+    await this.sessionRepo.deleteByTokenHash(this.hashToken(claims.jti));
   }
 
-  private issueSession(user: AuthUser): { token: string; refreshToken: string } {
+  private async issueSession(user: AuthUser): Promise<{ token: string; refreshToken: string }> {
     const now = Date.now();
-    this.sessionRepo.deleteExpired(now);
+    await this.sessionRepo.deleteExpired(now);
     const familyId = crypto.randomBytes(16).toString('hex');
     const refreshToken = crypto.randomBytes(48).toString('base64url');
     if (this.sessionRepo.saveRefreshToken) {
-      this.sessionRepo.saveRefreshToken(this.hashToken(refreshToken), user.id, familyId, now, now + REFRESH_TTL_MS);
+      await this.sessionRepo.saveRefreshToken(this.hashToken(refreshToken), user.id, familyId, now, now + REFRESH_TTL_MS);
     }
-    return { token: this.issueAccessJwt(user), refreshToken };
+    return { token: await this.issueAccessJwt(user), refreshToken };
   }
 
-  private issueAccessJwt(user: AuthUser): string {
+  private async issueAccessJwt(user: AuthUser): Promise<string> {
     const now = Date.now();
-    this.sessionRepo.deleteExpired(now);
+    await this.sessionRepo.deleteExpired(now);
     const jti = crypto.randomBytes(16).toString('hex');
-    this.sessionRepo.save({
+    await this.sessionRepo.save({
       tokenHash: this.hashToken(jti),
       userId: user.id,
       createdAt: now,

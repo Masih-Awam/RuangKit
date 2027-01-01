@@ -98,28 +98,33 @@ export class CloudMqttClient implements ICloudMqttBridge {
     (coreKey: string, ack: CloudCommandAckEnvelope) => void
   >();
 
+  private readonly envSeed?: CloudMqttBridgeOptions['envSeed'];
+
   constructor(options: CloudMqttBridgeOptions = {}) {
     this.repo = options.repo;
+    this.envSeed = options.envSeed;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
     this.resolvePublicHost = options.resolvePublicHost ?? validateResolvedPublicHost;
     this.resolvePublicAddresses = options.resolvePublicAddresses ?? resolvePublicAddresses;
+  }
 
-    let saved = this.repo?.get();
-    if (!saved && options.envSeed?.brokerUrl) {
+  async init(): Promise<void> {
+    let saved = await this.repo?.get();
+    if (!saved && this.envSeed?.brokerUrl) {
       saved = {
-        brokerUrl: options.envSeed.brokerUrl,
-        username: options.envSeed.username || '',
-        password: options.envSeed.password || '',
+        brokerUrl: this.envSeed.brokerUrl,
+        username: this.envSeed.username || '',
+        password: this.envSeed.password || '',
         clientGroup: 'ruangkit-cloud',
         useSharedSub: true,
         updatedAt: nowIso(),
       };
-      this.repo?.save(saved);
+      await this.repo?.save(saved);
     }
 
     if (saved?.brokerUrl) {
       this.persisted = saved;
-      void this.configure(
+      await this.configure(
         {
           brokerUrl: saved.brokerUrl,
           username: saved.username,
