@@ -42,6 +42,93 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = path.resolve(__dirname, '../../..');
 const webRoot = path.resolve(workspaceRoot, 'apps/web');
 
+export function createShutdownHandler(deps: {
+  httpServer: Pick<http.Server, 'close' | 'closeAllConnections'>;
+  db: Pick<PostgresDatabase, 'close'>;
+  historyRepo?: Pick<PostgresHistoryRepository, 'shutdown' | 'flushCompletedHours'>;
+  workspaceUseCases?: Pick<WorkspaceUseCases, 'stopScheduler'>;
+  cloudMqttClient?: Pick<CloudMqttClient, 'close'>;
+  webSocketGateway?: Pick<WebSocketGateway, 'close'>;
+  coreRegistry?: Pick<RuangKitCoreRegistry, 'closeAll'>;
+  onShuttingDown?: () => void;
+  exit?: (code: number) => void;
+  deadlineMs?: number;
+  flushLimitMs?: number;
+}): () => void {
+  let started = false;
+  const deadlineMs = deps.deadlineMs ?? 4000;
+  const flushLimitMs = deps.flushLimitMs ?? 1500;
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+
+  return () => {
+    if (started) return;
+    started = true;
+    deps.onShuttingDown?.();
+    const deadlineAt = Date.now() + deadlineMs;
+    let exited = false;
+    const exitOnce = (code: number) => {
+      if (exited) return;
+      exited = true;
+      clearTimeout(deadlineTimer);
+      exit(code);
+    };
+    const deadlineTimer = setTimeout(() => {
+      console.error('Graceful shutdown deadline exceeded; forcing exit.');
+      exitOnce(1);
+    }, deadlineMs);
+    deadlineTimer.unref?.();
+
+    deps.historyRepo?.shutdown();
+    deps.workspaceUseCases?.stopScheduler();
+    deps.cloudMqttClient?.close();
+    deps.webSocketGateway?.close();
+    deps.coreRegistry?.closeAll();
+
+    let drainStarted = false;
+    const drainAndExit = async () => {
+      if (drainStarted) return;
+      drainStarted = true;
+      let clean = true;
+      const remaining = () => Math.max(1, deadlineAt - Date.now());
+      try {
+        if (deps.historyRepo) {
+          const flushLimit = Math.min(flushLimitMs, remaining());
+          let flushTimer: ReturnType<typeof setTimeout> | undefined;
+          const flushed = await Promise.race([
+            deps.historyRepo.flushCompletedHours().then(() => true).catch(() => false),
+            new Promise<boolean>((resolve) => {
+              flushTimer = setTimeout(() => resolve(false), flushLimit);
+              flushTimer.unref?.();
+            }),
+          ]);
+          if (flushTimer) clearTimeout(flushTimer);
+          if (!flushed) clean = false;
+        }
+        let dbTimer: ReturnType<typeof setTimeout> | undefined;
+        const dbClosed = await Promise.race([
+          deps.db.close().then(() => true).catch((err) => {
+            console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
+            return false;
+          }),
+          new Promise<boolean>((resolve) => {
+            dbTimer = setTimeout(() => resolve(false), remaining());
+            dbTimer.unref?.();
+          }),
+        ]);
+        if (dbTimer) clearTimeout(dbTimer);
+        if (!dbClosed) clean = false;
+      } finally {
+        exitOnce(clean ? 0 : 1);
+      }
+    };
+
+    deps.httpServer.close(() => {
+      void drainAndExit();
+    });
+    deps.httpServer.closeAllConnections?.();
+  };
+}
+
 export async function startServer() {
   const env = loadServerEnv();
   if (process.env.NODE_ENV === 'production') {
@@ -323,72 +410,18 @@ export async function startServer() {
   workspaceUseCases.startScheduler();
   historyRepo.startFlushTimer(60_000);
 
-  const shutdown = () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    const deadlineAt = Date.now() + 4000;
-    let exited = false;
-    const exitOnce = (code: number) => {
-      if (exited) return;
-      exited = true;
-      clearTimeout(deadlineTimer);
-      process.exit(code);
-    };
-    const deadlineTimer = setTimeout(() => {
-      console.error('Graceful shutdown deadline exceeded; forcing exit.');
-      exitOnce(1);
-    }, 4000);
-    deadlineTimer.unref?.();
-
-    historyRepo?.shutdown();
-    workspaceUseCases?.stopScheduler();
-    cloudMqttClient?.close();
-    webSocketGateway?.close();
-    coreRegistry?.closeAll();
-
-    let drainStarted = false;
-    const drainAndExit = async () => {
-      if (drainStarted) return;
-      drainStarted = true;
-      let clean = true;
-      const remaining = () => Math.max(1, deadlineAt - Date.now());
-      try {
-        if (historyRepo) {
-          const flushLimit = Math.min(1500, remaining());
-          let flushTimer: ReturnType<typeof setTimeout> | undefined;
-          const flushed = await Promise.race([
-            historyRepo.flushCompletedHours().then(() => true).catch(() => false),
-            new Promise<boolean>((resolve) => {
-              flushTimer = setTimeout(() => resolve(false), flushLimit);
-              flushTimer.unref?.();
-            }),
-          ]);
-          if (flushTimer) clearTimeout(flushTimer);
-          if (!flushed) clean = false;
-        }
-        let dbTimer: ReturnType<typeof setTimeout> | undefined;
-        const dbClosed = await Promise.race([
-          db.close().then(() => true).catch((err) => {
-            console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
-            return false;
-          }),
-          new Promise<boolean>((resolve) => {
-            dbTimer = setTimeout(() => resolve(false), remaining());
-            dbTimer.unref?.();
-          }),
-        ]);
-        if (dbTimer) clearTimeout(dbTimer);
-        if (!dbClosed) clean = false;
-      } finally {
-        exitOnce(clean ? 0 : 1);
-      }
-    };
-
-    httpServer.close(() => {
-      void drainAndExit();
-    });
-    httpServer.closeAllConnections?.();
-  };
+  const shutdown = createShutdownHandler({
+    httpServer,
+    db,
+    historyRepo,
+    workspaceUseCases,
+    cloudMqttClient,
+    webSocketGateway,
+    coreRegistry,
+    onShuttingDown: () => {
+      shuttingDown = true;
+    },
+  });
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 
