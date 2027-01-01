@@ -1,3 +1,6 @@
+// Modified by RuangKit (2026-12): migrated PEM parsing from unmaintained `rustls-pemfile`
+// to `rustls_pki_types::pem::PemObject` and added pinned TLS identity tests;
+// preserved upstream Apache-2.0 licensing.
 #[cfg(feature = "use-rustls-no-provider")]
 use tokio_rustls::rustls::{
     self,

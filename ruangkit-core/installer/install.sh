@@ -242,7 +242,7 @@ else
   RELEASE_TAG="$RUANGKIT_CORE_VERSION"
   if [ -z "$RELEASE_TAG" ]; then
     RELEASE_INFO="${TMP_DIR}/latest-release.json"
-    fetch_to "https://api.github.com/repos/farismnrr/RuangKit/releases/latest" "$RELEASE_INFO" \
+    fetch_to "https://api.github.com/repos/Masih-Awam/RuangKit/releases/latest" "$RELEASE_INFO" \
       || fail "Could not resolve the latest GitHub Release over HTTPS."
     command -v python3 >/dev/null 2>&1 || fail "python3 is required to parse the latest GitHub Release response; pass --version vX.Y.Z to skip release discovery."
     RELEASE_TAG="$(python3 - "$RELEASE_INFO" <<'PY'
@@ -266,7 +266,7 @@ PY
   case "$RELEASE_TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) fail "Release version must be a v-prefixed SemVer tag (vX.Y.Z)." ;; esac
   printf '%s\n' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$' \
     || fail "Release version must be a v-prefixed SemVer tag (vX.Y.Z)."
-  RELEASE_BASE="https://github.com/farismnrr/RuangKit/releases/download/${RELEASE_TAG}"
+  RELEASE_BASE="https://github.com/Masih-Awam/RuangKit/releases/download/${RELEASE_TAG}"
   SUMS_URL="${RELEASE_BASE}/SHA256SUMS"
   SIGNATURE_URL="${RELEASE_BASE}/SHA256SUMS.sig"
   BINARY_URL="${RELEASE_BASE}/${ASSET_NAME}"

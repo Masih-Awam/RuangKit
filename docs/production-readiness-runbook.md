@@ -7,7 +7,7 @@
 
 | Artifact | Source / Workflow | Registry / Asset Placeholder (Unpublished) | Notes |
 | --- | --- | --- | --- |
-| Cloud App (`ruangkit-server`) | `Dockerfile` via `.github/workflows/release-server.yml` (`workflow_dispatch`) | `ghcr.io/farismnrr/ruangkit-server:<app_version>` (`@sha256:<digest>`) | Independent App lifecycle. Non-root `node` (`uid 1000`), `apk upgrade`, `postgresql17-client`, compiled JS/web, `npm prune --omit=dev`. |
+| Cloud App (`ruangkit-server`) | `Dockerfile` via `.github/workflows/release-server.yml` (`workflow_dispatch`) | `ghcr.io/masih-awam/ruangkit-server:<app_version>` (`@sha256:<digest>`) | Independent App lifecycle. Non-root `node` (`uid 1000`), `apk upgrade`, `postgresql17-client`, compiled JS/web, `npm prune --omit=dev`. |
 | RuangKitCore Native Binaries | `.github/workflows/release-core.yml` (`workflow_dispatch`) | GitHub Release `<core_version>`: `ruangkit-core-linux-amd64`, `ruangkit-core-linux-arm64`, `SHA256SUMS`, `SHA256SUMS.sig` | Independent Core lifecycle (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, Windows/macOS, `.deb`, `install.sh`/`install.ps1`). Signed with `CORE_SIGNING_KEY` (base64 Ed25519 signature in `SHA256SUMS.sig`). **Immutable release policy:** never re-run `release-core.yml` against an already-published tag (`gh release upload --clobber` must not overwrite released assets). |
 | RuangKitCore Container (Optional) | `ruangkit-core/Dockerfile` (`runtime`, `mosquitto`, `zigbee2mqtt`) | `ruangkit-core/docker-compose.yml` / `docker-compose.usb.yml` | Independent from App compose; not required for Cloud App + local native Core E2E. |
 | PostgreSQL + TimescaleDB | Upstream pinned image | `timescale/timescaledb:2.18.2-pg17` | Private bridge network only (`docker-compose.prod.yml`). |
@@ -57,7 +57,7 @@
    - Core (independent version): Tag the reviewed `main` SHA and dispatch `.github/workflows/release-core.yml` (`release_tag: vA.B.C`).
 2. **Pull & Configure App (No Source Checkout):**
    - Extract `ruangkit-app-ops-<app_version>.tar.gz` (verify `sha256sum -c ruangkit-app-ops-<app_version>.tar.gz.sha256`) and create `.env`:
-     - `RUANGKIT_SERVER_IMAGE=ghcr.io/farismnrr/ruangkit-server@sha256:<digest>`
+     - `RUANGKIT_SERVER_IMAGE=ghcr.io/masih-awam/ruangkit-server@sha256:<digest>`
      - `POSTGRES_PASSWORD=<openssl rand -hex 24>` (URL-safe hex/alphanumeric; avoid `@`, `:`, `/`, `?`, `#`)
      - `RUANGKIT_SECRET_KEY=<openssl rand -base64 32>` (back up separately!)
      - `PUBLIC_BASE_URL=https://your-app-domain.example`

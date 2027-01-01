@@ -217,8 +217,9 @@ jobs:
           VERSION='${{ needs.trust-anchor.outputs.version }}'
           ARCH='${{ matrix.arch }}'
           PACKAGE_ROOT="$(mktemp -d)"
-          mkdir -p "$PACKAGE_ROOT/DEBIAN" "$PACKAGE_ROOT/usr/bin"
+          mkdir -p "$PACKAGE_ROOT/DEBIAN" "$PACKAGE_ROOT/usr/bin" "$PACKAGE_ROOT/usr/share/doc/ruangkit-core"
           install -m 0755 "dist/${{ matrix.binary }}" "$PACKAGE_ROOT/usr/bin/ruangkit-core"
+          install -m 0644 LICENSE NOTICE THIRD_PARTY_NOTICES.md "$PACKAGE_ROOT/usr/share/doc/ruangkit-core/"
           cat > "$PACKAGE_ROOT/DEBIAN/control" <<EOF
           Package: ruangkit-core
           Version: ${VERSION}
@@ -267,6 +268,9 @@ jobs:
           set -euo pipefail
           cp ruangkit-core/installer/install.sh dist/install.sh
           cp ruangkit-core/installer/install.ps1 dist/install.ps1
+          cp LICENSE dist/LICENSE
+          cp NOTICE dist/NOTICE
+          cp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md
           printf '%s\n' "$RELEASE_TAG" > dist/VERSION
           test "$(cat dist/VERSION)" = "$RELEASE_TAG"
           cd dist

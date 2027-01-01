@@ -41,7 +41,7 @@ zeroize = { version = "1", features = ["derive"] }
 name = "ruangkit-core"
 version = "1.3.0"
 edition = "2021"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "ruangkit_core"

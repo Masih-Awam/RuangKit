@@ -42,6 +42,7 @@ COPY --from=builder --chown=node:node /app/packages/contracts/dist ./packages/co
 COPY --from=builder --chown=node:node /app/apps/web/dist ./apps/web/dist
 COPY --from=builder --chown=node:node /app/apps/server/package.json ./apps/server/package.json
 COPY --from=builder --chown=node:node /app/apps/server/dist ./apps/server/dist
+COPY --chown=node:node LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 COPY --chown=node:node scripts/pg-backup.mjs scripts/migrate-sqlite-to-pg.mjs ./scripts/
 
 USER node

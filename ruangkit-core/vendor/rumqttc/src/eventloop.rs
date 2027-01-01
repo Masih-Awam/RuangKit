@@ -2,6 +2,8 @@ use crate::{framed::Network, Transport};
 use crate::{Incoming, MqttState, NetworkOptions, Packet, Request, StateError};
 use crate::{MqttOptions, Outgoing};
 
+// Modified by RuangKit (2026-12): added `socket_connect_addrs` and pinned-broker-address
+// connection handling in `network_connect`; preserved upstream Apache-2.0 licensing.
 use crate::framed::AsyncReadWrite;
 use crate::mqttbytes::v4::*;
 use flume::{bounded, Receiver, Sender};
