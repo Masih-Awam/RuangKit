@@ -14,7 +14,7 @@ import {
 import { fullAutomationState } from '../fixtures/automationFixtures.ts';
 
 describe('domain/automationCatalog - verified descriptors and validation', () => {
-  it('exposes readable device metrics and MCU pins with actual types and units', () => {
+  it('exposes readable device metrics and MCU pins with actual types and units', async () => {
     const state = fullAutomationState();
     const sources = listAutomationSources(state);
     const temp = sources.find((s) => s.targetId === 'mcu-esp' && s.property === 'V1');
@@ -30,7 +30,7 @@ describe('domain/automationCatalog - verified descriptors and validation', () =>
     expect(sources.some((s) => s.targetId === 'mcu-esp' && s.property === 'D1')).toBe(false);
   });
 
-  it('keeps distinct endpoints for the same capability ID and excludes read-only / IR action capabilities', () => {
+  it('keeps distinct endpoints for the same capability ID and excludes read-only / IR action capabilities', async () => {
     const state = fullAutomationState();
     const functions = listAutomationFunctions(state);
     const gangs = functions.filter((f) => f.targetId === 'dev-dual' && f.capabilityId === 'power');
@@ -60,7 +60,7 @@ describe('domain/automationCatalog - verified descriptors and validation', () =>
     expect(() => validateFunctionValue(readOnly, 'cool')).toThrow(/Read only/);
   });
 
-  it('rejects missing or mismatched sources without retargeting to another Core', () => {
+  it('rejects missing or mismatched sources without retargeting to another Core', async () => {
     const state = fullAutomationState();
     expect(findAutomationSource(state, 'virtualPin', 'other-mcu', 'V1')).toBeUndefined();
     expect(() => validateTrigger(state, {
@@ -86,7 +86,7 @@ describe('domain/automationCatalog - verified descriptors and validation', () =>
     expect(() => validateSchedule({ time: '18:00', days: [], timeZone: 'Asia/Jakarta' })).toThrow(/at least one day/);
   });
 
-  it('reads endpoint-specific observed properties without aggregate fallback or raw metric shortcuts', () => {
+  it('reads endpoint-specific observed properties without aggregate fallback or raw metric shortcuts', async () => {
     const state = fullAutomationState();
     const gang1 = findAutomationSource(state, 'device', 'dev-dual', 'power', '1');
     const gang2 = findAutomationSource(state, 'device', 'dev-dual', 'power', '2');
@@ -129,7 +129,7 @@ describe('domain/automationCatalog - verified descriptors and validation', () =>
     expect(observeAutomationSource(unknownNative, findAutomationSource(unknownNative, 'device', 'dev-dual', 'power', '1')!)).toBeUndefined();
   });
 
-  it('rejects same-native-property multi-endpoint collisions and hides unsupported/structured functions', () => {
+  it('rejects same-native-property multi-endpoint collisions and hides unsupported/structured functions', async () => {
     const state = fullAutomationState();
     const collisionDevice = {
       ...state.devices.find((d) => d.id === 'dev-zb-dual')!,

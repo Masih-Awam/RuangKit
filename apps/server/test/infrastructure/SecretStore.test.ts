@@ -25,14 +25,14 @@ describe('server/infrastructure/SecretStore', () => {
     db.close();
   });
 
-  it('requires an explicit key in production', () => {
+  it('requires an explicit key in production', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('RUANGKIT_SECRET_KEY', '');
     expect(() => new SecretStore()).toThrow('RUANGKIT_SECRET_KEY must be configured to persist secrets.');
     vi.unstubAllEnvs();
   });
 
-  it('decrypts persisted data after a service restart only with the same configured key', () => {
+  it('decrypts persisted data after a service restart only with the same configured key', async () => {
     const originalKey = process.env.RUANGKIT_SECRET_KEY;
     const stableKey = Buffer.alloc(32, 17).toString('base64');
     const dbPath = path.join(os.tmpdir(), `rk-secret-restart-${crypto.randomUUID()}.db`);

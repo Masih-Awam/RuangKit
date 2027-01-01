@@ -23,7 +23,7 @@ function event(coreId: string, overrides: Record<string, unknown> = {}) {
 }
 
 describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
-  it('creates distinct IDs for identical IEEE address on two Cores with independent telemetry and removal', () => {
+  it('creates distinct IDs for identical IEEE address on two Cores with independent telemetry and removal', async () => {
     let state = emptyState();
     const first = applyCoreZigbeeDataToState(state, event('core-a'));
     state = first.nextState;
@@ -60,7 +60,7 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
     expect(rediscovered.devices.some((d) => d.id === devB.id)).toBe(true);
   });
 
-  it('preserves legacy unbound IDs on deterministic first adoption without cross-Core adoption', () => {
+  it('preserves legacy unbound IDs on deterministic first adoption without cross-Core adoption', async () => {
     const legacy: AppState = {
       ...emptyState(),
       devices: [{
@@ -82,7 +82,7 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
     expect(secondCore.devices[1]?.id).toBe('core-zb-core-b-0xaabbccdd');
   });
 
-  it('keeps observed power/signal undefined when unobserved and preserves measured zero', () => {
+  it('keeps observed power/signal undefined when unobserved and preserves measured zero', async () => {
     const noPower = applyCoreZigbeeDataToState(emptyState(), event('core-a', { metrics: { state: 'ON', linkquality: 180 } })).nextState;
     expect(noPower.devices[0]?.wattage).toBeUndefined();
     expect(noPower.devices[0]?.signalStrength).toBe(-40);

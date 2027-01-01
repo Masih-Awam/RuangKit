@@ -312,7 +312,7 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       mqttBrokerHost: 'mqtts://b.test',
       twoFactorEnabled: true,
     });
-    expect(userRepo.findById('u1')).toMatchObject({
+    expect(await userRepo.findById('u1')).toMatchObject({
       name: 'Raka Updated',
       email: 'raka2@ruangkit.io',
     });

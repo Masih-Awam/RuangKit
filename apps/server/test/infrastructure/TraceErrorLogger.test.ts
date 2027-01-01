@@ -18,14 +18,14 @@ describe('server/infrastructure/TraceErrorLogger', () => {
     dirs.length = 0;
   });
 
-  it('persists errors across SQLite restarts and covers nullable stacks and list clamping', () => {
+  it('persists errors across SQLite restarts and covers nullable stacks and list clamping', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-trace-'));
     dirs.push(dir);
     const dbFile = path.join(dir, 'trace.db');
     const db1 = openSqliteDatabase(dbFile);
-    const logger1 = new TraceErrorLogger(db1);
+    const logger1 = new TraceErrorLogger();
     const tp = createTraceparent();
     const err = badGatewayError('Upstream Core failed with DB password mismatch');
 
@@ -39,7 +39,7 @@ describe('server/infrastructure/TraceErrorLogger', () => {
     db1.close();
 
     const db2 = openSqliteDatabase(dbFile);
-    const logger2 = new TraceErrorLogger(db2);
+    const logger2 = new TraceErrorLogger();
     const found = logger2.getByTraceId(rec.traceId);
     expect(found).toBeTruthy();
     expect(found?.traceparent).toBe(tp);

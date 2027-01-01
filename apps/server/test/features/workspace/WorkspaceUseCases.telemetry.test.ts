@@ -121,7 +121,7 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
     db.close();
   });
 
-  it('prunes legacy seeds on existing workspace and returns clean existing workspace unchanged', () => {
+  it('prunes legacy seeds on existing workspace and returns clean existing workspace unchanged', async () => {
     const { uc, wsRepo, db } = setupWorkspace();
     const initial = uc.getOrCreateWorkspace('u1');
     expect(uc.getOrCreateWorkspace('u1')).toEqual(initial);

@@ -15,7 +15,7 @@ const base: Device = {
 };
 
 describe('server/devices/deviceCommandValidation - value and path boundaries', () => {
-  it('rejects non-boolean power values and invalid level types/ranges', () => {
+  it('rejects non-boolean power values and invalid level types/ranges', async () => {
     expect(validatePowerValue(true)).toBe(true);
     expect(() => validatePowerValue('true')).toThrow(/boolean/);
     expect(() => validatePowerValue(1)).toThrow(/boolean/);
@@ -26,7 +26,7 @@ describe('server/devices/deviceCommandValidation - value and path boundaries', (
     }
   });
 
-  it('rejects capability-present commands when the command path is missing', () => {
+  it('rejects capability-present commands when the command path is missing', async () => {
     const noPath: Device = {
       ...base,
       capabilities: [
@@ -65,7 +65,7 @@ describe('server/devices/deviceCommandValidation - value and path boundaries', (
     expect(resolveLevelCommand(enumCap, 50)).toMatchObject({ payload: { brightness: 50 } });
   });
 
-  it('rejects an explicitly bound device commanded via a different Core', () => {
+  it('rejects an explicitly bound device commanded via a different Core', async () => {
     const core1 = makeMockCoreClient('core-1');
     const core2 = makeMockCoreClient('core-2');
     const bound: Device = { ...base, coreId: 'core-1', commandTopic: 'home/lamp/set', commandMapping: { power: 'state' } };
@@ -73,7 +73,7 @@ describe('server/devices/deviceCommandValidation - value and path boundaries', (
     expect(() => requireCommandCore(bound, core2)).toThrow(/different Core/);
   });
 
-  it('routes Zigbee endpoint-specific exposes through verified native property/mapping and rejects ambiguity', () => {
+  it('routes Zigbee endpoint-specific exposes through verified native property/mapping and rejects ambiguity', async () => {
     const zigbee: Device = {
       ...base, id: 'd-zb', protocol: 'zigbee2mqtt', ieeeAddress: '0x1234',
       capabilities: [
@@ -110,7 +110,7 @@ describe('server/devices/deviceCommandValidation - value and path boundaries', (
     expect(() => resolvePowerCommand(unmapped)).toThrow(/no verified native property mapping/);
   });
 
-  it('does not invent temperature or enum commands from writable non-power capabilities', () => {
+  it('does not invent temperature or enum commands from writable non-power capabilities', async () => {
     const thermostat: Device = {
       ...base,
       capabilities: [{ id: 'temperature', access: 'read_write', valueType: 'number', min: 10, max: 30 }],

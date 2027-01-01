@@ -8,7 +8,7 @@ import type { AppState } from '@ruangkit/contracts';
 const baseState = { widgets: [] } as unknown as AppState;
 
 describe('WorkspacePresentationCommands.updateWorkspaceWidget', () => {
-  it('updates allowed widget metadata while preserving its stable ID and binding', () => {
+  it('updates allowed widget metadata while preserving its stable ID and binding', async () => {
     const added = addWorkspaceWidget(baseState, {
       title: 'Living Relay',
       type: 'slider',

@@ -12,7 +12,7 @@ describe('server/application/AuthUseCases', () => {
   it('performs dummy scrypt work for unknown login emails', async () => {
     const db = openSqliteDatabase(':memory:');
     const users = new SqliteUserRepository(db);
-    const auth = new AuthUseCases(users, new SqliteSessionRepository(db), new JwksService(undefined, db));
+    const auth = new AuthUseCases(users, new SqliteSessionRepository(db), new JwksService());
     const scryptSpy = vi.spyOn(crypto, 'scrypt');
     const result = await auth.login({ email: 'missing@example.com', password: 'not-a-real-password' });
     expect(result.ok).toBe(false);
@@ -24,13 +24,13 @@ describe('server/application/AuthUseCases', () => {
   it('seeds at most one Administrator through the explicit bootstrap path', async () => {
     const db = openSqliteDatabase(':memory:');
     const users = new SqliteUserRepository(db);
-    const auth = new AuthUseCases(users, new SqliteSessionRepository(db), new JwksService(undefined, db));
+    const auth = new AuthUseCases(users, new SqliteSessionRepository(db), new JwksService());
     expect(await auth.bootstrapAdministrator({
       name: 'Initial Admin',
       email: 'admin@example.com',
       password: 'a-very-long-bootstrap-secret',
     })).toBe(true);
-    expect(users.findByEmail('admin@example.com')?.role).toBe('Administrator');
+    expect(await (await users.findByEmail('admin@example.com'))?.role).toBe('Administrator');
     expect(await auth.bootstrapAdministrator({
       name: 'Second Admin',
       email: 'second@example.com',
@@ -45,10 +45,11 @@ describe('server/application/AuthUseCases', () => {
     const db = openSqliteDatabase(':memory:');
     const userRepo = new SqliteUserRepository(db);
     const sessionRepo = new SqliteSessionRepository(db);
-    const auth = new AuthUseCases(userRepo, sessionRepo, new JwksService(undefined, db));
+    const jwks = new JwksService();
+    const auth = new AuthUseCases(userRepo, sessionRepo, jwks);
     const registered = await auth.register({ name: 'Refresh User', email: 'refresh@example.com', password: 'password1234' });
     if (!registered.ok) throw new Error('registration failed');
-    const claims = new JwksService(undefined, db).verifyJwt(registered.token);
+    const claims = jwks.verifyJwt(registered.token);
     expect(claims?.exp && claims.exp - claims.iat).toBe(15 * 60);
     expect(registered.refreshToken).toHaveLength(64);
     expect(db.prepare('SELECT token_hash FROM refresh_tokens').get()).toEqual({
@@ -56,29 +57,29 @@ describe('server/application/AuthUseCases', () => {
     });
     expect(JSON.stringify(db.prepare('SELECT token_hash FROM refresh_tokens').all())).not.toContain(registered.refreshToken);
 
-    const rotated = auth.refresh(registered.refreshToken);
+    const rotated = await auth.refresh(registered.refreshToken);
     expect(rotated.ok).toBe(true);
     if (!rotated.ok) throw new Error('refresh failed');
     expect(rotated.refreshToken).not.toBe(registered.refreshToken);
-    expect(auth.authenticateBearer(rotated.token)?.id).toBe(registered.user.id);
-    expect(auth.refresh(registered.refreshToken).ok).toBe(false);
-    expect(auth.refresh(rotated.refreshToken).ok).toBe(false);
-    expect(auth.authenticateBearer(rotated.token)).toBeNull();
+    expect((await auth.authenticateBearer(rotated.token))?.id).toBe(registered.user.id);
+    expect((await auth.refresh(registered.refreshToken))?.ok).toBe(false);
+    expect((await auth.refresh(rotated.refreshToken))?.ok).toBe(false);
+    expect(await auth.authenticateBearer(rotated.token)).toBeNull();
     db.close();
   });
 
   it('revokes only the logged-out refresh family during normal logout', async () => {
     const db = openSqliteDatabase(':memory:');
     const userRepo = new SqliteUserRepository(db);
-    const auth = new AuthUseCases(userRepo, new SqliteSessionRepository(db), new JwksService(undefined, db));
+    const auth = new AuthUseCases(userRepo, new SqliteSessionRepository(db), new JwksService());
     const first = await auth.register({ name: 'Logout User', email: 'logout@example.com', password: 'password1234' });
     if (!first.ok) throw new Error('registration failed');
     const second = await auth.login({ email: 'logout@example.com', password: 'password1234' });
     if (!second.ok) throw new Error('login failed');
-    auth.logoutRefresh(first.refreshToken);
-    expect(auth.refresh(first.refreshToken).ok).toBe(false);
-    expect(auth.authenticateBearer(second.token)?.id).toBe(second.user.id);
-    expect(auth.refresh(second.refreshToken).ok).toBe(true);
+    await auth.logoutRefresh(first.refreshToken);
+    expect((await auth.refresh(first.refreshToken))?.ok).toBe(false);
+    expect((await auth.authenticateBearer(second.token))?.id).toBe(second.user.id);
+    expect((await auth.refresh(second.refreshToken))?.ok).toBe(true);
     db.close();
   });
 
@@ -89,7 +90,7 @@ describe('server/application/AuthUseCases', () => {
     const defaultAuth = new AuthUseCases(userRepo, sessRepo);
     expect(defaultAuth.getJwks().keys[0].alg).toBe('ES256');
 
-    const jwks = new JwksService(undefined, db);
+    const jwks = new JwksService();
     const otherJwks = new JwksService();
     const auth = new AuthUseCases(userRepo, sessRepo, jwks);
 
@@ -143,11 +144,11 @@ describe('server/application/AuthUseCases', () => {
         exp: 9999999999,
       })
     ).toString('base64url');
-    expect(auth.authenticateBearer(`${parts[0]}.${tamperedPayload}.${parts[2]}`)).toBeNull();
+    expect(await auth.authenticateBearer(`${parts[0]}.${tamperedPayload}.${parts[2]}`)).toBeNull();
     const algNoneHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString(
       'base64url'
     );
-    expect(auth.authenticateBearer(`${algNoneHeader}.${parts[1]}.`)).toBeNull();
+    expect(await auth.authenticateBearer(`${algNoneHeader}.${parts[1]}.`)).toBeNull();
     expect(otherJwks.verifyJwt(rOk.token)).toBeNull();
 
     // Login validation & failure cases
@@ -160,7 +161,7 @@ describe('server/application/AuthUseCases', () => {
     if (!lOk.ok) throw new Error('login failed');
 
     // Corrupt stored password hashes
-    userRepo.save({
+    await userRepo.save({
       id: 'u-badhash',
       name: 'Bad',
       email: 'badhash@example.com',
@@ -168,7 +169,7 @@ describe('server/application/AuthUseCases', () => {
       role: 'Member',
     });
     expect((await auth.login({ email: 'badhash@example.com', password: 'pw' })).ok).toBe(false);
-    userRepo.save({
+    await userRepo.save({
       id: 'u-badlen',
       name: 'Bad2',
       email: 'badlen@example.com',
@@ -178,12 +179,12 @@ describe('server/application/AuthUseCases', () => {
     expect((await auth.login({ email: 'badlen@example.com', password: 'pw' })).ok).toBe(false);
 
     // authenticateBearer edge cases
-    expect(auth.authenticateBearer(undefined)).toBeNull();
-    expect(auth.authenticateBearer('bad.jwt.token')).toBeNull();
-    expect(auth.authenticateBearer(lOk.token)?.email).toBe('faris@ruangkit.io');
+    expect(await auth.authenticateBearer(undefined)).toBeNull();
+    expect(await auth.authenticateBearer('bad.jwt.token')).toBeNull();
+    expect((await auth.authenticateBearer(lOk.token))?.email).toBe('faris@ruangkit.io');
 
     // Session owned by another user
-    userRepo.save({
+    await userRepo.save({
       id: 'other-user',
       name: 'Other',
       email: 'other@example.com',
@@ -193,7 +194,7 @@ describe('server/application/AuthUseCases', () => {
     const claims = jwks.verifyJwt(lOk.token)!;
     const tokHash = crypto.createHash('sha256').update(claims.jti).digest('hex');
     db.prepare('UPDATE sessions SET user_id = ? WHERE token_hash = ?').run('other-user', tokHash);
-    expect(auth.authenticateBearer(lOk.token)).toBeNull();
+    expect(await auth.authenticateBearer(lOk.token)).toBeNull();
 
     // Expired session deletion
     db.prepare('UPDATE sessions SET user_id = ?, expires_at = ? WHERE token_hash = ?').run(
@@ -201,7 +202,7 @@ describe('server/application/AuthUseCases', () => {
       Date.now() - 1000,
       tokHash
     );
-    expect(auth.authenticateBearer(lOk.token)).toBeNull();
+    expect(await auth.authenticateBearer(lOk.token)).toBeNull();
 
     // User deleted / missing in repo while session still exists
     const lOk2 = await auth.login({ email: 'faris@ruangkit.io', password: 'secretPassword' });
@@ -210,13 +211,13 @@ describe('server/application/AuthUseCases', () => {
     if (!lOk3.ok) throw new Error('login 3 failed');
 
     vi.spyOn(userRepo, 'findById').mockReturnValueOnce(undefined);
-    expect(auth.authenticateBearer(lOk2.token)).toBeNull();
+    expect(await auth.authenticateBearer(lOk2.token)).toBeNull();
 
     // Logout valid & invalid & empty
-    auth.logout(undefined);
-    auth.logout('bad.token');
-    auth.logout(lOk3.token);
-    expect(auth.authenticateBearer(lOk3.token)).toBeNull();
+    await auth.logout(undefined);
+    await auth.logout('bad.token');
+    await auth.logout(lOk3.token);
+    expect(await auth.authenticateBearer(lOk3.token)).toBeNull();
     db.close();
   }, 15000);
 });

@@ -32,7 +32,7 @@ describe('server/application/WorkspaceUseCases - access', () => {
 
   it('keeps Core data out of Member workspaces and rejects their infrastructure commands', async () => {
     const { uc, userRepo, db } = setupWorkspace();
-    userRepo.save({
+    await userRepo.save({
       id: 'member-1',
       name: 'Member',
       email: 'member@ruangkit.io',
@@ -59,7 +59,7 @@ describe('server/application/WorkspaceUseCases - access', () => {
 
   it('uses persisted user identity when a Member changes their profile email to an Admin email', async () => {
     const { uc, userRepo, wsRepo, db } = setupWorkspace();
-    userRepo.save({
+    await userRepo.save({
       id: 'member-1',
       name: 'Member',
       email: 'member@ruangkit.io',
@@ -118,7 +118,7 @@ describe('server/application/WorkspaceUseCases - access', () => {
 
   it('isolates Core nodes between Administrator accounts', async () => {
     const { uc, userRepo, registry, db } = setupWorkspace();
-    userRepo.save({
+    await userRepo.save({
       id: 'admin-2',
       name: 'Second Admin',
       email: 'admin2@ruangkit.io',
@@ -144,7 +144,7 @@ describe('server/application/WorkspaceUseCases - access', () => {
 
   it('prevents an Administrator from reconfiguring another account’s Cloud MQTT broker', async () => {
     const { uc, userRepo, bridge, db } = setupWorkspace();
-    userRepo.save({
+    await userRepo.save({
       id: 'admin-2',
       name: 'Second Admin',
       email: 'admin2@ruangkit.io',

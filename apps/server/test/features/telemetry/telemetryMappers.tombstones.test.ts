@@ -8,7 +8,7 @@ function emptyState() {
 }
 
 describe('server/telemetry/telemetryMappers - tombstone and user metadata authority', () => {
-  it('does not resurrect a removed MQTT device and preserves user name/category/favorite across rediscovery', () => {
+  it('does not resurrect a removed MQTT device and preserves user name/category/favorite across rediscovery', async () => {
     const first = ingestMqttPacketIntoState(emptyState(), {
       coreId: 'core-1', topic: 'home/0xaabbccdd/data',
       payloadText: JSON.stringify({ temperature: 24, linkquality: 180 }),
@@ -51,7 +51,7 @@ describe('server/telemetry/telemetryMappers - tombstone and user metadata author
     expect(removed.removedDeviceKeys).toContain(tombstone);
   });
 
-  it('renders measured zero power distinctly from missing observation', () => {
+  it('renders measured zero power distinctly from missing observation', async () => {
     const zero = ingestMqttPacketIntoState(emptyState(), {
       coreId: 'core-1', topic: 'gw/shelly/data',
       payloadText: JSON.stringify({ total_act_power: 0 }),
@@ -61,7 +61,7 @@ describe('server/telemetry/telemetryMappers - tombstone and user metadata author
     expect(zero.nextState.devices[0]?.signalStrength).toBeUndefined();
   });
 
-  it('preserves existing stable device IDs when MQTT telemetry arrives on their topic', () => {
+  it('preserves existing stable device IDs when MQTT telemetry arrives on their topic', async () => {
     const provisionedId = 'dev-core-1-12345678-1234-1234-1234-123456789abc';
     const state = {
       ...emptyState(),

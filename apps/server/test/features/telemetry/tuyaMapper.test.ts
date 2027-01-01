@@ -17,7 +17,7 @@ function makeBaseState(): AppState {
 }
 
 describe('server/domain/tuyaMapper', () => {
-  it('keeps a repeated Tuya device ID separate across Cores', () => {
+  it('keeps a repeated Tuya device ID separate across Cores', async () => {
     const base = makeBaseState();
     const first = applyTuyaLocalDataToState(base, {
       coreId: 'core-a', deviceId: 'same-device', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z',
@@ -32,7 +32,7 @@ describe('server/domain/tuyaMapper', () => {
       ]));
   });
 
-  it('applies a Tuya Cloud event only to the matching Core', () => {
+  it('applies a Tuya Cloud event only to the matching Core', async () => {
     const base = makeBaseState();
     const seeded = upsertTuyaCloudDevices(base, [
       { id: 'same-cloud-id', name: 'Cloud A', category: 'cz', online: true, status: [] },
@@ -49,7 +49,7 @@ describe('server/domain/tuyaMapper', () => {
       .toBe(true);
   });
 
-  it('maps Tuya categories and extracts cloud status and local DPS metrics', () => {
+  it('maps Tuya categories and extracts cloud status and local DPS metrics', async () => {
     expect(mapTuyaCategory('DJ')).toBe('lighting');
     expect(mapTuyaCategory('unknown_cat')).toBe('switches');
 
@@ -471,7 +471,7 @@ describe('server/domain/tuyaMapper', () => {
 });
 
 describe('Tuya Local/Cloud canonical identity mapping', () => {
-  it('keeps Local and Cloud with the same native ID distinct and carries canonical IR identity', () => {
+  it('keeps Local and Cloud with the same native ID distinct and carries canonical IR identity', async () => {
     const base = makeBaseState();
     const cloud = upsertTuyaCloudDevices(base, [
       { id: 'native-same', name: 'Cloud Same', category: 'cz', online: true, status: [] },
@@ -513,7 +513,7 @@ describe('Tuya Local/Cloud canonical identity mapping', () => {
     expect(updated.devices.find((d) => d.id === 'core-a-tuya-local-native-same')?.isOn).toBe(false);
   });
 
-  it('preserves IR metadata across metadata-free deltas and reconciles snapshot removals authoritatively', () => {
+  it('preserves IR metadata across metadata-free deltas and reconciles snapshot removals authoritatively', async () => {
     const base = makeBaseState();
     const first = applyTuyaLocalDataToState(
       base,
@@ -555,7 +555,7 @@ describe('Tuya Local/Cloud canonical identity mapping', () => {
     expect(removed.tuyaIrCapable).toBe(false);
   });
 
-  it('applies Cloud events only to Cloud rows and ignores events without Core owner', () => {
+  it('applies Cloud events only to Cloud rows and ignores events without Core owner', async () => {
     const base = makeBaseState();
     const cloud = upsertTuyaCloudDevices(base, [
       { id: 'same-native', name: 'Cloud', category: 'cz', online: true, status: [] },
