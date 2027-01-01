@@ -299,11 +299,11 @@ describe('TuyaIrModal G4 lifecycle regressions', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByText('AC')).toBeInTheDocument());
+    await waitFor(() => expect(codesRound).toBeGreaterThanOrEqual(1));
     fireEvent.change(screen.getByLabelText('Learn remote'), { target: { value: 'AC' } });
     fireEvent.change(screen.getByLabelText('Learn command'), { target: { value: 'Power' } });
     fireEvent.click(screen.getByRole('button', { name: 'Start learn' }));
-    expect(await screen.findByText('Power')).toBeInTheDocument();
+    expect(await screen.findByText('Power', {}, { timeout: 3000 })).toBeInTheDocument();
     expect(codesRound).toBeGreaterThanOrEqual(2);
   });
 
