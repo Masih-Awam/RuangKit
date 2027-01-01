@@ -68,12 +68,12 @@ jobs:
           npm test
 
       - name: Set up QEMU and Buildx
-        uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
       - name: Log in to GHCR
         if: ${{ inputs.publish_ghcr }}
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -102,12 +102,14 @@ jobs:
 
       - name: Build and optionally push ruangkit-server image
         id: build-server
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ inputs.publish_ghcr }}
+          cache-from: type=gha,scope=ruangkit-server-${{ github.ref_name }}
+          cache-to: type=gha,mode=min,scope=ruangkit-server-${{ github.ref_name }}
           tags: |
             ghcr.io/${{ steps.meta.outputs.owner_lower }}/ruangkit-server:${{ steps.meta.outputs.version_tag }}
             ghcr.io/${{ steps.meta.outputs.owner_lower }}/ruangkit-server:sha-${{ steps.meta.outputs.sha }}
@@ -144,9 +146,10 @@ jobs:
           sha256sum "ruangkit-app-ops-${VERSION_TAG}.tar.gz" > "ruangkit-app-ops-${VERSION_TAG}.tar.gz.sha256"
 
       - name: Upload App ops bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}
+          retention-days: 7
           path: |
             ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}.tar.gz
             ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}.tar.gz.sha256

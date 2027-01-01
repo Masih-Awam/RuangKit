@@ -135,7 +135,13 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Set up Node.js
+      - name: Cache Rust dependencies and target (verify)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ruangkit-core
+          prefix-key: release-core-verify-${{ runner.os }}-${{ runner.arch }}-debug
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "26"
@@ -181,7 +187,13 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Check and test Windows Rust targets
+      - name: Cache Rust dependencies and target (verify-windows)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ruangkit-core
+          prefix-key: release-core-verify-${{ runner.os }}-${{ runner.arch }}-debug
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
         working-directory: ruangkit-core
         shell: pwsh
         run: |
@@ -242,6 +254,14 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add "${{ matrix.target }}"
+
+      - name: Cache Rust dependencies and target (release build)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ruangkit-core
+          prefix-key: release-core-build-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.target }}-release
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install musl toolchain
         if: matrix.os == 'linux'

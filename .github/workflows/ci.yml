@@ -39,6 +39,13 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
+      - name: Cache Rust dependencies and target (app)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ruangkit-core
+          prefix-key: ci-app-${{ runner.os }}-${{ runner.arch }}-debug
+          cache-on-failure: false
+
       - name: Install Node dependencies
         run: npm ci
 
@@ -88,6 +95,13 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
+      - name: Cache Rust dependencies and target (core)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ruangkit-core
+          prefix-key: ci-core-${{ runner.os }}-${{ runner.arch }}-debug
+          cache-on-failure: false
+
       - name: Rust format, lint, and tests
         working-directory: ruangkit-core
         run: |
@@ -124,6 +138,13 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+
+      - name: Cache Rust dependencies and target (integration)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ruangkit-core
+          prefix-key: ci-integration-${{ runner.os }}-${{ runner.arch }}-debug
+          cache-on-failure: false
 
       - name: Install Node dependencies
         run: npm ci
