@@ -19,6 +19,10 @@ const TEST_PG_CONTAINER = process.env.TEST_PG_CONTAINER?.trim();
 describe.skipIf(!TEST_DATABASE_URL || !TEST_PG_CONTAINER)('PostgreSQL native pg_dump / pg_restore roundtrip', () => {
   let tmpDir: string;
   let liveDb: PostgresDatabase;
+  let expectedKid = '';
+  const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const liveDbName = `rk_bak_live_${suffix}`;
+  const stagedDbName = `rk_bak_staged_${suffix}`;
   const secretKey = crypto.randomBytes(32).toString('base64');
   const secrets = new SecretStore(secretKey);
   const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../scripts/pg-backup.mjs');
@@ -32,13 +36,11 @@ describe.skipIf(!TEST_DATABASE_URL || !TEST_PG_CONTAINER)('PostgreSQL native pg_
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-pg-bak-e2e-'));
     const adminDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
-    await adminDb.query('DROP DATABASE IF EXISTS ruangkit_bak_live WITH (FORCE)');
-    await adminDb.query('CREATE DATABASE ruangkit_bak_live');
-    await adminDb.query('DROP DATABASE IF EXISTS ruangkit_bak_staged WITH (FORCE)');
-    await adminDb.query('CREATE DATABASE ruangkit_bak_staged');
+    await adminDb.query(`CREATE DATABASE ${liveDbName}`);
+    await adminDb.query(`CREATE DATABASE ${stagedDbName}`);
     await adminDb.close();
 
-    liveDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: buildDbUrl('ruangkit_bak_live') }));
+    liveDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: buildDbUrl(liveDbName) }));
     await liveDb.runMigrations(ALL_MIGRATIONS);
 
     const users = new PostgresUserRepository(liveDb);
@@ -56,25 +58,26 @@ describe.skipIf(!TEST_DATABASE_URL || !TEST_PG_CONTAINER)('PostgreSQL native pg_
       useSharedSub: true,
       updatedAt: new Date().toISOString(),
     });
-    await JwksService.create(undefined, liveDb, secrets);
+    const jwks = await JwksService.create(undefined, liveDb, secrets);
+    expectedKid = jwks.getJwks().keys[0]?.kid ?? '';
   });
 
   afterAll(async () => {
     if (liveDb) await liveDb.close();
     if (TEST_DATABASE_URL) {
       const adminDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
-      await adminDb.query('DROP DATABASE IF EXISTS ruangkit_bak_live WITH (FORCE)').catch(() => {});
-      await adminDb.query('DROP DATABASE IF EXISTS ruangkit_bak_staged WITH (FORCE)').catch(() => {});
+      await adminDb.query(`DROP DATABASE IF EXISTS ${liveDbName} WITH (FORCE)`).catch(() => {});
+      await adminDb.query(`DROP DATABASE IF EXISTS ${stagedDbName} WITH (FORCE)`).catch(() => {});
       await adminDb.close();
     }
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('dumps live DB, rejects non-empty target & wrong key, and restores cleanly to fresh staged DB', async () => {
+  it('dumps live DB, rejects non-empty target & wrong key, and restores cleanly with broker/JWKS readback', async () => {
     const outDir = path.join(tmpDir, 'dumps');
     const backupRes = spawnSync(
       'node',
-      [cliPath, 'backup', '--database-url', buildDbUrl('ruangkit_bak_live'), '--out-dir', outDir, '--container', TEST_PG_CONTAINER!],
+      [cliPath, 'backup', '--database-url', buildDbUrl(liveDbName), '--out-dir', outDir, '--container', TEST_PG_CONTAINER!],
       { encoding: 'utf8' }
     );
     expect(backupRes.status).toBe(0);
@@ -85,31 +88,32 @@ describe.skipIf(!TEST_DATABASE_URL || !TEST_PG_CONTAINER)('PostgreSQL native pg_
     // 1. Reject non-empty target (live DB)
     const nonEmptyRes = spawnSync(
       'node',
-      [cliPath, 'restore', '--dump', dumpPath, '--staged-url', buildDbUrl('ruangkit_bak_live'), '--live-url', buildDbUrl('ruangkit_bak_staged'), '--container', TEST_PG_CONTAINER!],
+      [cliPath, 'restore', '--dump', dumpPath, '--staged-url', buildDbUrl(liveDbName), '--live-url', buildDbUrl(stagedDbName), '--container', TEST_PG_CONTAINER!],
       { encoding: 'utf8', env: { ...process.env, RUANGKIT_SECRET_KEY: secretKey } }
     );
     expect(nonEmptyRes.status).not.toBe(0);
     expect(nonEmptyRes.stderr).toMatch(/not empty/i);
 
-    // 2. Reject wrong RUANGKIT_SECRET_KEY on fresh staged DB
+    // 2. Reject wrong RUANGKIT_SECRET_KEY cryptographically on fresh staged DB
     const wrongKey = crypto.randomBytes(32).toString('base64');
     const wrongKeyRes = spawnSync(
       'node',
-      [cliPath, 'restore', '--dump', dumpPath, '--staged-url', buildDbUrl('ruangkit_bak_staged'), '--live-url', buildDbUrl('ruangkit_bak_live'), '--container', TEST_PG_CONTAINER!],
+      [cliPath, 'restore', '--dump', dumpPath, '--staged-url', buildDbUrl(stagedDbName), '--live-url', buildDbUrl(liveDbName), '--container', TEST_PG_CONTAINER!],
       { encoding: 'utf8', env: { ...process.env, RUANGKIT_SECRET_KEY: wrongKey } }
     );
     expect(wrongKeyRes.status).not.toBe(0);
+    expect(wrongKeyRes.stderr).toMatch(/Unsupported state or unable to authenticate data/i);
 
     // Recreate clean staged DB for successful restore
     const adminDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
-    await adminDb.query('DROP DATABASE IF EXISTS ruangkit_bak_staged WITH (FORCE)');
-    await adminDb.query('CREATE DATABASE ruangkit_bak_staged');
+    await adminDb.query(`DROP DATABASE IF EXISTS ${stagedDbName} WITH (FORCE)`);
+    await adminDb.query(`CREATE DATABASE ${stagedDbName}`);
     await adminDb.close();
 
-    // 3. Successful restore with matching key
+    // 3. Successful restore with matching key + repository/JWKS readback
     const okRes = spawnSync(
       'node',
-      [cliPath, 'restore', '--dump', dumpPath, '--staged-url', buildDbUrl('ruangkit_bak_staged'), '--live-url', buildDbUrl('ruangkit_bak_live'), '--container', TEST_PG_CONTAINER!],
+      [cliPath, 'restore', '--dump', dumpPath, '--staged-url', buildDbUrl(stagedDbName), '--live-url', buildDbUrl(liveDbName), '--container', TEST_PG_CONTAINER!],
       { encoding: 'utf8', env: { ...process.env, RUANGKIT_SECRET_KEY: secretKey } }
     );
     expect(okRes.status).toBe(0);
@@ -118,5 +122,16 @@ describe.skipIf(!TEST_DATABASE_URL || !TEST_PG_CONTAINER)('PostgreSQL native pg_
     expect(parsed.usersCount).toBe(1);
     expect(parsed.workspacesCount).toBe(1);
     expect(parsed.schemaVersion).toBe(4);
+
+    const stagedDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: buildDbUrl(stagedDbName) }));
+    try {
+      const restoredMqtt = await new PostgresCloudMqttRepository(stagedDb, secrets).get();
+      expect(restoredMqtt?.username).toBe('mqtt-u');
+      expect(restoredMqtt?.password).toBe('mqtt-secret-password');
+      const restoredJwks = await JwksService.create(undefined, stagedDb, secrets);
+      expect(restoredJwks.getJwks().keys[0]?.kid).toBe(expectedKid);
+    } finally {
+      await stagedDb.close();
+    }
   }, 45_000);
 });
