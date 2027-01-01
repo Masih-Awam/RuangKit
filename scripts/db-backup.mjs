@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 const COMPONENT_LIMITS = {
   backend: { maxSchemaVersion: 3, requiredTables: ['users', 'workspaces', 'core_nodes'] },
-  core: { maxSchemaVersion: 4, requiredTables: ['core_devices', 'zigbee_devices', 'command_journal'] },
+  core: { maxSchemaVersion: 4, requiredTables: ['devices', 'zigbee_devices', 'command_journal'] },
 };
 
 function assertRegularFile(filePath) {
@@ -47,7 +47,7 @@ function detectComponent(db, explicitComponent) {
     db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name)
   );
   if (tables.has('users') && tables.has('workspaces')) return 'backend';
-  if (tables.has('core_devices') || tables.has('command_journal')) return 'core';
+  if (tables.has('devices') || tables.has('command_journal')) return 'core';
   return 'backend';
 }
 
@@ -87,11 +87,20 @@ function validateSecretKeyIfNeeded(dbPath, secretKeyBase64) {
     const tables = new Set(
       db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name)
     );
-    if (!tables.has('core_nodes')) return;
-    const row = db
-      .prepare("SELECT token FROM core_nodes WHERE token LIKE 'rksec:v1:%' LIMIT 1")
-      .get();
-    if (!row) return;
+    let encryptedValue = null;
+    if (tables.has('core_nodes')) {
+      const row = db.prepare("SELECT token FROM core_nodes WHERE token LIKE 'rksec:v1:%' LIMIT 1").get();
+      if (row) encryptedValue = row.token;
+    }
+    if (!encryptedValue && tables.has('cloud_mqtt_config')) {
+      const row = db.prepare("SELECT password FROM cloud_mqtt_config WHERE password LIKE 'rksec:v1:%' LIMIT 1").get();
+      if (row) encryptedValue = row.password;
+    }
+    if (!encryptedValue && tables.has('jwks_keys')) {
+      const row = db.prepare("SELECT private_jwk_json FROM jwks_keys WHERE private_jwk_json LIKE 'rksec:v1:%' LIMIT 1").get();
+      if (row) encryptedValue = row.private_jwk_json;
+    }
+    if (!encryptedValue) return;
     if (!secretKeyBase64) {
       throw new Error('Backup contains encrypted secrets (rksec:v1); RUANGKIT_SECRET_KEY is required.');
     }
@@ -99,10 +108,13 @@ function validateSecretKeyIfNeeded(dbPath, secretKeyBase64) {
     if (key.length !== 32) {
       throw new Error('RUANGKIT_SECRET_KEY must be a base64-encoded 32-byte key.');
     }
-    const payload = Buffer.from(row.token.slice('rksec:v1:'.length), 'base64');
-    const iv = payload.subarray(0, 12);
-    const tag = payload.subarray(12, 28);
-    const ciphertext = payload.subarray(28);
+    const parts = encryptedValue.split(':');
+    if (parts.length !== 5 || parts[0] !== 'rksec' || parts[1] !== 'v1') {
+      throw new Error('Invalid rksec:v1 encrypted secret format.');
+    }
+    const iv = Buffer.from(parts[2], 'base64url');
+    const tag = Buffer.from(parts[3], 'base64url');
+    const ciphertext = Buffer.from(parts[4], 'base64url');
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     decipher.update(ciphertext);
@@ -165,25 +177,37 @@ export function restoreDatabase(backupDbPath, targetDbPath, options = {}) {
   assertSafeSidecars(resolvedTarget);
 
   const manifestPath = resolvedBackup.replace(/\.db$/, '.manifest.json');
-  let expectedComponent = options.component;
-  if (fs.existsSync(manifestPath)) {
-    assertRegularFile(manifestPath);
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    if (!manifest.sha256 || !manifest.component || typeof manifest.schemaVersion !== 'number' || typeof manifest.sizeBytes !== 'number') {
-      throw new Error('Backup manifest is missing required fields.');
-    }
-    const stat = fs.statSync(resolvedBackup);
-    if (stat.size !== manifest.sizeBytes) {
-      throw new Error(`Backup size mismatch: expected ${manifest.sizeBytes}, got ${stat.size}`);
-    }
-    const actualHash = sha256File(resolvedBackup);
-    if (manifest.sha256 !== actualHash) {
-      throw new Error(`Backup checksum mismatch: expected ${manifest.sha256}, got ${actualHash}`);
-    }
-    expectedComponent = manifest.component;
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Backup manifest is required for managed restore: ${manifestPath}`);
+  }
+  assertRegularFile(manifestPath);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!manifest.sha256 || !manifest.component || typeof manifest.schemaVersion !== 'number' || typeof manifest.sizeBytes !== 'number') {
+    throw new Error('Backup manifest is missing required fields.');
+  }
+  const stat = fs.statSync(resolvedBackup);
+  if (stat.size !== manifest.sizeBytes) {
+    throw new Error(`Backup size mismatch: expected ${manifest.sizeBytes}, got ${stat.size}`);
+  }
+  const actualHash = sha256File(resolvedBackup);
+  if (manifest.sha256 !== actualHash) {
+    throw new Error(`Backup checksum mismatch: expected ${manifest.sha256}, got ${actualHash}`);
+  }
+  const expectedComponent = options.component ?? manifest.component;
+  if (manifest.component !== expectedComponent) {
+    throw new Error(`Backup component mismatch: manifest is ${manifest.component}, expected ${expectedComponent}`);
   }
 
-  const { component } = verifySqlite(resolvedBackup, expectedComponent);
+  const { component, schemaVersion } = verifySqlite(resolvedBackup, expectedComponent);
+  if (schemaVersion !== manifest.schemaVersion) {
+    throw new Error(`Backup schemaVersion mismatch: manifest=${manifest.schemaVersion}, db=${schemaVersion}`);
+  }
+  if (fs.existsSync(resolvedTarget)) {
+    const targetInfo = verifySqlite(resolvedTarget, component);
+    if (targetInfo.component !== component) {
+      throw new Error(`Cross-component restore refused: target is ${targetInfo.component}, backup is ${component}`);
+    }
+  }
   if (component === 'backend') {
     validateSecretKeyIfNeeded(resolvedBackup, options.secretKey ?? process.env.RUANGKIT_SECRET_KEY);
   }

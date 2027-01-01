@@ -117,6 +117,35 @@ describe('SQLite schema safety, corrupt workspace isolation, and durable history
     const resetEnergy = history.queryEnergy('u2', { from: '2026-02-01T00:00:00Z', to: '2026-02-01T23:59:59Z', bucket: 'day' });
     expect(resetEnergy.summary.totalKwh).toBe(3);
     expect(resetEnergy.summary.resetGaps).toBe(1);
+
+    // Hourly dashboard-selected sensor history: 3600 observations in 1 hour -> 1 row; unselected -> 0 rows.
+    history.setDashboardHistorySources('u1', [
+      { targetType: 'device', targetId: 'meter-selected', property: 'power_consumption' },
+    ]);
+    for (let i = 0; i < 3600; i += 1) {
+      const min = String(Math.floor(i / 60)).padStart(2, '0');
+      const sec = String(i % 60).padStart(2, '0');
+      history.recordHourlyObservation('u1', {
+        targetId: 'meter-selected', targetName: 'Selected Meter', property: 'power_consumption',
+        timestamp: `2026-03-01T10:${min}:${sec}Z`, value: 100 + (i % 10), kwhTotal: 10 + i * 0.001,
+      });
+      history.recordHourlyObservation('u1', {
+        targetId: 'meter-unselected', targetName: 'Unselected Meter', property: 'power_consumption',
+        timestamp: `2026-03-01T10:${min}:${sec}Z`, value: 200, kwhTotal: 50,
+      });
+    }
+    expect(history.flushCompletedHours('2026-03-01T11:00:00Z')).toBe(1);
+    const hourly = history.queryEnergy('u1', { from: '2026-03-01T00:00:00Z', to: '2026-03-01T23:59:59Z', bucket: 'hour' });
+    expect(hourly.series).toHaveLength(1);
+    expect(hourly.meters.map((m) => m.deviceId)).toEqual(['meter-selected']);
+
+    // Removing source mid-hour stops collecting and does not flush partial buffer.
+    history.recordHourlyObservation('u1', {
+      targetId: 'meter-selected', targetName: 'Selected Meter', property: 'power_consumption',
+      timestamp: '2026-03-01T11:05:00Z', value: 150,
+    });
+    history.setDashboardHistorySources('u1', []);
+    expect(history.flushCompletedHours('2026-03-01T12:00:00Z')).toBe(0);
     db.close();
   });
 });

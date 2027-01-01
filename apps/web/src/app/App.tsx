@@ -469,9 +469,9 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'energy' && <EnergyView state={state} />}
+              {activeTab === 'energy' && <EnergyView state={state} token={token ?? undefined} />}
 
-              {activeTab === 'activity' && <ActivityView state={state} />}
+              {activeTab === 'activity' && <ActivityView state={state} token={token ?? undefined} />}
 
               {activeTab === 'profile' && (
                 <ProfileSettingsView
