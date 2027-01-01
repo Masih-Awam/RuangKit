@@ -14,7 +14,7 @@ import { sendProblem, type TracedRequest } from './app/http.ts';
 import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
 import { registerCoreRoutes, registerTuyaCloudRoutes, registerTuyaIrRoutes } from './features/core/coreRoutes.ts';
 import { registerHistoryRoutes } from './features/history/historyRoutes.ts';
-import { SqliteHistoryRepository } from './infrastructure/SqliteHistoryRepository.ts';
+import { PostgresHistoryRepository } from './infrastructure/PostgresHistoryRepository.ts';
 import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
 import { AppError } from './domain/errors.ts';
 import { CloudMqttClient } from './infrastructure/CloudMqttClient.ts';
@@ -23,16 +23,16 @@ import { loadServerEnv } from './infrastructure/envConfig.ts';
 import { GcsInstallerPublisher } from './features/installer/GcsInstallerPublisher.ts';
 import { JwksService } from './infrastructure/JwksService.ts';
 import { buildCloudOpenApiSpec } from './infrastructure/openApiSpec.ts';
-import { resolvePostgresConfig } from './infrastructure/PostgresConfig.js';
-import { PostgresDatabase } from './infrastructure/PostgresDatabase.js';
-import { ALL_MIGRATIONS } from './infrastructure/migrations/index.js';
+import { resolvePostgresConfig } from './infrastructure/PostgresConfig.ts';
+import { PostgresDatabase } from './infrastructure/PostgresDatabase.ts';
+import { ALL_MIGRATIONS } from './infrastructure/migrations/index.ts';
 import {
   PostgresCloudMqttRepository,
   PostgresCoreRepository,
   PostgresSessionRepository,
   PostgresUserRepository,
   PostgresWorkspaceRepository,
-} from './infrastructure/PostgresRepositories.js';
+} from './infrastructure/PostgresRepositories.ts';
 import { SecretStore } from './infrastructure/SecretStore.ts';
 import { RuangKitCoreRegistry } from './infrastructure/RuangKitCoreRegistry.ts';
 import { TraceErrorLogger } from './infrastructure/TraceErrorLogger.ts';
@@ -106,7 +106,7 @@ export async function startServer() {
       password: env.bootstrapAdminPassword,
     });
   }
-  const historyRepo = new SqliteHistoryRepository(db);
+  const historyRepo = new PostgresHistoryRepository(db);
   const workspaceUseCases = new WorkspaceUseCases(
     workspaceRepo,
     userRepo,
@@ -288,7 +288,7 @@ export async function startServer() {
   }
 
   httpServer.listen(env.port, '0.0.0.0', () => {
-    console.log(`RuangKit gateway listening on http://0.0.0.0:${env.port} (WS /ws, DB ${env.dbPath})`);
+    console.log(`RuangKit gateway listening on http://0.0.0.0:${env.port} (WS /ws, DB PostgreSQL)`);
   });
 
   workspaceUseCases.startScheduler();

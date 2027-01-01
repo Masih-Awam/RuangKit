@@ -1,5 +1,5 @@
 import crypto, { type KeyObject } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { PostgresDatabase } from './PostgresDatabase.ts';
 import { SecretStore } from './SecretStore.ts';
 import type { AuthUser } from '@ruangkit/contracts';
 

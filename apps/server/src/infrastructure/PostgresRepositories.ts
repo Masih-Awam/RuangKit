@@ -9,9 +9,9 @@ import type {
   StoredCoreRecord,
   StoredSessionRecord,
   StoredUserRecord,
-} from '../domain/ports.js';
-import type { PostgresDatabase } from './PostgresDatabase.js';
-import type { SecretStore } from './SecretStore.js';
+} from '../domain/ports.ts';
+import type { PostgresDatabase } from './PostgresDatabase.ts';
+import type { SecretStore } from './SecretStore.ts';
 
 export class PostgresUserRepository implements IUserRepository {
   constructor(private readonly db: PostgresDatabase) {}

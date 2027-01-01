@@ -1,4 +1,4 @@
-import type { SqlMigration } from '../PostgresDatabase.js';
+import type { SqlMigration } from '../PostgresDatabase.ts';
 
 export const migration002TimescaleHistory: SqlMigration = {
   version: 2,

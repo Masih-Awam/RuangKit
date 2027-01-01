@@ -1,5 +1,5 @@
 import { extractTraceId, nowIso } from '@ruangkit/contracts';
-import type { PostgresDatabase } from './PostgresDatabase.js';
+import type { PostgresDatabase } from './PostgresDatabase.ts';
 
 export interface ServerTraceRecord {
   traceId: string;
