@@ -499,12 +499,11 @@ export class WorkspaceRuntimeUseCases {
   }
 
   async handleCloudMqttStatus(workspaceId?: string): Promise<void> {
-    const ownerId = workspaceId ?? this.cloudMqttBridge?.getPersistedConfig()?.ownerId;
-    if (!ownerId) return;
+    if (!workspaceId) return;
     await this.updateWorkspaceNowOrQueue(
-      ownerId,
-      async (state) => await this.syncCoreMirrors(state, ownerId),
-      (next) => this.hub?.broadcastWorkspaceState(ownerId, next)
+      workspaceId,
+      async (state) => await this.syncCoreMirrors(state, workspaceId),
+      (next) => this.hub?.broadcastWorkspaceState(workspaceId, next)
     );
   }
 

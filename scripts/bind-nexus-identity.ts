@@ -1,20 +1,19 @@
 /**
- * Explicit operator CLI to bind a pre-SSO legacy RuangKit account (by email)
- * to a verified Nexus OIDC identity (issuer + subject).
+ * Explicit operator CLI to bind a stable legacy RuangKit user ID
+ * to a verified Nexus OIDC subject under the fixed canonical issuer (https://masihawam.com/oidc).
+ * Does not initialize JWKS or accept email/issuer overrides.
  *
  * Usage:
  *   DATABASE_URL=postgresql://... npx tsx scripts/bind-nexus-identity.ts \
- *     --email owner@example.com --sub nexus-sub-123 [--iss https://masihawam.com/oidc]
+ *     --user-id usr-legacy-1 --sub nexus-sub-123 [--dry-run]
  */
-import { AuthUseCases } from '../apps/server/src/features/auth/AuthUseCases.ts';
-import { JwksService } from '../apps/server/src/infrastructure/JwksService.ts';
+import {
+  bindLegacyUserIdentity,
+  CANONICAL_NEXUS_ISSUER,
+} from '../apps/server/src/features/auth/legacyIdentityBinding.ts';
 import { resolvePostgresConfig } from '../apps/server/src/infrastructure/PostgresConfig.ts';
 import { PostgresDatabase } from '../apps/server/src/infrastructure/PostgresDatabase.ts';
-import {
-  PostgresSessionRepository,
-  PostgresUserRepository,
-} from '../apps/server/src/infrastructure/PostgresRepositories.ts';
-import { SecretStore } from '../apps/server/src/infrastructure/SecretStore.ts';
+import { PostgresUserRepository } from '../apps/server/src/infrastructure/PostgresRepositories.ts';
 
 function readFlag(name: string): string {
   const idx = process.argv.indexOf(`--${name}`);
@@ -22,30 +21,29 @@ function readFlag(name: string): string {
 }
 
 async function main(): Promise<void> {
-  const email = readFlag('email');
-  const sub = readFlag('sub');
-  const iss = readFlag('iss') || process.env.NEXUS_ISSUER || 'https://masihawam.com/oidc';
+  if (process.argv.includes('--email') || process.argv.includes('--iss')) {
+    console.error(
+      `Unsupported flag: use --user-id <id> and --sub <nexus-sub>. Canonical issuer is fixed to ${CANONICAL_NEXUS_ISSUER}.`
+    );
+    process.exitCode = 1;
+    return;
+  }
 
-  if (!email || !sub) {
-    console.error('Usage: --email <legacy-email> --sub <nexus-sub> [--iss <nexus-issuer>]');
+  const userId = readFlag('user-id');
+  const sub = readFlag('sub');
+  const dryRun = process.argv.includes('--dry-run');
+
+  if (!userId || !sub) {
+    console.error('Usage: --user-id <legacy-user-id> --sub <nexus-sub> [--dry-run]');
     process.exitCode = 1;
     return;
   }
 
   const db = new PostgresDatabase(resolvePostgresConfig());
   try {
-    const secrets = new SecretStore();
     const userRepo = new PostgresUserRepository(db);
-    const sessionRepo = new PostgresSessionRepository(db);
-    const jwks = await JwksService.create(process.env.AUTH_JWKS_PRIVATE_JWK, db, secrets);
-    const auth = new AuthUseCases(userRepo, sessionRepo, jwks);
-
-    const bound = await auth.bindLegacyNexusIdentity({
-      email,
-      providerIss: iss,
-      providerSub: sub,
-    });
-    console.log(JSON.stringify({ ok: true, ...bound }, null, 2));
+    const result = await bindLegacyUserIdentity(userRepo, { userId, sub, dryRun });
+    console.log(JSON.stringify(result, null, 2));
   } finally {
     await db.close();
   }

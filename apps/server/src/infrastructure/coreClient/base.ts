@@ -235,7 +235,7 @@ export abstract class CoreClientBase {
   }
 
   protected canFallbackViaCloudMqtt(): boolean {
-    if (this.transportMode === 'http') return false;
+    if (this.transportMode === 'http' || !this.ownerId) return false;
     return Boolean(
       this.cloudMqtt &&
         this.coreKey &&
@@ -248,7 +248,7 @@ export abstract class CoreClientBase {
     payload: Record<string, unknown>,
     traceparent: string
   ): Promise<void> {
-    if (!this.cloudMqtt || !this.coreKey) {
+    if (!this.cloudMqtt || !this.coreKey || !this.ownerId) {
       throw new AppError(
         400,
         'Cloud MQTT Unconfigured',

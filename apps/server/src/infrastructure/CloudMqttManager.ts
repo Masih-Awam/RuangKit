@@ -1,6 +1,6 @@
 import { createTraceparent } from '@ruangkit/contracts';
 import type { CloudMqttBrokerState } from '@ruangkit/contracts';
-import { AppError } from '../domain/errors.ts';
+import { AppError, validationError } from '../domain/errors.ts';
 import type {
   CloudCommandAckEnvelope,
   CloudCoreStateEnvelope,
@@ -113,38 +113,35 @@ export class CloudMqttManager implements ICloudMqttBridge {
         })();
 
     for (const saved of configs) {
-      if (!saved.brokerUrl) continue;
-      const workspaceId = saved.ownerId || 'default';
+      const workspaceId = saved.ownerId?.trim();
+      if (!saved.brokerUrl || !workspaceId) continue;
       const client = this.getOrCreateClient(workspaceId);
       await client.init();
     }
   }
 
   getStatus(workspaceId?: string): CloudMqttBrokerState {
-    if (workspaceId) {
-      return this.clients.get(workspaceId)?.getStatus() ?? unconfiguredStatus();
-    }
-    const first = this.clients.values().next().value as CloudMqttClient | undefined;
-    if (first) return first.getStatus();
-    if (this.envSeed?.brokerUrl) {
-      return { ...unconfiguredStatus(), brokerUrl: this.envSeed.brokerUrl };
-    }
-    return unconfiguredStatus();
+    const clean = workspaceId?.trim();
+    if (!clean) return unconfiguredStatus();
+    return this.clients.get(clean)?.getStatus() ?? unconfiguredStatus();
   }
 
   getPersistedConfig(workspaceId?: string): StoredCloudMqttConfig | undefined {
-    if (workspaceId) {
-      return this.clients.get(workspaceId)?.getPersistedConfig();
-    }
-    const first = this.clients.values().next().value as CloudMqttClient | undefined;
-    return first?.getPersistedConfig();
+    const clean = workspaceId?.trim();
+    if (!clean) return undefined;
+    return this.clients.get(clean)?.getPersistedConfig();
   }
 
   async configure(
     config: CloudMqttConnectConfig,
     traceparent = createTraceparent()
   ): Promise<CloudMqttBrokerState> {
-    const workspaceId = config.ownerId || 'default';
+    const workspaceId = config.ownerId?.trim();
+    if (!workspaceId) {
+      throw validationError('Workspace ID is required for Cloud MQTT configuration.', {
+        ownerId: 'Workspace ID is required.',
+      });
+    }
     const client = this.getOrCreateClient(workspaceId);
     return client.configure({ ...config, ownerId: workspaceId }, traceparent);
   }
@@ -156,39 +153,25 @@ export class CloudMqttManager implements ICloudMqttBridge {
     traceparent: string,
     workspaceId?: string
   ): Promise<void> {
-    if (workspaceId) {
-      const client = this.clients.get(workspaceId);
-      if (!client) {
-        throw new AppError(
-          400,
-          'Cloud MQTT Unconfigured',
-          'Workspace has no configured Cloud MQTT Broker.',
-          'cloud-mqtt-unconfigured'
-        );
-      }
-      await client.publishCoreCommand(coreKey, action, payload, traceparent);
-      return;
+    const clean = workspaceId?.trim();
+    if (!clean) {
+      throw new AppError(
+        400,
+        'Cloud MQTT Unconfigured',
+        'Explicit workspaceId is required for Cloud MQTT command dispatch.',
+        'cloud-mqtt-unconfigured'
+      );
     }
-
-    for (const client of this.clients.values()) {
-      if (client.getStatus().connectedCoreKeys.includes(coreKey)) {
-        await client.publishCoreCommand(coreKey, action, payload, traceparent);
-        return;
-      }
+    const client = this.clients.get(clean);
+    if (!client) {
+      throw new AppError(
+        400,
+        'Cloud MQTT Unconfigured',
+        'Workspace has no configured Cloud MQTT Broker.',
+        'cloud-mqtt-unconfigured'
+      );
     }
-
-    if (this.clients.size === 1) {
-      const only = this.clients.values().next().value as CloudMqttClient;
-      await only.publishCoreCommand(coreKey, action, payload, traceparent);
-      return;
-    }
-
-    throw new AppError(
-      400,
-      'Cloud MQTT Unconfigured',
-      'No Cloud MQTT Broker connection is bound to this workspace.',
-      'cloud-mqtt-unconfigured'
-    );
+    await client.publishCoreCommand(coreKey, action, payload, traceparent);
   }
 
   onStatus(listener: (status: CloudMqttBrokerState, workspaceId?: string) => void): () => void {

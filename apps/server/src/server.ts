@@ -226,7 +226,8 @@ export async function startServer() {
     workspaceUseCases,
     traceLogger,
     [...wsAllowedOrigins],
-    workspaceRepo
+    workspaceRepo,
+    process.env.NODE_ENV !== 'production' ? ['/__vite_hmr'] : []
   );
 
   const guardIngress = (location: string, op: Promise<unknown>) => {
@@ -365,7 +366,7 @@ export async function startServer() {
   registerInstallerRoutes(app, {
     env,
     coreInstaller,
-    cloudMqttBrokerUrl: () => cloudMqttClient?.getStatus().brokerUrl ?? '',
+    cloudMqttBrokerUrl: () => env.cloudMqttUrl ?? '',
   });
   registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
   registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
@@ -405,7 +406,10 @@ export async function startServer() {
     const vite = await createViteServer({
       root: webRoot,
       configFile: path.resolve(webRoot, 'vite.config.ts'),
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer, path: '/__vite_hmr' },
+      } as Record<string, unknown>,
       appType: 'spa',
     });
     app.use(vite.middlewares);

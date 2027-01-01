@@ -24,6 +24,7 @@ import { RuangKitCoreRegistry } from '../../../src/infrastructure/RuangKitCoreRe
 import { WebSocketGateway } from '../../../src/infrastructure/WebSocketGateway.ts';
 import { TraceErrorLogger } from '../../../src/infrastructure/TraceErrorLogger.ts';
 import { CloudMqttManager } from '../../../src/infrastructure/CloudMqttManager.ts';
+import { CANONICAL_NEXUS_ISSUER } from '../../../src/features/auth/legacyIdentityBinding.ts';
 import { ALL_MIGRATIONS } from '../../../src/infrastructure/migrations/index.ts';
 import { migration006NexusSsoWorkspaces } from '../../../src/infrastructure/migrations/006_nexus_sso_workspaces.ts';
 import type { IRuangKitCoreClient } from '../../../src/domain/ports.ts';
@@ -499,7 +500,7 @@ describe('Issue #46 Review Remediation Regressions', () => {
       }
       assert.equal(hit429, true);
 
-      // Explicit operator mapping for legacy Nexus identities
+      // Explicit operator mapping for legacy Nexus identities (userId + canonical issuer + dry-run)
       await h.userRepo.save({
         id: 'usr-legacy-op',
         name: 'Legacy Op',
@@ -507,13 +508,23 @@ describe('Issue #46 Review Remediation Regressions', () => {
         passwordHash: 'legacy-hash',
         role: 'Administrator',
       });
-      await h.authUseCases.bindLegacyNexusIdentity({
-        email: 'legacy-op@example.com',
-        providerIss: 'https://masihawam.com/oidc',
-        providerSub: 'sub-legacy-bound',
+      const dryRunRes = await h.authUseCases.bindLegacyNexusIdentity({
+        userId: 'usr-legacy-op',
+        sub: 'sub-legacy-bound',
+        dryRun: true,
       });
+      assert.equal(dryRunRes.action, 'would_bind');
+      assert.equal(dryRunRes.providerIss, CANONICAL_NEXUS_ISSUER);
+      // Dry-run did not mutate DB
+      assert.equal(await h.userRepo.findByIdentity(CANONICAL_NEXUS_ISSUER, 'sub-legacy-bound'), undefined);
+
+      const boundRes = await h.authUseCases.bindLegacyNexusIdentity({
+        userId: 'usr-legacy-op',
+        sub: 'sub-legacy-bound',
+      });
+      assert.equal(boundRes.action, 'bound');
       const boundSignIn = await h.authUseCases.signInWithNexusIdentity({
-        issuer: 'https://masihawam.com/oidc',
+        issuer: CANONICAL_NEXUS_ISSUER,
         sub: 'sub-legacy-bound',
         email: 'legacy-op@example.com',
         name: 'Legacy Op',
@@ -521,7 +532,18 @@ describe('Issue #46 Review Remediation Regressions', () => {
       assert.equal(boundSignIn.ok, true);
       if (boundSignIn.ok) assert.equal(boundSignIn.user.id, 'usr-legacy-op');
 
-      // Per-workspace MQTT runtime isolation (separate broker URLs, clientGroups, and status per workspace)
+      // Per-workspace MQTT runtime isolation (strict tenant scoping; no unscoped fallbacks)
+      assert.equal(h.cloudMqtt.getStatus().status, 'unconfigured');
+      assert.equal(h.cloudMqtt.getPersistedConfig(), undefined);
+      await assert.rejects(
+        () => h.cloudMqtt.configure({ brokerUrl: 'mqtt://127.0.0.1:18830' }),
+        /Workspace ID/i
+      );
+      await assert.rejects(
+        () => h.cloudMqtt.publishCoreCommand('shared-core-key', 'state:sync', {}, createTraceparent()),
+        /Explicit workspaceId/i
+      );
+
       await h.cloudMqtt.configure({
         ownerId: alice.user.id,
         brokerUrl: 'mqtt://127.0.0.1:18830',
@@ -534,6 +556,21 @@ describe('Issue #46 Review Remediation Regressions', () => {
         clientGroup: 'grp-bob',
         useSharedSub: false,
       });
+      // Unscoped still returns unconfigured; wrong workspace fails closed
+      assert.equal(h.cloudMqtt.getStatus().status, 'unconfigured');
+      assert.equal(h.cloudMqtt.getPersistedConfig(), undefined);
+      await assert.rejects(
+        () => h.cloudMqtt.publishCoreCommand('shared-core-key', 'state:sync', {}, createTraceparent(), 'usr-unknown'),
+        /no configured Cloud MQTT/i
+      );
+
+      // Identical coreKey across two workspaces routes only to the matching workspaceId
+      const wsAliceState = await h.workspaceUseCases.getOrCreateWorkspace(alice.user.id);
+      const wsBobState = await h.workspaceUseCases.getOrCreateWorkspace(bob.user.id);
+      assert.equal(wsAliceState.cloudMqtt.brokerUrl, 'mqtt://127.0.0.1:18830');
+      assert.equal(wsBobState.cloudMqtt.brokerUrl, 'mqtt://127.0.0.1:18831');
+      await h.workspaceUseCases.handleCloudMqttStatus(alice.user.id);
+      await h.workspaceUseCases.handleCloudMqttStatus(bob.user.id);
       assert.equal(h.cloudMqtt.getStatus(alice.user.id).brokerUrl, 'mqtt://127.0.0.1:18830');
       assert.equal(h.cloudMqtt.getStatus(alice.user.id).clientGroup, 'grp-alice');
       assert.equal(h.cloudMqtt.getStatus(bob.user.id).brokerUrl, 'mqtt://127.0.0.1:18831');

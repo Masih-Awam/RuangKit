@@ -63,7 +63,8 @@ export class WebSocketGateway implements IRealtimeHub {
     workspaceUseCases: WorkspaceUseCases,
     traceLogger: TraceErrorLogger = new TraceErrorLogger(),
     private readonly allowedOrigins: string[] = [],
-    private readonly workspaceRepo?: import('../domain/ports.ts').IWorkspaceRepository
+    private readonly workspaceRepo?: import('../domain/ports.ts').IWorkspaceRepository,
+    private readonly ignoredUpgradePaths: string[] = []
   ) {
     this.authUseCases = authUseCases;
     this.workspaceUseCases = workspaceUseCases;
@@ -76,6 +77,7 @@ export class WebSocketGateway implements IRealtimeHub {
       if (this.closed) { socket.destroy?.(); return; }
       let url: URL;
       try { url = new URL(req.url || '/', 'http://localhost'); } catch { socket.destroy(); return; }
+      if (this.ignoredUpgradePaths.includes(url.pathname)) { return; }
       if (url.pathname !== '/ws') { socket.destroy?.(); return; }
       const origin = req.headers.origin;
       if (origin && !this.allowedOrigins.includes(origin)) {

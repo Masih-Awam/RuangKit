@@ -180,7 +180,13 @@ export default function App() {
   });
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const dark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    const links = document.querySelectorAll<HTMLLinkElement>('link[rel="icon"][data-mawam-favicon]');
+    for (const link of links) {
+      link.media = link.dataset.mawamFavicon === (dark ? 'dark' : 'light') ? 'all' : 'not all';
+    }
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {

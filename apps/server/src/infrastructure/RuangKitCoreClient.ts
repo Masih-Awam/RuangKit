@@ -218,7 +218,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       }
       this.httpBaseUrl = null;
       this.token = null;
-      const brokerStatus = this.cloudMqtt?.getStatus(this.ownerId);
+      const brokerStatus = this.ownerId ? this.cloudMqtt?.getStatus(this.ownerId) : undefined;
       const brokerOnline = brokerStatus?.status === 'connected';
       const coreOnline = Boolean(brokerStatus?.connectedCoreKeys.includes(this.coreKey));
       this.emitStatus({

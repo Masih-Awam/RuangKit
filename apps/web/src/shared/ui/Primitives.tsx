@@ -51,26 +51,34 @@ export const RuangKitLogo: React.FC<{ size?: number }> = ({ size = 28 }) => {
     <svg
       width={size}
       height={size}
-      viewBox="0 0 36 36"
+      viewBox="0 0 32 32"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
+      focusable="false"
     >
-      <rect x="2" y="2" width="32" height="32" rx="10" fill="#E3F2D3" />
-      <path
-        d="M10.5 17.5L18 11.2L25.5 17.5V24.2C25.5 24.918 24.918 25.5 24.2 25.5H11.8C11.082 25.5 10.5 24.918 10.5 24.2V17.5Z"
-        stroke="#4B8423"
-        strokeWidth="2.3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+      <rect
+        x="1"
+        y="1"
+        width="30"
+        height="30"
+        rx="8"
+        className="fill-surface stroke-ink/30"
+        strokeWidth="1.5"
       />
-      <path
-        d="M15.6 25.5V20.5C15.6 19.3954 16.4954 18.5 17.6 18.5H18.4C19.5046 18.5 20.4 19.3954 20.4 20.5V25.5"
-        stroke="#4B8423"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-      />
-      <circle cx="18" cy="14.9" r="1.4" fill="#65A30D" />
+      <text
+        x="16"
+        y="16.5"
+        textAnchor="middle"
+        dominantBaseline="central"
+        className="fill-ink"
+        fontSize="8.8"
+        fontWeight="700"
+        letterSpacing="-0.03em"
+        style={{ fontFamily: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}
+      >
+        0...n
+      </text>
     </svg>
   );
 };

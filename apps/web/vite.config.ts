@@ -36,11 +36,8 @@ export default defineConfig(() => {
     server: {
       allowedHosts: (process.env.VITE_ALLOWED_HOSTS || 'localhost,127.0.0.1,[::1]')
         .split(',').map((host) => host.trim()).filter(Boolean),
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      hmr: true,
+      watch: {},
     },
   };
 });

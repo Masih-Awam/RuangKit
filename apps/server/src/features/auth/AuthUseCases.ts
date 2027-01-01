@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { AuthUser } from '@ruangkit/contracts';
 import { AppError } from '../../domain/errors.ts';
+import { bindLegacyUserIdentity, type LegacyIdentityBindResult } from './legacyIdentityBinding.ts';
 import type { ISessionRepository, IUserRepository, StoredUserRecord } from '../../domain/ports.ts';
 import { JwksService, type JwksDocument } from '../../infrastructure/JwksService.ts';
 import type { NexusVerifiedIdentity } from './NexusOidcClient.ts';
@@ -445,43 +446,15 @@ export class AuthUseCases {
   }
 
   /**
-   * Explicit operator binding for migrating a pre-SSO legacy account to a Nexus (iss, sub) identity
-   * without trusting unverified email-only matching during interactive sign-in.
+   * Explicit operator binding for migrating a pre-SSO legacy account (by stable userId)
+   * to a verified Nexus subject under the fixed canonical issuer.
    */
-  async bindLegacyNexusIdentity(input: {
-    email: string;
-    providerIss: string;
-    providerSub: string;
-  }): Promise<{ userId: string; email: string; providerIss: string; providerSub: string }> {
-    const cleanEmail = input.email.trim().toLowerCase();
-    const providerIss = input.providerIss.trim();
-    const providerSub = input.providerSub.trim();
-    if (!cleanEmail || !providerIss || !providerSub) {
-      throw new AppError(422, 'Unprocessable Content', 'email, providerIss, and providerSub are required.', 'validation-error');
-    }
-    if (!this.userRepo.findByIdentity || !this.userRepo.linkIdentity) {
-      throw new AppError(501, 'Not Implemented', 'Identity mapping is not supported by this repository.', 'not-implemented');
-    }
-    const existingAccount = await this.userRepo.findByEmail(cleanEmail);
-    if (!existingAccount) {
-      throw new AppError(404, 'Not Found', `Legacy account not found for ${cleanEmail}.`, 'user-not-found');
-    }
-    const existingBinding = await this.userRepo.findByIdentity(providerIss, providerSub);
-    if (existingBinding && existingBinding.id !== existingAccount.id) {
-      throw new AppError(
-        409,
-        'Conflict',
-        `Nexus identity (${providerIss}, ${providerSub}) is already bound to another account (${existingBinding.email}).`,
-        'identity-conflict'
-      );
-    }
-    await this.userRepo.linkIdentity(providerIss, providerSub, existingAccount.id);
-    return {
-      userId: existingAccount.id,
-      email: existingAccount.email,
-      providerIss,
-      providerSub,
-    };
+  bindLegacyNexusIdentity(input: {
+    userId: string;
+    sub: string;
+    dryRun?: boolean;
+  }): Promise<LegacyIdentityBindResult> {
+    return bindLegacyUserIdentity(this.userRepo, input);
   }
 
   private toPublicUser(u: StoredUserRecord): AuthUser {
