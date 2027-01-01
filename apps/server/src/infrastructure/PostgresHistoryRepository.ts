@@ -156,18 +156,20 @@ export class PostgresHistoryRepository implements IHistoryRepository {
   ): DashboardHistorySourceDto[] {
     const matches: DashboardHistorySourceDto[] = [];
     const sampleEndpoint = sample.endpoint ?? '';
+    const sampleIsWatt = sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt';
+    const sampleIsKwh = sample.propertyKey === 'kwh' || sample.propertyKey === 'energy' || sample.propertyKey === 'energy_total';
     for (const src of selected.values()) {
       if (src.targetType !== sample.targetType) continue;
       if (src.targetId !== sample.targetId) continue;
       if (src.coreId !== sample.coreId) continue;
       if (src.adapterMode !== sample.adapterMode) continue;
       if (src.endpoint !== sampleEndpoint) continue;
+      const srcIsWatt = src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'watt' || src.unit === 'W';
+      const srcIsKwh = src.propertyKey === 'kwh' || src.propertyKey === 'energy' || src.propertyKey === 'energy_total' || src.unit === 'kWh';
       const propertyMatches =
         src.propertyKey === sample.propertyKey ||
-        (src.kind === 'energy' &&
-          (sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt' ||
-           sample.propertyKey === 'kwh' || sample.propertyKey === 'energy' || sample.propertyKey === 'energy_total') &&
-          (src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'kwh' || src.unit === 'W' || src.unit === 'kWh'));
+        (src.kind === 'energy' && sampleIsWatt && srcIsWatt) ||
+        (src.kind === 'energy' && sampleIsKwh && srcIsKwh);
       if (propertyMatches) matches.push(src);
     }
     return matches;
@@ -511,9 +513,18 @@ export class PostgresHistoryRepository implements IHistoryRepository {
       }
     }
     for (const key of this.lastObservedAt.keys()) {
-      if (key.startsWith(prefix) && !deduped.has(key.slice(prefix.length))) {
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      const sepIdx = rest.lastIndexOf('\u0000');
+      const srcKey = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest;
+      if (!deduped.has(srcKey)) {
         this.lastObservedAt.delete(key);
+      }
+    }
+    for (const key of this.lastCounterBySource.keys()) {
+      if (key.startsWith(prefix) && !deduped.has(key.slice(prefix.length))) {
         this.lastCounterBySource.delete(key);
+        this.lastFlushedBucket.delete(key);
       }
     }
 

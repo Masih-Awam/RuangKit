@@ -154,7 +154,9 @@ export class WorkspaceUseCases {
       this.executeCommandSerial(userId, action, data, traceparent)
     );
     recordTopActivityIfNew(this.runtime.historyRepo, userId, prevTopLogId, state.activityLogs);
-    this.runtime.schedulePendingTuyaReconciliation(userId);
+    void this.runtime.schedulePendingTuyaReconciliation(userId).catch((err) => {
+      console.error('Pending Tuya reconciliation failed:', err instanceof Error ? err.message : String(err));
+    });
     return state;
   }
 
@@ -523,18 +525,30 @@ export class WorkspaceUseCases {
       }
 
       case 'tuya:cloud:sync': {
-        const beforeDevices = new Map(state.devices.map((d) => [d.id, d.lastSeen]));
+        const beforeById = new Map(state.devices.map((d) => [d.id, d]));
         state = await syncWorkspaceTuyaCloud(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
         if (this.runtime.historyRepo?.recordObservedSamples) {
           const changedTimestamps = new Map<string, string>();
+          const observedKeysByTarget = new Map<string, Set<string>>();
           for (const d of state.devices) {
-            if (d.lastSeen && d.lastSeen !== beforeDevices.get(d.id)) changedTimestamps.set(d.id, d.lastSeen);
+            if (!d.lastSeen) continue;
+            const prev = beforeById.get(d.id);
+            if (d.lastSeen === prev?.lastSeen) continue;
+            const keys = new Set<string>();
+            if (typeof d.wattage === 'number' && d.wattage !== prev?.wattage) keys.add('wattage');
+            for (const [k, v] of Object.entries(d.metrics ?? {})) {
+              if (typeof v === 'number' && v !== prev?.metrics?.[k]) keys.add(k);
+            }
+            if (keys.size > 0) {
+              changedTimestamps.set(d.id, d.lastSeen);
+              observedKeysByTarget.set(d.id, keys);
+            }
           }
           if (changedTimestamps.size > 0) {
             const samples = extractObservedHistorySamples(state, '', requestedCoreId, {
               targetIds: new Set(changedTimestamps.keys()),
               timestampsByTarget: changedTimestamps,
-              observedKeys: new Set(['wattage', 'watt', 'power', 'kwh', 'energy', 'energy_total', 'volt', 'temperature', 'humidity', 'co2']),
+              observedKeysByTarget,
             });
             if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
           }
@@ -543,16 +557,23 @@ export class WorkspaceUseCases {
       }
 
       case 'tuya:cloud:refresh': {
-        const prevLastSeen = typeof data.deviceId === 'string' ? state.devices.find((d) => d.id === data.deviceId)?.lastSeen : undefined;
+        const prevDev = typeof data.deviceId === 'string' ? state.devices.find((d) => d.id === data.deviceId) : undefined;
         state = await refreshWorkspaceTuyaCloudDevice(state, userId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
         if (this.runtime.historyRepo?.recordObservedSamples && typeof data.deviceId === 'string') {
           const nextDev = state.devices.find((d) => d.id === data.deviceId);
-          if (nextDev?.lastSeen && nextDev.lastSeen !== prevLastSeen) {
-            const samples = extractObservedHistorySamples(state, nextDev.lastSeen, requestedCoreId, {
-              targetIds: new Set([nextDev.id]),
-              observedKeys: new Set(['wattage', 'watt', 'power', 'kwh', 'energy', 'energy_total', 'volt', 'temperature', 'humidity', 'co2']),
-            });
-            if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+          if (nextDev?.lastSeen && nextDev.lastSeen !== prevDev?.lastSeen) {
+            const keys = new Set<string>();
+            if (typeof nextDev.wattage === 'number' && nextDev.wattage !== prevDev?.wattage) keys.add('wattage');
+            for (const [k, v] of Object.entries(nextDev.metrics ?? {})) {
+              if (typeof v === 'number' && v !== prevDev?.metrics?.[k]) keys.add(k);
+            }
+            if (keys.size > 0) {
+              const samples = extractObservedHistorySamples(state, nextDev.lastSeen, requestedCoreId, {
+                targetIds: new Set([nextDev.id]),
+                observedKeys: keys,
+              });
+              if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+            }
           }
         }
         break;

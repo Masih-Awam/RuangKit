@@ -39,7 +39,7 @@ export function recordTopActivityIfNew(
   }
 }
 
-function resolveAdapterMode(dev: Device): string {
+export function resolveDeviceAdapterMode(dev: Device): string {
   if (dev.protocol === 'tuya_cloud' || dev.tuyaSource === 'cloud' || dev.tuyaMode === 'cloud') {
     return 'tuya_cloud';
   }
@@ -49,6 +49,19 @@ function resolveAdapterMode(dev: Device): string {
   return dev.protocol || 'mqtt';
 }
 
+export function resolveDeviceCoreId(dev: Device): string {
+  return dev.coreId ?? dev.tuyaCanonicalCoreId ?? '';
+}
+
+function resolveObservedEndpoint(dev: Device, prop: string): string | null {
+  const caps = [...(dev.capabilities ?? []), ...(dev.tuyaCapabilities ?? [])];
+  const matching = caps.filter((c) => c.id === prop);
+  if (matching.length === 0) return '';
+  if (matching.length === 1) return matching[0]?.endpoint ?? '';
+  // Multiple capabilities share the same property ID across endpoints: ambiguous without explicit endpoint.
+  return null;
+}
+
 function readObservedKwhCounter(dev: Device, observedKeys: ReadonlySet<string>): number | undefined {
   const metrics = dev.metrics;
   if (!metrics) return undefined;
@@ -56,6 +69,17 @@ function readObservedKwhCounter(dev: Device, observedKeys: ReadonlySet<string>):
     if (!observedKeys.has(key)) continue;
     const val = metrics[key];
     if (typeof val === 'number' && Number.isFinite(val)) return val;
+  }
+  return undefined;
+}
+
+function readObservedMetricWatts(dev: Device, observedKeys: ReadonlySet<string>): { key: string; value: number } | undefined {
+  const metrics = dev.metrics;
+  if (!metrics) return undefined;
+  for (const key of WATT_KEYS) {
+    if (!observedKeys.has(key)) continue;
+    const val = metrics[key];
+    if (typeof val === 'number' && Number.isFinite(val)) return { key, value: val };
   }
   return undefined;
 }
@@ -74,7 +98,8 @@ export function extractObservedHistorySamples(
   const effectiveCoreId = scope?.coreId ?? coreId;
 
   for (const dev of after.devices) {
-    if (effectiveCoreId && dev.coreId && dev.coreId !== effectiveCoreId) continue;
+    const devCoreId = resolveDeviceCoreId(dev);
+    if (effectiveCoreId && devCoreId && devCoreId !== effectiveCoreId) continue;
     const targetIds = scope?.targetIds;
     if (
       targetIds &&
@@ -97,47 +122,62 @@ export function extractObservedHistorySamples(
       scope?.observedKeys;
     if (!perTargetKeys || perTargetKeys.size === 0) continue;
 
-    const adapterMode = resolveAdapterMode(dev);
+    const adapterMode = resolveDeviceAdapterMode(dev);
     const kwhCounter = readObservedKwhCounter(dev, perTargetKeys);
     const wattObserved = [...WATT_KEYS].some((k) => perTargetKeys.has(k));
+    const metricWatt = readObservedMetricWatts(dev, perTargetKeys);
+    const observedWatts =
+      typeof dev.wattage === 'number' && Number.isFinite(dev.wattage)
+        ? dev.wattage
+        : metricWatt?.value;
 
-    if (wattObserved && typeof dev.wattage === 'number' && Number.isFinite(dev.wattage)) {
-      samples.push({
-        targetType: 'device',
-        coreId: dev.coreId ?? '',
-        adapterMode,
-        targetId: dev.id,
-        propertyKey: 'wattage',
-        endpoint: '',
-        value: dev.wattage,
-        ...(kwhCounter !== undefined ? { kwhCounter } : {}),
-        observedAtIso: ts,
-      });
+    if (wattObserved && observedWatts !== undefined) {
+      const wattCapKey = metricWatt?.key ?? ([...WATT_KEYS].find((k) => perTargetKeys.has(k)) ?? 'wattage');
+      const ep = resolveObservedEndpoint(dev, wattCapKey) ?? resolveObservedEndpoint(dev, 'wattage');
+      if (ep !== null) {
+        samples.push({
+          targetType: 'device',
+          coreId: devCoreId,
+          adapterMode,
+          targetId: dev.id,
+          propertyKey: 'wattage',
+          endpoint: ep,
+          value: observedWatts,
+          ...(kwhCounter !== undefined ? { kwhCounter } : {}),
+          observedAtIso: ts,
+        });
+      }
     } else if (kwhCounter !== undefined) {
-      samples.push({
-        targetType: 'device',
-        coreId: dev.coreId ?? '',
-        adapterMode,
-        targetId: dev.id,
-        propertyKey: 'kwh',
-        endpoint: '',
-        value: kwhCounter,
-        kwhCounter,
-        observedAtIso: ts,
-      });
+      const kwhCapKey = [...KWH_KEYS].find((k) => perTargetKeys.has(k)) ?? 'kwh';
+      const ep = resolveObservedEndpoint(dev, kwhCapKey) ?? resolveObservedEndpoint(dev, 'kwh');
+      if (ep !== null) {
+        samples.push({
+          targetType: 'device',
+          coreId: devCoreId,
+          adapterMode,
+          targetId: dev.id,
+          propertyKey: 'kwh',
+          endpoint: ep,
+          value: kwhCounter,
+          kwhCounter,
+          observedAtIso: ts,
+        });
+      }
     }
 
     for (const [key, val] of Object.entries(dev.metrics ?? {})) {
       if (typeof val !== 'number' || !Number.isFinite(val)) continue;
       if (!perTargetKeys.has(key)) continue;
       if (WATT_KEYS.has(key) || KWH_KEYS.has(key)) continue;
+      const ep = resolveObservedEndpoint(dev, key);
+      if (ep === null) continue;
       samples.push({
         targetType: 'device',
-        coreId: dev.coreId ?? '',
+        coreId: devCoreId,
         adapterMode,
         targetId: dev.id,
         propertyKey: key,
-        endpoint: '',
+        endpoint: ep,
         value: val,
         observedAtIso: ts,
       });

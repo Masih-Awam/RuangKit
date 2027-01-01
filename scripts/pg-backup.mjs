@@ -34,6 +34,13 @@ function normalizeDbTarget(rawUrl) {
   return `${parsed.hostname.toLowerCase()}:${port}${parsed.pathname}`;
 }
 
+function toContainerDbUrl(rawUrl) {
+  const parsed = new URL(rawUrl);
+  parsed.hostname = '127.0.0.1';
+  parsed.port = '5432';
+  return parsed.toString();
+}
+
 function decryptRksecSample(ciphertext, secretKeyBase64) {
   if (!secretKeyBase64) {
     throw new Error('Encrypted rksec:v1 secrets present in restored DB but RUANGKIT_SECRET_KEY is missing');
@@ -73,7 +80,7 @@ export async function backupPostgres({ databaseUrl, outDir, container }) {
     if (container) {
       const fd = fs.openSync(dumpPath, 'w', 0o600);
       try {
-        const res = spawnSync('docker', ['exec', container, 'pg_dump', '-Fc', '--no-owner', '--no-acl', databaseUrl], {
+        const res = spawnSync('docker', ['exec', container, 'pg_dump', '-Fc', '--no-owner', '--no-acl', toContainerDbUrl(databaseUrl)], {
           stdio: ['ignore', fd, 'pipe'],
           timeout: COMMAND_TIMEOUT_MS,
         });
@@ -139,7 +146,7 @@ export async function restorePostgresToStaged({
   const prePool = new Pool({ connectionString: stagedDatabaseUrl });
   try {
     const existingTables = await prePool.query(
-      "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('schema_migrations','users','workspaces','core_nodes')"
+      "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
     );
     if (existingTables.rows.length > 0) {
       throw new Error('Staged database is not empty; provide a fresh disposable staged database.');
@@ -156,7 +163,7 @@ export async function restorePostgresToStaged({
     try {
       const res = spawnSync(
         'docker',
-        ['exec', '-i', container, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '-d', stagedDatabaseUrl],
+        ['exec', '-i', container, 'pg_restore', '--exit-on-error', '--no-owner', '--no-acl', '-d', toContainerDbUrl(stagedDatabaseUrl)],
         { stdio: [fd, 'ignore', 'pipe'], timeout: COMMAND_TIMEOUT_MS }
       );
       restoreStatus = res.status ?? 1;
@@ -182,6 +189,9 @@ export async function restorePostgresToStaged({
     const ext = await postPool.query("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'");
     if (!ext.rows[0]) {
       throw new Error('Restored database is missing timescaledb extension');
+    }
+    if (manifest.timescaledbVersion && manifest.timescaledbVersion !== 'unknown' && ext.rows[0].extversion !== manifest.timescaledbVersion) {
+      throw new Error(`Restored timescaledb version ${ext.rows[0].extversion} does not match manifest ${manifest.timescaledbVersion}`);
     }
     const mig = await postPool.query('SELECT COALESCE(MAX(version), 0)::int AS v FROM schema_migrations');
     const restoredSchemaVersion = mig.rows[0]?.v ?? 0;

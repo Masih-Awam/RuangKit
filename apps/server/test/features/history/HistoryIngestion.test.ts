@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import { createInitialAppState } from '../../../src/domain/workspaceFactory.ts';
+import { extractObservedHistorySamples } from '../../../src/domain/historyObservationExtractor.ts';
 import { PostgresHistoryRepository } from '../../../src/infrastructure/PostgresHistoryRepository.ts';
 import { registerHistoryRoutes } from '../../../src/features/history/historyRoutes.ts';
 import { TraceErrorLogger } from '../../../src/infrastructure/TraceErrorLogger.ts';
@@ -431,15 +432,105 @@ describe('HistoryIngestion & selection policy', () => {
       { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_cloud', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 999, observedAtIso: new Date(h1 + 1000).toISOString() },
       // Wrong/missing endpoint -> ignored
       { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: '', value: 888, observedAtIso: new Date(h1 + 2000).toISOString() },
-      // Exact match: W and kWh at same timestamp
-      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 150, observedAtIso: new Date(h1 + 3000).toISOString() },
-      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'energy_total', endpoint: 'ep1', value: 10.5, observedAtIso: new Date(h1 + 3000).toISOString() },
-      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'energy_total', endpoint: 'ep1', value: 12.0, observedAtIso: new Date(h1 + 4000).toISOString() },
+      // Exact match: W and kWh attached to wattage observations
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 150, kwhCounter: 10.5, observedAtIso: new Date(h1 + 3000).toISOString() },
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 150, kwhCounter: 12.0, observedAtIso: new Date(h1 + 4000).toISOString() },
     ]);
 
     await repo.flushCompletedHours(new Date(h1 + 3600_000).toISOString());
     expect(energyRows).toHaveLength(1);
     expect(energyRows[0]?.watts_avg).toBe(150);
     expect(energyRows[0]?.kwh_delta).toBe(1.5);
+  });
+
+  it('routes -> extractor -> repository end-to-end for Tuya Local/Cloud, endpoint, metrics.watt, and separate W/kWh rows', async () => {
+    const { db, energyRows } = createMockHistoryDb();
+    const repo = new PostgresHistoryRepository(db);
+    const state = createInitialAppState({ name: 'U1', email: 'u1@test.com' }, []);
+    state.devices.push(
+      {
+        id: 'tuya-loc',
+        name: 'Local Plug',
+        roomId: 'r1',
+        category: 'meters',
+        protocol: 'tuya_local',
+        tuyaMode: 'local',
+        tuyaCanonicalCoreId: 'c1',
+        isOn: true,
+        isFavorite: false,
+        online: true,
+        lastSeen: '',
+        capabilities: [{ id: 'watt', endpoint: 'ep1', kind: 'sensor', access: 'r', valueType: 'float', unit: 'W' }],
+        metrics: { watt: 210, kwh: 5 },
+      },
+      {
+        id: 'tuya-cld',
+        name: 'Cloud Plug',
+        roomId: 'r1',
+        category: 'meters',
+        protocol: 'tuya_cloud',
+        tuyaMode: 'cloud',
+        tuyaSource: 'cloud',
+        tuyaCanonicalCoreId: 'c1',
+        isOn: true,
+        isFavorite: false,
+        online: true,
+        lastSeen: '',
+        metrics: { kwh: 10 },
+      }
+    );
+
+    const app = express();
+    app.use(express.json());
+    registerHistoryRoutes(app, {
+      authenticateBearer: async () => ({ id: 'u1' }),
+      historyRepo: repo,
+      workspaceRepo: { get: async () => state, set: async () => undefined, entries: async () => [] },
+      traceLogger: new TraceErrorLogger(),
+    });
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const selRes = await fetch(`${baseUrl}/api/v1/history/selection`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid' },
+        body: JSON.stringify({
+          sources: [
+            { targetType: 'device', targetId: 'tuya-loc', propertyKey: 'watt', endpoint: 'ep1' },
+            { targetType: 'device', targetId: 'tuya-loc', propertyKey: 'kwh' },
+            { targetType: 'device', targetId: 'tuya-cld', propertyKey: 'kwh' },
+          ],
+        }),
+      });
+      expect(selRes.status).toBe(200);
+
+      const h1 = Date.UTC(2027, 0, 1, 15, 0, 0);
+      const samples1 = extractObservedHistorySamples(state, new Date(h1 + 1000).toISOString(), 'c1', {
+        targetIds: new Set(['tuya-loc', 'tuya-cld']),
+        observedKeys: new Set(['watt', 'kwh']),
+      });
+      await repo.recordObservedSamples('u1', samples1);
+
+      state.devices[0]!.metrics = { watt: 230, kwh: 6.5 };
+      state.devices[1]!.metrics = { kwh: 12.0 };
+      const samples2 = extractObservedHistorySamples(state, new Date(h1 + 2000).toISOString(), 'c1', {
+        targetIds: new Set(['tuya-loc', 'tuya-cld']),
+        observedKeys: new Set(['watt', 'kwh']),
+      });
+      await repo.recordObservedSamples('u1', samples2);
+
+      await repo.flushCompletedHours(new Date(h1 + 3600_000).toISOString());
+      expect(energyRows).toHaveLength(2);
+      const locRow = energyRows.find((r) => r.source_key === 'device:c1:tuya_local:tuya-loc:watt:ep1');
+      const cldRow = energyRows.find((r) => r.source_key === 'device:c1:tuya_cloud:tuya-cld:kwh:');
+      expect(locRow?.watts_avg).toBe(220);
+      expect(locRow?.kwh_delta).toBe(1.5);
+      expect(cldRow?.watts_avg).toBeNull();
+      expect(cldRow?.kwh_delta).toBe(2.0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
