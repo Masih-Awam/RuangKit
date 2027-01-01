@@ -26,12 +26,53 @@ interface EnergyDisplayPoint {
  * reset/gap flags across merged contiguous buckets.
  */
 export function aggregateEnergySeries(items: EnergyDisplayPoint[], maxBars: number): EnergyDisplayPoint[] {
-  if (items.length <= maxBars) return items;
-  const chunkSize = Math.ceil(items.length / maxBars);
+  if (items.length === 0) return items;
+
+  // Step 1: Merge concurrent meters sharing the same bucket timestamp by summing kWh and power.
+  const byTimestamp = new Map<string, EnergyDisplayPoint[]>();
+  for (const point of items) {
+    const group = byTimestamp.get(point.timestamp);
+    if (group) group.push(point);
+    else byTimestamp.set(point.timestamp, [point]);
+  }
+
+  const perTimestamp: EnergyDisplayPoint[] = [];
+  for (const group of byTimestamp.values()) {
+    if (group.length === 1) {
+      perTimestamp.push(group[0]);
+      continue;
+    }
+    const kwhVals = group.map((p) => p.kwh).filter((v): v is number => v !== null);
+    const wattVals = group.map((p) => p.watt).filter((v): v is number => v !== null);
+    const minVals = group.map((p) => p.minWatt).filter((v): v is number => v !== null);
+    const maxVals = group.map((p) => p.maxWatt).filter((v): v is number => v !== null);
+    const first = group[0];
+    const sameSource = group.every((p) => p.sourceKey === first.sourceKey);
+    perTimestamp.push({
+      label: first.label,
+      timestamp: first.timestamp,
+      sourceKey: sameSource ? first.sourceKey : 'all',
+      kwh: kwhVals.length > 0 ? Number(kwhVals.reduce((a, b) => a + b, 0).toFixed(4)) : null,
+      watt: wattVals.length > 0 ? Math.round(wattVals.reduce((a, b) => a + b, 0)) : null,
+      minWatt: minVals.length > 0 ? Math.round(minVals.reduce((a, b) => a + b, 0)) : null,
+      maxWatt: maxVals.length > 0 ? Math.round(maxVals.reduce((a, b) => a + b, 0)) : null,
+      hasReset: group.some((p) => p.hasReset),
+      hasGap: group.some((p) => p.hasGap),
+      maxKwh: 0.1,
+    });
+  }
+
+  if (perTimestamp.length <= maxBars) {
+    const peakKwh = Math.max(0.1, ...perTimestamp.map((p) => p.kwh ?? 0));
+    return perTimestamp.map((p) => ({ ...p, maxKwh: peakKwh }));
+  }
+
+  // Step 2: Reduce > maxBars chronological buckets by summing kWh and averaging power.
+  const chunkSize = Math.ceil(perTimestamp.length / maxBars);
   const aggregated: EnergyDisplayPoint[] = [];
 
-  for (let i = 0; i < items.length; i += chunkSize) {
-    const chunk = items.slice(i, i + chunkSize);
+  for (let i = 0; i < perTimestamp.length; i += chunkSize) {
+    const chunk = perTimestamp.slice(i, i + chunkSize);
     const kwhVals = chunk.map((p) => p.kwh).filter((v): v is number => v !== null);
     const wattVals = chunk.map((p) => p.watt).filter((v): v is number => v !== null);
     const minVals = chunk.map((p) => p.minWatt).filter((v): v is number => v !== null);

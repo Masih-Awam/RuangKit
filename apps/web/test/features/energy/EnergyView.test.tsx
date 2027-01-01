@@ -75,4 +75,21 @@ describe('src/components/views/EnergyView', () => {
     expect(aggregated.some((p) => p.hasGap)).toBe(true);
     expect(Math.max(...aggregated.map((p) => p.maxWatt ?? 0))).toBe(229);
   });
+
+  it('merges multi-source rows at the same timestamp by summing kWh and concurrent watts before chunking', async () => {
+    const { aggregateEnergySeries } = await import('../../../src/features/energy/EnergyView.tsx');
+    const points = Array.from({ length: 30 }, (_, day) => {
+      const ts = `2027-01-${String(day + 1).padStart(2, '0')}T00:00:00.000Z`;
+      return [
+        { label: `D${day + 1}`, timestamp: ts, sourceKey: 'm1', kwh: 1.0, watt: 100, minWatt: 80, maxWatt: 120, hasReset: false, hasGap: false, maxKwh: 2.0 },
+        { label: `D${day + 1}`, timestamp: ts, sourceKey: 'm2', kwh: 2.0, watt: 250, minWatt: 200, maxWatt: 300, hasReset: day === 5, hasGap: false, maxKwh: 2.0 },
+      ];
+    }).flat();
+
+    const aggregated = aggregateEnergySeries(points, 24);
+    expect(aggregated.length).toBeLessThanOrEqual(24);
+    expect(aggregated.reduce((sum, p) => sum + (p.kwh ?? 0), 0)).toBeCloseTo(90.0, 4);
+    expect(aggregated.every((p) => p.watt === 350)).toBe(true);
+    expect(aggregated.some((p) => p.hasReset)).toBe(true);
+  });
 });

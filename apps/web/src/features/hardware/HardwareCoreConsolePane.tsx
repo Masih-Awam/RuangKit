@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Pause, Play, Trash2 } from 'lucide-react';
 import type { CoreConsoleResult } from '@ruangkit/contracts';
+import { boundConsoleOutput } from './useHardwareHub.ts';
 
 interface HardwareCoreConsolePaneProps {
   activeCoreName?: string;
@@ -19,12 +20,6 @@ interface HardwareCoreConsolePaneProps {
 }
 
 const PRESETS = ['help', 'status', 'db tables', 'logs all all 20', 'tuya scan', 'tuya list', 'z2m list'];
-const MAX_CONSOLE_OUTPUT_CHARS = 16_384;
-
-function boundConsoleOutput(output: string): string {
-  if (output.length <= MAX_CONSOLE_OUTPUT_CHARS) return output;
-  return `${output.slice(0, MAX_CONSOLE_OUTPUT_CHARS)}\n… [output truncated at 16 KB]`;
-}
 
 export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = ({
   activeCoreName,

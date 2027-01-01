@@ -579,7 +579,7 @@ export default function App() {
 
               {activeTab === 'energy' && <EnergyView state={state} token={token ?? undefined} />}
 
-              {activeTab === 'activity' && <ActivityView state={state} token={token ?? undefined} />}
+              {activeTab === 'activity' && <ActivityView state={state} token={token ?? undefined} workspaceId={activeWorkspaceId} />}
 
               {activeTab === 'profile' && (
                 <div className="space-y-4">

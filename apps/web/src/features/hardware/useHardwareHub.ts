@@ -2,6 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { CoreDbInspection, CoreConsoleResult, CoreLogModule } from '@ruangkit/contracts';
 import type { HardwareHubViewProps, HubSubTab } from './types.ts';
 
+export const MAX_CONSOLE_OUTPUT_CHARS = 16_384;
+const CONSOLE_TRUNCATION_SUFFIX = '\n… [output truncated at 16 KB]';
+
+export function boundConsoleOutput(output: string): string {
+  if (output.length <= MAX_CONSOLE_OUTPUT_CHARS || output.endsWith(CONSOLE_TRUNCATION_SUFFIX)) {
+    return output;
+  }
+  return `${output.slice(0, MAX_CONSOLE_OUTPUT_CHARS)}${CONSOLE_TRUNCATION_SUFFIX}`;
+}
+
 export function useHardwareHub({
   state,
   onInspectCoreDb,
@@ -73,7 +83,8 @@ export function useHardwareHub({
     try {
       const result = await onRunCoreConsole(coreId, command, controller.signal);
       if (!controller.signal.aborted && sequence === consoleRequestSequence.current && coreId === state.activeCoreId && result) {
-        setConsoleHistory((prev) => [result, ...prev].slice(0, 12));
+        const boundedResult = { ...result, output: boundConsoleOutput(result.output) };
+        setConsoleHistory((prev) => [boundedResult, ...prev].slice(0, 12));
       }
     } catch {
       if (!controller.signal.aborted && sequence === consoleRequestSequence.current) setConsoleError('Core console request failed.');

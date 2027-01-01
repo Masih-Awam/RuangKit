@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { ActivityView } from '../../../src/features/activity/ActivityView.tsx';
 import { createMockAppState } from '../../fixtures/mockAppState.ts';
 import type { ActivityLog } from '@ruangkit/contracts';
@@ -89,5 +89,55 @@ describe('ActivityView retained cache and export', () => {
     const csv = await exportedBlob.text();
     expect(csv).toContain('Export Device 1');
     expect(csv).toContain('Export Device 10');
+  });
+
+  it('resets cursor pagination when workspaceId changes even with unchanged token', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      const isPage2 = url.includes('cursor=cursor-p2');
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: isPage2 ? 'row-p2' : 'row-p1',
+              timestamp: '2026-01-10T10:00:00.000Z',
+              deviceOrPlace: isPage2 ? 'Page 2 Device' : 'Page 1 Device',
+              roomName: 'Living Room',
+              source: 'MQTT',
+              sourceDetail: 'topic/1',
+              statusLabel: 'On',
+              badgeTone: 'green',
+            },
+          ],
+          total: 50,
+          page: isPage2 ? 2 : 1,
+          pageSize: 25,
+          nextCursor: isPage2 ? null : 'cursor-p2',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { rerender } = render(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-1" />
+    );
+    await waitFor(() => expect(screen.getAllByText('Page 1 Device').length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(screen.getAllByText('Page 2 Device').length).toBeGreaterThan(0));
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('cursor=cursor-p2'))).toBe(true);
+
+    rerender(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-2" />
+    );
+    await waitFor(() => {
+      const ws2Calls = fetchMock.mock.calls.filter(([, init]) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        return headers?.['x-workspace-id'] === 'ws-2';
+      });
+      expect(ws2Calls.length).toBeGreaterThan(0);
+      expect(ws2Calls.every(([u]) => !String(u).includes('cursor='))).toBe(true);
+    });
   });
 });
