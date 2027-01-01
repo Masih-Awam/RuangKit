@@ -58,79 +58,57 @@ export function resolveSparseClimateControls(
       ? selected
       : onEntries[0]?.state ?? offEntry?.state ?? null;
 
-  const availableModes = CLIMATE_IR_MODES.filter((mode) =>
-    onEntries.some((entry) => entry.state.mode === mode)
-  );
+  const findExact = (target: ClimateIrState): MappedClimateCode | undefined =>
+    mapped.find((entry) => climateTupleKey(entry.state) === climateTupleKey(target));
 
-  const modeFiltered = active?.mode
-    ? onEntries.filter((entry) => entry.state.mode === active.mode)
-    : onEntries;
+  // Direct controls strictly preserve all other dimensions — zero silent fallbacks.
+  const baseOn: ClimateIrState | null =
+    active && active.power === 'on' ? active : onEntries[0]?.state ?? null;
 
-  const availableFans = CLIMATE_IR_FANS.filter((fan) =>
-    modeFiltered.some((entry) => entry.state.fan === fan)
-  );
+  const availableModes = baseOn
+    ? CLIMATE_IR_MODES.filter((mode) => Boolean(findExact({ ...baseOn, power: 'on', mode })))
+    : [];
 
-  const tempFiltered = modeFiltered.filter((entry) =>
-    active?.fan ? entry.state.fan === active.fan : true
-  );
-  const availableTemps = Array.from(
-    new Set(
-      tempFiltered
-        .map((entry) => entry.state.tempC)
-        .filter((temp): temp is number => typeof temp === 'number' && Number.isFinite(temp))
-    )
-  ).sort((a, b) => a - b);
+  const availableFans = baseOn
+    ? CLIMATE_IR_FANS.filter((fan) => Boolean(findExact({ ...baseOn, power: 'on', fan })))
+    : [];
+
+  const availableTemps = baseOn
+    ? Array.from(
+        new Set(
+          onEntries
+            .filter(
+              (entry) =>
+                entry.state.mode === baseOn.mode &&
+                entry.state.fan === baseOn.fan &&
+                entry.state.swing === baseOn.swing &&
+                typeof entry.state.tempC === 'number'
+            )
+            .map((entry) => entry.state.tempC as number)
+        )
+      ).sort((a, b) => a - b)
+    : [];
 
   const currentTempIndex =
-    typeof active?.tempC === 'number' ? availableTemps.indexOf(active.tempC) : -1;
+    baseOn && typeof baseOn.tempC === 'number' ? availableTemps.indexOf(baseOn.tempC) : -1;
   const prevTemp = currentTempIndex > 0 ? availableTemps[currentTempIndex - 1] : undefined;
   const nextTemp =
     currentTempIndex >= 0 && currentTempIndex < availableTemps.length - 1
       ? availableTemps[currentTempIndex + 1]
       : undefined;
 
-  const findExact = (target: ClimateIrState): MappedClimateCode | undefined =>
-    mapped.find((entry) => climateTupleKey(entry.state) === climateTupleKey(target));
+  const pickForMode = (mode: ClimateIrMode): MappedClimateCode | undefined =>
+    baseOn ? findExact({ ...baseOn, power: 'on', mode }) : undefined;
 
-  const pickForMode = (mode: ClimateIrMode): MappedClimateCode | undefined => {
-    const candidates = onEntries.filter((entry) => entry.state.mode === mode);
-    if (candidates.length === 0) return undefined;
-    return (
-      candidates.find(
-        (entry) => entry.state.tempC === active?.tempC && entry.state.fan === active?.fan
-      ) ??
-      candidates.find((entry) => entry.state.tempC === active?.tempC) ??
-      candidates[0]
-    );
-  };
+  const pickForFan = (fan: ClimateIrFan): MappedClimateCode | undefined =>
+    baseOn ? findExact({ ...baseOn, power: 'on', fan }) : undefined;
 
-  const pickForFan = (fan: ClimateIrFan): MappedClimateCode | undefined => {
-    const candidates = onEntries.filter(
-      (entry) => entry.state.fan === fan && (!active?.mode || entry.state.mode === active.mode)
-    );
-    if (candidates.length === 0) return undefined;
-    return (
-      candidates.find((entry) => entry.state.tempC === active?.tempC) ?? candidates[0]
-    );
-  };
-
-  const pickForTemp = (tempC: number): MappedClimateCode | undefined => {
-    return (
-      onEntries.find(
-        (entry) =>
-          entry.state.tempC === tempC &&
-          (!active?.mode || entry.state.mode === active.mode) &&
-          (!active?.fan || entry.state.fan === active.fan)
-      ) ??
-      onEntries.find(
-        (entry) =>
-          entry.state.tempC === tempC && (!active?.mode || entry.state.mode === active.mode)
-      )
-    );
-  };
+  const pickForTemp = (tempC: number): MappedClimateCode | undefined =>
+    baseOn ? findExact({ ...baseOn, power: 'on', tempC }) : undefined;
 
   return {
     mapped,
+    presets: onEntries,
     offEntry,
     onEntries,
     active,

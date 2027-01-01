@@ -393,6 +393,7 @@ pub fn upsert_ir_code(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn upsert_ir_code_with_climate(
     db: &Connection,
     remote_id: &str,

@@ -139,6 +139,7 @@ pub async fn start_learn(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn start_learn_with_climate(
     state: AppState,
     device_id: &str,

@@ -332,3 +332,44 @@ fn ac_climate_ir_tuple_persistence_uniqueness_and_atomic_learn() {
     .unwrap_err();
     assert!(dup_err.contains("TUYA_IR_CLIMATE_TUPLE_EXISTS"));
 }
+
+#[test]
+fn v4_to_v5_migration_preserves_generic_ir_remotes_and_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy-v4.db");
+    let store = SecretStore::from_environment(true).unwrap();
+    {
+        let conn = crate::persistence::open_with_secrets(&db_path, &store).unwrap();
+        let core_id = ensure_core_id(&conn).unwrap();
+        let _dev = local_device(&conn, &core_id, "native-ir-v4");
+        conn.execute_batch(
+            "DROP TABLE tuya_ir_codes;
+            DROP TABLE tuya_ir_remotes;
+            DROP TABLE tuya_ir_operations;
+            CREATE TABLE tuya_ir_remotes(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(device_id, name));
+            CREATE TABLE tuya_ir_codes(id TEXT PRIMARY KEY, remote_id TEXT NOT NULL, command_name TEXT NOT NULL, encoding_format TEXT NOT NULL, raw_code TEXT NOT NULL, head TEXT, profile TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(remote_id, command_name));
+            CREATE TABLE tuya_ir_operations(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, remote_name TEXT NOT NULL, command_name TEXT, state TEXT NOT NULL, error_code TEXT, cleanup_required INTEGER NOT NULL DEFAULT 0, overwrite INTEGER NOT NULL DEFAULT 0, request_id TEXT NOT NULL DEFAULT '', timeout_seconds INTEGER NOT NULL DEFAULT 30, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deadline_at TEXT NOT NULL);
+            PRAGMA user_version = 4;"
+        ).unwrap();
+        let dev_id: String = conn.query_row("SELECT id FROM devices LIMIT 1", [], |r| r.get(0)).unwrap();
+        conn.execute(
+            "INSERT INTO tuya_ir_remotes(id, device_id, name, created_at, updated_at) VALUES('irr_1', ?1, 'TV', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [&dev_id],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO tuya_ir_codes(id, remote_id, command_name, encoding_format, raw_code, head, profile, created_at, updated_at) VALUES('irc_1', 'irr_1', 'Power', 'wifi_system_dp_base64_v1', 'AQIDBA==', 'h1', 'wifi_system_dp201_202_v1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
+    }
+    let migrated = crate::persistence::open_with_secrets(&db_path, &store).unwrap();
+    let dev_id: String = migrated.query_row("SELECT id FROM devices LIMIT 1", [], |r| r.get(0)).unwrap();
+    let remotes = list_ir_remotes(&migrated, &dev_id).unwrap();
+    assert_eq!(remotes.len(), 1);
+    assert_eq!(remotes[0].remote_type, "generic");
+    let codes = list_ir_codes(&migrated, "irr_1").unwrap();
+    assert_eq!(codes.len(), 1);
+    assert_eq!(codes[0].command_name, "Power");
+    assert!(codes[0].climate_state.is_none());
+    let record = get_ir_code(&migrated, "irc_1").unwrap().unwrap();
+    assert_eq!(record.raw_code, "AQIDBA==");
+}

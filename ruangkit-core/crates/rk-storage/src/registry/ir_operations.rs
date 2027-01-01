@@ -133,6 +133,7 @@ pub fn create_ir_operation_with_request(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn create_ir_operation_with_climate(
     db: &Connection,
     device_id: &str,

@@ -40,8 +40,12 @@ describe('climateIrHelpers sparse resolution (CL-12/CL-16)', () => {
     expect(at16.prevTemp).toBeUndefined();
     expect(at16.nextTemp).toBe(20);
     expect(at16.pickForTemp(at16.nextTemp!)?.code.id).toBe('code-B');
-    expect(at16.availableModes).toEqual(['cool', 'dry']);
-    expect(at16.availableFans).toEqual(['auto', 'high']);
+    // At Cool/16/Auto, Dry/16/Auto does not exist, so direct mode change is omitted (no silent fallback)
+    expect(at16.availableModes).toEqual(['cool']);
+    expect(at16.pickForMode('dry')).toBeUndefined();
+    expect(at16.availableFans).toEqual(['auto']);
+    // Explicit presets expose all mapped combinations including disconnected Dry/24/Auto
+    expect(at16.presets.map((p) => p.code.id)).toContain('code-E');
 
     const at20 = resolveSparseClimateControls(fixture, {
       power: 'on',
@@ -54,6 +58,16 @@ describe('climateIrHelpers sparse resolution (CL-12/CL-16)', () => {
     expect(at20.pickForTemp(at20.prevTemp!)?.code.id).toBe('code-A');
     expect(at20.pickForTemp(at20.nextTemp!)?.code.id).toBe('code-C');
 
+    const at24Auto = resolveSparseClimateControls(fixture, {
+      power: 'on',
+      mode: 'cool',
+      tempC: 24,
+      fan: 'auto',
+    });
+    expect(at24Auto.availableModes).toEqual(['cool', 'dry']);
+    expect(at24Auto.availableFans).toEqual(['auto', 'high']);
+    expect(at24Auto.pickForMode('dry')?.code.id).toBe('code-E');
+
     const at24High = resolveSparseClimateControls(fixture, {
       power: 'on',
       mode: 'cool',
@@ -64,7 +78,6 @@ describe('climateIrHelpers sparse resolution (CL-12/CL-16)', () => {
     expect(at24High.prevTemp).toBeUndefined();
     expect(at24High.nextTemp).toBeUndefined();
 
-    expect(at16.pickForMode('dry')?.code.id).toBe('code-E');
     expect(at16.offEntry?.code.id).toBe('code-F');
   });
 });

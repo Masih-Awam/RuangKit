@@ -373,13 +373,25 @@ describe('DashboardCards', () => {
         },
       ],
     });
-    mockedSend.mockResolvedValue({
+    mockedSend.mockResolvedValueOnce({
       id: 'cmd-1',
       deviceId: 'd_0123456789abcdef01234567',
       requestId: 'req-1',
       capability: 'ir_code_20',
       value: 'press',
-      status: 'dispatched',
+      status: 'confirmed',
+      createdAt: '2027-01-01T00:00:00Z',
+      updatedAt: '2027-01-01T00:00:00Z',
+      expiresAt: '2027-01-01T00:05:00Z',
+    });
+    mockedSend.mockResolvedValueOnce({
+      id: 'cmd-2',
+      deviceId: 'd_0123456789abcdef01234567',
+      requestId: 'req-2',
+      capability: 'ir_code_off',
+      value: 'press',
+      status: 'failed',
+      error: 'Blaster timeout',
       createdAt: '2027-01-01T00:00:00Z',
       updatedAt: '2027-01-01T00:00:00Z',
       expiresAt: '2027-01-01T00:05:00Z',
@@ -463,11 +475,30 @@ describe('DashboardCards', () => {
     expect(screen.getByText(/Last sent: Cool · 20°C · Auto/)).toBeInTheDocument();
     expect(screen.getByText(/Sent \(unconfirmed IR\)/)).toBeInTheDocument();
 
-    // Off dispatches exact code-off
+    // F15: Failed Off dispatch does not overwrite last confirmed state or label as Sent
     fireEvent.click(screen.getByRole('button', { name: 'Off' }));
     await waitFor(() => {
       expect(mockedSend).toHaveBeenCalledWith('tok-1', 'core-1', 'code-off', expect.any(String));
     });
+    expect(screen.getByText(/Dispatch failed: Blaster timeout/)).toBeInTheDocument();
+    expect(screen.getByText(/Last sent: Cool · 20°C · Auto/)).toBeInTheDocument();
+
+    // F16: Changing bound remote clears stale codes and dispatch feedback immediately
+    view.rerender(
+      renderDashboardCard('hero', {
+        state: baseState,
+        token: 'tok-1',
+        model,
+        interactive: true,
+        onToggleThermostat: vi.fn(),
+        onAdjustThermostat: vi.fn(),
+        onNavigate: vi.fn(),
+        heroImage: DEFAULT_HERO_IMAGE,
+        climateConfig: { ...config, remoteId: 'rem-other', remoteName: 'Other' },
+      })
+    );
+    expect(screen.queryByText(/Last sent:/)).toBeNull();
+    expect(screen.queryByText(/Dispatch failed/)).toBeNull();
   });
 
   it('uses card-specific navigation and handles missing CO2 telemetry', () => {

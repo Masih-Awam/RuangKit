@@ -12,6 +12,7 @@ import {
   type TuyaIrRemote,
   type TuyaIrRemoteType,
 } from '@ruangkit/contracts';
+import { Select } from '../../shared/ui/Select.tsx';
 import {
   formatClimateCommandName,
   formatClimateStateLabel,
@@ -57,12 +58,19 @@ export const TuyaIrRemotesSection: React.FC<TuyaIrRemotesSectionProps> = ({
 }) => (
   <section aria-label="IR remotes" className="space-y-2">
     <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Remotes</h3>
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <input aria-label="New remote name" value={newRemoteName} maxLength={64} onChange={(e) => setNewRemoteName(e.target.value)} placeholder="Remote name" className={inputClass} />
-      <select aria-label="New remote type" value={newRemoteType} onChange={(e) => setNewRemoteType(e.target.value as TuyaIrRemoteType)} className={inputClass}>
-        <option value="generic">Generic</option>
-        <option value="ac">AC</option>
-      </select>
+      <Select
+        ariaLabel="New remote type"
+        variant="compact"
+        className="w-28"
+        value={newRemoteType}
+        onChange={(next) => setNewRemoteType(next as TuyaIrRemoteType)}
+        options={[
+          { value: 'generic', label: 'Generic' },
+          { value: 'ac', label: 'AC' },
+        ]}
+      />
       <button type="button" disabled={writesBlocked || !newRemoteName.trim()} onClick={onAddRemote} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold">Create remote</button>
     </div>
     <div className="flex flex-wrap gap-2">
@@ -149,15 +157,17 @@ export const TuyaIrLearnSection: React.FC<TuyaIrLearnSectionProps> = ({
       <div className="flex items-center gap-1">
         <button
           type="button"
+          disabled={activeOperation}
           onClick={() => setLearnMode('generic')}
-          className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${learnMode === 'generic' ? 'bg-primary text-on-primary' : 'bg-secondary text-ink-muted'}`}
+          className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold disabled:opacity-50 ${learnMode === 'generic' ? 'bg-primary text-on-primary' : 'bg-secondary text-ink-muted'}`}
         >
           Generic
         </button>
         <button
           type="button"
+          disabled={activeOperation}
           onClick={() => setLearnMode('ac')}
-          className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${learnMode === 'ac' ? 'bg-primary text-on-primary' : 'bg-secondary text-ink-muted'}`}
+          className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold disabled:opacity-50 ${learnMode === 'ac' ? 'bg-primary text-on-primary' : 'bg-secondary text-ink-muted'}`}
         >
           Guided AC
         </button>
@@ -168,6 +178,8 @@ export const TuyaIrLearnSection: React.FC<TuyaIrLearnSectionProps> = ({
         remoteName={learnRemote || selectedRemoteName || ''}
         codes={codes}
         writesBlocked={writesBlocked}
+        activeOperation={activeOperation}
+        frozenState={activeOperation ? operation?.climateState : undefined}
         timeoutSeconds={learnTimeout}
         overwrite={overwrite}
         inputClass={inputClass}
@@ -175,10 +187,10 @@ export const TuyaIrLearnSection: React.FC<TuyaIrLearnSectionProps> = ({
       />
     ) : (
       <div className="flex flex-wrap gap-2">
-        <input aria-label="Learn remote" value={learnRemote} maxLength={64} onChange={(e) => setLearnRemote(e.target.value)} placeholder="Remote" className={inputClass} />
-        <input aria-label="Learn command" value={learnCommand} maxLength={64} onChange={(e) => setLearnCommand(e.target.value)} placeholder="Command" className={inputClass} />
-        <input aria-label="Learn timeout seconds" type="number" min={5} max={120} value={learnTimeout} onChange={(e) => setLearnTimeout(Number(e.target.value))} className={`w-16 ${inputClass}`} />
-        <button type="button" disabled={writesBlocked || !learnRemote.trim() || !learnCommand.trim()} onClick={onStartLearn} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold">Start learn</button>
+        <input aria-label="Learn remote" disabled={activeOperation} value={learnRemote} maxLength={64} onChange={(e) => setLearnRemote(e.target.value)} placeholder="Remote" className={inputClass} />
+        <input aria-label="Learn command" disabled={activeOperation} value={learnCommand} maxLength={64} onChange={(e) => setLearnCommand(e.target.value)} placeholder="Command" className={inputClass} />
+        <input aria-label="Learn timeout seconds" disabled={activeOperation} type="number" min={5} max={120} value={learnTimeout} onChange={(e) => setLearnTimeout(Number(e.target.value))} className={`w-16 ${inputClass}`} />
+        <button type="button" disabled={writesBlocked || activeOperation || !learnRemote.trim() || !learnCommand.trim()} onClick={onStartLearn} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold">Start learn</button>
       </div>
     )}
     {operation && (
@@ -196,6 +208,8 @@ interface TuyaIrAcLearnPanelProps {
   remoteName: string;
   codes: TuyaIrCode[];
   writesBlocked: boolean;
+  activeOperation?: boolean;
+  frozenState?: ClimateIrState;
   timeoutSeconds: number;
   overwrite: boolean;
   inputClass: string;
@@ -211,123 +225,165 @@ export const TuyaIrAcLearnPanel: React.FC<TuyaIrAcLearnPanelProps> = ({
   remoteName,
   codes,
   writesBlocked,
+  activeOperation = false,
+  frozenState,
   timeoutSeconds,
   overwrite,
   inputClass,
   onStartAcLearn,
 }) => {
   const [power, setPower] = useState<ClimateIrPower>('on');
-  const [mode, setMode] = useState<ClimateIrMode>('cool');
-  const [tempC, setTempC] = useState<number>(24);
-  const [fan, setFan] = useState<ClimateIrFan>('auto');
-  const [swing, setSwing] = useState<ClimateIrSwing>('off');
+  const [mode, setMode] = useState<ClimateIrMode | ''>('cool');
+  const [tempInput, setTempInput] = useState<string>('24');
+  const [fan, setFan] = useState<ClimateIrFan | ''>('auto');
+  const [swing, setSwing] = useState<ClimateIrSwing | ''>('');
   const [replaceExisting, setReplaceExisting] = useState<boolean>(overwrite);
 
-  const targetState: ClimateIrState = useMemo(
+  const parsedTemp = useMemo(() => {
+    const trimmed = tempInput.trim();
+    if (!trimmed) return undefined;
+    const n = Number(trimmed);
+    return Number.isInteger(n) && n >= 10 && n <= 40 ? n : undefined;
+  }, [tempInput]);
+
+  const draftTargetState: ClimateIrState = useMemo(
     () =>
       power === 'off'
         ? { power: 'off' }
-        : { power: 'on', mode, tempC, fan, ...(swing === 'on' ? { swing } : {}) },
-    [fan, mode, power, swing, tempC]
+        : {
+            power: 'on',
+            ...(mode ? { mode } : {}),
+            ...(parsedTemp !== undefined ? { tempC: parsedTemp } : {}),
+            ...(fan ? { fan } : {}),
+            ...(swing ? { swing } : {}),
+          },
+    [fan, mode, parsedTemp, power, swing]
   );
 
-  const commandName = useMemo(() => formatClimateCommandName(targetState), [targetState]);
+  const effectiveTarget = activeOperation && frozenState ? frozenState : draftTargetState;
+  const commandName = useMemo(() => formatClimateCommandName(effectiveTarget), [effectiveTarget]);
   const mappedCodes = useMemo(() => getMappedClimateCodes(codes), [codes]);
+  const invalidTemp = power === 'on' && tempInput.trim() !== '' && parsedTemp === undefined;
 
   return (
     <div className="space-y-2.5 rounded-2xl border border-selected-border bg-selected/40 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-ink">Guided AC Learning Target</span>
+        <span className="text-xs font-semibold text-ink">
+          {activeOperation ? 'Guided AC Learning (Target Frozen)' : 'Guided AC Learning Target'}
+        </span>
         <span className="text-[11px] text-ink-muted">
           Remote: <strong>{remoteName || '—'}</strong> · {timeoutSeconds}s
         </span>
       </div>
 
       <p className="text-[11px] text-ink-muted">
-        Set your physical AC remote to the exact target below, aim at the IR blaster, click{' '}
-        <strong>Start AC learn</strong>, wait for <strong>waiting</strong>, then press the matching
-        button once.
+        Set your physical AC remote to the exact target below (use N/A for inapplicable fields),
+        aim at the IR blaster, click <strong>Start AC learn</strong>, wait for{' '}
+        <strong>waiting</strong>, then press the matching button once.
       </p>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
         <label className="space-y-1">
           <span className="block text-[10px] font-medium text-ink-muted">Power</span>
-          <select
-            aria-label="AC learn power"
-            value={power}
-            onChange={(e) => setPower(e.target.value as ClimateIrPower)}
-            className={`w-full ${inputClass}`}
-          >
-            <option value="on">On</option>
-            <option value="off">Off</option>
-          </select>
+          <Select
+            ariaLabel="AC learn power"
+            variant="compact"
+            disabled={activeOperation}
+            value={effectiveTarget.power}
+            onChange={(next) => setPower(next as ClimateIrPower)}
+            options={[
+              { value: 'on', label: 'On' },
+              { value: 'off', label: 'Off' },
+            ]}
+          />
         </label>
 
-        {power === 'on' && (
+        {effectiveTarget.power === 'on' && (
           <>
             <label className="space-y-1">
               <span className="block text-[10px] font-medium text-ink-muted">Mode</span>
-              <select
-                aria-label="AC learn mode"
-                value={mode}
-                onChange={(e) => setMode(e.target.value as ClimateIrMode)}
-                className={`w-full capitalize ${inputClass}`}
-              >
-                {CLIMATE_IR_MODES.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
+              <Select
+                ariaLabel="AC learn mode"
+                variant="compact"
+                disabled={activeOperation}
+                value={effectiveTarget.mode ?? ''}
+                onChange={(next) => setMode(next as ClimateIrMode | '')}
+                options={[
+                  { value: '', label: 'N/A' },
+                  ...CLIMATE_IR_MODES.map((m) => ({
+                    value: m,
+                    label: m[0].toUpperCase() + m.slice(1),
+                  })),
+                ]}
+              />
             </label>
 
             <label className="space-y-1">
-              <span className="block text-[10px] font-medium text-ink-muted">Temp (°C)</span>
+              <span className="block text-[10px] font-medium text-ink-muted">Temp (°C / N/A)</span>
               <input
                 aria-label="AC learn temperature"
                 type="number"
                 min={10}
                 max={40}
-                value={tempC}
-                onChange={(e) => setTempC(Number(e.target.value))}
+                disabled={activeOperation}
+                value={activeOperation ? (effectiveTarget.tempC ?? '') : tempInput}
+                placeholder="N/A"
+                onChange={(e) => setTempInput(e.target.value)}
                 className={`w-full ${inputClass}`}
               />
             </label>
 
             <label className="space-y-1">
               <span className="block text-[10px] font-medium text-ink-muted">Fan</span>
-              <select
-                aria-label="AC learn fan"
-                value={fan}
-                onChange={(e) => setFan(e.target.value as ClimateIrFan)}
-                className={`w-full capitalize ${inputClass}`}
-              >
-                {CLIMATE_IR_FANS.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
+              <Select
+                ariaLabel="AC learn fan"
+                variant="compact"
+                disabled={activeOperation}
+                value={effectiveTarget.fan ?? ''}
+                onChange={(next) => setFan(next as ClimateIrFan | '')}
+                options={[
+                  { value: '', label: 'N/A' },
+                  ...CLIMATE_IR_FANS.map((f) => ({
+                    value: f,
+                    label: f[0].toUpperCase() + f.slice(1),
+                  })),
+                ]}
+              />
             </label>
           </>
         )}
       </div>
 
-      {power === 'on' && (
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
-          <input
-            type="checkbox"
-            checked={swing === 'on'}
-            onChange={(e) => setSwing(e.target.checked ? 'on' : 'off')}
+      {effectiveTarget.power === 'on' && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+          <span>Swing:</span>
+          <Select
+            ariaLabel="AC learn swing"
+            variant="compact"
+            className="w-28"
+            disabled={activeOperation}
+            value={effectiveTarget.swing ?? ''}
+            onChange={(next) => setSwing(next as ClimateIrSwing | '')}
+            options={[
+              { value: '', label: 'N/A' },
+              { value: 'off', label: 'Off' },
+              { value: 'on', label: 'On' },
+            ]}
           />
-          Include Swing On
-        </label>
+        </div>
+      )}
+
+      {invalidTemp && (
+        <p role="alert" className="text-[11px] text-error">
+          Temperature must be an integer between 10 and 40 °C, or leave blank for N/A.
+        </p>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
           <input
             type="checkbox"
+            disabled={activeOperation}
             checked={replaceExisting}
             onChange={(e) => setReplaceExisting(e.target.checked)}
           />
@@ -335,8 +391,10 @@ export const TuyaIrAcLearnPanel: React.FC<TuyaIrAcLearnPanelProps> = ({
         </label>
         <button
           type="button"
-          disabled={writesBlocked || !remoteName.trim()}
-          onClick={() => onStartAcLearn(remoteName.trim(), commandName, targetState, replaceExisting)}
+          disabled={writesBlocked || activeOperation || invalidTemp || !remoteName.trim()}
+          onClick={() =>
+            onStartAcLearn(remoteName.trim(), commandName, draftTargetState, replaceExisting)
+          }
           className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50"
         >
           Start AC learn

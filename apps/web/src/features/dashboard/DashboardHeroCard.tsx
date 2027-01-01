@@ -14,17 +14,20 @@ import {
 } from 'lucide-react';
 import type { AppState, ClimateIrState, TuyaIrCode } from '@ruangkit/contracts';
 import {
+  getTuyaIrCommandRequest,
   listTuyaIrCodesRequest,
   listTuyaIrRemotesRequest,
   sendTuyaIrCodeRequest,
 } from '../../shared/infrastructure/authClient.ts';
 import type { NavTab } from '../../shared/navigation.ts';
+import { Select } from '../../shared/ui/Select.tsx';
 import {
   getSensorFreshness,
   isIrBlaster,
   isNativeClimateDevice,
 } from './climateBindingHelpers.ts';
 import {
+  climateTupleKey,
   formatClimateStateLabel,
   resolveSparseClimateControls,
 } from '../../shared/utils/climateIrHelpers.ts';
@@ -113,6 +116,18 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
   const boundCanonicalDeviceId = boundDevice?.tuyaCanonicalDeviceId;
   const boundDeviceId = boundDevice?.id;
 
+  const bindingKey = `${climateConfig.sourceKind}:${climateConfig.coreId ?? ''}:${boundDeviceId ?? ''}:${climateConfig.remoteId ?? ''}`;
+  const dispatchSeqRef = React.useRef(0);
+
+  React.useEffect(() => {
+    dispatchSeqRef.current += 1;
+    setIrCodes([]);
+    setSelectedIrState(null);
+    setLastSentLabel(null);
+    setDispatchMessage(null);
+    setSendingIr(false);
+  }, [bindingKey]);
+
   React.useEffect(() => {
     if (
       climateConfig.sourceKind !== 'ir' ||
@@ -144,6 +159,7 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
     }
     const controller = new AbortController();
     setRemoteStatus('loading');
+    setIrCodes([]);
     listTuyaIrRemotesRequest(token, targetCoreId, canonicalId, controller.signal)
       .then(async (res) => {
         if (controller.signal.aborted) return;
@@ -202,34 +218,62 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
   const canDispatchIr =
     interactive &&
     !sendingIr &&
+    remoteStatus === 'verified' &&
     Boolean(token) &&
     (!boundCore || boundCore.status === 'connected') &&
     Boolean(boundDevice?.online);
 
   const handleDispatchIrCode = async (targetState: ClimateIrState, code: TuyaIrCode) => {
     const targetCoreId = boundCanonicalCoreId || climateConfig.coreId || boundDeviceCoreId || '';
-    if (!token || !targetCoreId || !boundDevice?.online || (boundCore && boundCore.status !== 'connected')) {
+    if (
+      !token ||
+      !targetCoreId ||
+      remoteStatus !== 'verified' ||
+      !boundDevice?.online ||
+      (boundCore && boundCore.status !== 'connected')
+    ) {
       setDispatchMessage('Blaster or Core offline — command not sent.');
       return;
     }
+    const seq = ++dispatchSeqRef.current;
     setSendingIr(true);
-    setDispatchMessage(null);
+    setDispatchMessage('Sending IR command…');
     const requestId = `ir_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     try {
-      const response = await sendTuyaIrCodeRequest(token, targetCoreId, code.id, requestId);
-      setSelectedIrState(targetState);
-      setLastSentLabel(formatClimateStateLabel(targetState));
-      setDispatchMessage(
-        response.status === 'failed'
-          ? `Dispatch failed${response.error ? `: ${response.error}` : ''}`
-          : 'Sent (unconfirmed IR)'
-      );
+      let command = await sendTuyaIrCodeRequest(token, targetCoreId, code.id, requestId);
+      if (seq !== dispatchSeqRef.current) return;
+      for (
+        let attempt = 0;
+        attempt < 6 && (command.status === 'accepted' || command.status === 'dispatched');
+        attempt += 1
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        if (seq !== dispatchSeqRef.current) return;
+        command = await getTuyaIrCommandRequest(token, targetCoreId, command.id);
+        if (seq !== dispatchSeqRef.current) return;
+      }
+      if (command.status === 'confirmed') {
+        setSelectedIrState(targetState);
+        setLastSentLabel(formatClimateStateLabel(targetState));
+        setDispatchMessage('Sent (unconfirmed IR)');
+      } else if (command.status === 'failed') {
+        setDispatchMessage(
+          `Dispatch failed${command.error ? `: ${command.error}` : ''}`
+        );
+      } else if (command.status === 'timeout') {
+        setDispatchMessage('Dispatch timed out — last state unchanged');
+      } else if (command.status === 'unknown') {
+        setDispatchMessage('Outcome unknown — check blaster');
+      } else {
+        setDispatchMessage('Sending pending — outcome unconfirmed');
+      }
     } catch (err) {
+      if (seq !== dispatchSeqRef.current) return;
       setDispatchMessage(
         err instanceof Error ? `Dispatch failed: ${err.message}` : 'Dispatch failed'
       );
     } finally {
-      setSendingIr(false);
+      if (seq === dispatchSeqRef.current) setSendingIr(false);
     }
   };
 
@@ -470,6 +514,31 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
                         </button>
                       );
                     })}
+                  </div>
+                )}
+
+                {sparseControls.presets.length > 1 && (
+                  <div className="pt-0.5">
+                    <Select
+                      ariaLabel="AC preset state"
+                      variant="compact"
+                      disabled={!canDispatchIr}
+                      value={
+                        sparseControls.active && sparseControls.active.power === 'on'
+                          ? climateTupleKey(sparseControls.active)
+                          : ''
+                      }
+                      onChange={(nextKey) => {
+                        const match = sparseControls.presets.find(
+                          (entry) => climateTupleKey(entry.state) === nextKey
+                        );
+                        if (match) void handleDispatchIrCode(match.state, match.code);
+                      }}
+                      options={sparseControls.presets.map((entry) => ({
+                        value: climateTupleKey(entry.state),
+                        label: formatClimateStateLabel(entry.state),
+                      }))}
+                    />
                   </div>
                 )}
 
