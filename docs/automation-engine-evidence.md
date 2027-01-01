@@ -46,14 +46,15 @@ Scope: source/unit/mock verification only. No browser E2E, physical devices, aut
 Baseline (`c6c3116`): 96 test files / 403 JS tests; 53 script tests; line limit and boundary checks pass.
 Pre-review (`c193ca1`): 105 test files / 448 JS tests.
 Post-review integration fixes (`730cf61`): 106 test files / 462 JS tests (+14 focused regression tests).
-Final execution corrections: 107 test files / 468 JS tests (+6 integration/executor regression tests); 53 script tests.
+Final execution corrections (`d82f9ce`): 107 test files / 468 JS tests (+6 integration/executor regression tests); 53 script tests.
+Final serialization & source-key fixes (`8a94682`): 106 test files / 471 JS tests (`contracts + server + web`: 10 + 194 + 267; +5 observation serialization & source-key regression tests since `d82f9ce`); 53 script tests.
 
 Final commands and results:
 
 | Command | Result |
 | --- | --- |
 | `npm run lint` | Pass (contracts build + all TS project/test typechecks) |
-| `npm test` | 107 test files / 468 tests passed (baseline +65 tests; final corrections +6 tests) |
+| `npm test` (`contracts + server + web`) | 106 test files / 471 tests passed (`10` contracts + `194` server + `267` web); `integration` not re-run |
 | `npm run test:server` | 48 files / 194 tests passed |
 | `npm run test:web` | 55 files / 267 tests passed |
 | `npm run test:contracts` | 3 files / 10 tests passed |
