@@ -632,8 +632,7 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
     await fetch(`${baseUrl}/some-spa-route`);
 
     srv.shutdown();
-    await new Promise((r) => setTimeout(r, 40));
-    expect(exitSpy).toHaveBeenCalledWith(0);
+    await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(0), { timeout: 2_000 });
     expect(gatewayCloseSpy).toHaveBeenCalledTimes(1);
     expect(registryCloseSpy).toHaveBeenCalledTimes(1);
   });

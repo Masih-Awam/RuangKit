@@ -1,6 +1,7 @@
 import type { Express, Response } from 'express';
 import type { AppState, DashboardHistorySourceDto, Device } from '@ruangkit/contracts';
 import { extractBearer, sendProblem, type TracedRequest } from '../../app/http.ts';
+import { resolveDeviceAdapterMode, resolveDeviceCoreId } from '../../domain/historyObservationExtractor.ts';
 import type { IHistoryRepository, IWorkspaceRepository } from '../../domain/ports.ts';
 import type { TraceErrorLogger } from '../../infrastructure/TraceErrorLogger.ts';
 
@@ -43,10 +44,6 @@ function parseBoundedInt(raw: unknown, fallback: number, min: number, max: numbe
   return num;
 }
 
-function resolveDeviceAdapterMode(dev: Device): string {
-  return dev.protocol || 'mqtt';
-}
-
 function resolveCatalogSource(
   state: AppState,
   entry: { targetType: 'device' | 'virtualPin'; targetId: string; propertyKey: string; endpoint?: string }
@@ -79,7 +76,7 @@ function resolveCatalogSource(
   const dev = state.devices.find((d) => d.id === entry.targetId);
   if (!dev) return null;
   const prop = entry.propertyKey;
-  const coreId = dev.coreId ?? dev.tuyaCanonicalCoreId ?? '';
+  const coreId = resolveDeviceCoreId(dev);
   const adapterMode = resolveDeviceAdapterMode(dev);
 
   const caps = [...(dev.capabilities ?? []), ...(dev.tuyaCapabilities ?? [])];

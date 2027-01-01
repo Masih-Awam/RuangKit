@@ -182,6 +182,32 @@ describe('features/automations/AutomationScheduler - timezone, at-most-once slot
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
   });
 
+  it('prevents executeDueRule when durable slot claim setState rejects or is deferred', async () => {
+    const core = { id: 'core-a', sendDeviceCommand: vi.fn(async () => ({ id: 'cmd_1', status: 'accepted' })) };
+    const rule = scheduleRule();
+    const state = { ...fullAutomationState(), automations: [rule] };
+    const now = new Date('2026-01-01T11:00:00Z');
+    let rejectClaim!: (err: Error) => void;
+    const scheduler = new AutomationScheduler({
+      entries: async () => [{ userId: 'u1', state }],
+      withUserMutation: (_userId, operation) => operation(),
+      getState: async () => state,
+      setState: async () => new Promise((_resolve, reject) => { rejectClaim = reject; }),
+      executeDueRule: async (s) => {
+        await core.sendDeviceCommand();
+        return s;
+      },
+      now: () => now,
+      intervalMs: 60_000,
+    });
+    const tickPromise = scheduler.tick();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(core.sendDeviceCommand).not.toHaveBeenCalled();
+    rejectClaim(new Error('DB write failed'));
+    await tickPromise;
+    expect(core.sendDeviceCommand).not.toHaveBeenCalled();
+  });
+
   it('cleans the single interval on stop', async () => {
     const core = { id: 'core-a', sendDeviceCommand: vi.fn(async () => ({ id: 'cmd_1', status: 'accepted' })) };
     const { scheduler } = makeHarness(
