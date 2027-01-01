@@ -73,6 +73,15 @@ export async function startServer() {
   // Run a single backend process per deployment; scheduler and WS state are in-process.
   const pgConfig = resolvePostgresConfig();
   const db = new PostgresDatabase(pgConfig);
+  let cloudMqttClient: CloudMqttClient | undefined;
+  let coreRegistry: RuangKitCoreRegistry | undefined;
+  let webSocketGateway: WebSocketGateway | undefined;
+  let workspaceUseCases: WorkspaceUseCases | undefined;
+  let historyRepo: PostgresHistoryRepository | undefined;
+  let shuttingDown = false;
+  let signingReady = false;
+
+  try {
   await db.runMigrations(ALL_MIGRATIONS);
 
   const secrets = new SecretStore();
@@ -83,7 +92,7 @@ export async function startServer() {
   const coreRepo = new PostgresCoreRepository(db, secrets);
   const cloudMqttRepo = new PostgresCloudMqttRepository(db, secrets);
 
-  const cloudMqttClient = new CloudMqttClient({
+  cloudMqttClient = new CloudMqttClient({
     repo: cloudMqttRepo,
     envSeed: {
       brokerUrl: env.cloudMqttUrl,
@@ -93,13 +102,14 @@ export async function startServer() {
   });
   await cloudMqttClient.init();
 
-  const coreRegistry = new RuangKitCoreRegistry({
+  coreRegistry = new RuangKitCoreRegistry({
     coreRepo,
     cloudMqttBridge: cloudMqttClient,
   });
   await coreRegistry.init();
 
   const jwksService = await JwksService.create(process.env.AUTH_JWKS_PRIVATE_JWK, db, secrets);
+  signingReady = true;
   const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService, {
     allowPublicRegistration: env.allowPublicRegistration,
   });
@@ -110,8 +120,8 @@ export async function startServer() {
       password: env.bootstrapAdminPassword,
     });
   }
-  const historyRepo = new PostgresHistoryRepository(db);
-  const workspaceUseCases = new WorkspaceUseCases(
+  historyRepo = new PostgresHistoryRepository(db);
+  workspaceUseCases = new WorkspaceUseCases(
     workspaceRepo,
     userRepo,
     coreRegistry,
@@ -120,7 +130,7 @@ export async function startServer() {
   );
   const wsAllowedOrigins = new Set(env.allowedOrigins);
   try { if (env.publicBaseUrl) wsAllowedOrigins.add(new URL(env.publicBaseUrl).origin); } catch { /* invalid URL is rejected by installer origin handling */ }
-  const webSocketGateway = new WebSocketGateway(
+  webSocketGateway = new WebSocketGateway(
     httpServer,
     authUseCases,
     workspaceUseCases,
@@ -136,39 +146,39 @@ export async function startServer() {
 
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
   cloudMqttClient.onStatus(() => {
-    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases.handleCloudMqttStatus());
+    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases!.handleCloudMqttStatus());
   });
   cloudMqttClient.onCoreState((coreKey, envelope) => {
-    guardIngress('ingress:cloud_core_state', workspaceUseCases.handleCloudCoreState(coreKey, envelope));
+    guardIngress('ingress:cloud_core_state', workspaceUseCases!.handleCloudCoreState(coreKey, envelope));
   });
   cloudMqttClient.onTelemetry((coreKey, batch) => {
-    guardIngress('ingress:cloud_telemetry', workspaceUseCases.handleCloudTelemetryBatch(coreKey, batch));
+    guardIngress('ingress:cloud_telemetry', workspaceUseCases!.handleCloudTelemetryBatch(coreKey, batch));
   });
 
   // Bridge multi-Core HTTP/WS streams -> WorkspaceUseCases -> WebSocketGateway
   coreRegistry.onStatus((coreId, status) => {
-    guardIngress('ingress:core_status', workspaceUseCases.handleCoreStatusUpdate(coreId, status));
+    guardIngress('ingress:core_status', workspaceUseCases!.handleCoreStatusUpdate(coreId, status));
   });
   coreRegistry.onLog((coreId, entry) => {
-    guardIngress('ingress:core_log', workspaceUseCases.handleCoreLog(coreId, entry));
+    guardIngress('ingress:core_log', workspaceUseCases!.handleCoreLog(coreId, entry));
   });
   coreRegistry.onSnapshot((coreId, snap) => {
-    guardIngress('ingress:core_snapshot', workspaceUseCases.handleCoreSnapshot(coreId, snap));
+    guardIngress('ingress:core_snapshot', workspaceUseCases!.handleCoreSnapshot(coreId, snap));
   });
   coreRegistry.onMqttPacket((coreId, packet) => {
-    guardIngress('ingress:mqtt_packet', workspaceUseCases.handleIncomingMqttPacket(coreId, packet));
+    guardIngress('ingress:mqtt_packet', workspaceUseCases!.handleIncomingMqttPacket(coreId, packet));
   });
   coreRegistry.onMqttStatus((coreId) => {
-    guardIngress('ingress:mqtt_status', workspaceUseCases.handleMqttStatusUpdate(coreId));
+    guardIngress('ingress:mqtt_status', workspaceUseCases!.handleMqttStatusUpdate(coreId));
   });
   coreRegistry.onTuyaLocalData((coreId, evt) => {
-    guardIngress('ingress:tuya_local_data', workspaceUseCases.handleTuyaLocalData(coreId, evt));
+    guardIngress('ingress:tuya_local_data', workspaceUseCases!.handleTuyaLocalData(coreId, evt));
   });
   coreRegistry.onTuyaLocalConnection((coreId, deviceId, online) => {
-    guardIngress('ingress:tuya_local_conn', workspaceUseCases.handleTuyaLocalConnectionChange(coreId, deviceId, online));
+    guardIngress('ingress:tuya_local_conn', workspaceUseCases!.handleTuyaLocalConnectionChange(coreId, deviceId, online));
   });
   coreRegistry.onZigbeeData((coreId, evt) => {
-    guardIngress('ingress:zigbee_data', workspaceUseCases.handleCoreZigbeeData(coreId, evt));
+    guardIngress('ingress:zigbee_data', workspaceUseCases!.handleCoreZigbeeData(coreId, evt));
   });
 
   // W3C Trace Context middleware
@@ -246,11 +256,15 @@ export async function startServer() {
     publicBaseUrl: env.publicBaseUrl,
     allowedOrigins: env.allowedOrigins,
   });
-  registerSystemRoutes(app, openApiSpec);
+  registerSystemRoutes(app, openApiSpec, {
+    isShuttingDown: () => shuttingDown,
+    isSigningReady: () => signingReady,
+    checkDatabaseReady: () => db.healthCheck(),
+  });
   registerInstallerRoutes(app, {
     env,
     coreInstaller,
-    cloudMqttBrokerUrl: () => cloudMqttClient.getStatus().brokerUrl,
+    cloudMqttBrokerUrl: () => cloudMqttClient?.getStatus().brokerUrl ?? '',
   });
   registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
   registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
@@ -310,11 +324,13 @@ export async function startServer() {
   historyRepo.startFlushTimer(60_000);
 
   const shutdown = () => {
-    historyRepo.shutdown();
-    workspaceUseCases.stopScheduler();
-    cloudMqttClient.close();
-    webSocketGateway.close();
-    coreRegistry.closeAll();
+    if (shuttingDown) return;
+    shuttingDown = true;
+    historyRepo?.shutdown();
+    workspaceUseCases?.stopScheduler();
+    cloudMqttClient?.close();
+    webSocketGateway?.close();
+    coreRegistry?.closeAll();
     let finished = false;
     let safetyTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = async () => {
@@ -322,16 +338,28 @@ export async function startServer() {
       finished = true;
       if (safetyTimer) clearTimeout(safetyTimer);
       try {
-        await db.close();
-      } catch (err) {
-        console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
+        if (historyRepo) {
+          await Promise.race([
+            historyRepo.flushCompletedHours().catch(() => {}),
+            new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 1500);
+              t.unref?.();
+            }),
+          ]);
+        }
+      } finally {
+        try {
+          await db.close();
+        } catch (err) {
+          console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
+        }
+        process.exit(0);
       }
-      process.exit(0);
     };
     safetyTimer = setTimeout(finish, 4000);
     safetyTimer.unref?.();
     httpServer.close(() => {
-      finish();
+      void finish();
     });
     httpServer.closeAllConnections?.();
   };
@@ -349,8 +377,22 @@ export async function startServer() {
     traceLogger,
     shutdown,
   };
+  } catch (err) {
+    shuttingDown = true;
+    historyRepo?.shutdown();
+    workspaceUseCases?.stopScheduler();
+    webSocketGateway?.close();
+    coreRegistry?.closeAll();
+    cloudMqttClient?.close();
+    httpServer.close();
+    await db.close().catch(() => {});
+    throw err;
+  }
 }
 
 if (!process.env.VITEST) {
-  void startServer();
+  void startServer().catch((err) => {
+    console.error('Server startup failed:', err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
 }

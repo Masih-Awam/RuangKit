@@ -13,10 +13,22 @@ export interface ServerTraceRecord {
 }
 
 const MAX_TRACES = 500;
+const MAX_MESSAGE_CHARS = 1000;
+const MAX_STACK_CHARS = 4000;
+
+export function sanitizeDiagnosticText(raw: string, maxChars = MAX_MESSAGE_CHARS): string {
+  const redacted = raw
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/((?:postgres|postgresql|mqtt|mqtts|ws|wss|http|https):\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1***:***@')
+    .replace(/rksec:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+/g, 'rksec:v1:[REDACTED]')
+    .replace(/(["']?(?:password|clientSecret|localKey|secret|token|authorization|cookie|rawCode)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, '$1[REDACTED]');
+  return redacted.length > maxChars ? `${redacted.slice(0, maxChars)}…` : redacted;
+}
 
 export class TraceErrorLogger {
   private readonly db?: PostgresDatabase;
   private readonly ring: ServerTraceRecord[] = [];
+  private persistingErrorLogged = false;
 
   constructor(db?: PostgresDatabase) {
     this.db = db;
@@ -37,8 +49,8 @@ export class TraceErrorLogger {
       status: params.status,
       source: params.source,
       location: params.location,
-      originalMessage: errObj.message,
-      stack: errObj.stack,
+      originalMessage: sanitizeDiagnosticText(errObj.message || 'Unknown error', MAX_MESSAGE_CHARS),
+      stack: errObj.stack ? sanitizeDiagnosticText(errObj.stack, MAX_STACK_CHARS) : undefined,
     };
 
     this.ring.unshift(entry);
@@ -72,7 +84,13 @@ export class TraceErrorLogger {
           )
         )
         .catch((dbErr) => {
-          console.error('Failed to persist trace error:', dbErr instanceof Error ? dbErr.message : String(dbErr));
+          if (!this.persistingErrorLogged) {
+            this.persistingErrorLogged = true;
+            console.error(
+              'Failed to persist trace error:',
+              sanitizeDiagnosticText(dbErr instanceof Error ? dbErr.message : String(dbErr), 300)
+            );
+          }
         });
     }
 
