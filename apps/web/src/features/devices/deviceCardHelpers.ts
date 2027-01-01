@@ -172,7 +172,14 @@ export type ConnectivityKind =
   | 'cached_online'
   | 'cached_offline';
 
-export type DeviceStatusFilter = 'all' | 'online' | 'offline' | 'unknown' | 'cached';
+export type DeviceStatusFilter =
+  | 'all'
+  | 'online'
+  | 'offline'
+  | 'cached_online'
+  | 'cached_offline'
+  | 'unknown'
+  | 'cached';
 
 export interface DeviceConnectivity {
   kind: ConnectivityKind;
@@ -189,21 +196,21 @@ export function getDeviceConnectivity(device: Device): DeviceConnectivity {
   const hasObservation = Boolean(device.lastSeen && device.lastSeen.trim());
 
   if (isTuyaCloud) {
-    if (device.online) {
-      return {
-        kind: 'cached_online',
-        label: 'Cached: Online',
-        dotClass: 'bg-info',
-        badgeClass: 'bg-info-bg text-info',
-        isCached: true,
-      };
-    }
     if (!hasObservation) {
       return {
         kind: 'unknown',
         label: 'Unknown',
         dotClass: 'bg-ink-subtle',
         badgeClass: 'bg-secondary text-ink-muted',
+        isCached: true,
+      };
+    }
+    if (device.online) {
+      return {
+        kind: 'cached_online',
+        label: 'Cached: Online',
+        dotClass: 'bg-info',
+        badgeClass: 'bg-info-bg text-info',
         isCached: true,
       };
     }
@@ -249,8 +256,6 @@ export function matchesConnectivityFilter(
 ): boolean {
   if (filter === 'all') return true;
   const conn = getDeviceConnectivity(device);
-  if (filter === 'online') return conn.kind === 'online' || conn.kind === 'cached_online';
-  if (filter === 'offline') return conn.kind === 'offline' || conn.kind === 'cached_offline';
-  if (filter === 'unknown') return conn.kind === 'unknown';
-  return conn.isCached;
+  if (filter === 'cached') return conn.isCached;
+  return conn.kind === filter;
 }

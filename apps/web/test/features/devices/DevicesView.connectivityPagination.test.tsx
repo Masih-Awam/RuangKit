@@ -41,7 +41,13 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
   it('renders explicit connectivity badges in both Grid and List views and filters Unknown/Cached accurately', () => {
     const devices: Device[] = [
       makeDevice(1, { name: 'Live Switch', online: true, isOn: false }),
-      makeDevice(2, { name: 'Stale Lamp', online: false, isOn: true }),
+      makeDevice(2, {
+        name: 'Stale Lamp',
+        online: false,
+        isOn: true,
+        commandTopic: 'home/lamp/set',
+        commandMapping: { power: 'state' },
+      }),
       makeDevice(3, { name: 'Unobserved Node', online: false, lastSeen: '' }),
       makeDevice(4, {
         name: 'Cloud Lock',
@@ -58,10 +64,18 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     expect(screen.getByText('Unknown')).toBeInTheDocument();
     expect(screen.getByText('Cached: Online')).toBeInTheDocument();
 
-    // Switch to List view and verify identical connectivity semantics
+    // Switch to List view and verify identical connectivity, telemetry, and control availability (F06, F07)
     fireEvent.click(screen.getByRole('button', { name: 'List view' }));
     expect(screen.getByText('Unknown')).toBeInTheDocument();
     expect(screen.getByText('Cached: Online')).toBeInTheDocument();
+    expect(screen.getByText(/Observed 2027-01-01T20:00:00\.000Z/)).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Toggle Stale Lamp' })).not.toBeDisabled();
+
+    // F04: Explicit live vs cached filter semantics
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Online (live)' }));
+    expect(screen.getByText('Live Switch')).toBeInTheDocument();
+    expect(screen.queryByText('Cloud Lock')).toBeNull();
 
     // Filter by Unknown / unobserved
     fireEvent.click(screen.getByRole('combobox', { name: 'Filter by status' }));
@@ -70,9 +84,9 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     expect(screen.queryByText('Live Switch')).toBeNull();
     expect(screen.queryByText('Stale Lamp')).toBeNull();
 
-    // Filter by Cached (Cloud)
+    // Filter by Cached: Online
     fireEvent.click(screen.getByRole('combobox', { name: 'Filter by status' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Cached (Cloud)' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Cached: Online' }));
     expect(screen.getByText('Cloud Lock')).toBeInTheDocument();
     expect(screen.queryByText('Unobserved Node')).toBeNull();
   });

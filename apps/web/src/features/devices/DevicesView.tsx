@@ -349,10 +349,12 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             }}
             options={[
               { value: 'all', label: 'All statuses' },
-              { value: 'online', label: 'Online' },
-              { value: 'offline', label: 'Offline' },
+              { value: 'online', label: 'Online (live)' },
+              { value: 'offline', label: 'Offline (live)' },
+              { value: 'cached_online', label: 'Cached: Online' },
+              { value: 'cached_offline', label: 'Cached: Offline' },
               { value: 'unknown', label: 'Unknown / unobserved' },
-              { value: 'cached', label: 'Cached (Cloud)' },
+              { value: 'cached', label: 'All cached (Cloud)' },
             ]}
             className="border border-border"
           />
@@ -460,10 +462,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         <DeviceListView
           devices={visibleDevices}
           roomNameById={roomNameById}
+          activeCoreId={state.activeCoreId}
+          token={token}
+          cloudRefreshPending={cloudRefreshPending}
+          cloudGuardBlocked={cloudGuardBlocked}
+          cloudCooldown={cloudCooldown}
           getIcon={getIcon}
           formatMetrics={formatDeviceSummary}
           onToggleDevice={onToggleDevice}
           onDeleteDevice={onDeleteDevice}
+          onOpenIr={setIrDeviceId}
+          onRefreshCloudDevice={onRefreshCloudDevice ? triggerCloudRefresh : undefined}
         />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

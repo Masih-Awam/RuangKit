@@ -45,6 +45,13 @@ describe('deviceCardHelpers connectivity & telemetry', () => {
         makeDevice({ protocol: 'tuya_cloud', tuyaDeviceId: 't-3', tuyaMode: 'cloud', online: false, lastSeen: '' })
       )
     ).toMatchObject({ kind: 'unknown', label: 'Unknown', isCached: true });
+
+    // F05: Cloud online=true without lastSeen must NOT claim Cached: Online
+    expect(
+      getDeviceConnectivity(
+        makeDevice({ protocol: 'tuya_cloud', tuyaDeviceId: 't-4', tuyaMode: 'cloud', online: true, lastSeen: '' })
+      )
+    ).toMatchObject({ kind: 'unknown', label: 'Unknown', isCached: true });
   });
 
   it('keeps IR Ready state separate from connectivity and aligns status filters', () => {
@@ -62,7 +69,8 @@ describe('deviceCardHelpers connectivity & telemetry', () => {
     const cached = makeDevice({ protocol: 'tuya_cloud', tuyaDeviceId: 't-c', tuyaMode: 'cloud', online: true });
 
     expect(matchesConnectivityFilter(ir, 'online')).toBe(true);
-    expect(matchesConnectivityFilter(cached, 'online')).toBe(true);
+    expect(matchesConnectivityFilter(cached, 'online')).toBe(false);
+    expect(matchesConnectivityFilter(cached, 'cached_online')).toBe(true);
     expect(matchesConnectivityFilter(cached, 'cached')).toBe(true);
     expect(matchesConnectivityFilter(ir, 'cached')).toBe(false);
     expect(matchesConnectivityFilter(unknown, 'unknown')).toBe(true);
