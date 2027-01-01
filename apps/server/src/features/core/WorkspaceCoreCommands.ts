@@ -82,15 +82,15 @@ export function selectWorkspaceCore(
   return { ...state, activeCoreId: coreId };
 }
 
-export function removeWorkspaceCore(
+export async function removeWorkspaceCore(
   state: AppState,
   userId: string,
   coreId: string,
   registry: ICoreRegistry,
   ownsCore: (userId: string, coreId: string) => boolean,
-): AppState {
-  if (!ownsCore(userId, coreId) || !registry.removeCore(coreId)) throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
-  const defaultId = registry.listNodesForOwner?.(userId)[0]?.id ?? '';
+): Promise<AppState> {
+  if (!ownsCore(userId, coreId) || !(await registry.removeCore(coreId))) throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
+  const defaultId = (await registry.listNodesForOwner?.(userId))?.[0]?.id ?? '';
   const devices = state.devices.filter((device) => device.coreId !== coreId);
   const microcontrollers = state.microcontrollers.filter((mcu) => mcu.coreId !== coreId);
   const keptDeviceIds = new Set(devices.map((device) => device.id));
@@ -137,20 +137,20 @@ export function clearWorkspaceCoreLogs(
 ): AppState {
   const target = typeof rawCoreId === 'string' && rawCoreId ? rawCoreId : undefined;
   if (target && !ownsCore(userId, target)) throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
-  if (target) registry.clearAllCachedLogs(target);
-  else for (const node of registry.listNodesForOwner?.(userId) ?? registry.listNodes()) registry.clearAllCachedLogs(node.id);
+  if (target) await registry.clearAllCachedLogs(target);
+  else for (const node of (await registry.listNodesForOwner?.(userId)) ?? registry.listNodes()) await registry.clearAllCachedLogs(node.id);
   return { ...state, coreLogs: target ? state.coreLogs.filter((entry) => entry.coreId !== target) : [] };
 }
 
-export function resetWorkspaceState(
+export async function resetWorkspaceState(
   user: { name?: string; email?: string } | undefined,
   userId: string,
   registry: ICoreRegistry,
-): AppState {
-  const cores = registry.listNodesForOwner?.(userId) ?? registry.listNodes(new Map());
+): Promise<AppState> {
+  const cores = (await registry.listNodesForOwner?.(userId)) ?? registry.listNodes(new Map());
   return createInitialAppState(
     { name: user?.name ?? 'User', email: user?.email ?? 'user@ruangkit.io' },
     cores,
-    registry.listNodesForOwner?.(userId)[0]?.id ?? '',
+    cores[0]?.id ?? '',
   );
 }
