@@ -87,13 +87,14 @@ function utcHourStartMs(ms: number): number {
   return Math.floor(ms / HOUR_MS) * HOUR_MS;
 }
 
-function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number, onEvict?: (evictedKey: K) => void): void {
   if (map.has(key)) map.delete(key);
   map.set(key, value);
   while (map.size > limit) {
     const oldest = map.keys().next().value;
     if (oldest === undefined) break;
     map.delete(oldest);
+    onEvict?.(oldest);
   }
 }
 
@@ -108,6 +109,18 @@ export class PostgresHistoryRepository implements IHistoryRepository {
   private readonly lastCounterBySource = new Map<string, { bucketStartMs: number; counter: number }>();
   private flushInFlight: Promise<void> | null = null;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
+  private overflowDrops = 0;
+  private lastOverflowWarnAt = 0;
+
+  private noteAccumulatorOverflow(): void {
+    this.overflowDrops += 1;
+    const now = Date.now();
+    if (now - this.lastOverflowWarnAt >= 60_000) {
+      console.warn(`[history] Accumulator buffer reached ${MAX_ACCUMULATORS}; evicted ${this.overflowDrops} oldest unflushed buckets.`);
+      this.overflowDrops = 0;
+      this.lastOverflowWarnAt = now;
+    }
+  }
 
   constructor(private readonly db: PostgresDatabase) {}
 
@@ -246,7 +259,7 @@ export class PostgresHistoryRepository implements IHistoryRepository {
               count: 1,
               unit: src.unit,
             };
-            setBounded(this.sensorAccumulators, accKey, acc, MAX_ACCUMULATORS);
+            setBounded(this.sensorAccumulators, accKey, acc, MAX_ACCUMULATORS, () => this.noteAccumulatorOverflow());
           }
           continue;
         }
@@ -272,7 +285,7 @@ export class PostgresHistoryRepository implements IHistoryRepository {
             hasReset: false,
             hasGap: false,
           };
-          setBounded(this.energyAccumulators, accKey, acc, MAX_ACCUMULATORS);
+          setBounded(this.energyAccumulators, accKey, acc, MAX_ACCUMULATORS, () => this.noteAccumulatorOverflow());
         }
 
         if (isWattsProp) {

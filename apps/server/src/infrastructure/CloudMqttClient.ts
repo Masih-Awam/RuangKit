@@ -302,8 +302,18 @@ export class CloudMqttClient implements ICloudMqttBridge {
       });
     };
 
+    let reconnectAttempts = 0;
+    const nextReconnectDelayMs = (): number => {
+      const base = Math.min(60_000, 1000 * 2 ** Math.min(reconnectAttempts, 6));
+      reconnectAttempts += 1;
+      const jitter = Math.floor(Math.random() * 1000);
+      return Math.min(60_000, base + jitter);
+    };
+
     client.on('connect', () => {
       if (this.client !== client) return;
+      reconnectAttempts = 0;
+      if (client.options) client.options.reconnectPeriod = 2000;
       const generation = ++this.connectGeneration;
       const attemptSubscribe = (topics: string[], allowFallback: boolean): void => {
         client.subscribe(topics, { qos: 1 }, (err, granted) => {
@@ -332,6 +342,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     client.on('reconnect', () => {
       if (this.client !== client) return;
+      if (client.options) client.options.reconnectPeriod = nextReconnectDelayMs();
       this.subscriptionsReady = false;
       this.emitStatus({ status: 'connecting' });
     });

@@ -245,6 +245,14 @@ export class WorkspaceRuntimeUseCases {
     return ownerId !== undefined && ownerId === userId;
   }
 
+  private async targetUserIdsForCore(coreId: string): Promise<string[]> {
+    const ownerId = this.coreRegistry.getOwnerId?.(coreId);
+    if (ownerId) return [ownerId];
+    if (this.coreRegistry.getOwnerId) return [];
+    const entries = await this.workspaceRepo.entries();
+    return entries.map((entry) => entry.userId).filter((uid) => this.ownsCore(uid, coreId));
+  }
+
   getOwnedCoreClient(userId: string, coreId: string): IRuangKitCoreClient | undefined {
     if (!this.ownsCore(userId, coreId)) return undefined;
     return this.coreRegistry.getClient(coreId);
@@ -376,8 +384,7 @@ export class WorkspaceRuntimeUseCases {
   }
 
   async handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): Promise<void> {
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors(state, userId),
@@ -388,8 +395,7 @@ export class WorkspaceRuntimeUseCases {
 
   async handleCoreLog(coreId: string, entry: CoreLogEntry): Promise<void> {
     const tagged = { ...entry, coreId };
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors({
@@ -403,8 +409,7 @@ export class WorkspaceRuntimeUseCases {
 
   async handleCoreSnapshot(coreId: string, snapshot: CoreStateSnapshot): Promise<void> {
     const traceparent = createTraceparent();
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
@@ -424,8 +429,7 @@ export class WorkspaceRuntimeUseCases {
 
   async handleCoreZigbeeData(coreId: string, event: CoreZigbeeDeviceEvent): Promise<void> {
     const traceparent = createTraceparent();
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
@@ -443,8 +447,7 @@ export class WorkspaceRuntimeUseCases {
 
   async handleTuyaLocalData(coreId: string, event: TuyaLocalDataEvent): Promise<void> {
     const traceparent = createTraceparent();
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
@@ -466,8 +469,7 @@ export class WorkspaceRuntimeUseCases {
   }
 
   async handleTuyaLocalConnectionChange(coreId: string, deviceId: string, online: boolean): Promise<void> {
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors({
@@ -487,8 +489,7 @@ export class WorkspaceRuntimeUseCases {
   }
 
   async handleMqttStatusUpdate(coreId: string): Promise<void> {
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors(state, userId),
@@ -500,14 +501,11 @@ export class WorkspaceRuntimeUseCases {
   async handleCloudMqttStatus(): Promise<void> {
     const ownerId = this.cloudMqttBridge?.getPersistedConfig()?.ownerId;
     if (!ownerId) return;
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (userId !== ownerId) continue;
-      await this.updateWorkspaceNowOrQueue(
-        userId,
-        async (state) => await this.syncCoreMirrors(state, userId),
-        (next) => this.hub?.broadcastWorkspaceState(userId, next)
-      );
-    }
+    await this.updateWorkspaceNowOrQueue(
+      ownerId,
+      async (state) => await this.syncCoreMirrors(state, ownerId),
+      (next) => this.hub?.broadcastWorkspaceState(ownerId, next)
+    );
   }
 
   async handleCloudCoreState(coreKey: string, envelope: CloudCoreStateEnvelope): Promise<void> {
@@ -516,8 +514,7 @@ export class WorkspaceRuntimeUseCases {
     const snapshot = client?.ingestCloudMqttState(envelope, coreKey);
     if (!client) return;
 
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, client.id)) continue;
+    for (const userId of await this.targetUserIdsForCore(client.id)) {
       await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
@@ -544,11 +541,10 @@ export class WorkspaceRuntimeUseCases {
     if (!client || !Array.isArray(batch?.packets) || batch.packets.length === 0) return;
 
     client.markCloudMqttPresence(true);
-    const entries = await this.workspaceRepo.entries();
-    if (entries.length === 0) return;
+    const targets = await this.targetUserIdsForCore(client.id);
+    if (targets.length === 0) return;
 
-    for (const { userId } of entries) {
-      if (!this.ownsCore(userId, client.id)) continue;
+    for (const userId of targets) {
       await this.withUserMutation(userId, async () => {
       const initialState = await this.workspaceRepo.get(userId);
       if (!initialState) return;
@@ -687,8 +683,7 @@ export class WorkspaceRuntimeUseCases {
   }
 
   async handleIncomingMqttPacket(coreId: string, packet: IncomingMqttPacket): Promise<void> {
-    for (const { userId } of await this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.withUserMutation(userId, async () => {
       const state = await this.workspaceRepo.get(userId);
       if (!state) return;

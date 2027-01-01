@@ -22,16 +22,33 @@ export interface AuthRouteDeps {
 export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
   const { auth: authUseCases, workspace: workspaceUseCases, webSocketGateway, publicBaseUrl, allowedOrigins = [] } = deps;
   const authRateHits = new Map<string, number[]>();
-  const allowAuthAttempt = (req: Request, email: string): boolean => {
-    const cutoff = Date.now() - 60_000;
-    const keys = [`ip:${req.ip}`, `account:${email.trim().toLowerCase()}`];
-    const recentByKey = keys.map((key) => [key, (authRateHits.get(key) || []).filter((time) => time > cutoff)] as const);
-    if (recentByKey.some(([, recent]) => recent.length >= 10)) return false;
-    for (const [key, recent] of recentByKey) authRateHits.set(key, [...recent, Date.now()]);
-    if (authRateHits.size > 10_000) {
-      for (const [key, recent] of authRateHits) if (recent.at(-1)! <= cutoff) authRateHits.delete(key);
+  const MAX_AUTH_RATE_KEYS = 4096;
+  const recordRateHit = (key: string, maxHits: number): boolean => {
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const recent = (authRateHits.get(key) || []).filter((time) => time > cutoff);
+    if (recent.length >= maxHits) return false;
+    if (authRateHits.has(key)) authRateHits.delete(key);
+    authRateHits.set(key, [...recent, now]);
+    if (authRateHits.size > MAX_AUTH_RATE_KEYS) {
+      for (const [oldKey, times] of authRateHits) {
+        if ((times.at(-1) ?? 0) <= cutoff) authRateHits.delete(oldKey);
+      }
+      while (authRateHits.size > MAX_AUTH_RATE_KEYS) {
+        const oldest = authRateHits.keys().next().value;
+        if (oldest === undefined) break;
+        authRateHits.delete(oldest);
+      }
     }
     return true;
+  };
+  const allowAuthAttempt = (req: Request, email: string): boolean => {
+    const ipKey = `ip:${(req.ip || 'unknown').slice(0, 64)}`;
+    const acctKey = `account:${email.trim().toLowerCase().slice(0, 128)}`;
+    return recordRateHit(ipKey, 10) && recordRateHit(acctKey, 10);
+  };
+  const allowRefreshAttempt = (req: Request): boolean => {
+    return recordRateHit(`refresh:${(req.ip || 'unknown').slice(0, 64)}`, 20);
   };
 
   app.get('/.well-known/jwks.json', (_req, res) => {
@@ -51,6 +68,11 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
         sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
         return;
       }
+      if (!allowRefreshAttempt(req)) {
+        res.setHeader('Retry-After', '60');
+        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
+        return;
+      }
       const body = req.body;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         sendProblem(req, res, 422, 'Unprocessable Content', 'Name, email, and password required.', 'validation-error', {
@@ -64,11 +86,13 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
       const email = typeof body.email === 'string' ? body.email : '';
       const password = typeof body.password === 'string' ? body.password : '';
       if (!allowAuthAttempt(req, email)) {
+        res.setHeader('Retry-After', '60');
         sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
         return;
       }
       const result = await authUseCases.register({ name, email, password });
       if (!result.ok) {
+        if (result.status === 503) res.setHeader('Retry-After', '2');
         sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
         return;
       }
@@ -103,6 +127,11 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
         sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
         return;
       }
+      if (!allowRefreshAttempt(req)) {
+        res.setHeader('Retry-After', '60');
+        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
+        return;
+      }
       const body = req.body;
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         sendProblem(req, res, 422, 'Unprocessable Content', 'Email and password required.', 'validation-error', {
@@ -114,11 +143,13 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
       const email = typeof body.email === 'string' ? body.email : '';
       const password = typeof body.password === 'string' ? body.password : '';
       if (!allowAuthAttempt(req, email)) {
+        res.setHeader('Retry-After', '60');
         sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
         return;
       }
       const result = await authUseCases.login({ email, password });
       if (!result.ok) {
+        if (result.status === 503) res.setHeader('Retry-After', '2');
         sendProblem(req, res, result.status, result.title, result.error, result.slug, result.fieldErrors);
         return;
       }
@@ -153,6 +184,11 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
         sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
         return;
       }
+      if (!allowRefreshAttempt(req)) {
+        res.setHeader('Retry-After', '60');
+        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
+        return;
+      }
       const token = extractBearer(req);
       const refreshCookie = readCookie(req, REFRESH_COOKIE);
       const [loggedOut] = await Promise.all([
@@ -172,6 +208,11 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
     try {
       if (!isSameOriginRequest(req, publicBaseUrl, allowedOrigins)) {
         sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
+        return;
+      }
+      if (!allowRefreshAttempt(req)) {
+        res.setHeader('Retry-After', '60');
+        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
         return;
       }
       const result = await authUseCases.refresh(readCookie(req, REFRESH_COOKIE));
