@@ -432,9 +432,10 @@ describe('HistoryIngestion & selection policy', () => {
       { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_cloud', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 999, observedAtIso: new Date(h1 + 1000).toISOString() },
       // Wrong/missing endpoint -> ignored
       { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: '', value: 888, observedAtIso: new Date(h1 + 2000).toISOString() },
-      // Exact match: W and kWh attached to wattage observations
-      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 150, kwhCounter: 10.5, observedAtIso: new Date(h1 + 3000).toISOString() },
-      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 150, kwhCounter: 12.0, observedAtIso: new Date(h1 + 4000).toISOString() },
+      // Exact match: W and kWh attached to wattage observations (only wattage selected)
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'wattage', endpoint: 'ep1', value: 150, observedAtIso: new Date(h1 + 3000).toISOString() },
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'kwh', endpoint: 'ep1', value: 10.5, kwhCounter: 10.5, observedAtIso: new Date(h1 + 3000).toISOString() },
+      { targetType: 'device', coreId: 'c1', adapterMode: 'tuya_local', targetId: 'dev-1', propertyKey: 'kwh', endpoint: 'ep1', value: 12.0, kwhCounter: 12.0, observedAtIso: new Date(h1 + 4000).toISOString() },
     ]);
 
     await repo.flushCompletedHours(new Date(h1 + 3600_000).toISOString());
@@ -443,7 +444,7 @@ describe('HistoryIngestion & selection policy', () => {
     expect(energyRows[0]?.kwh_delta).toBe(1.5);
   });
 
-  it('routes -> extractor -> repository end-to-end for Tuya Local/Cloud, endpoint, metrics.watt, and separate W/kWh rows', async () => {
+  it('routes -> extractor -> repository end-to-end for Tuya Local/Cloud, endpoint, metrics.watt, interleaved W+kWh, and ambiguous endpoint fail-closed', async () => {
     const { db, energyRows } = createMockHistoryDb();
     const repo = new PostgresHistoryRepository(db);
     const state = createInitialAppState({ name: 'U1', email: 'u1@test.com' }, []);
@@ -477,6 +478,23 @@ describe('HistoryIngestion & selection policy', () => {
         online: true,
         lastSeen: '',
         metrics: { kwh: 10 },
+      },
+      {
+        id: 'ambig-dev',
+        name: 'Ambiguous Dual Meter',
+        roomId: 'r1',
+        category: 'meters',
+        protocol: 'mqtt',
+        coreId: 'c1',
+        isOn: true,
+        isFavorite: false,
+        online: true,
+        lastSeen: '',
+        capabilities: [
+          { id: 'watt', endpoint: 'ep1', kind: 'sensor', access: 'r', valueType: 'float', unit: 'W' },
+          { id: 'watt', endpoint: 'ep2', kind: 'sensor', access: 'r', valueType: 'float', unit: 'W' },
+        ],
+        metrics: { watt: 100 },
       }
     );
 
@@ -507,26 +525,40 @@ describe('HistoryIngestion & selection policy', () => {
       expect(selRes.status).toBe(200);
 
       const h1 = Date.UTC(2027, 0, 1, 15, 0, 0);
+      // 1. Combined watt + kwh
       const samples1 = extractObservedHistorySamples(state, new Date(h1 + 1000).toISOString(), 'c1', {
-        targetIds: new Set(['tuya-loc', 'tuya-cld']),
+        targetIds: new Set(['tuya-loc', 'tuya-cld', 'ambig-dev']),
         observedKeys: new Set(['watt', 'kwh']),
       });
+      // Ambiguous multi-endpoint device must fail closed (0 samples emitted for ambig-dev)
+      expect(samples1.some((s) => s.targetId === 'ambig-dev')).toBe(false);
       await repo.recordObservedSamples('u1', samples1);
 
-      state.devices[0]!.metrics = { watt: 230, kwh: 6.5 };
-      state.devices[1]!.metrics = { kwh: 12.0 };
+      // 2. Counter-only kwh packet
+      state.devices[0]!.metrics = { watt: 210, kwh: 6.0 };
       const samples2 = extractObservedHistorySamples(state, new Date(h1 + 2000).toISOString(), 'c1', {
-        targetIds: new Set(['tuya-loc', 'tuya-cld']),
-        observedKeys: new Set(['watt', 'kwh']),
+        targetIds: new Set(['tuya-loc']),
+        observedKeys: new Set(['kwh']),
       });
       await repo.recordObservedSamples('u1', samples2);
 
+      // 3. Combined watt + kwh again
+      state.devices[0]!.metrics = { watt: 230, kwh: 6.5 };
+      state.devices[1]!.metrics = { kwh: 12.0 };
+      const samples3 = extractObservedHistorySamples(state, new Date(h1 + 3000).toISOString(), 'c1', {
+        targetIds: new Set(['tuya-loc', 'tuya-cld']),
+        observedKeys: new Set(['watt', 'kwh']),
+      });
+      await repo.recordObservedSamples('u1', samples3);
+
       await repo.flushCompletedHours(new Date(h1 + 3600_000).toISOString());
-      expect(energyRows).toHaveLength(2);
-      const locRow = energyRows.find((r) => r.source_key === 'device:c1:tuya_local:tuya-loc:watt:ep1');
+      expect(energyRows).toHaveLength(3);
+      const locWatt = energyRows.find((r) => r.source_key === 'device:c1:tuya_local:tuya-loc:watt:ep1');
+      const locKwh = energyRows.find((r) => r.source_key === 'device:c1:tuya_local:tuya-loc:kwh:');
       const cldRow = energyRows.find((r) => r.source_key === 'device:c1:tuya_cloud:tuya-cld:kwh:');
-      expect(locRow?.watts_avg).toBe(220);
-      expect(locRow?.kwh_delta).toBe(1.5);
+      expect(locWatt?.watts_avg).toBe(220);
+      expect(locWatt?.kwh_delta).toBeNull();
+      expect(locKwh?.kwh_delta).toBe(1.5);
       expect(cldRow?.watts_avg).toBeNull();
       expect(cldRow?.kwh_delta).toBe(2.0);
     } finally {

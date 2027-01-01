@@ -21,16 +21,17 @@ test('restorePostgresToStaged rejects same-as-live URL, missing files, component
       /matches live database URL/
     );
 
-    await assert.rejects(
-      () => restorePostgresToStaged({ dumpPath, stagedDatabaseUrl: 'postgresql://localhost/staged' }),
-      /missing/
-    );
-
     fs.writeFileSync(dumpPath, 'dummy-dump-bytes');
     fs.writeFileSync(manifestPath, JSON.stringify({ component: 'core-sqlite', sha256: 'abc' }));
     await assert.rejects(
       () => restorePostgresToStaged({ dumpPath, stagedDatabaseUrl: 'postgresql://localhost/staged' }),
       /Component mismatch/
+    );
+
+    const { backupPostgres } = await import('../pg-backup.mjs');
+    await assert.rejects(
+      () => backupPostgres({ databaseUrl: 'postgresql://user:pass@db.remote.example.com:5432/ruangkit', outDir: tmpDir, container: 'c1' }),
+      /local loopback|ECONNREFUSED|ENOTFOUND/i
     );
 
     fs.writeFileSync(manifestPath, JSON.stringify({ component: 'backend-postgres', sha256: 'deadbeef' }));

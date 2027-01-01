@@ -36,6 +36,10 @@ function normalizeDbTarget(rawUrl) {
 
 function toContainerDbUrl(rawUrl) {
   const parsed = new URL(rawUrl);
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+    throw new Error(`--container only supports local loopback database URLs, got host "${parsed.hostname}"`);
+  }
   parsed.hostname = '127.0.0.1';
   parsed.port = '5432';
   return parsed.toString();
@@ -199,10 +203,15 @@ export async function restorePostgresToStaged({
       throw new Error(`Restored schema version ${restoredSchemaVersion} does not match manifest ${manifest.schemaVersion}`);
     }
 
-    // Verify encrypted secrets can be decrypted with matching RUANGKIT_SECRET_KEY
+    // Verify encrypted secrets (core_nodes, cloud_mqtt_config, jwks_keys) can be decrypted with matching RUANGKIT_SECRET_KEY
     const encCore = await postPool.query("SELECT token FROM core_nodes WHERE token LIKE 'rksec:v1:%' LIMIT 1");
     if (encCore.rows[0]?.token) {
       decryptRksecSample(encCore.rows[0].token, secretKey);
+    }
+    const encMqtt = await postPool.query("SELECT username, password FROM cloud_mqtt_config WHERE id = 1 LIMIT 1");
+    if (encMqtt.rows[0]) {
+      if (encMqtt.rows[0].username?.startsWith('rksec:v1:')) decryptRksecSample(encMqtt.rows[0].username, secretKey);
+      if (encMqtt.rows[0].password?.startsWith('rksec:v1:')) decryptRksecSample(encMqtt.rows[0].password, secretKey);
     }
     const encJwks = await postPool.query("SELECT private_jwk FROM jwks_keys WHERE private_jwk LIKE 'rksec:v1:%' LIMIT 1");
     if (encJwks.rows[0]?.private_jwk) {

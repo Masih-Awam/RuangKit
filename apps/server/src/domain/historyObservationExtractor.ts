@@ -133,7 +133,7 @@ export function extractObservedHistorySamples(
 
     if (wattObserved && observedWatts !== undefined) {
       const wattCapKey = metricWatt?.key ?? ([...WATT_KEYS].find((k) => perTargetKeys.has(k)) ?? 'wattage');
-      const ep = resolveObservedEndpoint(dev, wattCapKey) ?? resolveObservedEndpoint(dev, 'wattage');
+      const ep = resolveObservedEndpoint(dev, wattCapKey);
       if (ep !== null) {
         samples.push({
           targetType: 'device',
@@ -143,13 +143,13 @@ export function extractObservedHistorySamples(
           propertyKey: 'wattage',
           endpoint: ep,
           value: observedWatts,
-          ...(kwhCounter !== undefined ? { kwhCounter } : {}),
           observedAtIso: ts,
         });
       }
-    } else if (kwhCounter !== undefined) {
+    }
+    if (kwhCounter !== undefined) {
       const kwhCapKey = [...KWH_KEYS].find((k) => perTargetKeys.has(k)) ?? 'kwh';
-      const ep = resolveObservedEndpoint(dev, kwhCapKey) ?? resolveObservedEndpoint(dev, 'kwh');
+      const ep = resolveObservedEndpoint(dev, kwhCapKey);
       if (ep !== null) {
         samples.push({
           targetType: 'device',

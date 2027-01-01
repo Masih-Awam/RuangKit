@@ -158,19 +158,39 @@ export class PostgresHistoryRepository implements IHistoryRepository {
     const sampleEndpoint = sample.endpoint ?? '';
     const sampleIsWatt = sample.propertyKey === 'wattage' || sample.propertyKey === 'power' || sample.propertyKey === 'watt';
     const sampleIsKwh = sample.propertyKey === 'kwh' || sample.propertyKey === 'energy' || sample.propertyKey === 'energy_total';
+
+    const scopedEnergy = [...selected.values()].filter(
+      (src) =>
+        src.kind === 'energy' &&
+        src.targetType === sample.targetType &&
+        src.targetId === sample.targetId &&
+        src.coreId === sample.coreId &&
+        src.adapterMode === sample.adapterMode &&
+        src.endpoint === sampleEndpoint
+    );
+
+    if (sampleIsWatt) {
+      const wattTarget = scopedEnergy.find(
+        (src) => src.propertyKey === sample.propertyKey || src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'watt' || src.unit === 'W'
+      );
+      if (wattTarget) return [wattTarget];
+    }
+
+    if (sampleIsKwh) {
+      // Route counter exclusively to one canonical energy source: prefer dedicated kWh source, else fallback to W meter card.
+      const kwhTarget =
+        scopedEnergy.find((src) => src.propertyKey === 'kwh' || src.propertyKey === 'energy' || src.propertyKey === 'energy_total' || src.unit === 'kWh') ??
+        scopedEnergy.find((src) => src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'watt' || src.unit === 'W');
+      if (kwhTarget) return [kwhTarget];
+    }
+
     for (const src of selected.values()) {
       if (src.targetType !== sample.targetType) continue;
       if (src.targetId !== sample.targetId) continue;
       if (src.coreId !== sample.coreId) continue;
       if (src.adapterMode !== sample.adapterMode) continue;
       if (src.endpoint !== sampleEndpoint) continue;
-      const srcIsWatt = src.propertyKey === 'wattage' || src.propertyKey === 'power' || src.propertyKey === 'watt' || src.unit === 'W';
-      const srcIsKwh = src.propertyKey === 'kwh' || src.propertyKey === 'energy' || src.propertyKey === 'energy_total' || src.unit === 'kWh';
-      const propertyMatches =
-        src.propertyKey === sample.propertyKey ||
-        (src.kind === 'energy' && sampleIsWatt && srcIsWatt) ||
-        (src.kind === 'energy' && sampleIsKwh && srcIsKwh);
-      if (propertyMatches) matches.push(src);
+      if (src.propertyKey === sample.propertyKey) matches.push(src);
     }
     return matches;
   }
