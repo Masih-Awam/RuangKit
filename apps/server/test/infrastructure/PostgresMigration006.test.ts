@@ -30,8 +30,14 @@ describe.skipIf(!TEST_DATABASE_URL)('PostgreSQL Migration 006 (nexus_sso_workspa
     if (db) await db.close();
     if (TEST_DATABASE_URL) {
       const cleanupDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
-      await cleanupDb.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {});
-      await cleanupDb.close();
+      try {
+        await cleanupDb.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      } catch (err) {
+        console.error(`Failed to clean up temporary test database ${dbName}:`, err);
+        throw err;
+      } finally {
+        await cleanupDb.close();
+      }
     }
   });
 

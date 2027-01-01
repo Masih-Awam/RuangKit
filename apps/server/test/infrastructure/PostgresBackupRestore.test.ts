@@ -66,9 +66,15 @@ describe.skipIf(!TEST_DATABASE_URL || !TEST_PG_CONTAINER)('PostgreSQL native pg_
     if (liveDb) await liveDb.close();
     if (TEST_DATABASE_URL) {
       const adminDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
-      await adminDb.query(`DROP DATABASE IF EXISTS ${liveDbName} WITH (FORCE)`).catch(() => {});
-      await adminDb.query(`DROP DATABASE IF EXISTS ${stagedDbName} WITH (FORCE)`).catch(() => {});
-      await adminDb.close();
+      try {
+        await adminDb.query(`DROP DATABASE IF EXISTS ${liveDbName} WITH (FORCE)`);
+        await adminDb.query(`DROP DATABASE IF EXISTS ${stagedDbName} WITH (FORCE)`);
+      } catch (err) {
+        console.error(`Failed to clean up temporary backup/restore test databases (${liveDbName}, ${stagedDbName}):`, err);
+        throw err;
+      } finally {
+        await adminDb.close();
+      }
     }
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
