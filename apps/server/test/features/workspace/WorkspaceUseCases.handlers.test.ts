@@ -341,7 +341,7 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
     db.close();
   });
 
-  it('applies Local connection changes only to the matching Local row and Core', () => {
+  it('applies Local connection changes only to the matching Local row and Core', async () => {
     const { uc, wsRepo } = setupWorkspace([
       makeMockCoreClient('core-1', 'key_one', true),
       makeMockCoreClient('core-2', 'key_two', true),

@@ -9,7 +9,7 @@ import {
 import type { CoreNode } from '@ruangkit/contracts';
 
 describe('server/domain/workspaceFactory', () => {
-  it('creates clean empty workspace when owner name is blank and no cores exist', () => {
+  it('creates clean empty workspace when owner name is blank and no cores exist', async () => {
     const emptyState = createInitialAppState({ name: '   ', email: 'a@b.c' }, []);
     expect(emptyState.homes[0].name).toBe("My's Home");
     expect(emptyState.activeCoreId).toBe('');
@@ -21,7 +21,7 @@ describe('server/domain/workspaceFactory', () => {
     expect(emptyState.devices).toEqual([]);
   });
 
-  it('hydrates activeCoreId match and falls back to cores[0] when missing', () => {
+  it('hydrates activeCoreId match and falls back to cores[0] when missing', async () => {
     const core1: CoreNode = {
       id: 'c1',
       name: 'Edge One',

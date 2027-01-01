@@ -100,7 +100,7 @@ describe('features/presentation/WorkspacePresentationCommands - capability-drive
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects invalid scenes at create/edit and preserves the existing scene on invalid edit', () => {
+  it('rejects invalid scenes at create/edit and preserves the existing scene on invalid edit', async () => {
     const state = addWorkspaceScene(fullAutomationState(), {
       name: 'Valid', accent: 'blue', icon: 'sun',
       actions: [{ targetType: 'device', targetId: 'dev-dual', capabilityId: 'power', endpoint: '1', value: true }],

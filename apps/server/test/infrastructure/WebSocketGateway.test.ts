@@ -244,7 +244,7 @@ describe('server/infrastructure/WebSocketGateway', () => {
       )
     );
 
-    const state = useCases.getOrCreateWorkspace(regRes.user.id);
+    const state = await useCases.getOrCreateWorkspace(regRes.user.id);
     // Test broadcastAllWorkspaces with undefined provider return AND defined provider return
     gw.broadcastAllWorkspaces(() => undefined);
     gw.broadcastAllWorkspaces((uid) => (uid === regRes.user.id ? state : undefined));

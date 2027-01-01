@@ -6,13 +6,13 @@ import { ALL_MIGRATIONS } from '../../src/infrastructure/migrations/index.ts';
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
 
 describe('PostgresConfig', () => {
-  it('fails clearly when DATABASE_URL is missing or invalid', () => {
+  it('fails clearly when DATABASE_URL is missing or invalid', async () => {
     expect(() => resolvePostgresConfig({})).toThrow(/DATABASE_URL is required/);
     expect(() => resolvePostgresConfig({ DATABASE_URL: 'not-a-url' })).toThrow(/Invalid DATABASE_URL/);
     expect(() => resolvePostgresConfig({ DATABASE_URL: 'sqlite://foo.db' })).toThrow(/postgres:\/\//);
   });
 
-  it('redacts username and password in database URLs', () => {
+  it('redacts username and password in database URLs', async () => {
     const redacted = redactDatabaseUrl('postgresql://ruangkit:supersecret@localhost:5432/ruangkit');
     expect(redacted).not.toContain('supersecret');
     expect(redacted).not.toContain('ruangkit:supersecret');

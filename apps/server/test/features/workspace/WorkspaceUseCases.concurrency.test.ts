@@ -56,13 +56,13 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
     releasePublish();
     await Promise.all([publish, profileUpdate, coreLog]);
     expect(wsRepo.get('u1')?.profile.name).toBe('Updated Name');
-    expect(userRepo.findById('u1')?.name).toBe('Updated Name');
+    expect(await userRepo.findById('u1')?.name).toBe('Updated Name');
     expect(wsRepo.get('u1')?.activityLogs).toHaveLength(1);
     expect(wsRepo.get('u1')?.coreLogs.some((entry) => entry.id === 'queued-core-log')).toBe(true);
     db.close();
   });
 
-  it('counts devices with prototype-like Core IDs through a Map', () => {
+  it('counts devices with prototype-like Core IDs through a Map', async () => {
     const { uc, wsRepo, registry, db } = setupWorkspace([makeMockCoreClient()]);
     const state = uc.getOrCreateWorkspace('u1');
     wsRepo.set('u1', {

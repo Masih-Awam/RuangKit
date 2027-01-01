@@ -35,7 +35,7 @@ describe('server/application/WorkspaceTuyaCommands - manual Cloud policy', () =>
   it('configure stays offline while sync and per-device refresh are explicit Core API actions', async () => {
     const core = makeMockCoreClient();
     const { uc, userRepo, db } = setupWorkspace([core]);
-    userRepo.save({ id: 'u2', name: 'Member', email: 'member@example.com', passwordHash: 'h', role: 'Member' });
+    await userRepo.save({ id: 'u2', name: 'Member', email: 'member@example.com', passwordHash: 'h', role: 'Member' });
     const initial = uc.getOrCreateWorkspace('u1');
     const withMqtt = await uc.executeCommand('u1', 'device:provision', {
       name: 'Plain MQTT',

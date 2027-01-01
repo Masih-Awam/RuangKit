@@ -45,7 +45,7 @@ describe('SQLite schema safety, corrupt workspace isolation, and durable history
     raw.close();
   });
 
-  it('rejects corrupt workspace JSON without overwriting it and isolates healthy workspaces', () => {
+  it('rejects corrupt workspace JSON without overwriting it and isolates healthy workspaces', async () => {
     const dbPath = makeTempDbPath();
     const db = openSqliteDatabase(dbPath);
     const users = new SqliteUserRepository(db);
@@ -55,10 +55,10 @@ describe('SQLite schema safety, corrupt workspace isolation, and durable history
     users.save({ id: 'u-ok', name: 'Ok', email: 'ok@rk.io', passwordHash: 'h', role: 'Member' });
     db.prepare('INSERT INTO workspaces (user_id, state_json, updated_at) VALUES (?, ?, ?)')
       .run('u-bad', '{corrupt-json', '2026-01-01T00:00:00Z');
-    workspaces.set('u-ok', createInitialAppState({ name: 'Ok', email: 'ok@rk.io' }, [], ''));
+    await workspaces.set('u-ok', createInitialAppState({ name: 'Ok', email: 'ok@rk.io' }, [], ''));
 
-    expect(() => workspaces.get('u-bad')).toThrow(/corrupt/);
-    const entries = workspaces.entries();
+    expect(() => await workspaces.get('u-bad')).toThrow(/corrupt/);
+    const entries = await workspaces.entries();
     expect(entries.map((e) => e.userId)).toEqual(['u-ok']);
     db.close();
   });

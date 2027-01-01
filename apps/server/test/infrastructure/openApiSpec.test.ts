@@ -23,7 +23,7 @@ import {
 } from '@ruangkit/contracts';
 
 describe('server/infrastructure/openApiSpec', () => {
-  it('matches documented REST routes and Cloud MQTT actions to runtime declarations', () => {
+  it('matches documented REST routes and Cloud MQTT actions to runtime declarations', async () => {
     const routeSources = [
       '../../src/server.ts',
       '../../src/features/auth/authRoutes.ts',
@@ -45,7 +45,7 @@ describe('server/infrastructure/openApiSpec', () => {
     expect(runtimeRpcActions).toEqual([...CLOUD_MQTT_CORE_RPC_ACTIONS].sort());
   });
 
-  it('keeps stable runtime enum unions aligned with OpenAPI schemas', () => {
+  it('keeps stable runtime enum unions aligned with OpenAPI schemas', async () => {
     const spec = buildCloudOpenApiSpec();
     const schemas = spec.components.schemas as unknown as Record<string, { properties: Record<string, { enum?: string[]; items?: { properties: Record<string, { enum?: string[] }> } }> }>;
     const actions = (spec.paths as Record<string, Record<string, Record<string, unknown>>>)['/ws']?.get?.['x-ws-actions'] as Record<string, { dataSchema: { properties?: Record<string, { enum?: string[] }> } }>;

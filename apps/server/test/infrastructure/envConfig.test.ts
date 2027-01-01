@@ -18,7 +18,7 @@ describe('server/infrastructure/envConfig', () => {
     vi.unstubAllGlobals();
   });
 
-  it('resolves safe database paths and loads environment configuration', () => {
+  it('resolves safe database paths and loads environment configuration', async () => {
     expect(resolveSafeDbPath(':memory:')).toBe(':memory:');
     expect(resolveSafeDbPath('data/custom.db')).toBe(path.resolve(process.cwd(), 'data/custom.db'));
     expect(resolveSafeDbPath('../../etc/passwd')).toBe(

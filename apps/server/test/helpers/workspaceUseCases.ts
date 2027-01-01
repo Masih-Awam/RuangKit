@@ -177,7 +177,7 @@ export function makeRegistry(clients: IRuangKitCoreClient[] = []): ICoreRegistry
     ),
     getClient: vi.fn((id) => map.get(id)),
     getOwnerId: vi.fn((id) => owners.get(id)),
-    listNodesForOwner: vi.fn((ownerId, counts = new Map<string, number>()) =>
+    listNodesForOwner: vi.fn(async (ownerId, counts = new Map<string, number>()) =>
       Array.from(map.values())
         .filter((c) => owners.get(c.id) === ownerId)
         .map((c) => c.getNodeSummary(counts.get(c.id) ?? 0))
@@ -197,12 +197,12 @@ export function makeRegistry(clients: IRuangKitCoreClient[] = []): ICoreRegistry
       const snapshot = input.url ? await client.syncState(createTraceparent()) : undefined;
       return { client, snapshot };
     }),
-    removeCore: vi.fn((id) => {
+    removeCore: vi.fn(async (id) => {
       owners.delete(id);
       return map.delete(id);
     }),
-    getAllCachedLogs: vi.fn(() => []),
-    clearAllCachedLogs: vi.fn(),
+    getAllCachedLogs: vi.fn(async () => []),
+    clearAllCachedLogs: vi.fn(async () => {}),
     onStatus: vi.fn(() => () => {}),
     onLog: vi.fn(() => () => {}),
     onMqttPacket: vi.fn(() => () => {}),

@@ -28,10 +28,10 @@ function makeHarness(initialState: AppState, now: Date, core: { sendDeviceComman
     runScene: async (s) => ({ state: s, submitted: 0, skipped: 1, failed: 0, unknown: 0, details: [] }),
   };
   const scheduler = new AutomationScheduler({
-    entries: () => [{ userId: 'u1', state }],
+    entries: async () => [{ userId: 'u1', state }],
     withUserMutation: (_userId, operation) => operation(),
     getState: () => state,
-    setState: (_userId, next) => { state = next; },
+    setState: async (_userId, next) => { state = next; },
     executeDueRule: async (current, userId, rule, traceparent) =>
       (await executeAutomationActions(current, userId, rule, traceparent, false, context,
         (s, id, actions, trace, ctx) => executeActionList(s, id, actions, trace, ctx))).state,
@@ -129,10 +129,10 @@ describe('features/automations/AutomationScheduler - timezone, at-most-once slot
     let calls = 0;
     let now = new Date('2026-01-01T11:00:00Z');
     const scheduler = new AutomationScheduler({
-      entries: () => [{ userId: 'u1', state: initial }],
+      entries: async () => [{ userId: 'u1', state: initial }],
       withUserMutation: (_userId, operation) => operation(),
       getState: () => initial,
-      setState: () => {},
+      setState: async () => {},
       executeDueRule: async (state) => {
         calls += 1;
         await slow;
@@ -145,6 +145,7 @@ describe('features/automations/AutomationScheduler - timezone, at-most-once slot
     const overlapping = scheduler.tick();
     const overlapping2 = scheduler.tick();
     await Promise.all([overlapping, overlapping2]);
+    await new Promise((r) => setTimeout(r, 0));
     expect(calls).toBe(1);
     // Clock moved past the slot while the first tick was in flight: no missed-window replay.
     now = new Date('2026-01-01T11:10:00Z');
@@ -162,10 +163,10 @@ describe('features/automations/AutomationScheduler - timezone, at-most-once slot
     const failingState = { ...fullAutomationState(), automations: [{ ...rule, id: 'fail-rule' }] };
     const now = new Date('2026-01-01T11:00:00Z');
     const scheduler = new AutomationScheduler({
-      entries: () => [{ userId: 'u-bad', state: failingState }, { userId: 'u-ok', state: okState }],
+      entries: async () => [{ userId: 'u-bad', state: failingState }, { userId: 'u-ok', state: okState }],
       withUserMutation: (_userId, operation) => operation(),
-      getState: (userId) => userId === 'u-ok' ? okState : failingState,
-      setState: () => {},
+      getState: async (userId) => userId === 'u-ok' ? okState : failingState,
+      setState: async () => {},
       executeDueRule: async (state, userId) => {
         if (userId === 'u-bad') throw new Error('workspace failure');
         await core.sendDeviceCommand('d_dual00000000000000000001', 'power', true, '00-11111111111111111111111111111111-2222222222222222-01', '1');
@@ -181,7 +182,7 @@ describe('features/automations/AutomationScheduler - timezone, at-most-once slot
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
   });
 
-  it('cleans the single interval on stop', () => {
+  it('cleans the single interval on stop', async () => {
     const core = { id: 'core-a', sendDeviceCommand: vi.fn(async () => ({ id: 'cmd_1', status: 'accepted' })) };
     const { scheduler } = makeHarness(
       { ...fullAutomationState(), automations: [scheduleRule()] },

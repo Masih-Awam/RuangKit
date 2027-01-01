@@ -18,25 +18,25 @@ describe('server/infrastructure/repositories', () => {
     const mqttRepo = new SqliteCloudMqttRepository(db);
     const coreRepo = new SqliteCoreRepository(db);
 
-    expect(userRepo.findByEmail('none@x.io')).toBeUndefined();
-    expect(userRepo.findById('none')).toBeUndefined();
+    expect(await userRepo.findByEmail('none@x.io')).toBeUndefined();
+    expect(await userRepo.findById('none')).toBeUndefined();
 
-    userRepo.save({
+    await userRepo.save({
       id: 'u1',
       name: 'U1',
       email: 'U1@X.IO',
       passwordHash: 'a:b',
       role: 'Administrator',
     });
-    userRepo.save({
+    await userRepo.save({
       id: 'corrupt',
       name: 'C',
       email: 'c@x.io',
       passwordHash: 'a:b',
       role: 'Member',
     });
-    expect(userRepo.findByEmail('u1@x.io')?.id).toBe('u1');
-    expect(userRepo.findById('u1')?.email).toBe('u1@x.io');
+    expect(await userRepo.findByEmail('u1@x.io')?.id).toBe('u1');
+    expect(await userRepo.findById('u1')?.email).toBe('u1@x.io');
 
     sessRepo.save({ tokenHash: 'h1', userId: 'u1', createdAt: 1, expiresAt: 100 });
     expect(sessRepo.findByTokenHash('h1')?.userId).toBe('u1');
@@ -53,8 +53,8 @@ describe('server/infrastructure/repositories', () => {
     expect(() => wsRepo.get('corrupt')).toThrow(/corrupt/);
     expect(wsRepo.entries()).toHaveLength(1);
 
-    expect(mqttRepo.get()).toBeUndefined();
-    mqttRepo.save({
+    expect(await mqttRepo.get()).toBeUndefined();
+    await mqttRepo.save({
       brokerUrl: ' mqtts://b.test ',
       username: 'u',
       password: 'p',
@@ -62,8 +62,8 @@ describe('server/infrastructure/repositories', () => {
       useSharedSub: true,
       updatedAt: '',
     });
-    expect(mqttRepo.get()?.useSharedSub).toBe(true);
-    mqttRepo.save({
+    expect(await mqttRepo.get()?.useSharedSub).toBe(true);
+    await mqttRepo.save({
       brokerUrl: 'mqtt://b2.test',
       username: '',
       password: '',
@@ -71,16 +71,16 @@ describe('server/infrastructure/repositories', () => {
       useSharedSub: false,
       updatedAt: '2026',
     });
-    const gotMqtt = mqttRepo.get()!;
+    const gotMqtt = await mqttRepo.get()!;
     expect(gotMqtt.username).toBe('');
     expect(gotMqtt.password).toBe('');
     expect(gotMqtt.useSharedSub).toBe(false);
-    mqttRepo.clear();
-    expect(mqttRepo.get()).toBeUndefined();
+    await mqttRepo.clear();
+    expect(await mqttRepo.get()).toBeUndefined();
 
-    expect(coreRepo.findById('missing')).toBeUndefined();
-    expect(coreRepo.delete('missing')).toBe(false);
-    coreRepo.upsert({
+    expect(await coreRepo.findById('missing')).toBeUndefined();
+    expect(await coreRepo.delete('missing')).toBe(false);
+    await coreRepo.upsert({
       id: 'c1',
       ownerId: 'owner-a',
       name: 'C1',
@@ -91,7 +91,7 @@ describe('server/infrastructure/repositories', () => {
       createdAt: '2026-01-01',
       updatedAt: '2026-01-01',
     });
-    coreRepo.upsert({
+    await coreRepo.upsert({
       id: 'c2',
       name: 'C2',
       url: '',
@@ -101,7 +101,7 @@ describe('server/infrastructure/repositories', () => {
       createdAt: '2026-01-02',
       updatedAt: '2026-01-02',
     });
-    coreRepo.upsert({
+    await coreRepo.upsert({
       id: 'c3',
       name: 'C3',
       url: 'https://c3.test',
@@ -111,15 +111,15 @@ describe('server/infrastructure/repositories', () => {
       createdAt: '2026-01-03',
       updatedAt: '2026-01-03',
     });
-    expect(coreRepo.list()).toHaveLength(3);
-    expect(coreRepo.listByOwner('owner-a').map((core) => core.id)).toEqual(['c1']);
-    expect(coreRepo.findByIdForOwner('c1', 'owner-b')).toBeUndefined();
-    expect(coreRepo.findByIdForOwner('c1', 'owner-a')?.ownerId).toBe('owner-a');
-    expect(coreRepo.findById('c1')?.transportMode).toBe('http');
-    expect(coreRepo.findById('c2')?.transportMode).toBe('cloud-mqtt');
-    expect(coreRepo.findById('c3')?.transportMode).toBe('hybrid');
+    expect(await coreRepo.list()).toHaveLength(3);
+    expect(await coreRepo.listByOwner('owner-a').map((core) => core.id)).toEqual(['c1']);
+    expect(await coreRepo.findByIdForOwner('c1', 'owner-b')).toBeUndefined();
+    expect(await coreRepo.findByIdForOwner('c1', 'owner-a')?.ownerId).toBe('owner-a');
+    expect(await coreRepo.findById('c1')?.transportMode).toBe('http');
+    expect(await coreRepo.findById('c2')?.transportMode).toBe('cloud-mqtt');
+    expect(await coreRepo.findById('c3')?.transportMode).toBe('hybrid');
 
-    coreRepo.appendLog('c1', {
+    await coreRepo.appendLog('c1', {
       id: '',
       coreId: 'c1',
       timestamp: '2026-01-01T00:00:01Z',
@@ -130,7 +130,7 @@ describe('server/infrastructure/repositories', () => {
     expect(
       (db.prepare("SELECT owner_id FROM core_logs WHERE core_id = 'c1'").get() as { owner_id: string }).owner_id
     ).toBe('owner-a');
-    coreRepo.appendLog('c2', {
+    await coreRepo.appendLog('c2', {
       id: 'log-explicit',
       coreId: 'c2',
       timestamp: '2026-01-01T00:00:02Z',
@@ -140,10 +140,10 @@ describe('server/infrastructure/repositories', () => {
       message: 'msg2',
       traceparent: '00-abc',
     });
-    expect(coreRepo.listLogs('c2', 10)[0].deviceId).toBe('dev1');
-    expect(coreRepo.listLogs(undefined, 10)).toHaveLength(2);
+    expect(await coreRepo.listLogs('c2', 10)[0].deviceId).toBe('dev1');
+    expect(await coreRepo.listLogs(undefined, 10)).toHaveLength(2);
     for (let i = 0; i < 375; i += 1) {
-      coreRepo.appendLog('c1', {
+      await coreRepo.appendLog('c1', {
         id: `prune-${i}`,
         coreId: 'c1',
         timestamp: `2026-01-02T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z`,
@@ -152,12 +152,12 @@ describe('server/infrastructure/repositories', () => {
         message: 'retention check',
       });
     }
-    expect(coreRepo.listLogs(undefined, 1000)).toHaveLength(300);
-    coreRepo.clearLogs('c1');
-    expect(coreRepo.listLogs()).toHaveLength(0);
-    coreRepo.clearLogs();
-    expect(coreRepo.listLogs()).toHaveLength(0);
-    expect(coreRepo.delete('c1')).toBe(true);
+    expect(await coreRepo.listLogs(undefined, 1000)).toHaveLength(300);
+    await coreRepo.clearLogs('c1');
+    expect(await coreRepo.listLogs()).toHaveLength(0);
+    await coreRepo.clearLogs();
+    expect(await coreRepo.listLogs()).toHaveLength(0);
+    expect(await coreRepo.delete('c1')).toBe(true);
     db.close();
   });
 });

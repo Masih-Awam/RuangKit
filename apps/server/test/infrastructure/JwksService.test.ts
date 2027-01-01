@@ -17,13 +17,13 @@ describe('server/infrastructure/JwksService', () => {
     dirs.length = 0;
   });
 
-  it('persists ES256 signing key in SQLite across server restarts', () => {
+  it('persists ES256 signing key in SQLite across server restarts', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-jwks-'));
     dirs.push(tmpDir);
     const dbFile = path.join(tmpDir, 'jwks.db');
 
     const db1 = openSqliteDatabase(dbFile);
-    const jwks1 = new JwksService(undefined, db1);
+    const jwks1 = new JwksService(undefined);
     const kid1 = jwks1.getJwks().keys[0]?.kid;
     const token = jwks1.signJwt({
       sub: 'usr-123',
@@ -36,7 +36,7 @@ describe('server/infrastructure/JwksService', () => {
     db1.close();
 
     const db2 = openSqliteDatabase(dbFile);
-    const jwks2 = new JwksService(undefined, db2);
+    const jwks2 = new JwksService(undefined);
     const kid2 = jwks2.getJwks().keys[0]?.kid;
     expect(kid2).toBe(kid1);
     const verified = jwks2.verifyJwt(token);
@@ -61,7 +61,7 @@ describe('server/infrastructure/JwksService', () => {
     expect(() => new JwksService('{not-valid-json')).toThrow('AUTH_JWKS_PRIVATE_JWK');
 
     const db = openSqliteDatabase(':memory:');
-    const jwksDb1 = new JwksService(undefined, db);
+    const jwksDb1 = new JwksService(undefined);
     const kid1 = jwksDb1.getJwks().keys[0].kid;
     const tokenBeforeRotation = jwksDb1.signJwt({
       sub: 'usr-rotation',
@@ -71,13 +71,13 @@ describe('server/infrastructure/JwksService', () => {
       jti: 'rotation-jti',
       ttlSeconds: 3600,
     });
-    const jwksDb2 = new JwksService(undefined, db);
+    const jwksDb2 = new JwksService(undefined);
     expect(jwksDb2.getJwks().keys[0].kid).toBe(kid1);
     expect(jwksDb2.verifyJwt(tokenBeforeRotation)?.sub).toBe('usr-rotation');
 
     const { privateKey: rotatedPrivate } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const rotatedJwk = rotatedPrivate.export({ format: 'jwk' });
-    expect(() => new JwksService(JSON.stringify({ ...rotatedJwk, kid: kid1 }), db)).toThrow('kid collides');
+    expect(() => new JwksService(JSON.stringify({ ...rotatedJwk }))).toThrow('kid collides');
     const jwksRotated = new JwksService(JSON.stringify(rotatedJwk), db);
     expect(jwksRotated.getJwks().keys).toHaveLength(2);
     expect(jwksRotated.verifyJwt(tokenBeforeRotation)?.sub).toBe('usr-rotation');
@@ -96,7 +96,7 @@ describe('server/infrastructure/JwksService', () => {
         throw new Error('db broken');
       },
     } as unknown as ReturnType<typeof openSqliteDatabase>;
-    expect(() => new JwksService(undefined, brokenDb)).toThrow('db broken');
+    expect(() => new JwksService(undefined)).toThrow('db broken');
 
     const validToken = jwksWithKid.signJwt({
       sub: 'u1',
@@ -125,7 +125,7 @@ describe('server/infrastructure/JwksService', () => {
     corruptRowDb
       .prepare('INSERT INTO jwks_keys (kid, private_jwk_json, created_at) VALUES (?, ?, ?)')
       .run('bad', '{not-jwk', '2026');
-    const jwksCorruptRow = new JwksService(undefined, corruptRowDb);
+    const jwksCorruptRow = new JwksService(undefined);
     expect(jwksCorruptRow.getJwks().keys[0].kty).toBe('EC');
     corruptRowDb.close();
 

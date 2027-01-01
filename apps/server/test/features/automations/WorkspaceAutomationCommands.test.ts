@@ -27,7 +27,7 @@ const VALID_RULE = {
 };
 
 describe('features/automations/WorkspaceAutomationCommands - validation and lifecycle', () => {
-  it('normalizes legacy single action into an ordered action list with normalized labels', () => {
+  it('normalizes legacy single action into an ordered action list with normalized labels', async () => {
     const state = addWorkspaceAutomation(fullAutomationState(), VALID_RULE);
     const rule = state.automations[0]!;
     expect(rule.actions).toEqual([rule.action]);
@@ -35,7 +35,7 @@ describe('features/automations/WorkspaceAutomationCommands - validation and life
     expect(describeDefinitionIssue(state, rule)).toBeUndefined();
   });
 
-  it('supports multiple verified actions and preserves ID on edit with invalid edit rollback', () => {
+  it('supports multiple verified actions and preserves ID on edit with invalid edit rollback', async () => {
     let state = addWorkspaceAutomation(fullAutomationState(), VALID_RULE);
     const id = state.automations[0]!.id;
     state = updateWorkspaceAutomation(state, {
@@ -77,7 +77,7 @@ describe('features/automations/WorkspaceAutomationCommands - validation and life
     expect(() => addWorkspaceAutomation(limited as never, VALID_RULE)).toThrow(/limit reached/i);
   });
 
-  it('re-validates on enable and keeps invalid persisted definitions inspectable with a reason', () => {
+  it('re-validates on enable and keeps invalid persisted definitions inspectable with a reason', async () => {
     const base = fullAutomationState();
     const stale = {
       id: 'legacy', name: 'Stale rule', enabled: false, icon: 'cpu' as const,
@@ -90,7 +90,7 @@ describe('features/automations/WorkspaceAutomationCommands - validation and life
     expect(state.automations[0]!.enabled).toBe(false);
   });
 
-  it('ignores client-injected runtime metadata and resets observation baseline on trigger/action changes', () => {
+  it('ignores client-injected runtime metadata and resets observation baseline on trigger/action changes', async () => {
     const state = addWorkspaceAutomation(fullAutomationState(), {
       ...VALID_RULE,
       lastRun: '2020-01-01T00:00:00Z', lastAttempt: '2020-01-01T00:00:00Z',
