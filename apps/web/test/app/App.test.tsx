@@ -502,7 +502,7 @@ describe('src/App', () => {
     fireEvent.click(await screen.findByText('AddHeroCard'));
     expect(screen.getByTestId('dashboard-view')).toHaveAttribute('data-cards', '1');
     fireEvent.click(await screen.findByText('TopDoneEdit'));
-    expect(screen.queryByTestId('dashboard-editing')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('dashboard-editing')).toBeNull());
     const saved = JSON.parse(
       window.localStorage.getItem('ruangkit.dashboard.layout.v2:user-1:home-1')!
     );
@@ -518,7 +518,7 @@ describe('src/App', () => {
     fireEvent.click(await screen.findByText('TopReset'));
     expect(screen.getByTestId('dashboard-view')).toHaveAttribute('data-cards', '0');
     fireEvent.click(await screen.findByText('TopDoneEdit'));
-    expect(screen.queryByTestId('dashboard-editing')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('dashboard-editing')).toBeNull());
     const reset = JSON.parse(
       window.localStorage.getItem('ruangkit.dashboard.layout.v2:user-1:home-1')!
     );

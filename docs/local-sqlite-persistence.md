@@ -1,16 +1,14 @@
-# Local SQLite Persistence
+# Local SQLite Persistence (RuangKit Core & Legacy Backend Reference)
 
-RuangKit uses local, file-based SQLite for both the Node.js backend and the Rust
-`ruangkit-core` gateway. There is no PostgreSQL, MySQL, Redis, MongoDB, managed
-database, or cloud SQLite replication/restore service.
+RuangKit Web's backend now uses PostgreSQL + TimescaleDB (`DATABASE_URL`); see
+`docs/postgres-timescale-operations.md`. RuangKit Core (`ruangkit-core`)
+continues to use local, file-based SQLite (`CORE_DB_PATH`).
 
-- Backend database path: `RUANGKIT_DB_PATH`, restricted to `data/*.db`
-  (default: `data/ruangkit.db`).
 - Core database path: `CORE_DB_PATH` (direct CLI default:
   `./data/ruangkit-core.db`; installer-managed native data directory:
   `$XDG_DATA_HOME/ruangkit-core/data/ruangkit-core.db` on Linux; container
   default: `/app/data/ruangkit-core.db`).
-- All database writes happen in place on local persistent storage.
+- All Core database writes happen in place on local persistent storage.
 
 ## Deployment Constraint: One Instance Per Database
 
