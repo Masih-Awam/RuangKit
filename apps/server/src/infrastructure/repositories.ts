@@ -373,7 +373,7 @@ export class SqliteCoreRepository implements ICoreRepository {
   }
 
   async listByOwner(ownerId: string): Promise<StoredCoreRecord[]> {
-    return this.list().filter((record) => record.ownerId === ownerId);
+    return (await this.list()).filter((record) => record.ownerId === ownerId);
   }
 
   async findById(id: string): Promise<StoredCoreRecord | undefined> {
@@ -413,7 +413,7 @@ export class SqliteCoreRepository implements ICoreRepository {
   }
 
   async findByIdForOwner(id: string, ownerId: string): Promise<StoredCoreRecord | undefined> {
-    const record = this.findById(id);
+    const record = await this.findById(id);
     return record?.ownerId === ownerId ? record : undefined;
   }
 
@@ -451,7 +451,7 @@ export class SqliteCoreRepository implements ICoreRepository {
 
   async appendLog(coreId: string, entry: CoreLogEntry): Promise<void> {
     const logId = entry.id || `cl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const ownerId = this.findById(coreId)?.ownerId || '';
+    const ownerId = (await this.findById(coreId))?.ownerId || '';
     this.db
       .prepare(
         `INSERT OR IGNORE INTO core_logs (id, owner_id, core_id, timestamp, level, module, device_id, message, traceparent)

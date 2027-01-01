@@ -334,7 +334,7 @@ export interface ICoreRegistry {
   listNodes(deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
   listNodesForOwner?(ownerId: string, deviceCountByCore?: ReadonlyMap<string, number>): Promise<CoreNode[]>;
   getClient(coreId: string): IRuangKitCoreClient | undefined;
-  getOwnerId?(coreId: string): Promise<string | undefined>;
+  getOwnerId?(coreId: string): string | undefined;
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined;
   getDefaultCoreId(): string;
   addOrConfigureCore(
