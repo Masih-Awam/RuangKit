@@ -23,21 +23,25 @@ export function registerSystemRoutes(
     });
   });
 
-  let readyProbeInFlight: Promise<boolean> | null = null;
+  let dbCheckInFlight: Promise<boolean> | null = null;
   const runCoalescedDbCheck = (check: () => Promise<boolean>): Promise<boolean> => {
-    if (readyProbeInFlight) return readyProbeInFlight;
+    if (!dbCheckInFlight) {
+      dbCheckInFlight = check()
+        .catch(() => false)
+        .finally(() => {
+          dbCheckInFlight = null;
+        });
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    readyProbeInFlight = Promise.race([
-      check().catch(() => false),
+    return Promise.race([
+      dbCheckInFlight,
       new Promise<boolean>((resolve) => {
         timer = setTimeout(() => resolve(false), 2000);
         timer.unref?.();
       }),
     ]).finally(() => {
       if (timer) clearTimeout(timer);
-      readyProbeInFlight = null;
     });
-    return readyProbeInFlight;
   };
 
   app.get('/api/ready', async (_req, res) => {
