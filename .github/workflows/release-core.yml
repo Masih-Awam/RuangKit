@@ -3,26 +3,131 @@ name: Release RuangKitCore Rust binaries
 on:
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: Existing SemVer tag to publish (vX.Y.Z)
+      version_tag:
+        description: "Immutable Core SemVer version tag (e.g. v1.3.0-rc.1 or v1.3.0)"
         required: true
+        type: string
+      ref:
+        description: "Git ref or commit SHA to release from (default: main)"
+        required: true
+        default: main
         type: string
 
 permissions: {}
+
+concurrency:
+  group: release-ruangkit-core-${{ inputs.version_tag }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  trust-anchor:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      public_key: ${{ steps.derive.outputs.public_key }}
+      release_tag: ${{ steps.derive.outputs.release_tag }}
+      version: ${{ steps.derive.outputs.version }}
+      source_sha: ${{ steps.derive.outputs.source_sha }}
+      is_prerelease: ${{ steps.derive.outputs.is_prerelease }}
+    env:
+      CORE_SIGNING_KEY: ${{ secrets.CORE_SIGNING_KEY }}
+      VERSION_TAG: ${{ inputs.version_tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout source at pinned ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Validate version, tag availability, signing key, and pin commit SHA
+        id: derive
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$VERSION_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "version_tag must be v-prefixed SemVer (vX.Y.Z or vX.Y.Z-rc.N, no '+')" >&2
+            exit 1
+          fi
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          VERSION="${VERSION_TAG#v}"
+          BASE_VERSION="${VERSION%%-*}"
+          IS_PRERELEASE="false"
+          if [[ "$VERSION_TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          CARGO_VERSION="$(cargo metadata --manifest-path ruangkit-core/Cargo.toml --format-version 1 --no-deps | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s).packages.find(x=>x.name==="ruangkit-core");process.stdout.write(p.version)})')"
+          if [[ "$CARGO_VERSION" != "$VERSION" && "$CARGO_VERSION" != "$BASE_VERSION" ]]; then
+            echo "version_tag $VERSION_TAG ($BASE_VERSION) differs from Cargo version $CARGO_VERSION" >&2
+            exit 1
+          fi
+
+          # Fail closed if tag already exists on origin
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/${VERSION_TAG}" >/dev/null 2>&1
+          TAG_RC=$?
+          set -e
+          if [ "$TAG_RC" -eq 0 ]; then
+            echo "Refusing to overwrite existing Git tag ${VERSION_TAG}" >&2
+            exit 1
+          elif [ "$TAG_RC" -ne 2 ]; then
+            echo "Unable to verify Git tag absence for ${VERSION_TAG} (failing closed, rc=${TAG_RC})" >&2
+            exit 1
+          fi
+
+          # Fail closed if GitHub Release already exists
+          set +e
+          REL_OUT="$(gh release view "$VERSION_TAG" 2>&1)"
+          REL_RC=$?
+          set -e
+          if [ "$REL_RC" -eq 0 ]; then
+            echo "Refusing to overwrite existing GitHub Release ${VERSION_TAG}" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$REL_OUT" | grep -qi 'release not found'; then
+            echo "Unable to verify GitHub Release absence for ${VERSION_TAG} (failing closed): ${REL_OUT}" >&2
+            exit 1
+          fi
+
+          [[ -n "$CORE_SIGNING_KEY" ]] || { echo "Repository secret CORE_SIGNING_KEY is required" >&2; exit 1; }
+          PUBLIC_KEY="$(node <<'NODE'
+          const crypto = require('node:crypto');
+          const seed = Buffer.from(process.env.CORE_SIGNING_KEY, 'base64');
+          if (seed.length !== 32) throw new Error('CORE_SIGNING_KEY must be base64 for exactly 32 bytes');
+          const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+          const privateKey = crypto.createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
+          const der = crypto.createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
+          process.stdout.write(der.subarray(der.length - 32).toString('base64'));
+          NODE
+          )"
+          [[ -n "$PUBLIC_KEY" ]] || { echo "Could not derive Ed25519 public key" >&2; exit 1; }
+          SH_KEY="$(sed -n 's/^CORE_SIGNING_PUBLIC_KEY_B64="\([^"]*\)"$/\1/p' ruangkit-core/installer/install.sh)"
+          PS_KEY="$(sed -n 's/^\$CoreSigningPublicKeyB64 = "\([^"]*\)"$/\1/p' ruangkit-core/installer/install.ps1)"
+          [[ "$SH_KEY" == "$PUBLIC_KEY" && "$PS_KEY" == "$PUBLIC_KEY" ]] || {
+            echo "CORE_SIGNING_KEY does not match the pinned install.sh/install.ps1 public key. Update those keys in a reviewed source commit." >&2
+            exit 1
+          }
+
+          echo "public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$VERSION_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: trust-anchor
     runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
-      - name: Checkout tagged source
+      - name: Checkout pinned source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ needs.trust-anchor.outputs.source_sha }}
           persist-credentials: false
 
       - name: Install Rust stable
@@ -59,14 +164,15 @@ jobs:
           cargo audit
 
   verify-windows:
+    needs: trust-anchor
     runs-on: windows-2025
     permissions:
       contents: read
     steps:
-      - name: Checkout tagged source
+      - name: Checkout pinned source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ needs.trust-anchor.outputs.source_sha }}
           persist-credentials: false
 
       - name: Install Rust stable
@@ -82,56 +188,8 @@ jobs:
           cargo check --locked --workspace --all-targets
           cargo test --locked --workspace --all-targets
 
-  trust-anchor:
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    outputs:
-      public_key: ${{ steps.derive.outputs.public_key }}
-      release_tag: ${{ steps.derive.outputs.release_tag }}
-      version: ${{ steps.derive.outputs.version }}
-    env:
-      CORE_SIGNING_KEY: ${{ secrets.CORE_SIGNING_KEY }}
-      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-    steps:
-      - name: Checkout tagged source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-          persist-credentials: false
-
-      - name: Validate release tag and derive trusted public key
-        id: derive
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] || { echo "Release tag must be v-prefixed SemVer (vX.Y.Z)" >&2; exit 1; }
-          VERSION="${RELEASE_TAG#v}"
-          [[ -n "$CORE_SIGNING_KEY" ]] || { echo "Repository secret CORE_SIGNING_KEY is required" >&2; exit 1; }
-          PUBLIC_KEY="$(node <<'NODE'
-          const crypto = require('node:crypto');
-          const seed = Buffer.from(process.env.CORE_SIGNING_KEY, 'base64');
-          if (seed.length !== 32) throw new Error('CORE_SIGNING_KEY must be base64 for exactly 32 bytes');
-          const prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
-          const privateKey = crypto.createPrivateKey({ key: Buffer.concat([prefix, seed]), format: 'der', type: 'pkcs8' });
-          const der = crypto.createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
-          process.stdout.write(der.subarray(der.length - 32).toString('base64'));
-          NODE
-          )"
-          [[ -n "$PUBLIC_KEY" ]] || { echo "Could not derive Ed25519 public key" >&2; exit 1; }
-          SH_KEY="$(sed -n 's/^CORE_SIGNING_PUBLIC_KEY_B64="\([^"]*\)"$/\1/p' ruangkit-core/installer/install.sh)"
-          PS_KEY="$(sed -n 's/^\$CoreSigningPublicKeyB64 = "\([^"]*\)"$/\1/p' ruangkit-core/installer/install.ps1)"
-          [[ "$SH_KEY" == "$PUBLIC_KEY" && "$PS_KEY" == "$PUBLIC_KEY" ]] || {
-            echo "CORE_SIGNING_KEY does not match the pinned install.sh/install.ps1 public key. Update those keys in a reviewed source commit." >&2
-            exit 1
-          }
-          CARGO_VERSION="$(cargo metadata --manifest-path ruangkit-core/Cargo.toml --format-version 1 --no-deps | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s).packages.find(x=>x.name==="ruangkit-core");process.stdout.write(p.version)})')"
-          [[ "$CARGO_VERSION" == "$VERSION" ]] || { echo "Tag version $VERSION differs from Cargo version $CARGO_VERSION" >&2; exit 1; }
-          echo "public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
-          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: [verify, verify-windows, trust-anchor]
+    needs: [trust-anchor, verify, verify-windows]
     strategy:
       fail-fast: false
       matrix:
@@ -172,10 +230,10 @@ jobs:
     env:
       CORE_SIGNING_PUBLIC_KEY: ${{ needs.trust-anchor.outputs.public_key }}
     steps:
-      - name: Checkout tagged source
+      - name: Checkout pinned source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.trust-anchor.outputs.release_tag }}
+          ref: ${{ needs.trust-anchor.outputs.source_sha }}
           persist-credentials: false
 
       - name: Install Rust target
@@ -248,11 +306,13 @@ jobs:
     env:
       CORE_SIGNING_KEY: ${{ secrets.CORE_SIGNING_KEY }}
       RELEASE_TAG: ${{ needs.trust-anchor.outputs.release_tag }}
+      SOURCE_SHA: ${{ needs.trust-anchor.outputs.source_sha }}
+      IS_PRERELEASE: ${{ needs.trust-anchor.outputs.is_prerelease }}
     steps:
-      - name: Checkout tagged source
+      - name: Checkout pinned source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ needs.trust-anchor.outputs.release_tag }}
+          ref: ${{ needs.trust-anchor.outputs.source_sha }}
           persist-credentials: false
 
       - name: Download matrix artifacts
@@ -308,12 +368,60 @@ jobs:
         with:
           subject-path: dist/*
 
-      - name: Publish GitHub release
+      - name: Create immutable tag and publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-from-tag
+
+          # Re-verify tag and release absence before mutating remote state
+          set +e
+          git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1
+          TAG_RC=$?
+          set -e
+          if [ "$TAG_RC" -eq 0 ]; then
+            echo "Refusing to overwrite existing Git tag ${RELEASE_TAG}" >&2
+            exit 1
+          elif [ "$TAG_RC" -ne 2 ]; then
+            echo "Unable to verify Git tag absence for ${RELEASE_TAG} (failing closed, rc=${TAG_RC})" >&2
+            exit 1
           fi
-          gh release upload "$RELEASE_TAG" dist/* --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Refusing to overwrite existing GitHub Release ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+
+          # Create immutable tag pointing to pinned SOURCE_SHA
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${RELEASE_TAG}" \
+            -f sha="$SOURCE_SHA" >/dev/null
+
+          PRERELEASE_FLAG=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
+          cleanup_on_failure() {
+            echo "Partial publication failure for ${RELEASE_TAG}; attempting explicit cleanup of draft release and tag..." >&2
+            gh release delete "$RELEASE_TAG" --yes >/dev/null 2>&1 || true
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" >/dev/null 2>&1 || true
+          }
+
+          if ! gh release create "$RELEASE_TAG" \
+            --draft \
+            --title "$RELEASE_TAG" \
+            --generate-notes \
+            "${PRERELEASE_FLAG[@]}"; then
+            cleanup_on_failure
+            exit 1
+          fi
+
+          if ! gh release upload "$RELEASE_TAG" dist/*; then
+            cleanup_on_failure
+            exit 1
+          fi
+
+          if ! gh release edit "$RELEASE_TAG" --draft=false; then
+            echo "ERROR: Assets uploaded to draft release ${RELEASE_TAG} (tag ${RELEASE_TAG} -> ${SOURCE_SHA}), but final publish failed. Inspect/publish or delete draft manually." >&2
+            exit 1
+          fi
