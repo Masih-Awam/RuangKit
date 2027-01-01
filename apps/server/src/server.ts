@@ -23,15 +23,18 @@ import { loadServerEnv } from './infrastructure/envConfig.ts';
 import { GcsInstallerPublisher } from './features/installer/GcsInstallerPublisher.ts';
 import { JwksService } from './infrastructure/JwksService.ts';
 import { buildCloudOpenApiSpec } from './infrastructure/openApiSpec.ts';
+import { resolvePostgresConfig } from './infrastructure/PostgresConfig.js';
+import { PostgresDatabase } from './infrastructure/PostgresDatabase.js';
+import { ALL_MIGRATIONS } from './infrastructure/migrations/index.js';
 import {
-  SqliteCloudMqttRepository,
-  SqliteCoreRepository,
-  SqliteSessionRepository,
-  SqliteUserRepository,
-  SqliteWorkspaceRepository,
-} from './infrastructure/repositories.ts';
+  PostgresCloudMqttRepository,
+  PostgresCoreRepository,
+  PostgresSessionRepository,
+  PostgresUserRepository,
+  PostgresWorkspaceRepository,
+} from './infrastructure/PostgresRepositories.js';
+import { SecretStore } from './infrastructure/SecretStore.ts';
 import { RuangKitCoreRegistry } from './infrastructure/RuangKitCoreRegistry.ts';
-import { openSqliteDatabase } from './infrastructure/SqliteDatabase.ts';
 import { TraceErrorLogger } from './infrastructure/TraceErrorLogger.ts';
 import { WebSocketGateway } from './infrastructure/WebSocketGateway.ts';
 
@@ -64,16 +67,19 @@ export async function startServer() {
   });
   const httpServer = http.createServer(app);
 
-  // Composition Root (Local SQLite Persistence + Multi-Core Gateway)
-  // Database files must live on persistent local storage; run a single backend
-  // process per database file and take local backups before upgrades.
-  const db = openSqliteDatabase(env.dbPath);
+  // Composition Root (PostgreSQL + TimescaleDB Persistence + Multi-Core Gateway)
+  // Run a single backend process per deployment; scheduler and WS state are in-process.
+  const pgConfig = resolvePostgresConfig();
+  const db = new PostgresDatabase(pgConfig);
+  await db.runMigrations(ALL_MIGRATIONS);
+
+  const secrets = new SecretStore();
   const traceLogger = new TraceErrorLogger(db);
-  const userRepo = new SqliteUserRepository(db);
-  const sessionRepo = new SqliteSessionRepository(db);
-  const workspaceRepo = new SqliteWorkspaceRepository(db);
-  const coreRepo = new SqliteCoreRepository(db);
-  const cloudMqttRepo = new SqliteCloudMqttRepository(db);
+  const userRepo = new PostgresUserRepository(db);
+  const sessionRepo = new PostgresSessionRepository(db);
+  const workspaceRepo = new PostgresWorkspaceRepository(db);
+  const coreRepo = new PostgresCoreRepository(db, secrets);
+  const cloudMqttRepo = new PostgresCloudMqttRepository(db, secrets);
 
   const cloudMqttClient = new CloudMqttClient({
     repo: cloudMqttRepo,
@@ -83,13 +89,15 @@ export async function startServer() {
       password: env.cloudMqttPassword,
     },
   });
+  await cloudMqttClient.init();
 
   const coreRegistry = new RuangKitCoreRegistry({
     coreRepo,
     cloudMqttBridge: cloudMqttClient,
   });
+  await coreRegistry.init();
 
-  const jwksService = new JwksService(process.env.AUTH_JWKS_PRIVATE_JWK, db);
+  const jwksService = await JwksService.create(process.env.AUTH_JWKS_PRIVATE_JWK, db, secrets);
   const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService);
   if (env.bootstrapAdminEmail && env.bootstrapAdminPassword) {
     await authUseCases.bootstrapAdministrator({

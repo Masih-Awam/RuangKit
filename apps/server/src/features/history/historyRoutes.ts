@@ -4,14 +4,14 @@ import type { SqliteHistoryRepository } from '../../infrastructure/SqliteHistory
 import type { TraceErrorLogger } from '../../infrastructure/TraceErrorLogger.ts';
 
 export interface HistoryRouteDeps {
-  authenticateBearer: (token: string | undefined) => { id: string } | null | undefined;
+  authenticateBearer: (token: string | undefined) => Promise<{ id: string } | null | undefined> | { id: string } | null | undefined;
   historyRepo: SqliteHistoryRepository;
   traceLogger: TraceErrorLogger;
 }
 
 export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): void {
-  app.get('/api/v1/history/activity', (req: TracedRequest, res: Response) => {
-    const user = deps.authenticateBearer(extractBearer(req));
+  app.get('/api/v1/history/activity', async (req: TracedRequest, res: Response) => {
+    const user = await deps.authenticateBearer(extractBearer(req));
     if (!user) {
       sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
       return;
@@ -29,8 +29,8 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     res.json(result);
   });
 
-  app.get('/api/v1/history/energy', (req: TracedRequest, res: Response) => {
-    const user = deps.authenticateBearer(extractBearer(req));
+  app.get('/api/v1/history/energy', async (req: TracedRequest, res: Response) => {
+    const user = await deps.authenticateBearer(extractBearer(req));
     if (!user) {
       sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
       return;
@@ -45,8 +45,8 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     res.json(result);
   });
 
-  app.get('/api/v1/history/selection', (req: TracedRequest, res: Response) => {
-    const user = deps.authenticateBearer(extractBearer(req));
+  app.get('/api/v1/history/selection', async (req: TracedRequest, res: Response) => {
+    const user = await deps.authenticateBearer(extractBearer(req));
     if (!user) {
       sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
       return;
@@ -54,8 +54,8 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     res.json({ sources: deps.historyRepo.getDashboardHistorySources(user.id) });
   });
 
-  app.put('/api/v1/history/selection', (req: TracedRequest, res: Response) => {
-    const user = deps.authenticateBearer(extractBearer(req));
+  app.put('/api/v1/history/selection', async (req: TracedRequest, res: Response) => {
+    const user = await deps.authenticateBearer(extractBearer(req));
     if (!user) {
       sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
       return;

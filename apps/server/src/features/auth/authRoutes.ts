@@ -129,12 +129,12 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
     res.json({ ok: true });
   });
 
-  app.post('/api/auth/refresh', (req: TracedRequest, res: Response) => {
+  app.post('/api/auth/refresh', async (req: TracedRequest, res: Response) => {
     if (!isSameOriginRequest(req, publicBaseUrl)) {
       sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
       return;
     }
-    const result = authUseCases.refresh(readCookie(req, REFRESH_COOKIE));
+    const result = await authUseCases.refresh(readCookie(req, REFRESH_COOKIE));
     if (!result.ok) {
       res.clearCookie(REFRESH_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth' });
       sendProblem(req, res, result.status, result.title, result.error, result.slug);
@@ -149,8 +149,8 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
       jwksUri: result.jwksUri, user: result.user, state: workspaceUseCases.getOrCreateWorkspace(result.user.id) });
   });
 
-  app.get('/api/auth/me', (req: TracedRequest, res: Response) => {
-    const user = authUseCases.authenticateBearer(extractBearer(req));
+  app.get('/api/auth/me', async (req: TracedRequest, res: Response) => {
+    const user = await authUseCases.authenticateBearer(extractBearer(req));
     if (!user) {
       sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
       return;

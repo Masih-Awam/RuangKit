@@ -14,8 +14,8 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
   const { auth: authUseCases, coreRegistry, traceLogger } = deps;
 
   // W3C Trace lookup endpoint (Administrator-only, maps masked 5xx traceId -> original server log)
-  app.get('/api/admin/traces/:traceId', (req: TracedRequest, res: Response) => {
-    const user = authUseCases.authenticateBearer(extractBearer(req));
+  app.get('/api/admin/traces/:traceId', async (req: TracedRequest, res: Response) => {
+    const user = await authUseCases.authenticateBearer(extractBearer(req));
     if (!user) {
       sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
       return;
@@ -35,7 +35,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
   // Core Remote Console & SQLite DB Inspector (FE -> Cloud -> Core Port X)
   app.get('/api/cores/:coreId/db', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
-      const user = authUseCases.authenticateBearer(extractBearer(req));
+      const user = await authUseCases.authenticateBearer(extractBearer(req));
       if (!user) {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
@@ -65,7 +65,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
 
   app.post('/api/cores/:coreId/console', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
-      const user = authUseCases.authenticateBearer(extractBearer(req));
+      const user = await authUseCases.authenticateBearer(extractBearer(req));
       if (!user) {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
@@ -118,7 +118,7 @@ async function requireOwnedCore(
   res: Response,
   deps: CoreRouteDeps
 ): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
-  const user = deps.auth.authenticateBearer(extractBearer(req));
+  const user = await deps.auth.authenticateBearer(extractBearer(req));
   if (!user) {
     sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
     return null;
@@ -177,7 +177,7 @@ async function requireOwnedCoreAdmin(
   res: Response,
   deps: CoreRouteDeps
 ): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
-  const user = deps.auth.authenticateBearer(extractBearer(req));
+  const user = await deps.auth.authenticateBearer(extractBearer(req));
   if (!user) {
     sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
     return null;
