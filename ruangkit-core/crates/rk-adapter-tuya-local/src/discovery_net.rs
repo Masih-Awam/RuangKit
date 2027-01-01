@@ -54,7 +54,12 @@ impl Ipv4Cidr {
         let mask_u32 = u32::from(mask);
         let raw_prefix = mask_u32.leading_ones() as u8;
         let contiguous = (8..=32).contains(&raw_prefix)
-            && mask_u32 == if raw_prefix == 32 { u32::MAX } else { u32::MAX << (32 - raw_prefix) };
+            && mask_u32
+                == if raw_prefix == 32 {
+                    u32::MAX
+                } else {
+                    u32::MAX << (32 - raw_prefix)
+                };
         let effective_prefix = if contiguous { raw_prefix } else { 24 };
         let eff_mask = if effective_prefix == 32 {
             u32::MAX
@@ -199,11 +204,7 @@ fn enumerate_interface_cidrs() -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
     }
     #[link(name = "iphlpapi")]
     extern "system" {
-        fn GetIpAddrTable(
-            p_ip_addr_table: *mut u8,
-            pdw_size: *mut u32,
-            b_order: i32,
-        ) -> u32;
+        fn GetIpAddrTable(p_ip_addr_table: *mut u8, pdw_size: *mut u32, b_order: i32) -> u32;
     }
     let mut size: u32 = 0;
     unsafe {
@@ -225,7 +226,8 @@ fn enumerate_interface_cidrs() -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
         if offset + row_size > buf.len() {
             break;
         }
-        let row = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset) as *const MibIpAddrRow) };
+        let row =
+            unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset) as *const MibIpAddrRow) };
         // Skip deleted (0x0008) or transient (0x0040) Windows IP rows.
         if (row.w_type & 0x0048) != 0 {
             continue;

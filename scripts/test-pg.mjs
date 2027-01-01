@@ -62,6 +62,7 @@ async function main() {
       'apps/server/test/infrastructure/PostgresRepositories.test.ts',
       'apps/server/test/infrastructure/PostgresHistoryRepository.test.ts',
       'apps/server/test/infrastructure/PostgresMigration.test.ts',
+      'apps/server/test/infrastructure/PostgresMigration006.test.ts',
       'apps/server/test/infrastructure/PostgresAuthConcurrency.test.ts',
       'apps/server/test/infrastructure/PostgresBackupRestore.test.ts',
       'apps/server/test/infrastructure/observability/ObservabilityPostgres.test.ts',

@@ -153,7 +153,10 @@ async fn discover_inner(state: AppState, body: Value, trace: String, named: bool
     }
 }
 
-pub(crate) async fn discovery_options(state: &AppState, body: &Value) -> Result<DiscoveryOptions, String> {
+pub(crate) async fn discovery_options(
+    state: &AppState,
+    body: &Value,
+) -> Result<DiscoveryOptions, String> {
     let object = body
         .as_object()
         .ok_or_else(|| "Discovery request must be a JSON object".to_owned())?;
