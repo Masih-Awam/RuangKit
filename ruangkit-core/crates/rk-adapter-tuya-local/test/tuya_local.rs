@@ -81,23 +81,27 @@ async fn mock_device_exchange_authenticates_dps_response() {
     device.await.unwrap();
 }
 
+async fn read_mock_packet(
+    socket: &mut TcpStream,
+    decoder: &mut TuyaFrameDecoder,
+    incoming: &mut bytes::BytesMut,
+) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut scratch = [0u8; 1024];
+    loop {
+        if let Some(raw) = decoder.decode(incoming).unwrap() {
+            return raw;
+        }
+        let read = socket.read(&mut scratch).await.unwrap();
+        assert!(read > 0);
+        incoming.extend_from_slice(&scratch[..read]);
+    }
+}
+
 #[tokio::test]
 async fn mock_v34_v35_sessions_negotiate_and_query_with_sequence_rules() {
     use crate::tuya::{aes128_ecb_encrypt_padded, hmac_sha256};
-    use tokio::{io::AsyncReadExt, net::TcpListener};
-
-    async fn read_packet(socket: &mut TcpStream, decoder: &mut TuyaFrameDecoder) -> Vec<u8> {
-        let mut incoming = bytes::BytesMut::new();
-        let mut scratch = [0u8; 1024];
-        loop {
-            if let Some(raw) = decoder.decode(&mut incoming).unwrap() {
-                return raw;
-            }
-            let read = socket.read(&mut scratch).await.unwrap();
-            assert!(read > 0);
-            incoming.extend_from_slice(&scratch[..read]);
-        }
-    }
+    use tokio::net::TcpListener;
 
     for version in [TuyaProtocolVersion::V34, TuyaProtocolVersion::V35] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -106,9 +110,10 @@ async fn mock_v34_v35_sessions_negotiate_and_query_with_sequence_rules() {
         let device = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut decoder = TuyaFrameDecoder::default();
+            let mut incoming = bytes::BytesMut::new();
             let request = decode_frame(
                 version,
-                &read_packet(&mut socket, &mut decoder).await,
+                &read_mock_packet(&mut socket, &mut decoder, &mut incoming).await,
                 &key,
                 false,
             )
@@ -150,7 +155,7 @@ async fn mock_v34_v35_sessions_negotiate_and_query_with_sequence_rules() {
                 .await
                 .unwrap();
 
-            let finish_raw = read_packet(&mut socket, &mut decoder).await;
+            let finish_raw = read_mock_packet(&mut socket, &mut decoder, &mut incoming).await;
             let (expected_finish, session_key) =
                 crate::tuya::TuyaSessionNegotiator::new(version, key, client_nonce)
                     .unwrap()
@@ -168,7 +173,7 @@ async fn mock_v34_v35_sessions_negotiate_and_query_with_sequence_rules() {
                 }
             );
 
-            let query_raw = read_packet(&mut socket, &mut decoder).await;
+            let query_raw = read_mock_packet(&mut socket, &mut decoder, &mut incoming).await;
             let query = decode_frame(version, &query_raw, &session_key, false).unwrap();
             assert_eq!(query.command, 0x10);
             let payload = encode_application_payload(
@@ -222,20 +227,7 @@ async fn mock_v34_v35_sessions_negotiate_and_query_with_sequence_rules() {
 #[tokio::test]
 async fn mock_v34_v35_dps_writes_require_success_ack() {
     use crate::tuya::{aes128_ecb_encrypt_padded, hmac_sha256};
-    use tokio::{io::AsyncReadExt, net::TcpListener};
-
-    async fn read_packet(socket: &mut TcpStream, decoder: &mut TuyaFrameDecoder) -> Vec<u8> {
-        let mut incoming = bytes::BytesMut::new();
-        let mut scratch = [0u8; 1024];
-        loop {
-            if let Some(raw) = decoder.decode(&mut incoming).unwrap() {
-                return raw;
-            }
-            let read = socket.read(&mut scratch).await.unwrap();
-            assert!(read > 0);
-            incoming.extend_from_slice(&scratch[..read]);
-        }
-    }
+    use tokio::net::TcpListener;
 
     for (version, ack_code, expected_result) in [
         (TuyaProtocolVersion::V34, 0, true),
@@ -248,9 +240,10 @@ async fn mock_v34_v35_dps_writes_require_success_ack() {
         let device = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut decoder = TuyaFrameDecoder::default();
+            let mut incoming = bytes::BytesMut::new();
             let start = decode_frame(
                 version,
-                &read_packet(&mut socket, &mut decoder).await,
+                &read_mock_packet(&mut socket, &mut decoder, &mut incoming).await,
                 &key,
                 false,
             )
@@ -293,7 +286,7 @@ async fn mock_v34_v35_dps_writes_require_success_ack() {
                 .unwrap();
             let finish = decode_frame(
                 version,
-                &read_packet(&mut socket, &mut decoder).await,
+                &read_mock_packet(&mut socket, &mut decoder, &mut incoming).await,
                 &key,
                 false,
             )
@@ -305,7 +298,7 @@ async fn mock_v34_v35_dps_writes_require_success_ack() {
                     .accept_response(&response_payload)
                     .unwrap();
             assert_eq!(finish.payload, expected_finish);
-            let control_raw = read_packet(&mut socket, &mut decoder).await;
+            let control_raw = read_mock_packet(&mut socket, &mut decoder, &mut incoming).await;
             let control = decode_frame(version, &control_raw, &session_key, false).unwrap();
             assert_eq!(control.command, CMD_CONTROL_NEW);
             let plaintext = decode_application_payload(
