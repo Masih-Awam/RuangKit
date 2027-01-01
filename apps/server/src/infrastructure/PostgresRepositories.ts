@@ -88,17 +88,36 @@ export class PostgresUserRepository implements IUserRepository {
 }
 
 export class PostgresSessionRepository implements ISessionRepository {
+  private static readonly REFRESH_TOMBSTONE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+
   constructor(private readonly db: PostgresDatabase) {}
 
   async save(session: StoredSessionRecord): Promise<void> {
+    if (session.familyId) {
+      await this.db.query(
+        `INSERT INTO sessions (token_hash, user_id, family_id, created_at, expires_at)
+         SELECT $1, $2, $3, $4, $5
+         WHERE NOT EXISTS (
+           SELECT 1 FROM refresh_tokens WHERE family_id = $3 AND revoked_at IS NOT NULL
+         )
+         ON CONFLICT (token_hash) DO UPDATE SET
+           user_id = EXCLUDED.user_id,
+           family_id = EXCLUDED.family_id,
+           created_at = EXCLUDED.created_at,
+           expires_at = EXCLUDED.expires_at`,
+        [session.tokenHash, session.userId, session.familyId, session.createdAt, session.expiresAt]
+      );
+      return;
+    }
     await this.db.query(
-      `INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO sessions (token_hash, user_id, family_id, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (token_hash) DO UPDATE SET
          user_id = EXCLUDED.user_id,
+         family_id = EXCLUDED.family_id,
          created_at = EXCLUDED.created_at,
          expires_at = EXCLUDED.expires_at`,
-      [session.tokenHash, session.userId, session.createdAt, session.expiresAt]
+      [session.tokenHash, session.userId, null, session.createdAt, session.expiresAt]
     );
   }
 
@@ -106,14 +125,16 @@ export class PostgresSessionRepository implements ISessionRepository {
     const res = await this.db.query<{
       token_hash: string;
       user_id: string;
+      family_id: string | null;
       created_at: string;
       expires_at: string;
-    }>('SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = $1', [tokenHash]);
+    }>('SELECT token_hash, user_id, family_id, created_at, expires_at FROM sessions WHERE token_hash = $1', [tokenHash]);
     const row = res.rows[0];
     if (!row) return undefined;
     return {
       tokenHash: row.token_hash,
       userId: row.user_id,
+      ...(row.family_id ? { familyId: row.family_id } : {}),
       createdAt: Number(row.created_at),
       expiresAt: Number(row.expires_at),
     };
@@ -125,6 +146,9 @@ export class PostgresSessionRepository implements ISessionRepository {
 
   async deleteExpired(nowMs: number): Promise<void> {
     await this.db.query('DELETE FROM sessions WHERE expires_at <= $1', [nowMs]);
+    // Keep expired/revoked refresh token tombstones for a bounded grace window so replay is still detected.
+    const tombstoneCutoff = nowMs - PostgresSessionRepository.REFRESH_TOMBSTONE_GRACE_MS;
+    await this.db.query('DELETE FROM refresh_tokens WHERE expires_at <= $1', [tombstoneCutoff]);
   }
 
   async saveRefreshToken(
@@ -165,11 +189,12 @@ export class PostgresSessionRepository implements ISessionRepository {
       if (!row) return null;
 
       if (row.rotated_at !== null || row.revoked_at !== null) {
-        // Replay detected: revoke entire family atomically
+        // Replay detected: revoke entire family and all its access sessions atomically.
         await client.query(
           'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2',
           [nowMs, row.family_id]
         );
+        await client.query('DELETE FROM sessions WHERE family_id = $1', [row.family_id]);
         return null;
       }
 
@@ -195,21 +220,42 @@ export class PostgresSessionRepository implements ISessionRepository {
   }
 
   async revokeRefreshFamily(familyId: string): Promise<void> {
-    await this.db.query(
-      'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2',
-      [Date.now(), familyId]
-    );
+    await this.db.withTransaction(async (client) => {
+      await client.query(
+        'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2',
+        [Date.now(), familyId]
+      );
+      await client.query('DELETE FROM sessions WHERE family_id = $1', [familyId]);
+    });
   }
 
   async revokeRefreshToken(tokenHash: string): Promise<string | null> {
-    const res = await this.db.query<{ family_id: string }>(
-      `UPDATE refresh_tokens
-       SET revoked_at = COALESCE(revoked_at, $1)
-       WHERE token_hash = $2
-       RETURNING family_id`,
-      [Date.now(), tokenHash]
+    return this.db.withTransaction(async (client) => {
+      const res = await client.query<{ family_id: string }>(
+        `UPDATE refresh_tokens
+         SET revoked_at = COALESCE(revoked_at, $1)
+         WHERE token_hash = $2
+         RETURNING family_id`,
+        [Date.now(), tokenHash]
+      );
+      const familyId = res.rows[0]?.family_id ?? null;
+      if (familyId) {
+        await client.query(
+          'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2',
+          [Date.now(), familyId]
+        );
+        await client.query('DELETE FROM sessions WHERE family_id = $1', [familyId]);
+      }
+      return familyId;
+    });
+  }
+
+  async isRefreshFamilyRevoked(familyId: string): Promise<boolean> {
+    const res = await this.db.query<{ revoked: boolean }>(
+      'SELECT EXISTS(SELECT 1 FROM refresh_tokens WHERE family_id = $1 AND revoked_at IS NOT NULL) AS revoked',
+      [familyId]
     );
-    return res.rows[0]?.family_id ?? null;
+    return Boolean(res.rows[0]?.revoked);
   }
 }
 

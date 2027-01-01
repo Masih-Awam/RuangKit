@@ -29,19 +29,26 @@ export type AuthOutcome =
       fieldErrors?: Record<string, string>;
     };
 
+export interface AuthUseCasesOptions {
+  allowPublicRegistration?: boolean;
+}
+
 export class AuthUseCases {
   private readonly userRepo: IUserRepository;
   private readonly sessionRepo: ISessionRepository;
   private readonly jwks: JwksService;
+  private readonly allowPublicRegistration: boolean;
 
   constructor(
     userRepo: IUserRepository,
     sessionRepo: ISessionRepository,
-    jwks: JwksService = new JwksService()
+    jwks: JwksService = new JwksService(),
+    options: AuthUseCasesOptions = {}
   ) {
     this.userRepo = userRepo;
     this.sessionRepo = sessionRepo;
     this.jwks = jwks;
+    this.allowPublicRegistration = options.allowPublicRegistration ?? true;
   }
 
   getJwks(): JwksDocument {
@@ -70,6 +77,15 @@ export class AuthUseCases {
   }
 
   async register(input: { name: string; email: string; password: string }): Promise<AuthOutcome> {
+    if (!this.allowPublicRegistration) {
+      return {
+        ok: false,
+        status: 403,
+        title: 'Forbidden',
+        error: 'Public registration is disabled.',
+        slug: 'registration-disabled',
+      };
+    }
     const cleanName = input.name.trim();
     const cleanEmail = input.email.trim().toLowerCase();
     const password = input.password;
@@ -114,7 +130,23 @@ export class AuthUseCases {
       role: 'Member',
     };
 
-    await this.userRepo.save(record);
+    try {
+      await this.userRepo.save(record);
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      const message = err instanceof Error ? err.message : '';
+      if (code === '23505' || code === 'SQLITE_CONSTRAINT_UNIQUE' || message.includes('UNIQUE constraint failed')) {
+        return {
+          ok: false,
+          status: 409,
+          title: 'Conflict',
+          error: 'Email already registered.',
+          slug: 'email-conflict',
+          fieldErrors: { email: 'Email already registered.' },
+        };
+      }
+      throw err;
+    }
     const user = this.toPublicUser(record);
     const issued = await this.issueSession(user);
     return {
@@ -194,13 +226,18 @@ export class AuthUseCases {
       return this.invalidRefresh();
     }
     const user = this.toPublicUser(stored);
-    return { ok: true, token: await this.issueAccessJwt(user), tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
+    const token = await this.issueAccessJwt(user, rotated.familyId);
+    if (await this.sessionRepo.isRefreshFamilyRevoked?.(rotated.familyId)) {
+      await this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
+      return this.invalidRefresh();
+    }
+    return { ok: true, token, tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
       jwksUri: '/.well-known/jwks.json', user, refreshToken: replacement };
   }
 
-  async logoutRefresh(refreshToken: string | undefined): Promise<void> {
-    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken)) return;
-    await this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken));
+  async logoutRefresh(refreshToken: string | undefined): Promise<string | null> {
+    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken)) return null;
+    return (await this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken))) ?? null;
   }
 
   async authenticateBearer(token: string | undefined): Promise<AuthUser | null> {
@@ -215,16 +252,23 @@ export class AuthUseCases {
       await this.sessionRepo.deleteByTokenHash(sess.tokenHash);
       return null;
     }
+    if (sess.familyId && (await this.sessionRepo.isRefreshFamilyRevoked?.(sess.familyId))) {
+      await this.sessionRepo.deleteByTokenHash(sess.tokenHash);
+      return null;
+    }
 
     const user = await this.userRepo.findById(claims.sub);
     return user ? this.toPublicUser(user) : null;
   }
 
-  async logout(token: string | undefined): Promise<void> {
-    if (!token) return;
+  async logout(token: string | undefined): Promise<{ userId: string; familyId?: string } | null> {
+    if (!token) return null;
     const claims = this.jwks.verifyJwt(token);
-    if (!claims) return;
-    await this.sessionRepo.deleteByTokenHash(this.hashToken(claims.jti));
+    if (!claims) return null;
+    const tokenHash = this.hashToken(claims.jti);
+    const existing = await this.sessionRepo.findByTokenHash(tokenHash);
+    await this.sessionRepo.deleteByTokenHash(tokenHash);
+    return existing ? { userId: existing.userId, familyId: existing.familyId } : { userId: claims.sub };
   }
 
   private async issueSession(user: AuthUser): Promise<{ token: string; refreshToken: string }> {
@@ -235,16 +279,17 @@ export class AuthUseCases {
     if (this.sessionRepo.saveRefreshToken) {
       await this.sessionRepo.saveRefreshToken(this.hashToken(refreshToken), user.id, familyId, now, now + REFRESH_TTL_MS);
     }
-    return { token: await this.issueAccessJwt(user), refreshToken };
+    return { token: await this.issueAccessJwt(user, familyId), refreshToken };
   }
 
-  private async issueAccessJwt(user: AuthUser): Promise<string> {
+  private async issueAccessJwt(user: AuthUser, familyId?: string): Promise<string> {
     const now = Date.now();
     await this.sessionRepo.deleteExpired(now);
     const jti = crypto.randomBytes(16).toString('hex');
     await this.sessionRepo.save({
       tokenHash: this.hashToken(jti),
       userId: user.id,
+      ...(familyId ? { familyId } : {}),
       createdAt: now,
       expiresAt: now + SESSION_TTL_MS,
     });

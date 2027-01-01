@@ -98,7 +98,9 @@ export async function startServer() {
   await coreRegistry.init();
 
   const jwksService = await JwksService.create(process.env.AUTH_JWKS_PRIVATE_JWK, db, secrets);
-  const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService);
+  const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService, {
+    allowPublicRegistration: env.allowPublicRegistration,
+  });
   if (env.bootstrapAdminEmail && env.bootstrapAdminPassword) {
     await authUseCases.bootstrapAdministrator({
       name: env.bootstrapAdminName,
@@ -233,6 +235,7 @@ export async function startServer() {
     workspace: workspaceUseCases,
     webSocketGateway,
     publicBaseUrl: env.publicBaseUrl,
+    allowedOrigins: env.allowedOrigins,
   });
   registerSystemRoutes(app, openApiSpec);
   registerInstallerRoutes(app, {

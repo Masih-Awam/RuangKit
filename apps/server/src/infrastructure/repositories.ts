@@ -88,6 +88,7 @@ export class SqliteUserRepository implements IUserRepository {
 }
 
 export class SqliteSessionRepository implements ISessionRepository {
+  private static readonly REFRESH_TOMBSTONE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
   private readonly db: DatabaseSync;
 
   constructor(db: DatabaseSync) {
@@ -97,26 +98,28 @@ export class SqliteSessionRepository implements ISessionRepository {
   async save(session: StoredSessionRecord): Promise<void> {
     this.db
       .prepare(
-        `INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO sessions (token_hash, user_id, family_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(token_hash) DO UPDATE SET
            user_id = excluded.user_id,
+           family_id = excluded.family_id,
            expires_at = excluded.expires_at`
       )
-      .run(session.tokenHash, session.userId, session.createdAt, session.expiresAt);
+      .run(session.tokenHash, session.userId, session.familyId ?? null, session.createdAt, session.expiresAt);
   }
 
   async findByTokenHash(tokenHash: string): Promise<StoredSessionRecord | undefined> {
     const row = this.db
-      .prepare('SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = ? LIMIT 1')
+      .prepare('SELECT token_hash, user_id, family_id, created_at, expires_at FROM sessions WHERE token_hash = ? LIMIT 1')
       .get(tokenHash) as
-      | { token_hash: string; user_id: string; created_at: number; expires_at: number }
+      | { token_hash: string; user_id: string; family_id: string | null; created_at: number; expires_at: number }
       | undefined;
 
     if (!row) return undefined;
     return {
       tokenHash: row.token_hash,
       userId: row.user_id,
+      ...(row.family_id ? { familyId: row.family_id } : {}),
       createdAt: row.created_at,
       expiresAt: row.expires_at,
     };
@@ -128,7 +131,9 @@ export class SqliteSessionRepository implements ISessionRepository {
 
   async deleteExpired(nowMs: number): Promise<void> {
     this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowMs);
-    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at <= ?').run(nowMs);
+    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at <= ?').run(
+      nowMs - SqliteSessionRepository.REFRESH_TOMBSTONE_GRACE_MS
+    );
   }
 
   async saveRefreshToken(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): Promise<void> {
@@ -146,12 +151,14 @@ export class SqliteSessionRepository implements ISessionRepository {
         return null;
       }
       if (row.used_at !== null) {
-        this.revokeRefreshFamily(row.family_id);
+        this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+        this.db.prepare('DELETE FROM sessions WHERE family_id = ?').run(row.family_id);
         this.db.exec('COMMIT');
         return null;
       }
       this.db.prepare('UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL').run(nowMs, tokenHash);
-      this.saveRefreshToken(replacementHash, row.user_id, row.family_id, nowMs, expiresAt);
+      this.db.prepare('INSERT INTO refresh_tokens (token_hash, user_id, family_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+        .run(replacementHash, row.user_id, row.family_id, nowMs, expiresAt);
       this.db.exec('COMMIT');
       return { userId: row.user_id, familyId: row.family_id };
     } catch (error) {
@@ -161,15 +168,16 @@ export class SqliteSessionRepository implements ISessionRepository {
   }
 
   async revokeRefreshFamily(familyId: string): Promise<void> {
-    const rows = this.db.prepare('SELECT DISTINCT user_id FROM refresh_tokens WHERE family_id = ?').all(familyId) as Array<{ user_id: string }>;
     this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(familyId);
-    // A replay means the family may have been stolen. Invalidate that user's outstanding access sessions.
-    for (const row of rows) this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+    this.db.prepare('DELETE FROM sessions WHERE family_id = ?').run(familyId);
   }
 
   async revokeRefreshToken(tokenHash: string): Promise<string | null> {
     const row = this.db.prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as { family_id: string } | undefined;
-    if (row) this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+    if (row) {
+      this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+      this.db.prepare('DELETE FROM sessions WHERE family_id = ?').run(row.family_id);
+    }
     return row?.family_id ?? null;
   }
 }

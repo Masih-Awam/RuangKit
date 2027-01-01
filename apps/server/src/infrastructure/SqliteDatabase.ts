@@ -109,6 +109,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      family_id TEXT,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
@@ -193,6 +194,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
 
   // Safe additive column checks for existing SQLite files; unexpected SQL errors fail closed.
   const safeMigrations: Array<{ table: string; column: string; sql: string }> = [
+    { table: 'sessions', column: 'family_id', sql: `ALTER TABLE sessions ADD COLUMN family_id TEXT` },
     { table: 'core_nodes', column: 'owner_id', sql: `ALTER TABLE core_nodes ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''` },
     { table: 'cloud_mqtt_config', column: 'owner_id', sql: `ALTER TABLE cloud_mqtt_config ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''` },
     { table: 'core_logs', column: 'owner_id', sql: `ALTER TABLE core_logs ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''` },
