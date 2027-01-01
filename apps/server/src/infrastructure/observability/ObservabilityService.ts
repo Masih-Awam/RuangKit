@@ -13,13 +13,23 @@ import {
   type ObservabilitySpan,
   type ObservabilitySpanKind,
 } from '@ruangkit/contracts';
-import { getTraceContext, runWithTraceContext, setGlobalSpanRecorder } from './ObservabilityContext.ts';
+import {
+  getTraceContext,
+  resolveTraceScope,
+  runWithTraceContext,
+  setGlobalSpanRecorder,
+} from './ObservabilityContext.ts';
 import type {
   ObservabilityLogRecord,
   ObservabilityRepository,
   ObservabilityStorageCaps,
 } from './ObservabilityRepository.ts';
-import { extractErrorDetails, sanitizeDiagnosticText, sanitizeMetadata } from './redaction.ts';
+import {
+  extractErrorDetails,
+  sanitizeDiagnosticText,
+  sanitizeMetadata,
+  toRouteTemplate,
+} from './redaction.ts';
 
 export interface ObservabilityServiceOptions {
   repo?: ObservabilityRepository;
@@ -78,21 +88,55 @@ const DEFAULT_CAPS: ObservabilityStorageCaps = {
   maxWorkspaceSpans: 25_000,
 };
 
-const ROUTINE_CORE_TELEMETRY_MODULE_RE = /^(?:telemetry|sensor|sensors|state|heartbeat|reading|readings|dps|periodic)$/i;
+// Verified against ruangkit-core/src: insert_core_log emits info rows for
+// mqtt/zigbee packets ("topic=... payloadBytes=..."), while diagnostics use
+// tuya_cloud/tuya_local/tuya_discovery/tuya_ir and console uses module "console".
+const ROUTINE_CORE_TELEMETRY_MODULE_RE =
+  /^(?:mqtt|zigbee|telemetry|sensor|sensors|state|heartbeat|reading|readings|dps|periodic)$/i;
 const ROUTINE_CORE_TELEMETRY_MSG_RE =
-  /\b(?:periodic\s+state|sensor\s+reading|telemetry\s+payload|dps\s+update|heartbeat|state\s+synced|routine\s+telemetry)\b/i;
+  /^(?:topic=\S+\s+payloadBytes=\d+\b)|(?:\b(?:periodic\s+state|sensor\s+reading|telemetry\s+payload|dps\s+update|heartbeat|state\s+synced|routine\s+telemetry)\b)/i;
 
+const ALLOWED_LOG_METADATA_KEYS: ReadonlySet<string> = new Set([
+  'module',
+  'deviceId',
+  'untrustedClientReport',
+  'component',
+  'coreId',
+  'coreName',
+  'stage',
+  'errorCode',
+  'retryable',
+  'ruleId',
+  'kind',
+]);
+
+const ALLOWED_SPAN_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
+  'method',
+  'routeTemplate',
+  'status',
+  'coreName',
+  'coreId',
+  'ruleId',
+  'stage',
+  'errorCode',
+  'retryable',
+  'deviceId',
+  'module',
+  'kind',
+]);
+
+// Dedicated DB and Nexus spans are intentionally deferred for v1 (no recursive instrumentation).
 function sanitizeSpanAttributes(raw: Record<string, unknown> | undefined): ObservabilitySpan['attributes'] {
   if (!raw) return undefined;
   const cleaned: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
-    if ((k === 'path' || k === 'route') && typeof v === 'string') {
-      cleaned[k] = sanitizeDiagnosticText(v.split('?')[0], 200);
+    if ((k === 'path' || k === 'route' || k === 'routeTemplate') && typeof v === 'string') {
+      cleaned.routeTemplate = toRouteTemplate(v, 200);
     } else {
       cleaned[k] = v;
     }
   }
-  return sanitizeMetadata(cleaned);
+  return sanitizeMetadata(cleaned, ALLOWED_SPAN_ATTRIBUTE_KEYS);
 }
 
 function randomSpanHex(): string {
@@ -174,9 +218,7 @@ export class ObservabilityService {
 
     const workspaceId = input.workspaceId ?? ctx?.workspaceId;
     const actorUserId = input.actorUserId ?? ctx?.actorUserId;
-    let scope: ObservabilityScope = input.scope ?? ctx?.scope ?? (workspaceId ? 'workspace' : actorUserId ? 'actor' : 'operator');
-    if (scope === 'workspace' && !workspaceId) scope = 'operator';
-    if (scope === 'actor' && !actorUserId) scope = 'operator';
+    const scope = resolveTraceScope(input.scope ?? ctx?.scope, workspaceId, actorUserId);
 
     const extracted = input.error !== undefined ? extractErrorDetails(input.error) : null;
     const occurredAt = input.occurredAt && !Number.isNaN(Date.parse(input.occurredAt))
@@ -205,11 +247,11 @@ export class ObservabilityService {
       ...(actorUserId ? { actorUserId } : {}),
       scope,
       ...(input.method ? { method: input.method.toUpperCase().slice(0, 12) } : {}),
-      ...(input.routeTemplate ? { routeTemplate: sanitizeDiagnosticText(input.routeTemplate, 200) } : {}),
+      ...(input.routeTemplate ? { routeTemplate: toRouteTemplate(input.routeTemplate, 200) } : {}),
       ...(typeof input.status === 'number' ? { status: input.status } : {}),
       ...(typeof input.durationMs === 'number' ? { durationMs: Math.max(0, Math.round(input.durationMs)) } : {}),
       ...(input.coreId ? { coreId: input.coreId.slice(0, 64) } : {}),
-      ...(input.metadata ? { metadata: sanitizeMetadata(input.metadata) } : {}),
+      ...(input.metadata ? { metadata: sanitizeMetadata(input.metadata, ALLOWED_LOG_METADATA_KEYS) } : {}),
       originLabel: input.originLabel ?? 'app',
       ...(input.dedupeKey ? { dedupeKey: input.dedupeKey.slice(0, 200) } : {}),
     };
@@ -334,9 +376,7 @@ export class ObservabilityService {
 
     const workspaceId = input.workspaceId ?? ctx?.workspaceId;
     const actorUserId = input.actorUserId ?? ctx?.actorUserId;
-    let scope: ObservabilityScope = input.scope ?? ctx?.scope ?? (workspaceId ? 'workspace' : actorUserId ? 'actor' : 'operator');
-    if (scope === 'workspace' && !workspaceId) scope = 'operator';
-    if (scope === 'actor' && !actorUserId) scope = 'operator';
+    const scope = resolveTraceScope(input.scope ?? ctx?.scope, workspaceId, actorUserId);
 
     const childTraceparent = `00-${traceId}-${spanId}-01`;
     const childCtx = {
@@ -371,9 +411,7 @@ export class ObservabilityService {
       const latestCtx = getTraceContext() ?? childCtx;
       const finalWorkspaceId = input.workspaceId ?? latestCtx.workspaceId ?? workspaceId;
       const finalActorId = input.actorUserId ?? latestCtx.actorUserId ?? actorUserId;
-      let finalScope = input.scope ?? latestCtx.scope ?? scope;
-      if (finalScope === 'workspace' && !finalWorkspaceId) finalScope = 'operator';
-      if (finalScope === 'actor' && !finalActorId) finalScope = 'operator';
+      const finalScope = resolveTraceScope(input.scope ?? latestCtx.scope ?? scope, finalWorkspaceId, finalActorId);
 
       this.recordSpan(
         {
@@ -410,9 +448,7 @@ export class ObservabilityService {
       Math.random() < this.sampleRate;
     if (!keep) return;
 
-    let finalScope = span.scope;
-    if (finalScope === 'workspace' && !span.workspaceId) finalScope = 'operator';
-    if (finalScope === 'actor' && !span.actorUserId) finalScope = 'operator';
+    const finalScope = resolveTraceScope(span.scope, span.workspaceId, span.actorUserId);
 
     const sanitized: ObservabilitySpan = {
       ...span,

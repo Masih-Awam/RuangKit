@@ -275,7 +275,7 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
         setCoreFetchNote(res.reason || `${target.name}: Core logs unavailable.`);
       } else {
         setCoreFetchNote(
-          `${target.name}: fetched ${res.fetched}, persisted ${res.persisted} (${res.deduplicated} deduplicated, ${res.excluded} excluded).`
+          `${target.name}: fetched ${res.fetched}, queued ${res.queued} (${res.excluded} excluded).`
         );
         await loadData();
       }

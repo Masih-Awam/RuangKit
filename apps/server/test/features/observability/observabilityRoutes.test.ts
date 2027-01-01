@@ -18,6 +18,7 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
   let server: http.Server;
   let baseUrl = '';
   let obsSvc: ObservabilityService;
+  let obsRepo: ObservabilityRepository;
   let mockCoreServer: http.Server;
   let mockCoreClient: RuangKitCoreClient;
   const schemaName = `test_obs_routes_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -37,7 +38,7 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
     db = new PostgresDatabase({ ...config, searchPath: schemaName });
     await db.runMigrations(ALL_MIGRATIONS);
 
-    const obsRepo = new ObservabilityRepository(db);
+    obsRepo = new ObservabilityRepository(db);
     obsSvc = new ObservabilityService({ repo: obsRepo, flushIntervalMs: 60_000 });
 
     const coreApp = express();
@@ -236,8 +237,15 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
       body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
     });
     expect(pullRes.status).toBe(200);
-    const pullJson = (await pullRes.json()) as { available: boolean; fetched: number; queued: number; persisted: number; deduplicated: number };
-    expect(pullJson).toMatchObject({ available: true, fetched: 2, queued: 2, persisted: 2, deduplicated: 0 });
+    const pullJson = (await pullRes.json()) as {
+      available: boolean;
+      fetched: number;
+      queued: number;
+      excluded: number;
+    };
+    expect(pullJson).toMatchObject({ available: true, fetched: 2, queued: 1, excluded: 1 });
+    expect(pullJson).not.toHaveProperty('persisted');
+    expect(pullJson).not.toHaveProperty('deduplicated');
 
     await obsSvc.flush();
 
@@ -266,7 +274,7 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
     expect(coreLogs[0].occurredAt).toBe('2027-01-01T11:50:00.000Z');
     expect(coreLogs[0].message).toContain('Tuya LAN socket reset by peer');
 
-    // Re-pulling the same Core logs deduplicates without re-inserting
+    // Re-pulling the same Core logs deduplicates in DB without exposing global counts
     const rePullRes = await fetch(`${baseUrl}/api/observability/core-logs`, {
       method: 'POST',
       headers: {
@@ -277,9 +285,48 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
       },
       body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
     });
-    const rePullJson = (await rePullRes.json()) as { persisted: number; deduplicated: number };
-    expect(rePullJson.persisted).toBe(0);
-    expect(rePullJson.deduplicated).toBe(2);
+    const rePullJson = (await rePullRes.json()) as { available: boolean; fetched: number; queued: number; excluded: number };
+    expect(rePullJson).toMatchObject({ available: true, fetched: 2, queued: 1, excluded: 1 });
+    expect(rePullJson).not.toHaveProperty('persisted');
+    expect(rePullJson).not.toHaveProperty('deduplicated');
+
+    // Concurrent pulls and DB outage return honest queued/excluded without misclassifying dropped writes
+    const [c1, c2] = await Promise.all([
+      fetch(`${baseUrl}/api/observability/core-logs`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
+      }),
+      fetch(`${baseUrl}/api/observability/core-logs`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
+      }),
+    ]);
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    const c1Json = (await c1.json()) as Record<string, unknown>;
+    expect(c1Json).toMatchObject({ available: true, fetched: 2, queued: 1, excluded: 1 });
+    expect(c1Json).not.toHaveProperty('persisted');
+    expect(c1Json).not.toHaveProperty('deduplicated');
+
+    const origInsert = obsRepo.insertLogBatch.bind(obsRepo);
+    obsRepo.insertLogBatch = async () => {
+      throw new Error('simulated DB outage');
+    };
+    try {
+      const outageRes = await fetch(`${baseUrl}/api/observability/core-logs`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ coreId: 'core-mock-1', limit: 20 }),
+      });
+      expect(outageRes.status).toBe(200);
+      const outageJson = (await outageRes.json()) as Record<string, unknown>;
+      expect(outageJson).toMatchObject({ available: true, fetched: 2, queued: 1, excluded: 1 });
+      expect(outageJson).not.toHaveProperty('deduplicated');
+    } finally {
+      obsRepo.insertLogBatch = origInsert;
+    }
   });
 
   it('hides global queue stats from summary, keeps actor-private spans hidden from collaborators, and masks Core pull errors', async () => {
@@ -321,7 +368,7 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
     });
     expect(ownerTrace.status).toBe(200);
 
-    // Client error route query string is stripped
+    // Client error defaults to actor-private (hidden from collaborator) and strips query strings
     const clientRes = await fetch(`${baseUrl}/api/observability/client-errors`, {
       method: 'POST',
       headers: {
@@ -329,14 +376,57 @@ describe.skipIf(!TEST_DATABASE_URL)('observabilityRoutes integration & isolation
         'x-workspace-id': 'ws-a',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ message: 'route test', route: '/settings?secret=leak_me' }),
+      body: JSON.stringify({ message: 'route test', route: '/settings/devices/bf1234567890abcdef?secret=leak_me' }),
     });
     expect(clientRes.status).toBe(202);
     await obsSvc.flush();
-    const logsRes = await fetch(`${baseUrl}/api/observability/logs?source=browser`, {
+    const ownerLogsRes = await fetch(`${baseUrl}/api/observability/logs?source=browser`, {
       headers: { Authorization: 'Bearer tok-a', 'x-workspace-id': 'ws-a' },
     });
-    const logsText = await logsRes.text();
-    expect(logsText).not.toContain('leak_me');
+    const ownerLogsText = await ownerLogsRes.text();
+    expect(ownerLogsText).not.toContain('leak_me');
+    expect(ownerLogsText).toContain('/settings/devices/:id');
+
+    const collabLogsRes = await fetch(`${baseUrl}/api/observability/logs?source=browser`, {
+      headers: { Authorization: 'Bearer tok-collab', 'x-workspace-id': 'ws-a' },
+    });
+    const collabLogsJson = (await collabLogsRes.json()) as { items: Array<{ message: string }> };
+    expect(collabLogsJson.items.some((i) => i.message.includes('route test'))).toBe(false);
+
+    // Client error with a server-verified workspace traceId attaches to workspace scope
+    const wsTraceTp = createTraceparent();
+    const wsTraceId = wsTraceTp.split('-')[1];
+    obsSvc.recordSpan({
+      spanId: 'wsopspan00000001',
+      traceId: wsTraceId,
+      workspaceId: 'ws-a',
+      actorUserId: 'user-a',
+      scope: 'workspace',
+      kind: 'http',
+      name: 'POST /api/cores/:id/sync',
+      status: 'error',
+      startedAt: new Date().toISOString(),
+      endedAt: new Date().toISOString(),
+      durationMs: 10,
+    });
+    await obsSvc.flush();
+
+    const verifiedClientRes = await fetch(`${baseUrl}/api/observability/client-errors`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer tok-a',
+        'x-workspace-id': 'ws-a',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ message: 'verified workspace ui failure', traceId: wsTraceId }),
+    });
+    expect(verifiedClientRes.status).toBe(202);
+    await obsSvc.flush();
+
+    const collabVerifiedRes = await fetch(`${baseUrl}/api/observability/logs?source=browser`, {
+      headers: { Authorization: 'Bearer tok-collab', 'x-workspace-id': 'ws-a' },
+    });
+    const collabVerifiedJson = (await collabVerifiedRes.json()) as { items: Array<{ message: string }> };
+    expect(collabVerifiedJson.items.some((i) => i.message.includes('verified workspace ui failure'))).toBe(true);
   });
 });

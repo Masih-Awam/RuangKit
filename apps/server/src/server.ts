@@ -25,7 +25,8 @@ import { registerObservabilityRoutes } from './features/observability/observabil
 import { PostgresHistoryRepository } from './infrastructure/PostgresHistoryRepository.ts';
 import { ObservabilityRepository } from './infrastructure/observability/ObservabilityRepository.ts';
 import { ObservabilityService } from './infrastructure/observability/ObservabilityService.ts';
-import { getTraceContext, runWithTraceContext } from './infrastructure/observability/ObservabilityContext.ts';
+import { getTraceContext, resolveTraceScope, runWithTraceContext } from './infrastructure/observability/ObservabilityContext.ts';
+import { toRouteTemplate } from './infrastructure/observability/redaction.ts';
 import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
 import { AppError } from './domain/errors.ts';
 import { CloudMqttManager } from './infrastructure/CloudMqttManager.ts';
@@ -314,14 +315,12 @@ export async function startServer() {
 
           const ctx = getTraceContext();
           const status = res.statusCode >= 500 ? 'error' : 'ok';
-          const routePath = typeof req.route?.path === 'string' ? `${req.baseUrl || ''}${req.route.path}` : reqPath;
+          const rawRoute = typeof req.route?.path === 'string' ? `${req.baseUrl || ''}${req.route.path}` : reqPath;
+          const routeTemplate = toRouteTemplate(rawRoute, 200);
           const durationMs = Math.max(0, Math.round(performance.now() - startPerf));
           const workspaceId = ctx?.workspaceId;
           const actorUserId = ctx?.actorUserId;
-          const scope =
-            ctx?.scope === 'actor'
-              ? (actorUserId ? 'actor' : 'operator')
-              : (workspaceId ? 'workspace' : actorUserId ? 'actor' : 'operator');
+          const scope = resolveTraceScope(ctx?.scope, workspaceId, actorUserId);
 
           observabilityService?.recordSpan({
             spanId,
@@ -332,13 +331,13 @@ export async function startServer() {
             actorUserId,
             scope,
             kind: 'http',
-            name: `${req.method} ${routePath}`,
+            name: `${req.method} ${routeTemplate}`,
             status,
             statusCode: res.statusCode,
             startedAt,
             endedAt: nowIso(),
             durationMs,
-            attributes: { method: req.method, route: routePath, status: res.statusCode },
+            attributes: { method: req.method, routeTemplate, status: res.statusCode },
           });
         });
         next();
@@ -462,11 +461,9 @@ export async function startServer() {
       return;
     }
     const status = err instanceof AppError && err.status >= 500 ? err.status : 500;
-    const routeTemplate = typeof req.route?.path === 'string' ? `${req.baseUrl || ''}${req.route.path}` : req.path;
-    const errScope =
-      ctx?.scope === 'actor'
-        ? (ctx.actorUserId ? 'actor' : 'operator')
-        : (ctx?.workspaceId ? 'workspace' : ctx?.actorUserId ? 'actor' : 'operator');
+    const rawRoute = typeof req.route?.path === 'string' ? `${req.baseUrl || ''}${req.route.path}` : req.path;
+    const routeTemplate = toRouteTemplate(rawRoute || req.originalUrl, 200);
+    const errScope = resolveTraceScope(ctx?.scope, ctx?.workspaceId, ctx?.actorUserId);
     traceLogger.record({
       status,
       traceparent: tp,

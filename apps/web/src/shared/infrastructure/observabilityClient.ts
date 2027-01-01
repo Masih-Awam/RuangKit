@@ -106,8 +106,6 @@ export async function fetchCoreLogsOnDemand(
   fetched: number;
   queued: number;
   excluded: number;
-  persisted: number;
-  deduplicated: number;
   reason?: string;
 }> {
   const res = await fetch('/api/observability/core-logs', {
@@ -120,8 +118,6 @@ export async function fetchCoreLogsOnDemand(
     fetched: number;
     queued: number;
     excluded: number;
-    persisted: number;
-    deduplicated: number;
     reason?: string;
   }>(res);
 }

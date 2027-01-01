@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
-import { extractFullTraceId, nowIso, type ProblemDetail } from '@ruangkit/contracts';
+import { extractFullTraceId, extractSpanId, isValidTraceparent, nowIso, type ProblemDetail } from '@ruangkit/contracts';
 import type { MqttConnectionState, TuyaConnectionState } from '@ruangkit/contracts';
 import { AppError, badGatewayError } from '../../domain/errors.ts';
 import { createPinnedPublicDispatcher } from '../envConfig.ts';
 import { getTraceContext, recordContextSpan } from '../observability/ObservabilityContext.ts';
-import { sanitizeDiagnosticText } from '../observability/redaction.ts';
+import { sanitizeDiagnosticText, toRouteTemplate } from '../observability/redaction.ts';
 
 export const DEFAULT_MQTT_STATUS: MqttConnectionState = {
   status: 'needs_credentials',
@@ -87,18 +87,22 @@ export async function performCoreHttpRequest<T>(opts: {
     const started = Date.now();
     const ctx = getTraceContext();
     const traceId = extractFullTraceId(traceparent) || ctx?.traceId || '';
+    const clientSpanId = crypto.randomBytes(8).toString('hex');
+    const parentSpanId = ctx?.spanId ?? (isValidTraceparent(traceparent) ? extractSpanId(traceparent) : undefined);
+    const clientTraceparent = traceId ? `00-${traceId}-${clientSpanId}-01` : traceparent;
+    const routeTemplate = toRouteTemplate(path, 200);
     const emitCoreSpan = (status: 'ok' | 'error', statusCode?: number, errorType?: string, errorMessage?: string) => {
       if (!traceId || !ctx?.workspaceId) return;
       recordContextSpan({
-        spanId: crypto.randomBytes(8).toString('hex'),
-        parentSpanId: ctx.spanId,
+        spanId: clientSpanId,
+        ...(parentSpanId ? { parentSpanId } : {}),
         traceId,
-        traceparent,
+        traceparent: clientTraceparent,
         workspaceId: ctx.workspaceId,
         actorUserId: ctx.actorUserId,
         scope: ctx.scope,
         kind: 'core_http',
-        name: `core ${method} ${path.split('?')[0]}`,
+        name: `core ${method} ${routeTemplate}`,
         status,
         ...(statusCode !== undefined ? { statusCode } : {}),
         startedAt,
@@ -106,20 +110,21 @@ export async function performCoreHttpRequest<T>(opts: {
         durationMs: Math.max(0, Date.now() - started),
         ...(errorType ? { errorType: sanitizeDiagnosticText(errorType, 120) } : {}),
         ...(errorMessage ? { errorMessage: sanitizeDiagnosticText(errorMessage, 300) } : {}),
-        attributes: { coreName: sanitizeDiagnosticText(name, 80), method, path: sanitizeDiagnosticText(path.split('?')[0], 200) },
+        attributes: { coreName: sanitizeDiagnosticText(name, 80), method, routeTemplate },
         isRemoteObserved: true,
       });
     };
     let res: Response;
-    const dispatcher = allowLoopbackForTest
-      ? undefined
-      : await createPinnedPublicDispatcher(new URL(baseUrl).hostname);
+    let dispatcher: Awaited<ReturnType<typeof createPinnedPublicDispatcher>> | undefined;
     try {
+      dispatcher = allowLoopbackForTest
+        ? undefined
+        : await createPinnedPublicDispatcher(new URL(baseUrl).hostname);
       const init = {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
-          traceparent,
+          traceparent: clientTraceparent,
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -137,7 +142,15 @@ export async function performCoreHttpRequest<T>(opts: {
     const latencyMs = Date.now() - started;
 
     let text: string;
-    try { text = await res.text(); } finally { await dispatcher?.close().catch(() => {}); }
+    try {
+      text = await res.text();
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      emitCoreSpan('error', res.status, 'CoreHttpBodyError', rawMsg.slice(0, 300));
+      throw new CoreHttpTransportError(`Core "${name}" response body error on ${path}: ${rawMsg}`);
+    } finally {
+      await dispatcher?.close().catch(() => {});
+    }
     let parsed: unknown = {};
     if (text) {
       try {

@@ -35,3 +35,18 @@ export function updateTraceContext(patch: Partial<ObservabilityTraceContext>): v
   if (!current) return;
   Object.assign(current, patch);
 }
+
+/**
+ * Resolve effective observability scope fail-closed without widening explicit
+ * `operator` or `actor` scopes even when `workspaceId` is present.
+ */
+export function resolveTraceScope(
+  explicitScope: ObservabilityScope | undefined,
+  workspaceId: string | undefined,
+  actorUserId: string | undefined
+): ObservabilityScope {
+  if (explicitScope === 'operator') return 'operator';
+  if (explicitScope === 'actor') return actorUserId ? 'actor' : 'operator';
+  if (explicitScope === 'workspace') return workspaceId ? 'workspace' : 'operator';
+  return workspaceId ? 'workspace' : actorUserId ? 'actor' : 'operator';
+}

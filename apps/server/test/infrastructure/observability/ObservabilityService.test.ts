@@ -203,8 +203,8 @@ describe('ObservabilityService', () => {
     expect(insertedSpans).toHaveLength(2);
     const errSpan = insertedSpans[0] as { errorMessage: string; attributes: Record<string, unknown> };
     expect(errSpan.errorMessage).not.toContain('my-secret-bearer-tok');
-    expect(errSpan.attributes.path).toBe('/api/v1/state');
-    expect(errSpan.attributes.authorization).toBe('[REDACTED]');
+    expect(errSpan.attributes.routeTemplate).toBe('/api/v1/state');
+    expect(errSpan.attributes.authorization).toBeUndefined();
   });
 
   it('excludes routine Core telemetry, expired/future timestamps, rate-limits failure storms, and hashes dedupeKey', async () => {
@@ -271,5 +271,201 @@ describe('ObservabilityService', () => {
     await svc.flush();
     await svc.close();
     expect(insertedLogs.length).toBeLessThanOrEqual(10);
+  });
+
+  it('excludes Core mqtt/zigbee packet info logs, redacts raw payloads on failures, and enforces metadata allowlist + route templates', async () => {
+    const { repo, insertedLogs, insertedSpans } = createMockRepo();
+    const svc = new ObservabilityService({ repo, flushIntervalMs: 60_000 });
+    const now = new Date().toISOString();
+
+    // Routine Core mqtt/zigbee packet info logs from ruangkit-core insert_core_log are excluded
+    expect(
+      svc.ingestCoreLogDetailed('ws-1', 'c1', {
+        id: 'm1',
+        coreId: 'c1',
+        timestamp: now,
+        level: 'info',
+        module: 'mqtt',
+        message: 'topic=zigbee2mqtt/plug1 payloadBytes=48',
+        traceparent: '',
+      }).status
+    ).toBe('excluded');
+    expect(
+      svc.ingestCoreLogDetailed('ws-1', 'c1', {
+        id: 'z1',
+        coreId: 'c1',
+        timestamp: now,
+        level: 'info',
+        module: 'zigbee',
+        message: 'topic=zigbee2mqtt/sensor1 payloadBytes=32',
+        traceparent: '',
+      }).status
+    ).toBe('excluded');
+
+    // Core failure from mqtt/tuya_local is kept, with raw dps/payload/readings redacted
+    const failRes = svc.ingestCoreLogDetailed('ws-1', 'c1', {
+      id: 'f1',
+      coreId: 'c1',
+      timestamp: now,
+      level: 'error',
+      module: 'tuya_local',
+      message: 'code=timeout stage=dps message=failed dps={"1":true,"20":220} payload={"secret":"abc"}',
+      traceparent: '',
+    });
+    expect(failRes.status).toBe('queued');
+    expect(failRes.event?.message).not.toContain('"20":220');
+    expect(failRes.event?.message).not.toContain('"secret":"abc"');
+    expect(failRes.event?.message).toContain('[REDACTED]');
+
+    // Central logEvent & recordSpan strip arbitrary/sensitive metadata keys and normalize dynamic paths
+    const ev = svc.logEvent({
+      severity: 'error',
+      source: 'http',
+      eventName: 'http.error',
+      message: 'Route failed',
+      workspaceId: 'ws-1',
+      routeTemplate: '/api/devices/bf1234567890abcdef/command?token=secret123',
+      metadata: {
+        errorCode: 'E_UPSTREAM',
+        arbitrarySecret: 'should-be-stripped',
+        password: 'nope',
+        rawBody: '{"pin":"1234"}',
+      },
+      emitStdout: false,
+    });
+    expect(ev.routeTemplate).toBe('/api/devices/:id/command');
+    expect(ev.metadata).toEqual({ errorCode: 'E_UPSTREAM' });
+
+    const tp = '00-0123456789abcdef0123456789abcdef-1111111111111111-01';
+    svc.recordSpan({
+      spanId: '2222222222222222',
+      traceId: '0123456789abcdef0123456789abcdef',
+      traceparent: tp,
+      workspaceId: 'ws-1',
+      scope: 'workspace',
+      kind: 'http',
+      name: 'GET /api/cores/550e8400-e29b-41d4-a716-446655440000/state',
+      status: 'ok',
+      startedAt: now,
+      endedAt: now,
+      durationMs: 5,
+      attributes: {
+        method: 'GET',
+        path: '/api/cores/550e8400-e29b-41d4-a716-446655440000/state',
+        arbitraryField: 'drop-me',
+        token: 'drop-me-too',
+      },
+    });
+
+    await svc.flush();
+    await svc.close();
+    expect(insertedLogs.length).toBeGreaterThanOrEqual(2);
+    expect(insertedSpans).toHaveLength(1);
+    expect((insertedSpans[0] as { attributes: Record<string, unknown> }).attributes).toEqual({
+      method: 'GET',
+      routeTemplate: '/api/cores/:id/state',
+    });
+  });
+
+  it('preserves explicit operator and actor scope even when workspaceId is present and fails closed', async () => {
+    const { resolveTraceScope } = await import('../../../src/infrastructure/observability/ObservabilityContext.ts');
+    expect(resolveTraceScope('operator', 'ws-1', 'user-1')).toBe('operator');
+    expect(resolveTraceScope('actor', 'ws-1', 'user-1')).toBe('actor');
+    expect(resolveTraceScope('actor', 'ws-1', undefined)).toBe('operator');
+    expect(resolveTraceScope('workspace', undefined, 'user-1')).toBe('operator');
+    expect(resolveTraceScope('workspace', 'ws-1', 'user-1')).toBe('workspace');
+    expect(resolveTraceScope(undefined, 'ws-1', 'user-1')).toBe('workspace');
+    expect(resolveTraceScope(undefined, undefined, 'user-1')).toBe('actor');
+  });
+
+  it('propagates matching client span traceparent in performCoreHttpRequest and captures response-body failures', async () => {
+    const { repo, insertedSpans } = createMockRepo();
+    const svc = new ObservabilityService({ repo, flushIntervalMs: 60_000 });
+    const { performCoreHttpRequest } = await import('../../../src/infrastructure/coreClient/http.ts');
+    const { runWithTraceContext } = await import('../../../src/infrastructure/observability/ObservabilityContext.ts');
+
+    const traceId = 'abcdefabcdefabcdefabcdefabcdefab';
+    const appSpanId = '1111222233334444';
+    const appTp = `00-${traceId}-${appSpanId}-01`;
+
+    const seenHeaders: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const hdrs = init?.headers as Record<string, string> | undefined;
+      if (hdrs?.traceparent) seenHeaders.push(hdrs.traceparent);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      await runWithTraceContext(
+        { traceId, traceparent: appTp, spanId: appSpanId, workspaceId: 'ws-1', actorUserId: 'u-1', scope: 'workspace' },
+        async () => {
+          await performCoreHttpRequest({
+            baseUrl: 'http://127.0.0.1:41999',
+            token: 'core-tok',
+            name: 'Core1',
+            allowLoopbackForTest: true,
+            method: 'GET',
+            path: '/api/v1/tuya/local/devices/bf1234567890abcdef/dps',
+            traceparent: appTp,
+            timeoutMs: 2000,
+          });
+        }
+      );
+
+      // Response-body read failure is captured as core_http error span
+      globalThis.fetch = (async () =>
+        ({
+          ok: true,
+          status: 200,
+          text: async () => {
+            throw new Error('stream aborted');
+          },
+        }) as unknown as Response) as typeof fetch;
+
+      await expect(
+        runWithTraceContext(
+          { traceId, traceparent: appTp, spanId: appSpanId, workspaceId: 'ws-1', actorUserId: 'u-1', scope: 'workspace' },
+          async () => {
+            await performCoreHttpRequest({
+              baseUrl: 'http://127.0.0.1:41999',
+              token: 'core-tok',
+              name: 'Core1',
+              allowLoopbackForTest: true,
+              method: 'GET',
+              path: '/api/v1/state',
+              traceparent: appTp,
+              timeoutMs: 2000,
+            });
+          }
+        )
+      ).rejects.toThrow('response body error');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    await svc.flush();
+    await svc.close();
+
+    expect(seenHeaders).toHaveLength(1);
+    expect(insertedSpans).toHaveLength(2);
+    const okSpan = insertedSpans[0] as {
+      spanId: string;
+      parentSpanId?: string;
+      traceparent?: string;
+      name: string;
+      attributes?: Record<string, unknown>;
+    };
+    expect(okSpan.parentSpanId).toBe(appSpanId);
+    expect(okSpan.spanId).not.toBe(appSpanId);
+    expect(okSpan.traceparent).toBe(seenHeaders[0]);
+    expect(okSpan.traceparent).toBe(`00-${traceId}-${okSpan.spanId}-01`);
+    expect(okSpan.name).toBe('core GET /api/v1/tuya/local/devices/:id/dps');
+    expect(okSpan.attributes?.routeTemplate).toBe('/api/v1/tuya/local/devices/:id/dps');
+
+    const bodyErrSpan = insertedSpans[1] as { status: string; errorType?: string; errorMessage?: string };
+    expect(bodyErrSpan.status).toBe('error');
+    expect(bodyErrSpan.errorType).toBe('CoreHttpBodyError');
+    expect(bodyErrSpan.errorMessage).toContain('stream aborted');
   });
 });

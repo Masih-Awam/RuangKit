@@ -20,10 +20,36 @@ export function sanitizeDiagnosticText(raw: string, maxChars = MAX_DIAGNOSTIC_ME
     .replace(/rksec:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+/g, 'rksec:v1:[REDACTED]')
     .replace(/([?&][^=&\s]+=)([^&\s]+)/g, '$1[REDACTED]')
     .replace(
+      /(["']?(?:dps_?json|dps|payload|payload_?text|raw_?payload|readings|sensor_?readings)["']?\s*[:=]\s*)(?:\{[^}]{0,1000}\}|\[[^\]]{0,1000}\]|"[^"]*"|'[^']*'|[^\s,}]+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
       /(["']?(?:password|client_?secret|local_?key|secret|token|access_?token|refresh_?token|authorization|cookie|raw_?code|device_?code|private_?key|api_?key|core_?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi,
       '$1[REDACTED]'
     );
   return redacted.length > maxChars ? `${redacted.slice(0, maxChars)}…` : redacted;
+}
+
+/**
+ * Normalize a raw URL path into a low-cardinality route template by replacing
+ * dynamic ID segments (UUIDs, long hex/alphanumeric IDs, numeric IDs) with `:id`.
+ */
+export function toRouteTemplate(rawPath: string, maxChars = 200): string {
+  const pathOnly = rawPath.split('?')[0].trim();
+  if (!pathOnly) return '/';
+  const normalized = pathOnly
+    .split('/')
+    .map((seg) => {
+      if (!seg || seg.startsWith(':')) return seg;
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seg)) return ':id';
+      if (/^[0-9a-f]{8,}$/i.test(seg)) return ':id';
+      if (/^\d+$/.test(seg)) return ':id';
+      if (/^(?:bf[0-9a-f]{8,}|(?:vdevo|dev|ws|usr|core|rule|scene)[-_0-9][a-zA-Z0-9_-]{2,})$/i.test(seg)) return ':id';
+      if (seg.length >= 16 && /[0-9]/.test(seg) && /^[a-zA-Z0-9_-]+$/.test(seg)) return ':id';
+      return seg;
+    })
+    .join('/');
+  return sanitizeDiagnosticText(normalized || '/', maxChars);
 }
 
 export function sanitizeMetadata(

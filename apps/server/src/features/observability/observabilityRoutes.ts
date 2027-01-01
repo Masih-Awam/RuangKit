@@ -14,7 +14,7 @@ import type { RuangKitCoreRegistry } from '../../infrastructure/RuangKitCoreRegi
 import type { ObservabilityRepository } from '../../infrastructure/observability/ObservabilityRepository.ts';
 import type { ObservabilityService } from '../../infrastructure/observability/ObservabilityService.ts';
 import { updateTraceContext } from '../../infrastructure/observability/ObservabilityContext.ts';
-import { sanitizeDiagnosticText } from '../../infrastructure/observability/redaction.ts';
+import { toRouteTemplate } from '../../infrastructure/observability/redaction.ts';
 
 export interface ObservabilityRouteDeps {
   authenticateBearer: (token?: string) => Promise<AuthUser | null>;
@@ -196,6 +196,25 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
           ? body.traceId.trim().toLowerCase()
           : undefined;
 
+      // Default untrusted browser diagnostics to actor-private unless a server-verified
+      // workspace operation already established trace scope in this workspace.
+      let verifiedWorkspaceTrace = false;
+      if (traceId && typeof deps.observabilityRepo.getTraceDetail === 'function') {
+        try {
+          const detail = await deps.observabilityRepo.getTraceDetail(access, traceId);
+          verifiedWorkspaceTrace =
+            detail.spans.some((s) => s.scope === 'workspace' && s.workspaceId === access.workspaceId) ||
+            detail.logs.some(
+              (l) => l.scope === 'workspace' && l.workspaceId === access.workspaceId && l.originLabel !== 'browser_untrusted'
+            );
+        } catch {
+          verifiedWorkspaceTrace = false;
+        }
+      }
+      if (!verifiedWorkspaceTrace) {
+        updateTraceContext({ scope: 'actor', workspaceId: undefined, actorUserId: access.userId });
+      }
+
       const err = new Error(rawMessage.slice(0, 500));
       err.name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'ClientError';
       if (typeof body.stack === 'string' && body.stack.trim()) {
@@ -209,11 +228,11 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
         message: rawMessage.slice(0, 500),
         error: err,
         traceId,
-        workspaceId: access.workspaceId,
+        workspaceId: verifiedWorkspaceTrace ? access.workspaceId : undefined,
         actorUserId: access.userId,
-        scope: 'workspace',
+        scope: verifiedWorkspaceTrace ? 'workspace' : 'actor',
         originLabel: 'browser_untrusted',
-        routeTemplate: typeof body.route === 'string' ? sanitizeDiagnosticText(body.route.split('?')[0], 120) : undefined,
+        routeTemplate: typeof body.route === 'string' ? toRouteTemplate(body.route, 120) : undefined,
         metadata: {
           untrustedClientReport: true,
           ...(typeof body.component === 'string' && body.component.trim()
@@ -251,7 +270,7 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
       }
       const client = deps.coreRegistry.getClient(coreId);
       if (!client) {
-        res.json({ available: false, reason: 'Core client is not connected.', fetched: 0, ingested: 0 });
+        res.json({ available: false, reason: 'Core client is not connected.', fetched: 0, queued: 0, excluded: 0 });
         return;
       }
 
@@ -290,16 +309,13 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
             excluded += 1;
           }
         }
-        const { persistedLogs } = await deps.observabilityService.flush();
-        const deduplicated = Math.max(0, queued - persistedLogs);
+        await deps.observabilityService.flush();
         res.json({
           available: true,
           coreId,
           fetched: logs.length,
           queued,
           excluded,
-          persisted: persistedLogs,
-          deduplicated,
         });
       } catch (coreErr) {
         deps.observabilityService.logEvent({
@@ -320,8 +336,6 @@ export function registerObservabilityRoutes(app: Express, deps: ObservabilityRou
           fetched: 0,
           queued: 0,
           excluded: 0,
-          persisted: 0,
-          deduplicated: 0,
           reason: 'Core logs unavailable. Check trace details for sanitized diagnostics.',
         });
       }
