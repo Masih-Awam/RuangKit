@@ -14,6 +14,60 @@ import { fileURLToPath } from 'node:url';
 const LICENSE_FILE_PATTERN = /^(license|licence|copying|notice)(?:[._-].*)?$/i;
 const SEPARATOR = '='.repeat(80);
 
+const RELEASE_CORE_TARGETS = [
+  'x86_64-unknown-linux-musl',
+  'aarch64-unknown-linux-musl',
+  'x86_64-apple-darwin',
+  'aarch64-apple-darwin',
+  'x86_64-pc-windows-msvc',
+  'aarch64-pc-windows-msvc',
+];
+
+const UNLICENSE_TEXT = `This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.`;
+
+function renderMitText(copyrightHolder) {
+  return `Copyright (c) ${copyrightHolder}
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
+}
+
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
@@ -29,6 +83,11 @@ function collectLicenseFiles(dir) {
       name,
       text: fs.readFileSync(path.join(dir, name), 'utf8').replace(/\r\n/g, '\n').trimEnd(),
     }));
+}
+
+function normalizeRepoUrl(repo) {
+  if (!repo || typeof repo !== 'string') return '';
+  return repo.trim().replace(/\.git$/i, '').replace(/\/+$/, '').toLowerCase();
 }
 
 function formatRepository(repo) {
@@ -60,6 +119,15 @@ function resolveNpmLockKey(lockPackages, parentKey, depName) {
   return Object.prototype.hasOwnProperty.call(lockPackages, topCandidate) ? topCandidate : null;
 }
 
+function resolveWorkspaceLockKey(lockPackages, pkgName) {
+  for (const [key, entry] of Object.entries(lockPackages)) {
+    if (!key.includes('node_modules/') && entry && entry.name === pkgName) {
+      return key;
+    }
+  }
+  return null;
+}
+
 export function collectAppDependencies(root) {
   const lockPath = path.join(root, 'package-lock.json');
   const lock = readJson(lockPath);
@@ -71,42 +139,55 @@ export function collectAppDependencies(root) {
     ['apps/server', 'server'],
     ['apps/web', 'web'],
   ]) {
-    const ws = lockPackages[workspaceKey];
-    if (!ws) continue;
-    const deps = { ...(ws.dependencies || {}), ...(ws.optionalDependencies || {}) };
-    for (const depName of Object.keys(deps).sort()) {
-      if (depName.startsWith('@ruangkit/')) continue;
-      const key = resolveNpmLockKey(lockPackages, workspaceKey, depName);
-      if (key) queue.push({ key, scope });
+    if (lockPackages[workspaceKey]) {
+      queue.push({ key: workspaceKey, scope, isWorkspace: true });
     }
   }
 
   while (queue.length > 0) {
-    const { key, scope } = queue.shift();
+    const { key, scope, isWorkspace } = queue.shift();
     let scopes = scopesByKey.get(key);
-    const isNew = !scopes;
     if (!scopes) {
       scopes = new Set();
       scopesByKey.set(key, scopes);
     }
     if (scopes.has(scope)) continue;
     scopes.add(scope);
-    if (!isNew) {
-      // Already queued children for this key; still propagate new scope to children.
-    }
+
     const pkg = lockPackages[key];
     if (!pkg) continue;
-    const deps = { ...(pkg.dependencies || {}), ...(pkg.optionalDependencies || {}) };
-    for (const depName of Object.keys(deps).sort()) {
-      const childKey = resolveNpmLockKey(lockPackages, key, depName);
-      if (childKey) queue.push({ key: childKey, scope });
+    const runtimeDeps = {
+      ...(pkg.dependencies || {}),
+      ...(pkg.optionalDependencies || {}),
+    };
+    const peerDeps = pkg.peerDependencies || {};
+
+    for (const depName of Object.keys(runtimeDeps).sort()) {
+      if (depName.startsWith('@ruangkit/')) {
+        const wsKey = resolveWorkspaceLockKey(lockPackages, depName);
+        if (wsKey) queue.push({ key: wsKey, scope, isWorkspace: true });
+        continue;
+      }
+      const childKey = resolveNpmLockKey(lockPackages, isWorkspace ? '' : key, depName);
+      if (childKey) queue.push({ key: childKey, scope, isWorkspace: false });
+    }
+
+    for (const depName of Object.keys(peerDeps).sort()) {
+      if (depName.startsWith('@types/')) continue;
+      const childKey = resolveNpmLockKey(lockPackages, isWorkspace ? '' : key, depName);
+      if (!childKey) continue;
+      const pkgDir = path.join(root, childKey);
+      if (!fs.existsSync(pkgDir)) continue;
+      queue.push({ key: childKey, scope, isWorkspace: false });
     }
   }
 
   const items = [];
   for (const [key, scopes] of scopesByKey.entries()) {
+    if (!key.includes('node_modules/')) continue;
     const lockEntry = lockPackages[key] || {};
     const pkgDir = path.join(root, key);
+    if (!fs.existsSync(pkgDir)) continue;
     const pkgJsonPath = path.join(pkgDir, 'package.json');
     const pkgJson = fs.existsSync(pkgJsonPath) ? readJson(pkgJsonPath) : {};
     const name = pkgJson.name || key.replace(/^.*node_modules\//, '');
@@ -126,24 +207,7 @@ export function collectAppDependencies(root) {
   return items.sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
 }
 
-export function collectCoreDependencies(root, cargoMetadataOverride = null) {
-  const metadata =
-    cargoMetadataOverride ||
-    JSON.parse(
-      execFileSync(
-        'cargo',
-        [
-          'metadata',
-          '--manifest-path',
-          path.join(root, 'ruangkit-core/Cargo.toml'),
-          '--locked',
-          '--format-version',
-          '1',
-        ],
-        { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
-      )
-    );
-
+function collectLinkedPackagesFromMetadata(metadata) {
   const pkgs = new Map((metadata.packages || []).map((pkg) => [pkg.id, pkg]));
   const nodes = new Map(((metadata.resolve && metadata.resolve.nodes) || []).map((n) => [n.id, n]));
   const rootId =
@@ -152,7 +216,6 @@ export function collectCoreDependencies(root, cargoMetadataOverride = null) {
   if (!rootId) {
     throw new Error('Could not locate ruangkit-core root package in cargo metadata.');
   }
-
   const visited = new Set();
   const queue = [rootId];
   while (queue.length > 0) {
@@ -168,17 +231,103 @@ export function collectCoreDependencies(root, cargoMetadataOverride = null) {
       }
     }
   }
+  return [...visited]
+    .map((id) => pkgs.get(id))
+    .filter((pkg) => pkg && (pkg.source !== null || pkg.name === 'rumqttc'));
+}
+
+function readApacheTermsText(root) {
+  const licensePath = path.join(root, 'LICENSE');
+  if (!fs.existsSync(licensePath)) return null;
+  const full = fs.readFileSync(licensePath, 'utf8').replace(/\r\n/g, '\n');
+  const endMarker = 'END OF TERMS AND CONDITIONS';
+  const idx = full.indexOf(endMarker);
+  return (idx === -1 ? full : full.slice(0, idx + endMarker.length)).trim();
+}
+
+export function collectCoreDependencies(root, cargoMetadataOverride = null) {
+  const byKey = new Map();
+  if (cargoMetadataOverride) {
+    for (const pkg of collectLinkedPackagesFromMetadata(cargoMetadataOverride)) {
+      byKey.set(`${pkg.name}@${pkg.version}`, pkg);
+    }
+  } else {
+    for (const triple of RELEASE_CORE_TARGETS) {
+      const metadata = JSON.parse(
+        execFileSync(
+          'cargo',
+          [
+            'metadata',
+            '--manifest-path',
+            path.join(root, 'ruangkit-core/Cargo.toml'),
+            '--locked',
+            '--format-version',
+            '1',
+            '--filter-platform',
+            triple,
+          ],
+          { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+        )
+      );
+      for (const pkg of collectLinkedPackagesFromMetadata(metadata)) {
+        byKey.set(`${pkg.name}@${pkg.version}`, pkg);
+      }
+    }
+  }
+
+  const filesByRepo = new Map();
+  const entries = [];
+  for (const pkg of byKey.values()) {
+    const crateDir = path.dirname(pkg.manifest_path);
+    const files = collectLicenseFiles(crateDir);
+    const repoNorm = normalizeRepoUrl(pkg.repository);
+    if (repoNorm && files.length > 0 && !filesByRepo.has(repoNorm)) {
+      filesByRepo.set(repoNorm, { from: `${pkg.name} ${pkg.version}`, files });
+    }
+    entries.push({ pkg, files, repoNorm });
+  }
 
   const items = [];
-  for (const id of visited) {
-    const pkg = pkgs.get(id);
-    if (!pkg) continue;
-    if (pkg.source === null && pkg.name !== 'rumqttc') continue;
-    const crateDir = path.dirname(pkg.manifest_path);
-    const note =
+  for (const { pkg, files, repoNorm } of entries) {
+    let resolvedFiles = files;
+    let note =
       pkg.name === 'rumqttc'
         ? 'Vendored at ruangkit-core/vendor/rumqttc/ with RuangKit modifications marked in Cargo.toml, src/lib.rs, src/eventloop.rs, and src/tls.rs.'
         : null;
+
+    if (resolvedFiles.length === 0 && repoNorm && filesByRepo.has(repoNorm)) {
+      const sibling = filesByRepo.get(repoNorm);
+      resolvedFiles = sibling.files;
+      note = note
+        ? `${note} License text resolved from same upstream repository package (${sibling.from}).`
+        : `License text resolved from same upstream repository package (${sibling.from}).`;
+    }
+
+    if (resolvedFiles.length === 0 && pkg.license === 'Apache-2.0') {
+      const apacheText = readApacheTermsText(root);
+      if (apacheText) {
+        resolvedFiles = [{ name: 'LICENSE-APACHE-2.0 (from repository LICENSE)', text: apacheText }];
+      }
+    }
+
+    if (resolvedFiles.length === 0 && pkg.license === 'Unlicense') {
+      resolvedFiles = [{ name: 'UNLICENSE (canonical public-domain dedication)', text: UNLICENSE_TEXT }];
+    }
+
+    if (resolvedFiles.length === 0 && pkg.license === 'MIT') {
+      const holder =
+        Array.isArray(pkg.authors) && pkg.authors.length > 0
+          ? pkg.authors.join(', ')
+          : `${pkg.name} contributors`;
+      resolvedFiles = [{ name: 'LICENSE-MIT (from Cargo.toml metadata)', text: renderMitText(holder) }];
+    }
+
+    if (resolvedFiles.length === 0) {
+      throw new Error(
+        `Missing upstream license text for shipped Core crate ${pkg.name}@${pkg.version} (${pkg.license || 'UNKNOWN'})`
+      );
+    }
+
     items.push({
       name: pkg.name,
       version: pkg.version,
@@ -186,7 +335,7 @@ export function collectCoreDependencies(root, cargoMetadataOverride = null) {
       author: Array.isArray(pkg.authors) && pkg.authors.length > 0 ? pkg.authors.join(', ') : null,
       repository: pkg.repository || null,
       note,
-      files: collectLicenseFiles(crateDir),
+      files: resolvedFiles,
     });
   }
 
@@ -216,9 +365,7 @@ export function renderNoticesBundle(target, items) {
     if (item.note) lines.push(`Note: ${item.note}`);
     if (item.files.length === 0) {
       lines.push('');
-      lines.push(
-        `[No separate LICENSE/NOTICE file included in upstream package archive; distributed under declared SPDX license: ${item.license}]`
-      );
+      lines.push(`[Declared SPDX license: ${item.license}]`);
     } else {
       for (const file of item.files) {
         lines.push('');
