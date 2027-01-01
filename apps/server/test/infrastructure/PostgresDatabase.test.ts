@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresDatabase, type SqlMigration } from '../../src/infrastructure/PostgresDatabase.js';
-import { redactDatabaseUrl, resolvePostgresConfig } from '../../src/infrastructure/PostgresConfig.js';
-import { ALL_MIGRATIONS } from '../../src/infrastructure/migrations/index.js';
+import { PostgresDatabase, type SqlMigration } from '../../src/infrastructure/PostgresDatabase.ts';
+import { redactDatabaseUrl, resolvePostgresConfig } from '../../src/infrastructure/PostgresConfig.ts';
+import { ALL_MIGRATIONS } from '../../src/infrastructure/migrations/index.ts';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
 

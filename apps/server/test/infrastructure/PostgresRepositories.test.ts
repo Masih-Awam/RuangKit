@@ -1,17 +1,17 @@
 import crypto from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PostgresDatabase } from '../../src/infrastructure/PostgresDatabase.js';
-import { resolvePostgresConfig } from '../../src/infrastructure/PostgresConfig.js';
-import { ALL_MIGRATIONS } from '../../src/infrastructure/migrations/index.js';
+import { PostgresDatabase } from '../../src/infrastructure/PostgresDatabase.ts';
+import { resolvePostgresConfig } from '../../src/infrastructure/PostgresConfig.ts';
+import { ALL_MIGRATIONS } from '../../src/infrastructure/migrations/index.ts';
 import {
   PostgresCloudMqttRepository,
   PostgresCoreRepository,
   PostgresSessionRepository,
   PostgresUserRepository,
   PostgresWorkspaceRepository,
-} from '../../src/infrastructure/PostgresRepositories.js';
-import { SecretStore } from '../../src/infrastructure/SecretStore.js';
-import { createInitialAppState } from '../../src/domain/workspaceFactory.js';
+} from '../../src/infrastructure/PostgresRepositories.ts';
+import { SecretStore } from '../../src/infrastructure/SecretStore.ts';
+import { createInitialAppState } from '../../src/domain/workspaceFactory.ts';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
 

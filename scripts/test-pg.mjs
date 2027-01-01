@@ -31,7 +31,10 @@ try {
       '-p', `127.0.0.1:${PORT}:5432`,
       IMAGE,
     ]);
-    if (start.status !== 0) process.exit(start.status ?? 1);
+    if (start.status !== 0) {
+      process.exitCode = start.status ?? 1;
+      return;
+    }
 
     let ready = false;
     for (let i = 0; i < 30; i++) {
@@ -44,7 +47,8 @@ try {
     }
     if (!ready) {
       console.error('[test:pg] PostgreSQL failed to become ready in time.');
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
   }
 

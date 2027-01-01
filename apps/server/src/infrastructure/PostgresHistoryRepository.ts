@@ -1,4 +1,4 @@
-import type { PostgresDatabase } from './PostgresDatabase.js';
+import type { PostgresDatabase } from './PostgresDatabase.ts';
 
 export interface DashboardHistorySource {
   sourceKey: string;

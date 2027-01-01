@@ -1,5 +1,5 @@
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
-import { redactDatabaseUrl, type PostgresPoolConfig } from './PostgresConfig.js';
+import { redactDatabaseUrl, type PostgresPoolConfig } from './PostgresConfig.ts';
 
 export interface SqlMigration {
   version: number;
