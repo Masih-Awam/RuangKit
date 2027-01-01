@@ -1,4 +1,4 @@
-name: Publish Candidate/Release Container Images
+name: Publish Candidate/Release App Image (ruangkit-server)
 
 on:
   workflow_dispatch:
@@ -9,11 +9,11 @@ on:
         default: dev
         type: string
       version_tag:
-        description: Immutable version tag (e.g. v1.2.3-rc.1 or v1.2.3)
+        description: Immutable App version tag (e.g. v1.2.3-rc.1 or v1.2.3)
         required: true
         type: string
       publish_ghcr:
-        description: Push images to GHCR (false = build & verify only)
+        description: Push ruangkit-server image to GHCR (false = build & verify only)
         required: true
         default: false
         type: boolean
@@ -73,19 +73,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Refuse to overwrite existing immutable version tag
+      - name: Verify immutable tag does not already exist in GHCR (fail closed on auth/network errors)
         if: ${{ inputs.publish_ghcr }}
         env:
           VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          for pkg in ruangkit-server ruangkit-core ruangkit-mosquitto ruangkit-zigbee2mqtt; do
-            if docker buildx imagetools inspect "ghcr.io/${OWNER}/${pkg}:${VERSION_TAG}" >/dev/null 2>&1; then
-              echo "Refusing to overwrite existing immutable tag ghcr.io/${OWNER}/${pkg}:${VERSION_TAG}" >&2
-              exit 1
-            fi
-          done
+          TARGET_REF="ghcr.io/${OWNER}/ruangkit-server:${VERSION_TAG}"
+          set +e
+          INSPECT_OUT="$(docker buildx imagetools inspect "$TARGET_REF" 2>&1)"
+          INSPECT_RC=$?
+          set -e
+          if [ "$INSPECT_RC" -eq 0 ]; then
+            echo "Refusing to overwrite existing immutable tag ${TARGET_REF}" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$INSPECT_OUT" | grep -Eqi '(not found|manifest unknown)'; then
+            echo "Unable to verify GHCR tag absence for ${TARGET_REF} (failing closed): ${INSPECT_OUT}" >&2
+            exit 1
+          fi
 
       - name: Build and optionally push ruangkit-server image
         id: build-server
@@ -103,62 +110,15 @@ jobs:
             org.opencontainers.image.version=${{ steps.meta.outputs.version_tag }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      - name: Build and optionally push ruangkit-core image
-        id: build-core
-        uses: docker/build-push-action@v6
-        with:
-          context: ./ruangkit-core
-          file: ./ruangkit-core/Dockerfile
-          target: runtime
-          platforms: linux/amd64,linux/arm64
-          push: ${{ inputs.publish_ghcr }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/ruangkit-core:${{ steps.meta.outputs.version_tag }}
-            ghcr.io/${{ github.repository_owner }}/ruangkit-core:sha-${{ steps.meta.outputs.sha }}
-          labels: |
-            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
-            org.opencontainers.image.version=${{ steps.meta.outputs.version_tag }}
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-
-      - name: Build and optionally push ruangkit-mosquitto image
-        id: build-mosquitto
-        uses: docker/build-push-action@v6
-        with:
-          context: ./ruangkit-core
-          file: ./ruangkit-core/Dockerfile
-          target: mosquitto
-          platforms: linux/amd64,linux/arm64
-          push: ${{ inputs.publish_ghcr }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/ruangkit-mosquitto:${{ steps.meta.outputs.version_tag }}
-            ghcr.io/${{ github.repository_owner }}/ruangkit-mosquitto:sha-${{ steps.meta.outputs.sha }}
-
-      - name: Build and optionally push ruangkit-zigbee2mqtt image
-        id: build-z2m
-        uses: docker/build-push-action@v6
-        with:
-          context: ./ruangkit-core
-          file: ./ruangkit-core/Dockerfile
-          target: zigbee2mqtt
-          platforms: linux/amd64,linux/arm64
-          push: ${{ inputs.publish_ghcr }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/ruangkit-zigbee2mqtt:${{ steps.meta.outputs.version_tag }}
-            ghcr.io/${{ github.repository_owner }}/ruangkit-zigbee2mqtt:sha-${{ steps.meta.outputs.sha }}
-
-      - name: Package ops bundle with checksums and image digests
+      - name: Package App ops bundle with checksums and image digest
         env:
           VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
           ACTUAL_SHA: ${{ steps.meta.outputs.sha }}
           SERVER_DIGEST: ${{ steps.build-server.outputs.digest }}
-          CORE_DIGEST: ${{ steps.build-core.outputs.digest }}
-          MOSQUITTO_DIGEST: ${{ steps.build-mosquitto.outputs.digest }}
-          Z2M_DIGEST: ${{ steps.build-z2m.outputs.digest }}
         run: |
           set -euo pipefail
-          mkdir -p ops-bundle/ruangkit-core
+          mkdir -p ops-bundle
           cp docker-compose.prod.yml .env.example docs/production-readiness-runbook.md ops-bundle/
-          cp ruangkit-core/docker-compose.yml ruangkit-core/docker-compose.usb.yml ops-bundle/ruangkit-core/
           node -e '
             const fs = require("node:fs");
             fs.writeFileSync("ops-bundle/release-manifest.json", JSON.stringify({
@@ -166,19 +126,16 @@ jobs:
               commitSha: process.env.ACTUAL_SHA,
               images: {
                 server: process.env.SERVER_DIGEST || null,
-                core: process.env.CORE_DIGEST || null,
-                mosquitto: process.env.MOSQUITTO_DIGEST || null,
-                zigbee2mqtt: process.env.Z2M_DIGEST || null,
               },
             }, null, 2));
           '
-          tar -czf "ruangkit-ops-${VERSION_TAG}.tar.gz" -C ops-bundle .
-          sha256sum "ruangkit-ops-${VERSION_TAG}.tar.gz" > "ruangkit-ops-${VERSION_TAG}.tar.gz.sha256"
+          tar -czf "ruangkit-app-ops-${VERSION_TAG}.tar.gz" -C ops-bundle .
+          sha256sum "ruangkit-app-ops-${VERSION_TAG}.tar.gz" > "ruangkit-app-ops-${VERSION_TAG}.tar.gz.sha256"
 
-      - name: Upload ops bundle artifact
+      - name: Upload App ops bundle artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ruangkit-ops-${{ steps.meta.outputs.version_tag }}
+          name: ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}
           path: |
-            ruangkit-ops-${{ steps.meta.outputs.version_tag }}.tar.gz
-            ruangkit-ops-${{ steps.meta.outputs.version_tag }}.tar.gz.sha256
+            ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}.tar.gz
+            ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}.tar.gz.sha256

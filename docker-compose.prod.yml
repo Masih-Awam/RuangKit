@@ -1,5 +1,5 @@
-# Artifact-only deployment compose (pulls published GHCR images; no source build).
-# Require explicit immutable image refs (tag + @sha256:digest) and URL-safe POSTGRES_PASSWORD.
+# App-only artifact deployment compose (pulls published GHCR ruangkit-server + TimescaleDB; no source build).
+# RuangKitCore has an independent release lifecycle (native binary via release-core.yml or ruangkit-core/docker-compose.yml).
 services:
   postgres:
     image: timescale/timescaledb:2.18.2-pg17
@@ -19,7 +19,7 @@ services:
       retries: 10
 
   server:
-    image: ${RUANGKIT_SERVER_IMAGE:?Set RUANGKIT_SERVER_IMAGE to an immutable GHCR ref}
+    image: ${RUANGKIT_SERVER_IMAGE:?Set RUANGKIT_SERVER_IMAGE to an immutable GHCR ref with digest}
     restart: unless-stopped
     depends_on:
       postgres:
@@ -34,7 +34,7 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-true}
-      TRUSTED_PROXY: ${TRUSTED_PROXY:-172.16.0.0/12,127.0.0.1}
+      TRUSTED_PROXY: ${TRUSTED_PROXY:?Set TRUSTED_PROXY to the exact reverse proxy peer IP/CIDR or loopback}
       BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-RuangKit Administrator}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
@@ -45,7 +45,7 @@ services:
     ports:
       - "127.0.0.1:${HOST_PORT:-3000}:3000"
     volumes:
-      - ./backups:/backups
+      - ruangkit_backups:/backups
     networks:
       - ruangkit_internal
     read_only: true
@@ -59,59 +59,9 @@ services:
       timeout: 5s
       retries: 5
 
-  mosquitto:
-    profiles: ["core"]
-    image: ${RUANGKIT_MOSQUITTO_IMAGE:?Set RUANGKIT_MOSQUITTO_IMAGE when using core profile}
-    restart: unless-stopped
-    volumes:
-      - ruangkit_mosquitto_data:/mosquitto/data
-    ports:
-      - "127.0.0.1:1883:1883"
-    networks:
-      - ruangkit_internal
-
-  zigbee2mqtt:
-    profiles: ["core"]
-    image: ${RUANGKIT_ZIGBEE2MQTT_IMAGE:?Set RUANGKIT_ZIGBEE2MQTT_IMAGE when using core profile}
-    restart: unless-stopped
-    depends_on:
-      - mosquitto
-    environment:
-      TZ: ${TZ:-UTC}
-    volumes:
-      - ruangkit_z2m_data:/app/data
-    devices:
-      - "${ZIGBEE_USB_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
-    networks:
-      - ruangkit_internal
-
-  core:
-    profiles: ["core"]
-    image: ${RUANGKIT_CORE_IMAGE:?Set RUANGKIT_CORE_IMAGE when using core profile}
-    restart: unless-stopped
-    depends_on:
-      - mosquitto
-    environment:
-      PORT: 8080
-      CORE_BIND_HOST: 0.0.0.0
-      CORE_AUTH_TOKEN: ${CORE_AUTH_TOKEN:-}
-      LOCAL_MQTT_URL: ${LOCAL_MQTT_URL:-mqtt://mosquitto:1883}
-      ZIGBEE_MQTT_URL: ${ZIGBEE_MQTT_URL:-mqtt://mosquitto:1883}
-      CLOUD_MQTT_URL: ${CLOUD_MQTT_URL:-}
-      CLOUD_MQTT_CORE_KEY: ${CLOUD_MQTT_CORE_KEY:-}
-      CLOUD_MQTT_COMMAND_KEY: ${CLOUD_MQTT_COMMAND_KEY:-}
-    volumes:
-      - ruangkit_core_data:/app/data
-    ports:
-      - "127.0.0.1:8080:8080"
-    networks:
-      - ruangkit_internal
-
 volumes:
   ruangkit_pg_data:
-  ruangkit_core_data:
-  ruangkit_mosquitto_data:
-  ruangkit_z2m_data:
+  ruangkit_backups:
 
 networks:
   ruangkit_internal:

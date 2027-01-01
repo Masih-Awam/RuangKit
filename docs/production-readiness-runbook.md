@@ -7,13 +7,20 @@
 
 | Artifact | Source / Workflow | Registry / Asset Placeholder (Unpublished) | Notes |
 | --- | --- | --- | --- |
-| Cloud Backend + Compiled Web UI | `Dockerfile` via `.github/workflows/release-server.yml` (`workflow_dispatch`) | `ghcr.io/farismnrr/ruangkit-server:<version_tag>` (`@sha256:<digest>`) | Non-root `node` (`node:26-alpine`), `apk upgrade`, `postgresql17-client`, compiled `apps/web/dist` + `apps/server/dist` + `packages/contracts/dist`, `npm prune --omit=dev`, includes `scripts/pg-backup.mjs` & `scripts/migrate-sqlite-to-pg.mjs`. |
-| RuangKitCore + Sidecars (`core` profile) | `ruangkit-core/Dockerfile` (`runtime`, `mosquitto`, `zigbee2mqtt`) via `.github/workflows/release-server.yml` | `ghcr.io/farismnrr/ruangkit-{core,mosquitto,zigbee2mqtt}:<version_tag>` | Static musl Rust binary (`65532:65532`, `/app/ruangkit-core healthcheck`) + patched Mosquitto 2.1.4 + Zigbee2MQTT 2.14.4 (`ws@8.23.4`). |
-| RuangKitCore Native Binaries | `.github/workflows/release-core.yml` (`workflow_dispatch`) | GitHub Release `<version_tag>` + `.sha256` + Ed25519 signature | Signed with `CORE_SIGNING_KEY` secret. |
+| Cloud App (`ruangkit-server`) | `Dockerfile` via `.github/workflows/release-server.yml` (`workflow_dispatch`) | `ghcr.io/farismnrr/ruangkit-server:<app_version>` (`@sha256:<digest>`) | Independent App lifecycle. Non-root `node` (`uid 1000`), `apk upgrade`, `postgresql17-client`, compiled JS/web, `npm prune --omit=dev`. |
+| RuangKitCore Native Binaries | `.github/workflows/release-core.yml` (`workflow_dispatch`) | GitHub Release `<core_version>` + `.sha256` + Ed25519 signature | Independent Core lifecycle (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, Windows/macOS). Signed with `CORE_SIGNING_KEY`. **Immutable release policy:** never re-run `release-core.yml` against an already-published tag (`gh release upload --clobber` must not overwrite released assets). |
+| RuangKitCore Container (Optional) | `ruangkit-core/Dockerfile` (`runtime`, `mosquitto`, `zigbee2mqtt`) | `ruangkit-core/docker-compose.yml` / `docker-compose.usb.yml` | Independent from App compose; not required for Cloud App + local native Core E2E. |
 | PostgreSQL + TimescaleDB | Upstream pinned image | `timescale/timescaledb:2.18.2-pg17` | Private bridge network only (`docker-compose.prod.yml`). |
-| Artifact Compose | `docker-compose.prod.yml` | Included in release / ops bundle | Image-only (`no build:`), `read_only: true`, `no-new-privileges:true`. |
 
-## 2. Authentication & Authorization Matrix
+## 2. Cloud App + Local Native Core E2E Topology & Auth Direction
+
+- **Supported Cross-NAT Topology (`cloud-mqtt` — recommended for local native Core behind NAT):**
+  - Cloud App (`ruangkit-server` + `postgres` in cloud) and local native `ruangkit-core` both connect **outbound** over TLS (`mqtts://` or `wss://`) to a shared TLS MQTT broker (`CLOUD_MQTT_URL`, `CLOUD_MQTT_USER`, `CLOUD_MQTT_PASS`).
+  - Local Core identifies itself with `CLOUD_MQTT_CORE_KEY` (`3–48` chars `[a-zA-Z0-9_-]`) and verifies/signs downlinks on `ruangkit/v1/cores/<coreKey>/cmd` using shared HMAC-SHA256 key `CLOUD_MQTT_COMMAND_KEY` (`>= 32` bytes). No inbound port forwarding to the owner's LAN is required.
+- **Direct HTTP Mode (`http` / `hybrid`):**
+  - `CORE_AUTH_TOKEN` (`Authorization: Bearer <token>`) authenticates **App-to-Core** requests (`RuangKitCoreClient` → Core `/api/v1/*`), NOT Core-to-App. Because Cloud App enforces SSRF protection blocking private/LAN IPs, `http`/`hybrid` mode requires Core to be exposed via a public HTTPS domain.
+
+## 3. Authentication & Authorization Matrix
 
 | Surface | Access Level | Notes |
 | --- | --- | --- |
@@ -26,7 +33,7 @@
 | `GET /api/admin/traces/:traceId`, `GET /api/cores/:coreId/db`, `POST /api/cores/:coreId/console`, `POST /api/cores/:coreId/tuya/ir/(export\|import*)`, `GET/POST /api/cores/:coreId/tuya/cloud/*` | `Administrator` + Core Owner | Verified against DB role (`userRepo.findById`), not JWT claim alone. |
 | WS `adminOnlyActions` (`core:*`, `cloud-mqtt:*`, `mqtt:publish`, `tuya:*`, `zigbee:permit-join`, `device:toggle`, `device:level`, `scene:run`, `automation:test`) | `Administrator` + Core Owner | Idle/revoked/role-changed WS sockets closed (`1008`) on expiry/revalidation; queued frames abort on close. |
 
-## 3. Resource Bounds & Defaults
+## 4. Resource Bounds & Defaults
 
 | Component | Limit / Default | Behavior on Limit |
 | --- | --- | --- |
@@ -40,21 +47,24 @@
 | PostgreSQL pool | `PG_POOL_MAX=10`, `idle=30s`, `connect=5s`, `statement=10s` | Timeout error |
 | Graceful shutdown | Single 4000ms absolute deadline (1500ms flush cap) | Exits `0` on clean drain, `1` on timeout/error |
 
-## 4. Artifact-Only Deployment, Backup & Rollback
+## 5. Artifact-Only Deployment, Backup & Rollback
 
-1. **Publish Candidate (Owner Approval Required):**
-   - Dispatch `.github/workflows/release-server.yml` (`ref: dev`, `version_tag: vX.Y.Z-rc.1`, `publish_ghcr: true`) and `.github/workflows/release-core.yml` if native Core binaries are needed. Record the output image digests.
-2. **Pull & Configure (No Source Checkout):**
-   - Extract the release ops bundle (`ruangkit-ops-<version_tag>.tar.gz` after verifying `sha256sum -c ruangkit-ops-<version_tag>.tar.gz.sha256`) and create `.env` with:
-     - `RUANGKIT_SERVER_IMAGE=ghcr.io/farismnrr/ruangkit-server@sha256:<digest>` (and `RUANGKIT_CORE_IMAGE`, `RUANGKIT_MOSQUITTO_IMAGE`, `RUANGKIT_ZIGBEE2MQTT_IMAGE` if using `--profile core`)
+1. **Publish Candidates (Owner Approval Required):**
+   - App: Dispatch `.github/workflows/release-server.yml` (`ref: dev`, `version_tag: vX.Y.Z-rc.1`, `publish_ghcr: true`).
+   - Core (independent version): Tag and dispatch `.github/workflows/release-core.yml` (`release_tag: vA.B.C`).
+2. **Pull & Configure App (No Source Checkout):**
+   - Extract `ruangkit-app-ops-<app_version>.tar.gz` (verify `sha256sum -c ruangkit-app-ops-<app_version>.tar.gz.sha256`) and create `.env`:
+     - `RUANGKIT_SERVER_IMAGE=ghcr.io/farismnrr/ruangkit-server@sha256:<digest>`
      - `POSTGRES_PASSWORD=<openssl rand -hex 24>` (URL-safe hex/alphanumeric; avoid `@`, `:`, `/`, `?`, `#`)
      - `RUANGKIT_SECRET_KEY=<openssl rand -base64 32>` (back up separately!)
-     - `PUBLIC_BASE_URL=https://ruangkit.local.test` (production enforces HTTPS `PUBLIC_BASE_URL`; for local E2E, terminate TLS via a reverse proxy forwarding to `server:3000` or `127.0.0.1:3000` with `TRUSTED_PROXY=172.16.0.0/12,127.0.0.1` so `Secure; HttpOnly; SameSite=Lax` refresh cookies work without weakening production checks)
+     - `PUBLIC_BASE_URL=https://your-app-domain.example`
+     - `TRUSTED_PROXY=<exact-reverse-proxy-peer-ip-or-cidr>` (e.g. `127.0.0.1` for host proxy or exact proxy container IP; never `*` or `true`)
      - `PG_SSL_MODE=disable` (only on the private `ruangkit_internal` compose network; for external PG set `PG_SSL_MODE=verify-full` + `PG_SSL_CA_PATH`, and never put `ssl*` parameters in `DATABASE_URL`).
-3. **Start & Verify:**
-   - `docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d` (add `--profile core` for Core + Mosquitto + Zigbee2MQTT)
+3. **Start & Verify App:**
+   - `docker compose -f docker-compose.prod.yml config -q`
+   - `docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d`
    - Verify `curl -fsS http://127.0.0.1:3000/api/ready` returns `{"status":"ready",...}`.
-4. **Backup & Staged Restore (Persistent `./backups:/backups` Mount):**
+4. **Backup & Staged Restore (Private `ruangkit_backups:/backups` Volume, `uid 1000`):**
    - Backup (while running or stopped):
      `docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint node server scripts/pg-backup.mjs backup --database-url "$DATABASE_URL" --out-dir /backups`
    - Staged Restore (stop `server` before mutating live DB):
@@ -64,7 +74,7 @@
 5. **Rollback:**
    - Run `docker compose -f docker-compose.prod.yml stop server`, restore the pre-upgrade `.dump` into a clean DB using the `run --rm ... pg-backup.mjs restore` command above, pin `RUANGKIT_SERVER_IMAGE` back to the prior `@sha256:<digest>`, and run `docker compose -f docker-compose.prod.yml up -d server`.
 
-## 5. Incident Troubleshooting
+## 6. Incident Troubleshooting
 
 - **DB Down**: `/api/ready` returns `503` (`database: unavailable`). Restore PG; `/api/ready` recovers to `200`.
 - **Core / Cloud Broker Offline**: `/api/ready` stays `200`; Workspace/Hardware UI reports `disconnected`/`error`.
@@ -72,7 +82,7 @@
 - **Failed Migration**: Startup closes pool/listeners and exits `1`. Restore backup before retrying.
 - **Partial-Hour Crash Loss**: Only completed UTC hours flush (`flushCompletedHours`); in-progress hour buckets are not fabricated.
 
-## 6. Owner Real-Device E2E Handoff Checklist
+## 7. Owner Real-Device E2E Handoff Checklist
 
 Execute against published candidate artifacts and disposable data (never commit real secrets):
 
