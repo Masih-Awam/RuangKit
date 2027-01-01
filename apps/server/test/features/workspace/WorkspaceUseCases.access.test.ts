@@ -39,21 +39,21 @@ describe('server/application/WorkspaceUseCases - access', () => {
       passwordHash: 'x:y',
       role: 'Member',
     });
-    const state = uc.getOrCreateWorkspace('member-1');
+    const state = await uc.getOrCreateWorkspace('member-1');
     expect(state.cores).toEqual([]);
     expect(state.coreLogs).toEqual([]);
     await expect(uc.executeCommand('member-1', 'core:remove', { coreId: 'core-1' })).rejects.toMatchObject({
       status: 403,
       slug: 'forbidden',
     });
-    uc.handleCoreLog('core-1', {
+    await uc.handleCoreLog('core-1', {
       id: 'private-core-log',
       timestamp: '2026-01-01T00:00:00Z',
       level: 'info',
       module: 'system',
       message: 'private',
     });
-    expect(uc.getOrCreateWorkspace('member-1').coreLogs).toEqual([]);
+    expect((await uc.getOrCreateWorkspace('member-1')).coreLogs).toEqual([]);
     db.close();
   });
 
@@ -66,8 +66,8 @@ describe('server/application/WorkspaceUseCases - access', () => {
       passwordHash: 'x:y',
       role: 'Member',
     });
-    const state = uc.getOrCreateWorkspace('member-1');
-    wsRepo.set('member-1', {
+    const state = await uc.getOrCreateWorkspace('member-1');
+    await wsRepo.set('member-1', {
       ...state,
       profile: { ...state.profile, email: 'raka@ruangkit.io' },
       coreLogs: [{
@@ -81,7 +81,7 @@ describe('server/application/WorkspaceUseCases - access', () => {
       cloudMqtt: { ...state.cloudMqtt, brokerUrl: 'mqtts://private.example' },
     });
 
-    const refreshed = uc.getOrCreateWorkspace('member-1');
+    const refreshed = await uc.getOrCreateWorkspace('member-1');
     expect(refreshed.cores).toEqual([]);
     expect(refreshed.coreLogs).toEqual([]);
     expect(refreshed.cloudMqtt.brokerUrl).not.toBe('mqtts://private.example');
@@ -90,9 +90,9 @@ describe('server/application/WorkspaceUseCases - access', () => {
 
   it('skips malformed legacy persisted automation rules in Cloud and local MQTT telemetry', async () => {
     const { uc, wsRepo, db } = setupWorkspace();
-    const initial = uc.getOrCreateWorkspace('u1');
+    const initial = await uc.getOrCreateWorkspace('u1');
     const malformed = { id: 'legacy-broken', name: 'broken', enabled: true };
-    wsRepo.set('u1', {
+    await wsRepo.set('u1', {
       ...initial,
       automations: [malformed as unknown as AppState['automations'][number]],
     });
@@ -112,7 +112,7 @@ describe('server/application/WorkspaceUseCases - access', () => {
         receivedAtIso: '2026-01-01T00:00:02Z',
       }],
     })).resolves.toBeUndefined();
-    expect(wsRepo.get('u1')?.automations).toEqual([malformed]);
+    expect((await wsRepo.get('u1'))?.automations).toEqual([malformed]);
     db.close();
   });
 
@@ -125,19 +125,19 @@ describe('server/application/WorkspaceUseCases - access', () => {
       passwordHash: 'x:y',
       role: 'Administrator',
     });
-    expect(uc.getOrCreateWorkspace('admin-2').cores).toEqual([]);
+    expect((await uc.getOrCreateWorkspace('admin-2')).cores).toEqual([]);
     await expect(uc.executeCommand('admin-2', 'core:remove', { coreId: 'core-1' })).rejects.toMatchObject({
       status: 404,
       slug: 'core-not-found',
     });
-    uc.handleCoreLog('core-1', {
+    await uc.handleCoreLog('core-1', {
       id: 'owner-only-log',
       timestamp: '2026-01-01T00:00:00Z',
       level: 'info',
       module: 'system',
       message: 'owner only',
     });
-    expect(uc.getOrCreateWorkspace('admin-2').coreLogs).toEqual([]);
+    expect((await uc.getOrCreateWorkspace('admin-2')).coreLogs).toEqual([]);
     expect(registry.removeCore).not.toHaveBeenCalled();
     db.close();
   });
@@ -169,11 +169,11 @@ describe('server/application/WorkspaceUseCases - access', () => {
 
   it('rejects malformed automation rules before they can be persisted', async () => {
     const { uc, wsRepo, db } = setupWorkspace();
-    uc.getOrCreateWorkspace('u1');
+    await uc.getOrCreateWorkspace('u1');
     await expect(
       uc.executeCommand('u1', 'automation:add', { name: 'missing trigger', enabled: true })
     ).rejects.toMatchObject({ status: 422, slug: 'validation-error' });
-    expect(wsRepo.get('u1')?.automations.some((rule) => rule.name === 'missing trigger')).toBe(false);
+    expect((await wsRepo.get('u1'))?.automations.some((rule) => rule.name === 'missing trigger')).toBe(false);
     db.close();
   });
 });

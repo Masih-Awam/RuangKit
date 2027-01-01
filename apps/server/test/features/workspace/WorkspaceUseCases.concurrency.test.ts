@@ -33,10 +33,15 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
   it('serializes concurrent network and profile mutations for one user', async () => {
     const core = makeMockCoreClient();
     const { uc, wsRepo, userRepo, db } = setupWorkspace([core]);
-    uc.getOrCreateWorkspace('u1');
+    await uc.getOrCreateWorkspace('u1');
     let releasePublish!: () => void;
+    let markPublishStarted!: () => void;
+    const publishStarted = new Promise<void>((resolve) => { markPublishStarted = resolve; });
     vi.mocked(core.publishMqtt).mockImplementation(
-      () => new Promise<void>((resolve) => { releasePublish = resolve; })
+      () => {
+        markPublishStarted();
+        return new Promise<void>((resolve) => { releasePublish = resolve; });
+      }
     );
 
     const publish = uc.executeCommand('u1', 'mqtt:publish', {
@@ -51,25 +56,25 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
       module: 'system',
       message: 'arrived during publish',
     });
-    await Promise.resolve();
-    expect(wsRepo.get('u1')?.profile.name).not.toBe('Updated Name');
+    await publishStarted;
+    expect((await wsRepo.get('u1'))?.profile.name).not.toBe('Updated Name');
     releasePublish();
     await Promise.all([publish, profileUpdate, coreLog]);
-    expect(wsRepo.get('u1')?.profile.name).toBe('Updated Name');
-    expect(await userRepo.findById('u1')?.name).toBe('Updated Name');
-    expect(wsRepo.get('u1')?.activityLogs).toHaveLength(1);
-    expect(wsRepo.get('u1')?.coreLogs.some((entry) => entry.id === 'queued-core-log')).toBe(true);
+    expect((await wsRepo.get('u1'))?.profile.name).toBe('Updated Name');
+    expect((await userRepo.findById('u1'))?.name).toBe('Updated Name');
+    expect((await wsRepo.get('u1'))?.activityLogs).toHaveLength(1);
+    expect((await wsRepo.get('u1'))?.coreLogs.some((entry) => entry.id === 'queued-core-log')).toBe(true);
     db.close();
   });
 
   it('counts devices with prototype-like Core IDs through a Map', async () => {
     const { uc, wsRepo, registry, db } = setupWorkspace([makeMockCoreClient()]);
-    const state = uc.getOrCreateWorkspace('u1');
-    wsRepo.set('u1', {
+    const state = await uc.getOrCreateWorkspace('u1');
+    await wsRepo.set('u1', {
       ...state,
       devices: [{ ...state.devices[0]!, coreId: '__proto__' }],
     });
-    uc.getOrCreateWorkspace('u1');
+    await uc.getOrCreateWorkspace('u1');
     const counts = vi.mocked(registry.listNodesForOwner!).mock.calls.at(-1)?.[1];
     expect(counts).toBeInstanceOf(Map);
     expect(counts?.get('__proto__')).toBe(1);
@@ -80,8 +85,13 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
     const core = makeMockCoreClient();
     const { uc, db } = setupWorkspace([core]);
     let releasePublish!: () => void;
+    let markPublishStarted!: () => void;
+    const publishStarted = new Promise<void>((resolve) => { markPublishStarted = resolve; });
     vi.mocked(core.publishMqtt).mockImplementation(
-      () => new Promise<void>((resolve) => { releasePublish = resolve; })
+      () => {
+        markPublishStarted();
+        return new Promise<void>((resolve) => { releasePublish = resolve; });
+      }
     );
     const active = uc.executeCommand('u1', 'mqtt:publish', {
       topic: 'sensors/allowed', payload: { state: true },
@@ -91,6 +101,7 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
     );
     await expect(uc.executeCommand('u1', 'profile:update', { name: 'Overflow User' }))
       .rejects.toMatchObject({ status: 429, slug: 'workspace-busy' });
+    await publishStarted;
     releasePublish();
     await Promise.all([active, ...queued]);
     db.close();

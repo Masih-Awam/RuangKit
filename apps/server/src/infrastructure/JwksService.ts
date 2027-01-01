@@ -183,6 +183,19 @@ export class JwksService {
       }
       loadedPrivate = parsed.privateKey;
       loadedPublicJwk = parsed.publicJwk;
+      const existingByKid = await db.query<{ private_jwk: string }>(
+        "SELECT private_jwk FROM jwks_keys WHERE kid = $1 LIMIT 1",
+        [loadedPublicJwk.kid]
+      );
+      if (existingByKid.rows[0]?.private_jwk) {
+        const existingParsed = parsePrivateEcJwk(secrets.decrypt(existingByKid.rows[0].private_jwk));
+        if (
+          existingParsed &&
+          (existingParsed.publicJwk.x !== loadedPublicJwk.x || existingParsed.publicJwk.y !== loadedPublicJwk.y)
+        ) {
+          throw new Error(`AUTH_JWKS_PRIVATE_JWK kid collides with a different persisted key (${loadedPublicJwk.kid}).`);
+        }
+      }
       await db.query(
         `INSERT INTO jwks_keys (kid, alg, public_jwk, private_jwk, created_at, is_active)
          VALUES ($1, $2, $3::jsonb, $4, $5, TRUE)

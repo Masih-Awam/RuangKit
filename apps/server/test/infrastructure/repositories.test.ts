@@ -10,7 +10,7 @@ import {
 import { createInitialAppState } from '../../src/domain/workspaceFactory.ts';
 
 describe('server/infrastructure/repositories', () => {
-  it('covers User, Session, Workspace, CloudMqtt, and Core repositories including edge/corrupt branches', () => {
+  it('covers User, Session, Workspace, CloudMqtt, and Core repositories including edge/corrupt branches', async () => {
     const db = openSqliteDatabase(':memory:');
     const userRepo = new SqliteUserRepository(db);
     const sessRepo = new SqliteSessionRepository(db);
@@ -35,23 +35,23 @@ describe('server/infrastructure/repositories', () => {
       passwordHash: 'a:b',
       role: 'Member',
     });
-    expect(await userRepo.findByEmail('u1@x.io')?.id).toBe('u1');
-    expect(await userRepo.findById('u1')?.email).toBe('u1@x.io');
+    expect((await userRepo.findByEmail('u1@x.io'))?.id).toBe('u1');
+    expect((await userRepo.findById('u1'))?.email).toBe('u1@x.io');
 
-    sessRepo.save({ tokenHash: 'h1', userId: 'u1', createdAt: 1, expiresAt: 100 });
-    expect(sessRepo.findByTokenHash('h1')?.userId).toBe('u1');
-    sessRepo.deleteExpired(200);
-    expect(sessRepo.findByTokenHash('h1')).toBeUndefined();
+    await sessRepo.save({ tokenHash: 'h1', userId: 'u1', createdAt: 1, expiresAt: 100 });
+    expect((await sessRepo.findByTokenHash('h1'))?.userId).toBe('u1');
+    await sessRepo.deleteExpired(200);
+    expect(await sessRepo.findByTokenHash('h1')).toBeUndefined();
 
-    expect(wsRepo.get('u1')).toBeUndefined();
+    expect(await wsRepo.get('u1')).toBeUndefined();
     const state = createInitialAppState({ name: 'Test', email: 't@x.io' });
-    wsRepo.set('u1', state);
-    expect(wsRepo.get('u1')?.activeHomeId).toBe('home-main');
+    await wsRepo.set('u1', state);
+    expect((await wsRepo.get('u1'))?.activeHomeId).toBe('home-main');
     db.prepare(
       "INSERT INTO workspaces (user_id, state_json, updated_at) VALUES ('corrupt', '{bad', '2026')"
     ).run();
-    expect(() => wsRepo.get('corrupt')).toThrow(/corrupt/);
-    expect(wsRepo.entries()).toHaveLength(1);
+    await expect(wsRepo.get('corrupt')).rejects.toThrow(/corrupt/);
+    expect(await wsRepo.entries()).toHaveLength(1);
 
     expect(await mqttRepo.get()).toBeUndefined();
     await mqttRepo.save({
@@ -62,7 +62,7 @@ describe('server/infrastructure/repositories', () => {
       useSharedSub: true,
       updatedAt: '',
     });
-    expect(await mqttRepo.get()?.useSharedSub).toBe(true);
+    expect((await mqttRepo.get())?.useSharedSub).toBe(true);
     await mqttRepo.save({
       brokerUrl: 'mqtt://b2.test',
       username: '',
@@ -71,7 +71,7 @@ describe('server/infrastructure/repositories', () => {
       useSharedSub: false,
       updatedAt: '2026',
     });
-    const gotMqtt = await mqttRepo.get()!;
+    const gotMqtt = (await mqttRepo.get())!;
     expect(gotMqtt.username).toBe('');
     expect(gotMqtt.password).toBe('');
     expect(gotMqtt.useSharedSub).toBe(false);
@@ -112,12 +112,12 @@ describe('server/infrastructure/repositories', () => {
       updatedAt: '2026-01-03',
     });
     expect(await coreRepo.list()).toHaveLength(3);
-    expect(await coreRepo.listByOwner('owner-a').map((core) => core.id)).toEqual(['c1']);
+    expect((await coreRepo.listByOwner('owner-a')).map((core) => core.id)).toEqual(['c1']);
     expect(await coreRepo.findByIdForOwner('c1', 'owner-b')).toBeUndefined();
-    expect(await coreRepo.findByIdForOwner('c1', 'owner-a')?.ownerId).toBe('owner-a');
-    expect(await coreRepo.findById('c1')?.transportMode).toBe('http');
-    expect(await coreRepo.findById('c2')?.transportMode).toBe('cloud-mqtt');
-    expect(await coreRepo.findById('c3')?.transportMode).toBe('hybrid');
+    expect((await coreRepo.findByIdForOwner('c1', 'owner-a'))?.ownerId).toBe('owner-a');
+    expect((await coreRepo.findById('c1'))?.transportMode).toBe('http');
+    expect((await coreRepo.findById('c2'))?.transportMode).toBe('cloud-mqtt');
+    expect((await coreRepo.findById('c3'))?.transportMode).toBe('hybrid');
 
     await coreRepo.appendLog('c1', {
       id: '',
@@ -140,7 +140,7 @@ describe('server/infrastructure/repositories', () => {
       message: 'msg2',
       traceparent: '00-abc',
     });
-    expect(await coreRepo.listLogs('c2', 10)[0].deviceId).toBe('dev1');
+    expect((await coreRepo.listLogs('c2', 10))[0]?.deviceId).toBe('dev1');
     expect(await coreRepo.listLogs(undefined, 10)).toHaveLength(2);
     for (let i = 0; i < 375; i += 1) {
       await coreRepo.appendLog('c1', {

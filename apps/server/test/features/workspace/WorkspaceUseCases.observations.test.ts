@@ -35,8 +35,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       id: 'rule-b',
       trigger: { type: 'virtualPin', sourceId: 'core-b-mcu-shelly', sourceLabel: 'Shelly B', property: 'W', pin: 'W', operator: '>', threshold: 30 },
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'), ...fullAutomationState(),
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'), ...fullAutomationState(),
       microcontrollers: [], automations: [stateA, stateB],
     });
 
@@ -45,14 +45,14 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
     });
     // First fresh observation for core-a establishes baseline true without dispatch; core-b stays undefined.
     await uc.handleIncomingMqttPacket('core-a', packet(35, '2026-01-01T00:00:05Z'));
-    const afterA = wsRepo.get('u1')!;
+    const afterA = (await wsRepo.get('u1'))!;
     expect(afterA.automations.find((r) => r.id === 'rule-a')?.conditionMet).toBe(true);
     expect(afterA.automations.find((r) => r.id === 'rule-b')?.conditionMet).toBeUndefined();
     expect(coreA.sendDeviceCommand).not.toHaveBeenCalled();
 
     // An earlier timestamp on an unrelated Core must still establish its own baseline.
     await uc.handleIncomingMqttPacket('core-b', packet(35, '2026-01-01T00:00:01Z'));
-    const afterB = wsRepo.get('u1')!;
+    const afterB = (await wsRepo.get('u1'))!;
     expect(afterB.automations.find((r) => r.id === 'rule-b')?.conditionMet).toBe(true);
     expect(coreA.sendDeviceCommand).not.toHaveBeenCalled();
 
@@ -61,7 +61,7 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
     await uc.handleIncomingMqttPacket('core-a', packet(35, '2026-01-01T00:00:07Z'));
     expect(coreA.sendDeviceCommand).toHaveBeenCalledTimes(1);
     expect(coreA.sendDeviceCommand).toHaveBeenCalledWith('d_dual00000000000000000001', 'power', true, expect.any(String), '1');
-    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-b')?.lastRun).toBeUndefined();
+    expect((await wsRepo.get('u1'))?.automations.find((r) => r.id === 'rule-b')?.lastRun).toBeUndefined();
     db.close();
   });
 
@@ -71,8 +71,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
     const zbRule = rule({
       trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'), ...fullAutomationState(), automations: [zbRule],
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'), ...fullAutomationState(), automations: [zbRule],
     });
     const zigbeePacket = (state: string, at: string) => ({
       kind: 'zigbee' as const, ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
@@ -86,8 +86,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       ],
     });
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
-    expect(wsRepo.get('u1')?.automations[0]?.conditionMet).toBe(true);
-    expect(wsRepo.get('u1')?.automations[0]?.lastResult).toBe('submitted');
+    expect((await wsRepo.get('u1'))?.automations[0]?.conditionMet).toBe(true);
+    expect((await wsRepo.get('u1'))?.automations[0]?.lastResult).toBe('submitted');
     db.close();
   });
 
@@ -105,8 +105,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
       conditionMet: undefined,
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'),
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'),
       ...base,
       devices: base.devices.map((d) => d.id === 'dev-zb-dual'
         ? { ...d, capabilities: actualMapping, metrics: { ...d.metrics, state_l1: 'ON', state_l2: 'OFF' } }
@@ -119,7 +119,7 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
       online: true, metrics: { state_l1: 'ON', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:01Z',
     });
-    await vi.waitFor(() => expect(wsRepo.get('u1')?.automations[0]?.conditionMet).toBe(true));
+    await vi.waitFor(async () => expect((await wsRepo.get('u1'))?.automations[0]?.conditionMet).toBe(true));
     expect(core.sendDeviceCommand).not.toHaveBeenCalled();
 
     // OFF -> ON native string crossing normalizes to boolean false -> true and fires once.
@@ -127,12 +127,12 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
       online: true, metrics: { state_l1: 'OFF', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:02Z',
     });
-    await vi.waitFor(() => expect(wsRepo.get('u1')?.automations[0]?.conditionMet).toBe(false));
+    await vi.waitFor(async () => expect((await wsRepo.get('u1'))?.automations[0]?.conditionMet).toBe(false));
     await uc.handleCoreZigbeeData('core-a', {
       coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
       online: true, metrics: { state_l1: 'ON', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:03Z',
     });
-    await vi.waitFor(() => expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1));
+    await vi.waitFor(async () => expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1));
     expect(core.sendDeviceCommand).toHaveBeenCalledWith('d_dual00000000000000000001', 'power', true, expect.any(String), '1');
     db.close();
   });
@@ -146,8 +146,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
       conditionMet: undefined,
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'),
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'),
       ...base,
       devices: base.devices.map((d) => d.id === 'dev-zb-dual'
         ? { ...d, metrics: { ...d.metrics, state_l1: 'ON', state_l2: 'OFF' } }
@@ -161,7 +161,7 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       payloadText: JSON.stringify({ total_act_power: 120 }),
       receivedAtIso: '2026-01-01T00:00:10Z',
     });
-    expect(wsRepo.get('u1')?.automations[0]?.conditionMet).toBeUndefined();
+    expect((await wsRepo.get('u1'))?.automations[0]?.conditionMet).toBeUndefined();
     expect(core.sendDeviceCommand).not.toHaveBeenCalled();
 
     // Cached B arrives with an earlier timestamp than A: still accepted as B's first fresh baseline.
@@ -169,7 +169,7 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
       online: true, metrics: { state_l1: 'ON', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:05Z',
     });
-    await vi.waitFor(() => expect(wsRepo.get('u1')?.automations[0]?.conditionMet).toBe(true));
+    await vi.waitFor(async () => expect((await wsRepo.get('u1'))?.automations[0]?.conditionMet).toBe(true));
     expect(core.sendDeviceCommand).not.toHaveBeenCalled();
     db.close();
   });
@@ -182,8 +182,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
       conditionMet: undefined,
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'),
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'),
       ...fullAutomationState(),
       automations: [zbRule],
     });
@@ -204,8 +204,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
 
     releaseBusy();
     await busyPromise;
-    await vi.waitFor(() => expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1));
-    const finalState = wsRepo.get('u1')!;
+    await vi.waitFor(async () => expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1));
+    const finalState = (await wsRepo.get('u1'))!;
     expect(finalState.automations[0]?.conditionMet).toBe(true);
     expect(finalState.automations[0]?.lastResult).toBe('submitted');
     // Tuya command journal on target device must survive automatic dispatch.
@@ -222,15 +222,15 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
       conditionMet: false,
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'),
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'),
       ...fullAutomationState(),
       automations: [zbRule],
     });
 
     const disablePromise = withUserMutation(uc, 'u1', async () => {
-      const current = wsRepo.get('u1')!;
-      wsRepo.set('u1', {
+      const current = (await wsRepo.get('u1'))!;
+      await wsRepo.set('u1', {
         ...current,
         automations: current.automations.map((r) => r.id === 'rule-disable-race' ? { ...r, enabled: false } : r),
       });
@@ -242,7 +242,7 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
     await disablePromise;
     await withUserMutation(uc, 'u1', async () => {});
     expect(core.sendDeviceCommand).not.toHaveBeenCalled();
-    expect(wsRepo.get('u1')?.automations[0]?.enabled).toBe(false);
+    expect((await wsRepo.get('u1'))?.automations[0]?.enabled).toBe(false);
     db.close();
   });
 
@@ -257,8 +257,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       id: 'rule-v',
       trigger: { type: 'virtualPin', sourceId: 'core-a-mcu-shelly', sourceLabel: 'Shelly', property: 'V', pin: 'V', operator: '>', threshold: 200 },
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'), ...fullAutomationState(),
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'), ...fullAutomationState(),
       microcontrollers: [], automations: [ruleW, ruleV],
     });
 
@@ -268,8 +268,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       payloadText: JSON.stringify({ total_act_power: 120 }),
       receivedAtIso: '2026-01-01T00:00:10Z',
     });
-    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-w')?.conditionMet).toBe(true);
-    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-v')?.conditionMet).toBeUndefined();
+    expect((await wsRepo.get('u1'))?.automations.find((r) => r.id === 'rule-w')?.conditionMet).toBe(true);
+    expect((await wsRepo.get('u1'))?.automations.find((r) => r.id === 'rule-v')?.conditionMet).toBeUndefined();
 
     // Earlier timestamp for Voltage_A (V) is still accepted for V's first baseline.
     await uc.handleIncomingMqttPacket('core-a', {
@@ -277,7 +277,7 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       payloadText: JSON.stringify({ Voltage_A: 230 }),
       receivedAtIso: '2026-01-01T00:00:05Z',
     });
-    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-v')?.conditionMet).toBe(true);
+    expect((await wsRepo.get('u1'))?.automations.find((r) => r.id === 'rule-v')?.conditionMet).toBe(true);
     expect(core.sendDeviceCommand).not.toHaveBeenCalled();
     db.close();
   });
@@ -294,8 +294,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
       id: 'rule-l2',
       trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l2', operator: 'is', threshold: true },
     });
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'),
+    await wsRepo.set('u1', {
+      ...await uc.getOrCreateWorkspace('u1'),
       ...base,
       devices: base.devices.map((d) => d.id === 'dev-zb-dual'
         ? { ...d, metrics: { ...d.metrics, state_l1: 'ON', state_l2: 'ON' } }
@@ -313,8 +313,8 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
         online: true, metrics: { state_l1: 'ON' }, receivedAtIso: '2026-01-01T00:00:10Z',
       }],
     });
-    await vi.waitFor(() => expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-l1')?.conditionMet).toBe(true));
-    expect(wsRepo.get('u1')?.automations.find((r) => r.id === 'rule-l2')?.conditionMet).toBeUndefined();
+    await vi.waitFor(async () => expect((await wsRepo.get('u1'))?.automations.find((r) => r.id === 'rule-l1')?.conditionMet).toBe(true));
+    expect((await wsRepo.get('u1'))?.automations.find((r) => r.id === 'rule-l2')?.conditionMet).toBeUndefined();
     expect(core.sendDeviceCommand).not.toHaveBeenCalled();
     db.close();
   });

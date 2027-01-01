@@ -210,7 +210,7 @@ describe('server/application/AuthUseCases', () => {
     const lOk3 = await auth.login({ email: 'faris@ruangkit.io', password: 'secretPassword' });
     if (!lOk3.ok) throw new Error('login 3 failed');
 
-    vi.spyOn(userRepo, 'findById').mockReturnValueOnce(undefined);
+    vi.spyOn(userRepo, 'findById').mockResolvedValueOnce(undefined);
     expect(await auth.authenticateBearer(lOk2.token)).toBeNull();
 
     // Logout valid & invalid & empty

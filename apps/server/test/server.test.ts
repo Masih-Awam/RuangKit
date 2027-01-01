@@ -104,8 +104,8 @@ describe('server.ts', () => {
     expect(securityHealth.headers.get('cache-control')).toBe('no-store');
 
     // Trigger all bridged event listeners so every callback in server.ts is exercised
-    const statusSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudMqttStatus').mockImplementation(() => {});
-    const stateSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudCoreState').mockImplementation(() => {});
+    const statusSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudMqttStatus').mockResolvedValue();
+    const stateSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudCoreState').mockResolvedValue();
     const telSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudTelemetryBatch').mockResolvedValue();
     (srv.cloudMqttClient as unknown as { statusListeners: Set<(s: unknown) => void> }).statusListeners.forEach((fn) =>
       fn(srv.cloudMqttClient.getStatus())
@@ -130,14 +130,14 @@ describe('server.ts', () => {
       tuyaConnListeners: Set<(id: string, dev: string, on: boolean) => void>;
       zigbeeDataListeners: Set<(id: string, e: unknown) => void>;
     };
-    vi.spyOn(srv.workspaceUseCases, 'handleCoreStatusUpdate').mockImplementation(() => {});
+    vi.spyOn(srv.workspaceUseCases, 'handleCoreStatusUpdate').mockResolvedValue();
     vi.spyOn(srv.workspaceUseCases, 'handleCoreLog').mockResolvedValue();
-    vi.spyOn(srv.workspaceUseCases, 'handleCoreSnapshot').mockImplementation(() => {});
+    vi.spyOn(srv.workspaceUseCases, 'handleCoreSnapshot').mockResolvedValue();
     vi.spyOn(srv.workspaceUseCases, 'handleIncomingMqttPacket').mockResolvedValue();
-    vi.spyOn(srv.workspaceUseCases, 'handleMqttStatusUpdate').mockImplementation(() => {});
-    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalData').mockImplementation(() => {});
-    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalConnectionChange').mockImplementation(() => {});
-    vi.spyOn(srv.workspaceUseCases, 'handleCoreZigbeeData').mockImplementation(() => {});
+    vi.spyOn(srv.workspaceUseCases, 'handleMqttStatusUpdate').mockResolvedValue();
+    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalData').mockResolvedValue();
+    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalConnectionChange').mockResolvedValue();
+    vi.spyOn(srv.workspaceUseCases, 'handleCoreZigbeeData').mockResolvedValue();
 
     reg.statusListeners.forEach((fn) => fn('c1', {}));
     reg.logListeners.forEach((fn) => fn('c1', {}));
@@ -376,12 +376,14 @@ describe('server.ts', () => {
       ).status
     ).toBe(403);
 
-    const memberRow = srv.db.prepare("SELECT id FROM users WHERE email = 'alice@ruangkit.io'").get() as { id: string };
-    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(memberRow.id);
-    srv.db.prepare(
+    const memberRes = await srv.db.query<{ id: string }>("SELECT id FROM users WHERE email = 'alice@ruangkit.io'");
+    const memberRow = memberRes.rows[0]!;
+    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [memberRow.id]);
+    await srv.db.query(
       `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
-       VALUES ('c1', ?, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026', '2026')`
-    ).run(memberRow.id);
+       VALUES ('c1', $1, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026', '2026')`,
+      [memberRow.id]
+    );
     expect(
       (await fetch(`${baseUrl}/api/admin/traces/${recordedTrace.traceId}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -389,7 +391,7 @@ describe('server.ts', () => {
     ).toBe(200);
 
     // Non-admin cannot inspect or control Core infrastructure.
-    srv.db.prepare("UPDATE users SET role = 'Member' WHERE id = ?").run(memberRow.id);
+    await srv.db.query("UPDATE users SET role = 'Member' WHERE id = $1", [memberRow.id]);
     expect(
       (
         await fetch(`${baseUrl}/api/admin/traces/${recordedTrace.traceId}`, {
@@ -404,7 +406,7 @@ describe('server.ts', () => {
       (await fetch(`${baseUrl}/api/cores/missing/db`, { headers: { Authorization: `Bearer ${token}` } })).status
     ).toBe(403);
 
-    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(memberRow.id);
+    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [memberRow.id]);
 
     const otherRegistration = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
@@ -412,7 +414,7 @@ describe('server.ts', () => {
       body: JSON.stringify({ name: 'Bob', email: 'bob@ruangkit.io', password: 'password1234' }),
     });
     const otherAuth = (await otherRegistration.json()) as { token: string; user: { id: string } };
-    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(otherAuth.user.id);
+    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [otherAuth.user.id]);
     expect(
       (await fetch(`${baseUrl}/api/cores/c1/db`, {
         headers: { Authorization: `Bearer ${otherAuth.token}` },

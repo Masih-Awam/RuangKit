@@ -8,7 +8,7 @@ describe('server/devices/WorkspaceDeviceIoCommands - stable provision identity a
 
   it('keeps one ID and user metadata across repeated import and rename, and separates configured wattage from observation', async () => {
     const ctx = setupWorkspace();
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const roomId = base.rooms[0]?.id ?? '';
     const first = await ctx.uc.executeCommand('u1', 'device:provision', {
       name: 'Desk Lamp', roomId, protocol: 'mqtt',
@@ -23,7 +23,7 @@ describe('server/devices/WorkspaceDeviceIoCommands - stable provision identity a
 
     await ctx.uc.executeCommand('u1', 'device:update', { deviceId: created.id, name: 'My Desk Lamp', roomId });
     await ctx.uc.executeCommand('u1', 'device:favorite', { deviceId: created.id });
-    const starred = ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === created.id)!;
+    const starred = (await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === created.id)!;
     expect(starred.isFavorite).toBe(false);
 
     const again = await ctx.uc.executeCommand('u1', 'device:provision', {
@@ -45,9 +45,9 @@ describe('server/devices/WorkspaceDeviceIoCommands - stable provision identity a
 
   it('rejects invalid protocol, category, room and reserved topics; does not invent writable mapping for name-only sensor', async () => {
     const ctx = setupWorkspace();
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const roomId = 'room-test-1';
-    ctx.wsRepo.set('u1', {
+    await ctx.wsRepo.set('u1', {
       ...base,
       rooms: [{ id: roomId, homeId: 'home-main', name: 'Living', floor: 'F1', targetTemp: 24, icon: 'sofa', mapX: 10, mapY: 10 }],
     });
@@ -69,9 +69,9 @@ describe('server/devices/WorkspaceDeviceIoCommands - stable provision identity a
   it('never adds a default power mapping: level-only and commandTopic-only provisions match actual resolver and UI predicates', async () => {
     const core = makeMockCoreClient();
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const roomId = 'room-test-1';
-    ctx.wsRepo.set('u1', {
+    await ctx.wsRepo.set('u1', {
       ...base,
       rooms: [{ id: roomId, homeId: 'home-main', name: 'Living', floor: 'F1', targetTemp: 24, icon: 'sofa', mapX: 10, mapY: 10 }],
     });
@@ -106,9 +106,9 @@ describe('server/devices/WorkspaceDeviceIoCommands - stable provision identity a
   it('honors explicit selection of both power and level controls through both actual resolver paths', async () => {
     const core = makeMockCoreClient();
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const roomId = 'room-test-1';
-    ctx.wsRepo.set('u1', {
+    await ctx.wsRepo.set('u1', {
       ...base,
       rooms: [{ id: roomId, homeId: 'home-main', name: 'Living', floor: 'F1', targetTemp: 24, icon: 'sofa', mapX: 10, mapY: 10 }],
     });

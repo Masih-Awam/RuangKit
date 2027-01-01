@@ -24,7 +24,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
       sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
       return;
     }
-    const trace = traceLogger.getByTraceId(String(req.params.traceId));
+    const trace = await traceLogger.getByTraceId(String(req.params.traceId));
     if (!trace) {
       sendProblem(req, res, 404, 'Not Found', 'Trace ID not found.', 'trace-not-found');
       return;

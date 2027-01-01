@@ -16,8 +16,8 @@ function device(overrides: Partial<Device> = {}): Device {
 async function seed(stateWithDevices: Device[], coreId = 'core-1') {
   const core = makeMockCoreClient(coreId);
   const ctx = setupWorkspace([core]);
-  const base = ctx.uc.getOrCreateWorkspace('u1');
-  ctx.wsRepo.set('u1', {
+  const base = await ctx.uc.getOrCreateWorkspace('u1');
+  await ctx.wsRepo.set('u1', {
     ...base,
     devices: stateWithDevices.map((d) => ({ ...d, coreId: d.coreId ?? coreId })),
   });
@@ -58,7 +58,7 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
     expect(core.publishMqtt).not.toHaveBeenCalled();
     await uc.executeCommand('u1', 'device:level', { deviceId: 'd-dimmer', level: 50 });
     expect(core.publishMqtt).toHaveBeenCalledWith('home/dimmer/set', { brightness: 127 }, expect.any(String));
-    const after = uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === 'd-dimmer')!;
+    const after = (await uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === 'd-dimmer')!;
     expect(after.isOn).toBe(false);
     expect(after.level).toBeUndefined();
     expect(after.lastSeen).toBe('2026-01-01T00:00:00.000Z');
@@ -82,7 +82,7 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
     // Explicitly bound Core mismatch must never fall back to the active Core.
     const bound = device({ id: 'd-bound', coreId: 'core-2', commandTopic: 'home/bound/set', commandMapping: { power: 'state' } });
     await expect(toggleWorkspaceDevice(
-      { ...uc.getOrCreateWorkspace('u1'), devices: [bound] },
+      { ...await uc.getOrCreateWorkspace('u1'), devices: [bound] },
       'u1', 'd-bound', 'Test', '00-00000000000000000000000000000000-0000000000000000-00',
       {
         requireCoreClient: () => core,
@@ -102,24 +102,24 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
     });
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
-    ctx.wsRepo.set('u1', { ...base, devices: [mqtt, zigbee] });
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.wsRepo.set('u1', { ...base, devices: [mqtt, zigbee] });
 
     await ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: 'd-mqtt' });
     await ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: 'd-zb' });
     expect(core.publishMqtt).toHaveBeenCalledWith('home/lamp/set', { state: true }, expect.any(String));
     expect(core.sendZigbeeCommand).toHaveBeenCalledWith('0x1234', { state: 'ON' }, expect.any(String));
     for (const id of ['d-mqtt', 'd-zb']) {
-      const current = ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === id)!;
+      const current = (await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === id)!;
       expect(current.isOn).toBe(false);
       expect(current.lastSeen).toBe('2026-01-01T00:00:00.000Z');
     }
 
     vi.mocked(core.publishMqtt).mockRejectedValueOnce(new Error('broker refused'));
     await expect(ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: 'd-mqtt' })).rejects.toThrow('broker refused');
-    expect(ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === 'd-mqtt')?.isOn).toBe(false);
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === 'd-mqtt')?.isOn).toBe(false);
 
-    ctx.uc.handleCoreSnapshot('core-1', {
+    await ctx.uc.handleCoreSnapshot('core-1', {
       version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [], tuyaDevices: [],
       zigbeeOnline: true, zigbeePermitJoinSeconds: 0,
       zigbeeDevices: [{
@@ -128,7 +128,7 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
       }],
       logs: [],
     });
-    const afterTelemetry = ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === 'd-zb')!;
+    const afterTelemetry = (await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === 'd-zb')!;
     expect(afterTelemetry.isOn).toBe(true);
     expect(afterTelemetry.lastSeen).toBe('2026-01-01T00:05:00.000Z');
     ctx.db.close();
@@ -142,8 +142,8 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
     const failing = device({ id: 'd-badcore', name: 'Failing Broker', commandTopic: 'home/bad/set', commandMapping: { power: 'state' } });
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
-    ctx.wsRepo.set('u1', {
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.wsRepo.set('u1', {
       ...base,
       devices: [ok, readOnly, failing],
       deviceGroups: [{ id: 'grp-mixed', name: 'Mixed', roomId: 'all', deviceIds: ['d-ok', 'd-ro', 'd-badcore', 'd-gone'], icon: 'lightbulb' }],
@@ -185,8 +185,8 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
     const canonical = 'd_111111111111111111111111';
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    ctx.uc.getOrCreateWorkspace('u1');
-    ctx.uc.handleCoreSnapshot('core-1', {
+    await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.uc.handleCoreSnapshot('core-1', {
       version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [],
       tuyaDevices: [], zigbeeOnline: true, zigbeePermitJoinSeconds: 0,
       zigbeeDevices: [], logs: [],
@@ -199,12 +199,12 @@ describe('server/devices/WorkspaceDeviceIoCommands - capability authorization an
         ],
       }],
     });
-    const cloudDev = ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.tuyaDeviceId === 'cloud-native')!;
+    const cloudDev = (await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.tuyaDeviceId === 'cloud-native')!;
     await ctx.uc.executeCommand('u1', 'device:toggle', { deviceId: cloudDev.id });
     await ctx.uc.executeCommand('u1', 'device:level', { deviceId: cloudDev.id, level: 45 });
     expect(core.sendDeviceCommand).toHaveBeenNthCalledWith(1, canonical, 'power', true, expect.any(String));
     expect(core.sendDeviceCommand).toHaveBeenNthCalledWith(2, canonical, 'brightness', 45, expect.any(String));
-    expect(ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === cloudDev.id)?.isOn).toBe(false);
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === cloudDev.id)?.isOn).toBe(false);
     const deleted = await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: cloudDev.id });
     expect(deleted.removedDeviceKeys).toContain(deviceRemovalKey(cloudDev));
     ctx.db.close();

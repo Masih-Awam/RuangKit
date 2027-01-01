@@ -360,7 +360,7 @@ export class WorkspaceRuntimeUseCases {
   async handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): Promise<void> {
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(
+      await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
@@ -387,7 +387,7 @@ export class WorkspaceRuntimeUseCases {
     const traceparent = createTraceparent();
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      void this.withUserMutation(userId, async () => {
+      await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
         const mappedAfter = await this.syncCoreMirrors(
@@ -408,7 +408,7 @@ export class WorkspaceRuntimeUseCases {
     const traceparent = createTraceparent();
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      void this.withUserMutation(userId, async () => {
+      await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
         const { nextState, eventLog } = applyCoreZigbeeDataToState(before, { ...event, coreId }, traceparent);
@@ -427,7 +427,7 @@ export class WorkspaceRuntimeUseCases {
     const traceparent = createTraceparent();
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      void this.withUserMutation(userId, async () => {
+      await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
         const { nextState, eventLog } = applyTuyaLocalDataToState(
@@ -450,7 +450,7 @@ export class WorkspaceRuntimeUseCases {
   async handleTuyaLocalConnectionChange(coreId: string, deviceId: string, online: boolean): Promise<void> {
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(
+      await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors({
           ...state,
@@ -471,7 +471,7 @@ export class WorkspaceRuntimeUseCases {
   async handleMqttStatusUpdate(coreId: string): Promise<void> {
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(
+      await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
@@ -484,7 +484,7 @@ export class WorkspaceRuntimeUseCases {
     if (!ownerId) return;
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (userId !== ownerId) continue;
-      this.updateWorkspaceNowOrQueue(
+      await this.updateWorkspaceNowOrQueue(
         userId,
         async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
@@ -500,7 +500,7 @@ export class WorkspaceRuntimeUseCases {
 
     for (const { userId } of await this.workspaceRepo.entries()) {
       if (!this.ownsCore(userId, client.id)) continue;
-      void this.withUserMutation(userId, async () => {
+      await this.withUserMutation(userId, async () => {
         const before = await this.workspaceRepo.get(userId);
         if (!before) return;
         const mappedAfter = await this.syncCoreMirrors(

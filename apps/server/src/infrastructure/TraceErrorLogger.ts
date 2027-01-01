@@ -81,13 +81,66 @@ export class TraceErrorLogger {
     return entry;
   }
 
-  getByTraceId(traceId: string): ServerTraceRecord | undefined {
+  async getByTraceId(traceId: string): Promise<ServerTraceRecord | undefined> {
     const clean = traceId.trim().toLowerCase();
-    return this.ring.find((r) => r.traceId.toLowerCase() === clean);
+    const inRing = this.ring.find((r) => r.traceId.toLowerCase() === clean);
+    if (inRing || !this.db) return inRing;
+    const res = await this.db.query<{
+      trace_id: string;
+      traceparent: string;
+      source: ServerTraceRecord['source'];
+      location: string;
+      status: number;
+      error_message: string;
+      stack: string | null;
+      created_at: string;
+    }>(
+      `SELECT trace_id, traceparent, source, location, status, error_message, stack, created_at
+       FROM trace_errors WHERE LOWER(trace_id) = $1 LIMIT 1`,
+      [clean]
+    );
+    const row = res.rows[0];
+    if (!row) return undefined;
+    return {
+      traceId: row.trace_id,
+      traceparent: row.traceparent,
+      source: row.source,
+      location: row.location,
+      status: row.status,
+      originalMessage: row.error_message,
+      stack: row.stack ?? undefined,
+      timestamp: row.created_at,
+    };
   }
 
-  listRecent(limit = 50): ServerTraceRecord[] {
+  async listRecent(limit = 50): Promise<ServerTraceRecord[]> {
     const safeLimit = Math.min(200, Math.max(1, limit));
-    return this.ring.slice(0, safeLimit);
+    if (!this.db) {
+      return this.ring.slice(0, safeLimit);
+    }
+    const res = await this.db.query<{
+      trace_id: string;
+      traceparent: string;
+      source: ServerTraceRecord['source'];
+      location: string;
+      status: number;
+      error_message: string;
+      stack: string | null;
+      created_at: string;
+    }>(
+      `SELECT trace_id, traceparent, source, location, status, error_message, stack, created_at
+       FROM trace_errors ORDER BY created_at DESC LIMIT $1`,
+      [safeLimit]
+    );
+    return res.rows.map((row) => ({
+      traceId: row.trace_id,
+      traceparent: row.traceparent,
+      source: row.source,
+      location: row.location,
+      status: row.status,
+      originalMessage: row.error_message,
+      stack: row.stack ?? undefined,
+      timestamp: row.created_at,
+    }));
   }
 }

@@ -21,11 +21,27 @@ describe('server/infrastructure/TraceErrorLogger', () => {
   it('persists errors across SQLite restarts and covers nullable stacks and list clamping', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-trace-'));
-    dirs.push(dir);
-    const dbFile = path.join(dir, 'trace.db');
-    const db1 = openSqliteDatabase(dbFile);
-    const logger1 = new TraceErrorLogger();
+    const rows: Array<Record<string, unknown>> = [];
+    const pgDb = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('INSERT INTO trace_errors')) {
+          const [trace_id, traceparent, source, location, status, error_message, stack, created_at] = params;
+          rows.push({ trace_id, traceparent, source, location, status, error_message, stack, created_at });
+          return { rows: [] };
+        }
+        if (sql.includes('WHERE LOWER(trace_id) = $1')) {
+          const found = rows.find((r) => String(r.trace_id).toLowerCase() === String(params[0]).toLowerCase());
+          return { rows: found ? [found] : [] };
+        }
+        if (sql.includes('SELECT trace_id, traceparent')) {
+          const limit = Number(params[0] ?? 20);
+          return { rows: [...rows].reverse().slice(0, limit) };
+        }
+        return { rows: [] };
+      },
+    } as never;
+
+    const logger1 = new TraceErrorLogger(pgDb);
     const tp = createTraceparent();
     const err = badGatewayError('Upstream Core failed with DB password mismatch');
 
@@ -36,22 +52,20 @@ describe('server/infrastructure/TraceErrorLogger', () => {
       location: '/ws#mqtt:publish',
       error: err,
     });
-    db1.close();
+    await new Promise((r) => setTimeout(r, 10));
 
-    const db2 = openSqliteDatabase(dbFile);
-    const logger2 = new TraceErrorLogger();
-    const found = logger2.getByTraceId(rec.traceId);
+    const logger2 = new TraceErrorLogger(pgDb);
+    const found = await logger2.getByTraceId(rec.traceId);
     expect(found).toBeTruthy();
     expect(found?.traceparent).toBe(tp);
     expect(found?.originalMessage).toContain('Upstream Core failed');
     expect(found?.location).toBe('/ws#mqtt:publish');
     expect(found?.stack).toBeTruthy();
-    expect(logger2.listRecent(10)).toHaveLength(1);
-    expect(logger2.listRecent(10)[0].stack).toBeTruthy();
-    db2.close();
+    expect(await logger2.listRecent(10)).toHaveLength(1);
+    expect((await logger2.listRecent(10))[0].stack).toBeTruthy();
   });
 
-  it('records Error without stack, string errors, and nullable stack rows', () => {
+  it('records Error without stack, string errors, and nullable stack rows', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const logger = new TraceErrorLogger();
     const errNoStack = new Error('boom-no-stack');
@@ -72,12 +86,12 @@ describe('server/infrastructure/TraceErrorLogger', () => {
       error: 'string-failure',
     });
 
-    expect(logger.getByTraceId('missing')).toBeUndefined();
-    expect(logger.getByTraceId(r1.traceId.toUpperCase())?.stack).toBeUndefined();
-    expect(logger.getByTraceId(r2.traceId)?.originalMessage).toBe('string-failure');
+    expect(await logger.getByTraceId('missing')).toBeUndefined();
+    expect((await logger.getByTraceId(r1.traceId.toUpperCase()))?.stack).toBeUndefined();
+    expect((await logger.getByTraceId(r2.traceId))?.originalMessage).toBe('string-failure');
 
-    expect(logger.listRecent(0)).toHaveLength(1);
-    expect(logger.listRecent(500)).toHaveLength(2);
-    expect(logger.listRecent()).toHaveLength(2);
+    expect(await logger.listRecent(0)).toHaveLength(1);
+    expect(await logger.listRecent(500)).toHaveLength(2);
+    expect(await logger.listRecent()).toHaveLength(2);
   });
 });
