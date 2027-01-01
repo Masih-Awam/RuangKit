@@ -246,4 +246,101 @@ describe('src/features/profile/ProfileSettingsView', () => {
     expect(screen.getByRole('button', { name: /Leave Workspace/i })).toBeInTheDocument();
     expect(screen.queryByText('Danger Zone')).toBeNull();
   });
+
+  it('ignores delayed invitation mutation response after workspace switch so inviteToken never leaks', async () => {
+    let resolveInvite!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/workspaces/ws-a/invitations') && init?.method === 'POST') {
+          return new Promise<Response>((res) => { resolveInvite = res; });
+        }
+        if (url.includes('/workspaces/ws-a/members')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                role: 'owner',
+                members: [{ userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+                invitations: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              role: 'owner',
+              members: [{ userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+              invitations: [],
+            }),
+            { status: 200 }
+          )
+        );
+      })
+    );
+
+    const workspaces = [
+      { id: 'ws-a', name: 'Workspace A', role: 'owner' as const, ownerUserId: 'u1' },
+      { id: 'ws-b', name: 'Workspace B', role: 'owner' as const, ownerUserId: 'u1' },
+    ];
+
+    const { rerender } = render(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-a"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // Open Invite form and submit while on ws-a
+    const inviteBtn = await screen.findByRole('button', { name: /^Invite$/i });
+    fireEvent.click(inviteBtn);
+    fireEvent.change(screen.getByLabelText('Collaborator email'), { target: { value: 'collab@example.com' } });
+    fireEvent.submit(screen.getByRole('button', { name: /Send Invite/i }).closest('form')!);
+
+    // Switch to ws-b while invite request is still in-flight
+    rerender(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-b"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // Resolve delayed ws-a invite response — token must NOT appear in ws-b!
+    resolveInvite(
+      new Response(JSON.stringify({ inviteToken: 'secret-ws-a-token' }), { status: 201 })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByText('secret-ws-a-token')).toBeNull();
+  });
 });

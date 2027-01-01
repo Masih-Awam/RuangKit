@@ -368,6 +368,7 @@ describe('Issue #46 Review Remediation Regressions', () => {
         location: '/ws#test',
         error: new Error('alice-err'),
         userId: alice.user.id,
+        workspaceId: alice.user.id,
       });
       const traceAliceRes = await fetch(`${h.baseUrl}/api/admin/traces/${ownedEntry.traceId}`, {
         headers: { Authorization: `Bearer ${alice.token}` },
