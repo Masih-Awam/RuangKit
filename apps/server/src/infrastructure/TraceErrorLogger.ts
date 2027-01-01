@@ -21,7 +21,8 @@ export function sanitizeDiagnosticText(raw: string, maxChars = MAX_MESSAGE_CHARS
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
     .replace(/((?:postgres|postgresql|mqtt|mqtts|ws|wss|http|https):\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1***:***@')
     .replace(/rksec:v1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+/g, 'rksec:v1:[REDACTED]')
-    .replace(/(["']?(?:password|clientSecret|localKey|secret|token|authorization|cookie|rawCode)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, '$1[REDACTED]');
+    .replace(/([?&][^=&\s]+=)([^&\s]+)/g, '$1[REDACTED]')
+    .replace(/(["']?(?:password|clientSecret|localKey|secret|token|authorization|cookie|rawCode)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi, '$1[REDACTED]');
   return redacted.length > maxChars ? `${redacted.slice(0, maxChars)}…` : redacted;
 }
 
@@ -48,7 +49,7 @@ export class TraceErrorLogger {
       timestamp: nowIso(),
       status: params.status,
       source: params.source,
-      location: params.location,
+      location: sanitizeDiagnosticText(params.location, 300),
       originalMessage: sanitizeDiagnosticText(errObj.message || 'Unknown error', MAX_MESSAGE_CHARS),
       stack: errObj.stack ? sanitizeDiagnosticText(errObj.stack, MAX_STACK_CHARS) : undefined,
     };

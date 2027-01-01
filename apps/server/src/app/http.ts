@@ -93,7 +93,7 @@ export function sendProblem(
     title,
     detail,
     slug,
-    req.originalUrl,
+    req.originalUrl ? req.originalUrl.split('?')[0] : undefined,
     req.traceparent,
     fieldErrors
   );
