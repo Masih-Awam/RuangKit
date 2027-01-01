@@ -83,6 +83,38 @@ export function buildOpenApiPaths(wsActionsCatalog: Record<string, unknown>) {
       },
     },
   },
+  '/api/auth/status': {
+    get: {
+      tags: ['Auth'],
+      summary: 'Return active Nexus SSO authentication mode and OIDC issuer metadata',
+      parameters: [{ $ref: '#/components/parameters/TraceparentHeader' }],
+      responses: { '200': { description: 'Auth mode status' } },
+    },
+  },
+  '/api/auth/device/start': {
+    post: {
+      tags: ['Auth'],
+      summary: 'Start a Nexus SSO device authorization flow',
+      parameters: [{ $ref: '#/components/parameters/TraceparentHeader' }],
+      responses: { '200': { description: 'Device authorization started' }, '403': { description: 'CSRF rejected' }, '429': { description: 'Rate limited' } },
+    },
+  },
+  '/api/auth/device/status': {
+    post: {
+      tags: ['Auth'],
+      summary: 'Poll a pending Nexus SSO device authorization flow',
+      parameters: [{ $ref: '#/components/parameters/TraceparentHeader' }],
+      responses: { '200': { description: 'Authorization status or issued session' }, '403': { description: 'CSRF rejected' } },
+    },
+  },
+  '/api/auth/device/cancel': {
+    post: {
+      tags: ['Auth'],
+      summary: 'Cancel a pending Nexus SSO device authorization flow',
+      parameters: [{ $ref: '#/components/parameters/TraceparentHeader' }],
+      responses: { '200': { description: 'Authorization canceled' }, '403': { description: 'CSRF rejected' } },
+    },
+  },
   '/api/auth/register': {
     post: {
       tags: ['Auth'],

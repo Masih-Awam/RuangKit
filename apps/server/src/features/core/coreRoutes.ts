@@ -179,7 +179,23 @@ async function requireOwnedCoreAdmin(
   res: Response,
   deps: CoreRouteDeps
 ): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
-  return requireOwnedCore(req, res, deps);
+  const access = await resolveWorkspaceAccess(req, res, deps);
+  if (!access) return null;
+  if (access.role !== 'owner') {
+    sendProblem(req, res, 403, 'Forbidden', 'Workspace owner access required.', 'forbidden');
+    return null;
+  }
+  const coreId = String(req.params.coreId || '').trim();
+  if (!coreId || (await deps.coreRegistry.getOwnerId(coreId)) !== access.workspaceId) {
+    sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+    return null;
+  }
+  const client = deps.coreRegistry.getClient(coreId);
+  if (!client) {
+    sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+    return null;
+  }
+  return { coreId, client };
 }
 
 function registerCloudProxy(

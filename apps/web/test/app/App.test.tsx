@@ -8,6 +8,9 @@ import type { NavTab } from '../../src/shared/navigation.ts';
 const mockStoreState = {
   user: null as AuthUser | null,
   state: null as AppState | null,
+  activeWorkspaceId: 'u1',
+  workspaces: [],
+  pendingInvitations: [],
   wsStatus: 'open' as const,
   sessionLoading: false,
   authLoading: false,
@@ -15,6 +18,15 @@ const mockStoreState = {
   toasts: [] as Array<{ id: string; tone: 'info'; title: string }>,
   dismissToast: vi.fn(),
   notifyFormError: vi.fn(),
+  workspaceActions: {
+    switchWorkspace: vi.fn(),
+    refreshWorkspaces: vi.fn(async () => {}),
+    createInvitation: vi.fn(async () => null),
+    revokeInvitation: vi.fn(async () => true),
+    acceptInvitation: vi.fn(async () => true),
+    removeMember: vi.fn(async () => true),
+    leaveWorkspace: vi.fn(async () => true),
+  },
   authActions: {
     login: vi.fn(async () => true),
     register: vi.fn(async () => true),

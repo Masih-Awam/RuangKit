@@ -10,6 +10,11 @@ import { GcsInstallerPublisher } from '../src/features/installer/GcsInstallerPub
 import { CoreInstallerService } from '../src/features/installer/CoreInstallerService.ts';
 import { PostgresDatabase } from '../src/infrastructure/PostgresDatabase.ts';
 import { resolvePostgresConfig } from '../src/infrastructure/PostgresConfig.ts';
+import { PostgresSessionRepository, PostgresUserRepository } from '../src/infrastructure/PostgresRepositories.ts';
+import { AuthUseCases } from '../src/features/auth/AuthUseCases.ts';
+import { REFRESH_COOKIE } from '../src/app/http.ts';
+import { JwksService } from '../src/infrastructure/JwksService.ts';
+import { SecretStore } from '../src/infrastructure/SecretStore.ts';
 import { startServer } from '../src/server.ts';
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
@@ -169,7 +174,8 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
     const tp = createTraceparent();
     const jwks1 = await fetch(`${baseUrl}/.well-known/jwks.json`, { headers: { traceparent: tp } });
     expect(jwks1.status).toBe(200);
-    expect(jwks1.headers.get('traceparent')).toBe(tp);
+    const respTp = jwks1.headers.get('traceparent') || '';
+    expect(respTp).toMatch(new RegExp(`^00-${tp.split('-')[1]}-[0-9a-f]{16}-01$`));
     const jwks2 = await fetch(`${baseUrl}/api/auth/jwks.json`);
     expect(jwks2.status).toBe(200);
     const openapi = await fetch(`${baseUrl}/api/openapi.json`);
@@ -292,41 +298,37 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
     expect(r413.headers.get('cache-control')).toBe('no-store');
     await expect(r413.json()).resolves.toMatchObject({ status: 413, title: 'Payload Too Large' });
 
-    // Auth endpoints
+    // Retired local auth endpoints return 410 Gone
     expect(
       (
         await fetch(`${baseUrl}/api/auth/register`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: '[]',
+          body: JSON.stringify({ name: 'Alice', email: 'alice@ruangkit.io', password: 'password1234' }),
         })
       ).status
-    ).toBe(422);
-
+    ).toBe(410);
     expect(
       (
-        await fetch(`${baseUrl}/api/auth/register`, {
+        await fetch(`${baseUrl}/api/auth/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: 1, email: 2, password: 3 }),
+          body: JSON.stringify({ email: 'alice@ruangkit.io', password: 'password1234' }),
         })
       ).status
-    ).toBe(422);
+    ).toBe(410);
 
-    const regOk = await fetch(`${baseUrl}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Alice', email: 'alice@ruangkit.io', password: 'password1234' }),
-    });
-    expect(regOk.status).toBe(201);
-    const registration = (await regOk.json()) as { token: string; user: { id: string; role: string } };
-    const { token } = registration;
-    expect(registration.user.role).toBe('Member');
-    const registrationCookie = regOk.headers.get('set-cookie');
-    expect(registrationCookie).toContain('HttpOnly');
-    expect(registrationCookie).toContain('SameSite=Lax');
-    expect(registrationCookie).toContain('Path=/api/auth');
-    const cookiePair = registrationCookie!.split(';', 1)[0];
+    const authHelper = new AuthUseCases(
+      new PostgresUserRepository(srv.db),
+      new PostgresSessionRepository(srv.db),
+      await JwksService.create(undefined, srv.db, new SecretStore(process.env.RUANGKIT_SECRET_KEY!))
+    );
+    const aliceReg = await authHelper.register({ name: 'Alice', email: 'alice@ruangkit.io', password: 'password1234' });
+    expect(aliceReg.ok).toBe(true);
+    if (!aliceReg.ok) throw new Error('expected registration');
+    const { token } = aliceReg;
+    expect(aliceReg.user.role).toBe('Member');
+    const cookiePair = `${REFRESH_COOKIE}=${aliceReg.refreshToken}`;
     const crossOriginRefresh = await fetch(`${baseUrl}/api/auth/refresh`, {
       method: 'POST', headers: { Cookie: cookiePair, Origin: 'https://attacker.example' },
     });
@@ -341,42 +343,14 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
     expect(refreshed.expiresIn).toBe(15 * 60);
     expect((await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${refreshed.token}` } })).status).toBe(200);
 
-    expect(
-      (
-        await fetch(`${baseUrl}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '[]',
-        })
-      ).status
-    ).toBe(422);
-    expect(
-      (
-        await fetch(`${baseUrl}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: 1, password: 2 }),
-        })
-      ).status
-    ).toBe(422);
-    expect(
-      (
-        await fetch(`${baseUrl}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: 'alice@ruangkit.io', password: 'password1234' }),
-        })
-      ).status
-    ).toBe(200);
-
     expect((await fetch(`${baseUrl}/api/auth/me`)).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
 
-    // Public registration never grants admin access.
+    // Workspace-scoped trace lookup rejects unauthenticated callers and never exposes ownerless traces.
     expect((await fetch(`${baseUrl}/api/admin/traces/abc`)).status).toBe(401);
     expect(
       (await fetch(`${baseUrl}/api/admin/traces/missing`, { headers: { Authorization: `Bearer ${token}` } })).status
-    ).toBe(403);
+    ).toBe(404);
 
     const recordedTrace = srv.traceLogger.record({
       status: 500,
@@ -391,50 +365,54 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
           headers: { Authorization: `Bearer ${token}` },
         })
       ).status
-    ).toBe(403);
+    ).toBe(404);
 
-    const memberRes = await srv.db.query<{ id: string }>("SELECT id FROM users WHERE email = 'alice@ruangkit.io'");
-    const memberRow = memberRes.rows[0]!;
-    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [memberRow.id]);
+    const aliceRes = await srv.db.query<{ id: string }>("SELECT id FROM users WHERE email = 'alice@ruangkit.io'");
+    const aliceRow = aliceRes.rows[0]!;
+    const workspaceTrace = srv.traceLogger.record({
+      status: 500,
+      traceparent: createTraceparent(),
+      source: 'http',
+      location: 'GET /workspace-trace',
+      workspaceId: aliceRow.id,
+      error: new Error('workspace boom'),
+    });
     await srv.db.query(
       `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
        VALUES ('c1', $1, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
-      [memberRow.id]
+      [aliceRow.id]
     );
     expect(
-      (await fetch(`${baseUrl}/api/admin/traces/${recordedTrace.traceId}`, {
+      (await fetch(`${baseUrl}/api/admin/traces/${workspaceTrace.traceId}`, {
         headers: { Authorization: `Bearer ${token}` },
       })).status
     ).toBe(200);
-
-    // Non-admin cannot inspect or control Core infrastructure.
-    await srv.db.query("UPDATE users SET role = 'Member' WHERE id = $1", [memberRow.id]);
-    expect(
-      (
-        await fetch(`${baseUrl}/api/admin/traces/${recordedTrace.traceId}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
-      ).status
-    ).toBe(403);
 
     // Core DB & Console endpoints
     expect((await fetch(`${baseUrl}/api/cores/c1/db`)).status).toBe(401);
     expect(
       (await fetch(`${baseUrl}/api/cores/missing/db`, { headers: { Authorization: `Bearer ${token}` } })).status
-    ).toBe(403);
+    ).toBe(404);
 
-    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [memberRow.id]);
-
-    const otherRegistration = await fetch(`${baseUrl}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Bob', email: 'bob@ruangkit.io', password: 'password1234' }),
-    });
-    const otherAuth = (await otherRegistration.json()) as { token: string; user: { id: string } };
-    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [otherAuth.user.id]);
+    const bobReg = await authHelper.register({ name: 'Bob', email: 'bob@ruangkit.io', password: 'password1234' });
+    expect(bobReg.ok).toBe(true);
+    if (!bobReg.ok) throw new Error('expected bob registration');
+    await srv.db.query(
+      "INSERT INTO workspaces (user_id, state_json, updated_at) VALUES ($1, '{}'::jsonb, NOW()) ON CONFLICT DO NOTHING",
+      [bobReg.user.id]
+    );
+    await srv.db.query(
+      "INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES ($1, $1, 'owner', NOW()) ON CONFLICT DO NOTHING",
+      [bobReg.user.id]
+    );
+    expect(
+      (await fetch(`${baseUrl}/api/admin/traces/${workspaceTrace.traceId}`, {
+        headers: { Authorization: `Bearer ${bobReg.token}` },
+      })).status
+    ).toBe(404);
     expect(
       (await fetch(`${baseUrl}/api/cores/c1/db`, {
-        headers: { Authorization: `Bearer ${otherAuth.token}` },
+        headers: { Authorization: `Bearer ${bobReg.token}` },
       })).status
     ).toBe(404);
 
@@ -451,7 +429,7 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
       })),
     };
     vi.spyOn(srv.coreRegistry, 'getClient').mockReturnValue(mockCoreClient as never);
-    vi.spyOn(srv.coreRegistry, 'getOwnerId').mockImplementation((coreId) => (coreId === 'c1' ? memberRow.id : undefined));
+    vi.spyOn(srv.coreRegistry, 'getOwnerId').mockImplementation((coreId) => (coreId === 'c1' ? aliceRow.id : undefined));
     expect((await fetch(`${baseUrl}/api/cores/c1/db?table=users&limit=10`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
     mockCoreClient.inspectDatabase.mockRejectedValueOnce(new AppError(400, 'Bad', 'bad table', 'bad-table'));
     expect(
@@ -641,10 +619,10 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
     const { baseUrl } = await bootTestServer('production');
     let lastStatus = 0;
     for (let i = 0; i < 11; i += 1) {
-      const response = await fetch(`${baseUrl}/api/auth/login`, {
+      const response = await fetch(`${baseUrl}/api/auth/device/start`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'rate-test@example.com', password: 'wrong-password' }),
+        headers: { 'Content-Type': 'application/json', Origin: 'https://ruangkit.test' },
+        body: JSON.stringify({}),
       });
       lastStatus = response.status;
     }
@@ -682,13 +660,14 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
       process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
       await waitListening(srv.httpServer);
-      const firstBase = `http://127.0.0.1:${(srv.httpServer.address() as AddressInfo).port}`;
-      const registration = await fetch(`${firstBase}/api/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Local User', email: 'local@ruangkit.test', password: 'local-password-123' }),
-      });
-      expect(registration.status).toBe(201);
+      await srv.db.query(
+        `INSERT INTO users (id, name, email, password_hash, role) VALUES ($1, $2, $3, $4, $5)`,
+        ['u-persist-1', 'Local User', 'local@ruangkit.test', 'salt:hash', 'Administrator']
+      );
+      await srv.db.query(
+        `INSERT INTO workspaces (user_id, state_json, updated_at) VALUES ($1, $2::jsonb, NOW())`,
+        ['u-persist-1', JSON.stringify({ profile: { email: 'local@ruangkit.test' } })]
+      );
       srv.shutdown();
       await new Promise((resolve) => setTimeout(resolve, 100));
       await srv.db.close().catch(() => {});
@@ -697,16 +676,13 @@ describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
       process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
       await waitListening(srv.httpServer);
-      const secondBase = `http://127.0.0.1:${(srv.httpServer.address() as AddressInfo).port}`;
-      const login = await fetch(`${secondBase}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'local@ruangkit.test', password: 'local-password-123' }),
-      });
-      expect(login.status).toBe(200);
-      const loginBody = (await login.json()) as { user: { email: string }; state: { profile: { email: string } } };
-      expect(loginBody.user.email).toBe('local@ruangkit.test');
-      expect(loginBody.state.profile.email).toBe('local@ruangkit.test');
+      const userRes = await srv.db.query<{ email: string }>('SELECT email FROM users WHERE id = $1', ['u-persist-1']);
+      const wsRes = await srv.db.query<{ state_json: { profile?: { email?: string } } }>(
+        'SELECT state_json FROM workspaces WHERE user_id = $1',
+        ['u-persist-1']
+      );
+      expect(userRes.rows[0]?.email).toBe('local@ruangkit.test');
+      expect(wsRes.rows[0]?.state_json?.profile?.email).toBe('local@ruangkit.test');
       srv.shutdown();
       await new Promise((resolve) => setTimeout(resolve, 100));
       await srv.db.close().catch(() => {});

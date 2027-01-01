@@ -42,7 +42,7 @@ describe('server/application/WorkspaceUseCases - access', () => {
     const state = await uc.getOrCreateWorkspace('member-1');
     expect(state.cores).toEqual([]);
     expect(state.coreLogs).toEqual([]);
-    await expect(uc.executeCommand('member-1', 'core:remove', { coreId: 'core-1' })).rejects.toMatchObject({
+    await expect(uc.executeCommand('owner-1', 'core:remove', { coreId: 'core-1' }, undefined, 'member-1')).rejects.toMatchObject({
       status: 403,
       slug: 'forbidden',
     });

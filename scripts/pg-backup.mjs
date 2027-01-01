@@ -226,7 +226,9 @@ export async function restorePostgresToStaged({
     if (encCore.rows[0]?.token) {
       decryptRksecSample(encCore.rows[0].token, secretKey);
     }
-    const encMqtt = await postPool.query("SELECT username, password FROM cloud_mqtt_config WHERE id = 1 LIMIT 1");
+    const encMqtt = await postPool.query(
+      "SELECT username, password FROM cloud_mqtt_config WHERE username LIKE 'rksec:v1:%' OR password LIKE 'rksec:v1:%' LIMIT 1"
+    );
     if (encMqtt.rows[0]) {
       if (encMqtt.rows[0].username?.startsWith('rksec:v1:')) decryptRksecSample(encMqtt.rows[0].username, secretKey);
       if (encMqtt.rows[0].password?.startsWith('rksec:v1:')) decryptRksecSample(encMqtt.rows[0].password, secretKey);

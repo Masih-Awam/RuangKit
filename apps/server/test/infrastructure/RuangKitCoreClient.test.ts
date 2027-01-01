@@ -33,6 +33,7 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     const bridge = makeMockBridge(true);
     const client = new RuangKitCoreClient({
       id: 'c1',
+      ownerId: 'u1',
       name: 'Node 1',
       coreKey: 'key-01',
       cloudMqtt: bridge,
@@ -121,7 +122,8 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
       'key-01',
       'state:sync',
       {},
-      expect.any(String)
+      expect.any(String),
+      'u1'
     );
 
     const snapMqtt = await client.syncState();

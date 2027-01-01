@@ -89,7 +89,7 @@ describe('server/application/WorkspaceTuyaCommands - manual Cloud policy', () =>
     expect(core.refreshTuyaCloudDevice).toHaveBeenLastCalledWith(
       'd_cloud000000000000000001', { force: false }, expect.any(String)
     );
-    await expect(uc.executeCommand('u2', 'tuya:cloud:refresh', { deviceId: cloudDevice.id }))
+    await expect(uc.executeCommand('u1', 'tuya:cloud:refresh', { deviceId: cloudDevice.id }, undefined, 'u2'))
       .rejects.toMatchObject({ status: 403 });
     db.close();
   });

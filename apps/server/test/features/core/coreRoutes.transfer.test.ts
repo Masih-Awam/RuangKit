@@ -15,11 +15,19 @@ async function startProxyApp(client: Record<string, unknown>) {
     auth: {
       authenticateBearer: async (token: string) => {
         if (token === 'admin') return { id: 'u1', role: 'Administrator' } as never;
-        if (token === 'member') return { id: 'u1', role: 'Member' } as never;
+        if (token === 'member') return { id: 'u-collab', role: 'Member' } as never;
         if (token === 'other-admin') return { id: 'u2', role: 'Administrator' } as never;
         return null;
       },
     } as CoreRouteDeps['auth'],
+    workspaceRepo: {
+      getMemberRole: async (workspaceId: string, userId: string) => {
+        if (workspaceId === 'u1' && userId === 'u1') return 'owner';
+        if (workspaceId === 'u1' && userId === 'u-collab') return 'collaborator';
+        if (workspaceId === userId) return 'owner';
+        return null;
+      },
+    } as CoreRouteDeps['workspaceRepo'],
     coreRegistry: {
       getOwnerId: (coreId: string) => (coreId === 'c1' ? 'u1' : undefined),
       getClient: (coreId: string) => (coreId === 'c1' ? client as never : undefined),
@@ -71,7 +79,7 @@ describe('server/features/core/coreRoutes transfer and Cloud proxies', () => {
         body: JSON.stringify({ deviceId }),
       })).status).toBe(401);
       expect((await fetch(`${baseUrl}/api/cores/c1/tuya/ir/export`, {
-        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer member' },
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer member', 'x-workspace-id': 'u1' },
         body: JSON.stringify({ deviceId }),
       })).status).toBe(403);
       expect((await fetch(`${baseUrl}/api/cores/c1/tuya/ir/export`, {
@@ -131,7 +139,7 @@ describe('server/features/core/coreRoutes transfer and Cloud proxies', () => {
       const canonical = 'd_0123456789abcdef01234567';
       expect((await fetch(`${baseUrl}/api/cores/c1/tuya/cloud/usage`)).status).toBe(401);
       expect((await fetch(`${baseUrl}/api/cores/c1/tuya/cloud/usage`, {
-        headers: { authorization: 'Bearer member' },
+        headers: { authorization: 'Bearer member', 'x-workspace-id': 'u1' },
       })).status).toBe(403);
       expect((await fetch(`${baseUrl}/api/cores/c1/tuya/cloud/usage`, {
         headers: { authorization: 'Bearer other-admin' },

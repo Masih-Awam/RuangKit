@@ -9,23 +9,28 @@ import { SecretStore } from '../../src/infrastructure/SecretStore.ts';
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 
 describe.skipIf(!TEST_DATABASE_URL)('PostgreSQL Migration 006 (nexus_sso_workspaces)', () => {
-  const schemaName = `test_mig006_${crypto.randomBytes(4).toString('hex')}`;
+  const dbName = `test_mig006_${crypto.randomBytes(4).toString('hex')}`;
   let db: PostgresDatabase;
+
+  const buildDbUrl = (name: string) => {
+    const parsed = new URL(TEST_DATABASE_URL!);
+    parsed.pathname = `/${name}`;
+    return parsed.toString();
+  };
 
   beforeAll(async () => {
     const setupDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
-    await setupDb.query(`CREATE SCHEMA ${schemaName}`);
+    await setupDb.query(`CREATE DATABASE ${dbName}`);
     await setupDb.close();
 
-    const config = resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL });
-    db = new PostgresDatabase({ ...config, searchPath: schemaName });
+    db = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: buildDbUrl(dbName) }));
   });
 
   afterAll(async () => {
     if (db) await db.close();
     if (TEST_DATABASE_URL) {
       const cleanupDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
-      await cleanupDb.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+      await cleanupDb.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {});
       await cleanupDb.close();
     }
   });

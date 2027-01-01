@@ -92,6 +92,8 @@ describe.skipIf(!TEST_DATABASE_URL)('PostgresRepositories (real PostgreSQL)', ()
   it('encrypts secrets with rksec:v1, enforces owner isolation, and fails on wrong key', async () => {
     await users.save({ id: 'u-a', name: 'A', email: 'a@example.com', passwordHash: 'h', role: 'Member' });
     await users.save({ id: 'u-b', name: 'B', email: 'b@example.com', passwordHash: 'h', role: 'Member' });
+    await workspaces.set('u-a', createInitialAppState({ name: 'A', email: 'a@example.com' }, []));
+    await workspaces.set('u-b', createInitialAppState({ name: 'B', email: 'b@example.com' }, []));
 
     await mqtt.save({
       ownerId: 'u-a',
@@ -135,7 +137,9 @@ describe.skipIf(!TEST_DATABASE_URL)('PostgresRepositories (real PostgreSQL)', ()
 
     await expect(workspaces.get('u-bad')).rejects.toThrow(/Corrupt workspace state/);
     const healthy = await workspaces.entries();
-    expect(healthy.map((e) => e.userId)).toEqual(['u-good']);
+    const ids = healthy.map((e) => e.userId);
+    expect(ids).toContain('u-good');
+    expect(ids).not.toContain('u-bad');
   });
 
   it('roundtrips all CoreTransportMode values and preserves Core log metadata', async () => {
