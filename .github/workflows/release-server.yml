@@ -48,7 +48,9 @@ jobs:
             exit 1
           fi
           ACTUAL_SHA="$(git rev-parse HEAD)"
+          OWNER_LOWER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           echo "sha=${ACTUAL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "owner_lower=${OWNER_LOWER}" >> "$GITHUB_OUTPUT"
           echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js & verify
@@ -81,7 +83,7 @@ jobs:
         if: ${{ inputs.publish_ghcr }}
         env:
           VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
-          OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ steps.meta.outputs.owner_lower }}
         run: |
           set -euo pipefail
           TARGET_REF="ghcr.io/${OWNER}/ruangkit-server:${VERSION_TAG}"
@@ -107,8 +109,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ inputs.publish_ghcr }}
           tags: |
-            ghcr.io/${{ github.repository_owner }}/ruangkit-server:${{ steps.meta.outputs.version_tag }}
-            ghcr.io/${{ github.repository_owner }}/ruangkit-server:sha-${{ steps.meta.outputs.sha }}
+            ghcr.io/${{ steps.meta.outputs.owner_lower }}/ruangkit-server:${{ steps.meta.outputs.version_tag }}
+            ghcr.io/${{ steps.meta.outputs.owner_lower }}/ruangkit-server:sha-${{ steps.meta.outputs.sha }}
           labels: |
             org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version_tag }}
@@ -123,15 +125,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ops-bundle
-          cp docker-compose.prod.yml .env.example docs/production-readiness-runbook.md ops-bundle/
+          cp docker-compose.prod.yml .env.example docs/production-readiness-runbook.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ops-bundle/
+          node scripts/generate-third-party-notices.mjs --target app --out ops-bundle/THIRD_PARTY_NOTICES_APP.txt
           node -e '
             const fs = require("node:fs");
+            const owner = (process.env.GITHUB_REPOSITORY_OWNER || "masih-awam").toLowerCase();
             fs.writeFileSync("ops-bundle/release-manifest.json", JSON.stringify({
               versionTag: process.env.VERSION_TAG,
               commitSha: process.env.ACTUAL_SHA,
               images: {
                 server: process.env.SERVER_DIGEST
-                  ? `ghcr.io/${process.env.GITHUB_REPOSITORY_OWNER || "farismnrr"}/ruangkit-server@${process.env.SERVER_DIGEST}`
+                  ? `ghcr.io/${owner}/ruangkit-server@${process.env.SERVER_DIGEST}`
                   : null,
               },
             }, null, 2));

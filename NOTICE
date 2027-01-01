@@ -1,0 +1,24 @@
+RuangKit
+Copyright 2026-2027 Faris Munir Mahdi
+
+This product includes software developed for RuangKit under the Masih Awam
+organization (https://github.com/Masih-Awam/RuangKit), licensed under the
+Apache License, Version 2.0.
+
+---
+
+Third-Party Vendored Components
+
+1. rumqttc (https://github.com/bytebeamio/rumqtt)
+   Path: ruangkit-core/vendor/rumqttc/
+   License: Apache License, Version 2.0
+   Authors: tekjar <raviteja@bytebeam.io> and rumqtt contributors
+   Modifications by RuangKit (2026-12):
+   - ruangkit-core/vendor/rumqttc/Cargo.toml: removed `rustls-pemfile`
+     dependency in favor of `rustls-pki-types` PEM APIs.
+   - ruangkit-core/vendor/rumqttc/src/lib.rs: added
+     `MqttOptions::set_pinned_broker_addrs` and `pinned_broker_addrs`.
+   - ruangkit-core/vendor/rumqttc/src/eventloop.rs: added
+     `socket_connect_addrs` and pinned-broker-address connection handling.
+   - ruangkit-core/vendor/rumqttc/src/tls.rs: migrated PEM parsing to
+     `rustls_pki_types::pem::PemObject` and added pinned TLS identity tests.

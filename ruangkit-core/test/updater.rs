@@ -65,7 +65,7 @@ fn signed_checksums_fail_closed_on_tamper_and_empty_digest() {
 #[test]
 fn release_redirects_are_https_and_allowlisted() {
     assert!(is_allowed_release_redirect(
-        "https://github.com/farismnrr/RuangKit/releases/download/v1/SHA256SUMS"
+        "https://github.com/Masih-Awam/RuangKit/releases/download/v1/SHA256SUMS"
     ));
     assert!(is_allowed_release_redirect(
         "https://release-assets.githubusercontent.com/asset"

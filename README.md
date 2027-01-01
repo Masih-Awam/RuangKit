@@ -1,5 +1,7 @@
 # RuangKit
 
+> Endorsed by **Masih Awam** (`Masih-Awam/RuangKit`).
+
 RuangKit is a smart-home cloud gateway (Node.js/TypeScript backend + React/Vite
 frontend) paired with the Rust `ruangkit-core` edge gateway.
 
@@ -94,3 +96,15 @@ authentication, control, and troubleshooting workflows. See
 [docs/standalone-core-architecture.md](docs/standalone-core-architecture.md),
 [docs/integrations/mqtt-contract.md](docs/integrations/mqtt-contract.md), and
 [docs/integrations/home-assistant.md](docs/integrations/home-assistant.md).
+
+## Distribution, Security & Contributing
+
+- **App container (`ruangkit-server`):** `ghcr.io/masih-awam/ruangkit-server` (built via `.github/workflows/release-server.yml`). See [docs/production-readiness-runbook.md](docs/production-readiness-runbook.md).
+- **Core binaries (`ruangkit-core`):** GitHub Releases on `Masih-Awam/RuangKit` (built and signed via `.github/workflows/release-core.yml`).
+- **Security:** See [SECURITY.md](SECURITY.md) for vulnerability reporting and release signature verification.
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) for workflow, testing, and modularity rules.
+
+## License
+
+RuangKit first-party code is licensed under the **Apache License, Version 2.0**.
+See [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -19,7 +19,7 @@ evidence and remaining upstream limitations.
 | TypeScript | 7.1.2 | 7.1.2 |
 | Tailwind CSS / @tailwindcss/vite | 4.3.5 / 4.3.5 | 4.3.5 / 4.3.5 |
 | Vitest / @vitest/coverage-v8 | 5.1.2 / 5.1.2 | 5.1.2 / 5.1.2 |
-| jsdom / agentation | 31.3.0 / 3.1.2 | 31.3.0 / 3.1.2 |
+| jsdom | 31.3.0 | 31.3.0 (`agentation` removed during public-readiness cleanup for Apache-2.0/OSI license compatibility) |
 | Express / @types/express | 4.22.3 / 4.17.25 | 5.3.0 / 5.0.6 |
 | dotenv | 17.4.2 | 18.0.10 |
 | @types/node | 22.20.8 | 26.6.12 |

@@ -153,7 +153,7 @@ pub fn artifact_name() -> Result<&'static str, UpdateError> {
 }
 
 pub async fn check_release_update(api_url: Option<&str>) -> Result<ReleaseUpdate, UpdateError> {
-    let url = api_url.unwrap_or("https://api.github.com/repos/farismnrr/RuangKit/releases/latest");
+    let url = api_url.unwrap_or("https://api.github.com/repos/Masih-Awam/RuangKit/releases/latest");
     require_https_url(url)?;
     crate::ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
@@ -175,7 +175,7 @@ pub async fn check_release_update(api_url: Option<&str>) -> Result<ReleaseUpdate
         return Err(UpdateError::Downgrade);
     }
     let version = Version::parse(latest).map_err(|_| UpdateError::Downgrade)?;
-    let base = format!("https://github.com/farismnrr/RuangKit/releases/download/v{version}");
+    let base = format!("https://github.com/Masih-Awam/RuangKit/releases/download/v{version}");
     let sums = fetch_bounded(&client, &format!("{base}/SHA256SUMS"), MAX_METADATA).await?;
     let signed_version = fetch_bounded(&client, &format!("{base}/VERSION"), 128).await?;
     let sig_bytes = fetch_bounded(&client, &format!("{base}/SHA256SUMS.sig"), 4096).await?;
