@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Check, Copy, Info } from 'lucide-react';
 import type { ObservabilityLogEvent, ObservabilitySpan, ObservabilityTraceDetailResponse } from '@ruangkit/contracts';
+import { formatDurationMs, formatLocalTime } from './formatting.ts';
 
 interface TraceWaterfallProps {
   detail: ObservabilityTraceDetailResponse;
@@ -118,7 +119,7 @@ export const TraceWaterfall: React.FC<TraceWaterfallProps> = ({
                 </div>
 
                 <div className="text-right font-mono text-[11px] text-ink-muted">
-                  {span.durationMs} ms
+                  {formatDurationMs(span.durationMs)}
                 </div>
               </div>
             );
@@ -147,14 +148,7 @@ export const TraceWaterfall: React.FC<TraceWaterfallProps> = ({
                   <span className="text-ink truncate">{log.message}</span>
                 </div>
                 <span className="font-mono text-[11px] text-ink-muted shrink-0" title={`UTC: ${log.occurredAt}`}>
-                  {Number.isFinite(Date.parse(log.occurredAt))
-                    ? new Date(log.occurredAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        second: '2-digit',
-                        hour12: false,
-                      })
-                    : log.occurredAt.slice(11, 19)}
+                  {formatLocalTime(log.occurredAt)}
                 </span>
               </button>
             ))}

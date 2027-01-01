@@ -28,6 +28,16 @@ import {
   fetchObservabilityTraceDetail,
   fetchObservabilityTraces,
 } from '../../shared/infrastructure/observabilityClient.ts';
+import {
+  MAX_CLIENT_ITEMS,
+  PAGE_SIZE_OPTIONS,
+  SEVERITY_BADGES,
+  TIME_WINDOWS,
+  formatDurationMs,
+  formatLocalTime,
+  mergeBoundedItems,
+  type WindowId,
+} from './formatting.ts';
 import { LogDetailDrawer } from './LogDetailDrawer.tsx';
 import { TraceWaterfall } from './TraceWaterfall.tsx';
 
@@ -38,24 +48,6 @@ interface ObservabilityViewProps {
   initialTraceId?: string | null;
   onNotifyError?: (title: string, message?: string) => void;
 }
-
-const TIME_WINDOWS = [
-  { id: '15m', label: '15m', hours: 0.25 },
-  { id: '1h', label: '1h', hours: 1 },
-  { id: '6h', label: '6h', hours: 6 },
-  { id: '24h', label: '24h', hours: 24 },
-  { id: '7d', label: '7d', hours: 168 },
-] as const;
-
-type WindowId = (typeof TIME_WINDOWS)[number]['id'];
-
-const SEVERITY_BADGES: Record<ObservabilitySeverity, string> = {
-  fatal: 'bg-error-solid text-on-error',
-  error: 'bg-error-bg text-error border border-error-border',
-  warn: 'bg-warning-bg text-warning border border-warning-border',
-  info: 'bg-info-bg text-info border border-info-border',
-  debug: 'bg-secondary text-ink-muted',
-};
 
 export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
   token,
@@ -73,14 +65,19 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
   const [searchInput, setSearchInput] = useState('');
   const [severityFilter, setSeverityFilter] = useState<'all' | 'error' | 'warn' | 'info' | 'debug'>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | ObservabilitySource>('all');
+  const [pageSize, setPageSize] = useState<25 | 50 | 100>(50);
+  const [inspectorWidth, setInspectorWidth] = useState(440);
 
   const [summary, setSummary] = useState<ObservabilitySummaryResponse | null>(null);
   const [logs, setLogs] = useState<ObservabilityLogEvent[]>([]);
   const [logsCursor, setLogsCursor] = useState<string | null>(null);
+  const [loadingOlderLogs, setLoadingOlderLogs] = useState(false);
   const [clampedRetention, setClampedRetention] = useState(false);
   const [selectedLog, setSelectedLog] = useState<ObservabilityLogEvent | null>(null);
 
   const [traces, setTraces] = useState<ObservabilityTraceSummary[]>([]);
+  const [tracesCursor, setTracesCursor] = useState<string | null>(null);
+  const [loadingOlderTraces, setLoadingOlderTraces] = useState(false);
   const [traceLookup, setTraceLookup] = useState(initialTraceId || '');
   const [traceDetail, setTraceDetail] = useState<ObservabilityTraceDetailResponse | null>(null);
   const [traceLoading, setTraceLoading] = useState(false);
@@ -90,6 +87,9 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
   const [coreFetchNote, setCoreFetchNote] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const logListRef = useRef<HTMLDivElement | null>(null);
+  const traceListRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const selectedWindow = TIME_WINDOWS.find((w) => w.id === windowId) ?? TIME_WINDOWS[3];
 
   const getFromIso = useCallback(() => {
@@ -103,6 +103,7 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
     setLogs([]);
     setLogsCursor(null);
     setTraces([]);
+    setTracesCursor(null);
     setTraceDetail(null);
     setSelectedLog(null);
     setSummary(null);
@@ -117,13 +118,18 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
     }
   }, [initialTraceId]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (isLivePoll = false) => {
     if (!token || !workspaceId) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setLoading(true);
-    setErrorMsg(null);
+    if (!isLivePoll) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
+
+    const savedLogScroll = logListRef.current?.scrollTop ?? 0;
+    const savedTraceScroll = traceListRef.current?.scrollTop ?? 0;
 
     const from = getFromIso();
     const severityList: ObservabilitySeverity[] | undefined =
@@ -146,7 +152,7 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
             severity: severityList,
             source: sourceList,
             search: searchInput.trim() || undefined,
-            limit: 50,
+            limit: pageSize,
           },
           controller.signal
         ),
@@ -156,36 +162,46 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
           {
             from,
             search: searchInput.trim() || undefined,
-            limit: 30,
+            limit: pageSize,
           },
           controller.signal
         ),
       ]);
       if (controller.signal.aborted) return;
       setSummary(sumRes);
-      setLogs(logsRes.items);
-      setLogsCursor(logsRes.nextCursor);
       setClampedRetention(logsRes.clampedToRetention);
-      setTraces(tracesRes.items);
+      if (isLivePoll) {
+        setLogs((prev) => mergeBoundedItems(logsRes.items, prev, (i) => i.eventId, false));
+        setTraces((prev) => mergeBoundedItems(tracesRes.items, prev, (i) => i.traceId, false));
+        window.requestAnimationFrame(() => {
+          if (logListRef.current) logListRef.current.scrollTop = savedLogScroll;
+          if (traceListRef.current) traceListRef.current.scrollTop = savedTraceScroll;
+        });
+      } else {
+        setLogs(logsRes.items.slice(0, MAX_CLIENT_ITEMS));
+        setLogsCursor(logsRes.nextCursor);
+        setTraces(tracesRes.items.slice(0, MAX_CLIENT_ITEMS));
+        setTracesCursor(tracesRes.nextCursor);
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : 'Failed to load observability data.';
       setErrorMsg(msg);
-      onNotifyError?.('Observability load failed', msg);
+      if (!isLivePoll) onNotifyError?.('Observability load failed', msg);
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted && !isLivePoll) setLoading(false);
     }
-  }, [token, workspaceId, getFromIso, selectedWindow.hours, severityFilter, sourceFilter, searchInput, onNotifyError]);
+  }, [token, workspaceId, getFromIso, selectedWindow.hours, severityFilter, sourceFilter, searchInput, pageSize, onNotifyError]);
 
   useEffect(() => {
-    void loadData();
+    void loadData(false);
     return () => abortRef.current?.abort();
   }, [loadData]);
 
   useEffect(() => {
     if (!live) return;
     const timer = window.setInterval(() => {
-      void loadData();
+      void loadData(true);
     }, 5000);
     return () => window.clearInterval(timer);
   }, [live, loadData]);
@@ -217,8 +233,9 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
     }
   }, [initialTraceId, openTrace]);
 
-  const handleLoadMore = async () => {
-    if (!logsCursor || !token || !workspaceId) return;
+  const handleLoadMoreLogs = async () => {
+    if (!logsCursor || !token || !workspaceId || loadingOlderLogs) return;
+    setLoadingOlderLogs(true);
     try {
       const next = await fetchObservabilityLogs(token, workspaceId, {
         from: getFromIso(),
@@ -226,13 +243,51 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
         source: sourceFilter === 'all' ? undefined : [sourceFilter],
         search: searchInput.trim() || undefined,
         cursor: logsCursor,
-        limit: 50,
+        limit: pageSize,
       });
-      setLogs((prev) => [...prev, ...next.items]);
+      setLogs((prev) => mergeBoundedItems(next.items, prev, (i) => i.eventId, true));
       setLogsCursor(next.nextCursor);
     } catch (err) {
       onNotifyError?.('Load more failed', err instanceof Error ? err.message : 'Unable to load older logs.');
+    } finally {
+      setLoadingOlderLogs(false);
     }
+  };
+
+  const handleLoadMoreTraces = async () => {
+    if (!tracesCursor || !token || !workspaceId || loadingOlderTraces) return;
+    setLoadingOlderTraces(true);
+    try {
+      const next = await fetchObservabilityTraces(token, workspaceId, {
+        from: getFromIso(),
+        search: searchInput.trim() || undefined,
+        cursor: tracesCursor,
+        limit: pageSize,
+      });
+      setTraces((prev) => mergeBoundedItems(next.items, prev, (i) => i.traceId, true));
+      setTracesCursor(next.nextCursor);
+    } catch (err) {
+      onNotifyError?.('Load more failed', err instanceof Error ? err.message : 'Unable to load older traces.');
+    } finally {
+      setLoadingOlderTraces(false);
+    }
+  };
+
+  const startInspectorResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = inspectorWidth;
+    const onMove = (ev: MouseEvent) => {
+      const delta = startX - ev.clientX;
+      const maxW = Math.min(640, Math.max(360, (splitContainerRef.current?.clientWidth ?? 960) - 340));
+      setInspectorWidth(Math.max(320, Math.min(maxW, startWidth + delta)));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const handleCopyTraceId = (traceId: string) => {
@@ -287,9 +342,9 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
   };
 
   return (
-    <div className="space-y-4 rk-animate-in">
-      <section className="rk-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="rk-animate-in">
+      <section className="rk-card p-4 space-y-3 lg:h-[calc(100vh-12.5rem)] lg:min-h-[500px] lg:flex lg:flex-col lg:overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-full bg-success-bg text-success flex items-center justify-center shrink-0">
               <Terminal className="w-4 h-4" />
@@ -339,7 +394,7 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
 
             <button
               type="button"
-              onClick={() => void loadData()}
+              onClick={() => void loadData(false)}
               aria-label="Refresh observability data"
               className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center"
             >
@@ -370,40 +425,40 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
         </div>
 
         {summary && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-1.5">
               <div className="text-[11px] text-ink-muted">Events ({summary.windowHours}h)</div>
-              <div className="text-sm font-bold font-mono text-ink mt-0.5">{summary.totalLogs}</div>
+              <div className="text-sm font-bold font-mono text-ink">{summary.totalLogs}</div>
             </div>
-            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-2">
+            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-1.5">
               <div className="text-[11px] text-ink-muted">Errors / Warns</div>
-              <div className="text-sm font-bold font-mono text-error mt-0.5">
+              <div className="text-sm font-bold font-mono text-error">
                 {summary.errorLogs} <span className="text-warning text-xs font-normal">/ {summary.warnLogs}</span>
               </div>
             </div>
-            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-2">
+            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-1.5">
               <div className="text-[11px] text-ink-muted">
                 Spans {summary.sampled ? `(sampled ${Math.round(summary.sampleRate * 100)}%)` : ''}
               </div>
-              <div className="text-sm font-bold font-mono text-ink mt-0.5">{summary.totalSpans}</div>
+              <div className="text-sm font-bold font-mono text-ink">{summary.totalSpans}</div>
             </div>
-            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-2">
+            <div className="rounded-xl bg-surface-subtle border border-border px-3 py-1.5">
               <div className="text-[11px] text-ink-muted">p95 Latency</div>
-              <div className="text-sm font-bold font-mono text-ink mt-0.5">
-                {summary.p95DurationMs !== null ? `${summary.p95DurationMs} ms` : '—'}
+              <div className="text-sm font-bold font-mono text-ink">
+                {formatDurationMs(summary.p95DurationMs)}
               </div>
             </div>
           </div>
         )}
 
         {(clampedRetention || coreFetchNote) && (
-          <div className="text-[11px] font-mono text-ink-muted flex flex-wrap gap-3">
+          <div className="text-[11px] font-mono text-ink-muted flex flex-wrap gap-3 shrink-0">
             {clampedRetention && <span>Window clamped to 7-day rolling retention cutoff.</span>}
             {coreFetchNote && <span className="text-ink">{coreFetchNote}</span>}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-border shrink-0">
           <div className="inline-flex rounded-full bg-surface-subtle border border-border p-0.5">
             <button
               type="button"
@@ -470,35 +525,42 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
                 </select>
               </>
             )}
+
+            <select
+              aria-label="Page size"
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value) as 25 | 50 | 100)}
+              className="px-2.5 py-1.5 rounded-full bg-surface-subtle border border-border text-xs font-mono text-ink"
+            >
+              {PAGE_SIZE_OPTIONS.map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz} / page
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
         {errorMsg && (
-          <div className="rounded-xl border border-error-border bg-error-bg text-error px-3.5 py-2.5 text-xs">
+          <div className="rounded-xl border border-error-border bg-error-bg text-error px-3.5 py-2 text-xs shrink-0">
             {errorMsg}
           </div>
         )}
 
         {subTab === 'logs' ? (
-          <div className={selectedLog ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] gap-3 items-start' : 'space-y-2'}>
-            <div className="space-y-2 min-w-0">
-              {logs.length === 0 ? (
-                <div className="rounded-xl border border-border bg-surface-subtle p-6 text-center text-xs text-ink-muted">
-                  {loading ? 'Loading logs...' : 'No log events matched the current filters in the 7-day window.'}
-                </div>
-              ) : (
-                <div className="divide-y divide-border rounded-xl border border-border overflow-hidden">
-                  {logs.map((log) => {
+          <div ref={splitContainerRef} className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
+              <div
+                ref={logListRef}
+                className="flex-1 min-h-0 overflow-y-auto divide-y divide-border rounded-xl border border-border bg-surface"
+              >
+                {logs.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-ink-muted">
+                    {loading ? 'Loading logs...' : 'No log events matched the current filters in the 7-day window.'}
+                  </div>
+                ) : (
+                  logs.map((log) => {
                     const isSelected = selectedLog?.eventId === log.eventId;
-                    const localTime = Number.isFinite(Date.parse(log.occurredAt))
-                      ? new Date(log.occurredAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit',
-                          hour12: false,
-                        })
-                      : log.occurredAt.slice(11, 19);
-
                     return (
                       <div
                         key={log.eventId}
@@ -515,7 +577,7 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
                             className="font-mono text-[11px] text-ink-muted shrink-0"
                             title={`UTC: ${log.occurredAt}`}
                           >
-                            {localTime}
+                            {formatLocalTime(log.occurredAt)}
                           </span>
                           <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] uppercase font-semibold shrink-0 ${SEVERITY_BADGES[log.severity]}`}>
                             {log.severity}
@@ -550,41 +612,61 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
                         )}
                       </div>
                     );
-                  })}
-                </div>
-              )}
+                  })
+                )}
+              </div>
 
-              {logsCursor && (
-                <div className="flex justify-center pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-ink-muted shrink-0 px-1">
+                <span>
+                  Showing {logs.length} log{logs.length === 1 ? '' : 's'}
+                  {logs.length >= MAX_CLIENT_ITEMS ? ` (capped at ${MAX_CLIENT_ITEMS})` : ''}
+                </span>
+                {logsCursor && logs.length < MAX_CLIENT_ITEMS && (
                   <button
                     type="button"
-                    onClick={() => void handleLoadMore()}
-                    className="px-4 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold"
+                    onClick={() => void handleLoadMoreLogs()}
+                    disabled={loadingOlderLogs}
+                    className="px-3.5 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-ink font-sans text-xs font-semibold disabled:opacity-50"
                   >
-                    Load older logs
+                    {loadingOlderLogs ? 'Loading…' : 'Load older logs'}
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
-            <LogDetailDrawer
-              mode="split"
-              log={selectedLog}
-              copiedId={copiedId}
-              onCopyTraceId={handleCopyTraceId}
-              onOpenTrace={(id) => void openTrace(id)}
-              onClose={() => setSelectedLog(null)}
-            />
+            {selectedLog && (
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize detail inspector"
+                  onMouseDown={startInspectorResize}
+                  className="hidden lg:flex w-1.5 cursor-col-resize items-center justify-center rounded hover:bg-accent/30 transition-colors shrink-0"
+                >
+                  <div className="w-0.5 h-8 rounded-full bg-border" />
+                </div>
+                <div className="hidden lg:block h-full min-h-0 shrink-0" style={{ width: `${inspectorWidth}px` }}>
+                  <LogDetailDrawer
+                    mode="split"
+                    log={selectedLog}
+                    copiedId={copiedId}
+                    onCopyTraceId={handleCopyTraceId}
+                    onOpenTrace={(id) => void openTrace(id)}
+                    onClose={() => setSelectedLog(null)}
+                  />
+                </div>
+              </>
+            )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-4">
-            <div className="space-y-2">
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-3">
+            <div className="flex flex-col min-h-0 gap-2">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void openTrace(traceLookup);
                 }}
-                className="flex gap-1.5"
+                className="flex gap-1.5 shrink-0"
               >
                 <input
                   type="text"
@@ -602,7 +684,7 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
                 </button>
               </form>
 
-              <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
+              <div ref={traceListRef} className="flex-1 min-h-0 space-y-1.5 overflow-y-auto pr-1">
                 {traces.length === 0 ? (
                   <div className="rounded-xl border border-border bg-surface-subtle p-4 text-xs text-ink-muted text-center">
                     No measured traces in this window.
@@ -631,15 +713,32 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
                       </div>
                       <div className="flex items-center justify-between gap-2 mt-1 text-[11px] font-mono text-ink-muted">
                         <span>{t.traceId.slice(0, 8)} · {t.spanCount} spans</span>
-                        <span>{t.durationMs} ms</span>
+                        <span>{formatDurationMs(t.durationMs)}</span>
                       </div>
                     </button>
                   ))
                 )}
               </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-ink-muted shrink-0 px-1">
+                <span>
+                  {traces.length} trace{traces.length === 1 ? '' : 's'}
+                  {traces.length >= MAX_CLIENT_ITEMS ? ` (cap ${MAX_CLIENT_ITEMS})` : ''}
+                </span>
+                {tracesCursor && traces.length < MAX_CLIENT_ITEMS && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadMoreTraces()}
+                    disabled={loadingOlderTraces}
+                    className="px-3 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-ink font-sans text-xs font-semibold disabled:opacity-50"
+                  >
+                    {loadingOlderTraces ? 'Loading…' : 'Load older traces'}
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="rounded-xl border border-border bg-surface p-4 min-h-[260px]">
+            <div className="rounded-xl border border-border bg-surface p-4 min-h-[260px] lg:min-h-0 lg:overflow-y-auto">
               {traceLoading ? (
                 <div className="flex items-center justify-center h-40 text-xs text-ink-muted gap-2">
                   <Activity className="w-4 h-4 animate-pulse" />

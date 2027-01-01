@@ -136,4 +136,92 @@ describe('ObservabilityView', () => {
       expect(screen.queryByText('App-observed')).toBeNull();
     });
   });
+
+  it('uses 50/page by default, supports 25/50/100 page sizes, cursor pagination, and relative stack/duration formatting', async () => {
+    const { formatDurationMs, formatRelativeStackTrace } = await import(
+      '../../../src/features/observability/formatting.ts'
+    );
+    expect(formatDurationMs(42)).toBe('42 ms');
+    expect(formatDurationMs(1420)).toBe('1.42 s');
+    expect(formatRelativeStackTrace('at sync (/home/antigravity/Masih-Awam/RuangKit/apps/server/src/server.ts:10:5)')).toBe(
+      'at sync (apps/server/src/server.ts:10:5)'
+    );
+
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/api/observability/summary')) {
+        return new Response(
+          JSON.stringify({
+            windowHours: 24,
+            retentionDays: 7,
+            retentionCutoffAt: '2026-12-25T11:00:00.000Z',
+            totalLogs: 2,
+            errorLogs: 0,
+            warnLogs: 0,
+            totalSpans: 1,
+            errorSpans: 0,
+            p95DurationMs: 1250,
+            sampled: false,
+            sampleRate: 1,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/observability/logs')) {
+        const isCursorPage = url.includes('cursor=cur-1');
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                eventId: isCursorPage ? 'ev-older' : 'ev-newer',
+                occurredAt: isCursorPage ? '2027-01-01T10:00:00.000Z' : '2027-01-01T11:00:00.000Z',
+                severity: 'info',
+                source: 'http',
+                eventName: 'http.ok',
+                message: isCursorPage ? 'Older paged event' : 'Newest paged event',
+                scope: 'workspace',
+                originLabel: 'app',
+              },
+            ],
+            nextCursor: isCursorPage ? null : 'cur-1',
+            retentionDays: 7,
+            retentionCutoffAt: '2026-12-25T11:00:00.000Z',
+            clampedToRetention: false,
+            sampled: false,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [],
+          nextCursor: null,
+          retentionDays: 7,
+          retentionCutoffAt: '2026-12-25T11:00:00.000Z',
+          clampedToRetention: false,
+          sampled: false,
+        }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<ObservabilityView token="tok-1" workspaceId="ws-a" />);
+    expect(await screen.findByText('Newest paged event')).toBeTruthy();
+    expect(screen.getByText('1.25 s')).toBeTruthy();
+    expect(requestedUrls.some((u) => u.includes('/api/observability/logs?') && u.includes('limit=50'))).toBe(true);
+
+    // Load older logs via cursor
+    fireEvent.click(screen.getByRole('button', { name: 'Load older logs' }));
+    expect(await screen.findByText('Older paged event')).toBeTruthy();
+    expect(requestedUrls.some((u) => u.includes('cursor=cur-1') && u.includes('limit=50'))).toBe(true);
+
+    // Change page size to 25
+    fireEvent.change(screen.getByLabelText('Page size'), { target: { value: '25' } });
+    await waitFor(() => {
+      expect(requestedUrls.some((u) => u.includes('/api/observability/logs?') && u.includes('limit=25'))).toBe(true);
+    });
+  });
 });
