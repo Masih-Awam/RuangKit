@@ -600,6 +600,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         {error && <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">{error}</div>}
         {pollError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Operation status refresh failed: {pollError}. Retrying…</div>}
 
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
+        <div className="space-y-4 rounded-2xl border border-border bg-surface-subtle/50 p-3.5">
         <section aria-label="IR remotes" className="space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Remotes</h3>
           <div className="flex flex-wrap gap-2">
@@ -697,7 +699,9 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
             </div>
           )}
         </section>
+        </div>
 
+        <div className="space-y-4 rounded-2xl border border-border bg-surface-subtle/50 p-3.5">
         <TuyaIrLibraryBackupSection
           busy={busy}
           exportingLibrary={exportingLibrary}
@@ -733,6 +737,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
             </div>
           )}
         </section>
+        </div>
+        </div>
       </div>
     </div>
   );

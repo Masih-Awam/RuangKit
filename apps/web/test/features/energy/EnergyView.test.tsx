@@ -51,4 +51,28 @@ describe('src/components/views/EnergyView', () => {
     expect(screen.getByText('Main Panel')).toBeInTheDocument();
     expect(screen.getByText('100%')).toBeInTheDocument();
   });
+
+  it('aggregates >24 energy series points preserving kWh sum, watt stats, and reset/gap flags', async () => {
+    const { aggregateEnergySeries } = await import('../../../src/features/energy/EnergyView.tsx');
+    const points = Array.from({ length: 30 }, (_, i) => ({
+      label: `D${i + 1}`,
+      timestamp: `2027-01-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`,
+      sourceKey: 'm1',
+      kwh: 1.5,
+      watt: 100 + i,
+      minWatt: 50,
+      maxWatt: 200 + i,
+      hasReset: i === 10,
+      hasGap: i === 25,
+      maxKwh: 1.5,
+    }));
+
+    const aggregated = aggregateEnergySeries(points, 24);
+    expect(aggregated.length).toBeLessThanOrEqual(24);
+    const totalKwh = aggregated.reduce((sum, p) => sum + (p.kwh ?? 0), 0);
+    expect(totalKwh).toBeCloseTo(45.0, 4);
+    expect(aggregated.some((p) => p.hasReset)).toBe(true);
+    expect(aggregated.some((p) => p.hasGap)).toBe(true);
+    expect(Math.max(...aggregated.map((p) => p.maxWatt ?? 0))).toBe(229);
+  });
 });

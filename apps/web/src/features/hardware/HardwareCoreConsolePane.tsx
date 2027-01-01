@@ -19,6 +19,12 @@ interface HardwareCoreConsolePaneProps {
 }
 
 const PRESETS = ['help', 'status', 'db tables', 'logs all all 20', 'tuya scan', 'tuya list', 'z2m list'];
+const MAX_CONSOLE_OUTPUT_CHARS = 16_384;
+
+function boundConsoleOutput(output: string): string {
+  if (output.length <= MAX_CONSOLE_OUTPUT_CHARS) return output;
+  return `${output.slice(0, MAX_CONSOLE_OUTPUT_CHARS)}\n… [output truncated at 16 KB]`;
+}
 
 export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = ({
   activeCoreName,
@@ -171,7 +177,7 @@ export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = (
               <span className="shrink-0">{item.traceId}</span>
             </div>
             <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
-              {item.output}
+              {boundConsoleOutput(item.output)}
             </pre>
           </div>
         ))

@@ -7,14 +7,57 @@ import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 const METER_PAGE_SIZES = [6, 12, 24] as const;
 const MAX_CHART_BARS = 24;
 
-function downsampleSeries<T>(items: T[], maxBars: number): T[] {
+interface EnergyDisplayPoint {
+  label: string;
+  timestamp: string;
+  sourceKey: string;
+  kwh: number | null;
+  watt: number | null;
+  minWatt: number | null;
+  maxWatt: number | null;
+  hasReset: boolean;
+  hasGap: boolean;
+  maxKwh: number;
+}
+
+/**
+ * Range-aware aggregation for chart bars when the returned series exceeds
+ * `maxBars`. Preserves kWh sums, average/min/max watt statistics, and
+ * reset/gap flags across merged contiguous buckets.
+ */
+export function aggregateEnergySeries(items: EnergyDisplayPoint[], maxBars: number): EnergyDisplayPoint[] {
   if (items.length <= maxBars) return items;
-  const step = Math.ceil(items.length / maxBars);
-  const out: T[] = [];
-  for (let i = 0; i < items.length; i += step) {
-    out.push(items[i]);
+  const chunkSize = Math.ceil(items.length / maxBars);
+  const aggregated: EnergyDisplayPoint[] = [];
+
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    const kwhVals = chunk.map((p) => p.kwh).filter((v): v is number => v !== null);
+    const wattVals = chunk.map((p) => p.watt).filter((v): v is number => v !== null);
+    const minVals = chunk.map((p) => p.minWatt).filter((v): v is number => v !== null);
+    const maxVals = chunk.map((p) => p.maxWatt).filter((v): v is number => v !== null);
+
+    const kwhSum = kwhVals.length > 0 ? Number(kwhVals.reduce((a, b) => a + b, 0).toFixed(4)) : null;
+    const wattAvg = wattVals.length > 0 ? Math.round(wattVals.reduce((a, b) => a + b, 0) / wattVals.length) : null;
+    const first = chunk[0];
+    const last = chunk[chunk.length - 1];
+
+    aggregated.push({
+      label: chunk.length > 1 ? `${first.label}–${last.label}` : first.label,
+      timestamp: first.timestamp,
+      sourceKey: first.sourceKey,
+      kwh: kwhSum,
+      watt: wattAvg,
+      minWatt: minVals.length > 0 ? Math.min(...minVals) : null,
+      maxWatt: maxVals.length > 0 ? Math.max(...maxVals) : null,
+      hasReset: chunk.some((p) => p.hasReset),
+      hasGap: chunk.some((p) => p.hasGap),
+      maxKwh: 0.1,
+    });
   }
-  return out.slice(0, maxBars);
+
+  const peakKwh = Math.max(0.1, ...aggregated.map((p) => p.kwh ?? 0));
+  return aggregated.map((p) => ({ ...p, maxKwh: peakKwh }));
 }
 
 interface EnergyViewProps {
@@ -111,7 +154,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
       })
     : (token || error ? [] : series.map((p) => ({ label: p.label, timestamp: p.label, sourceKey: 'live', kwh: p.kwh as number | null, watt: p.watt as number | null, minWatt: null as number | null, maxWatt: null as number | null, hasReset: false, hasGap: false, maxKwh: p.maxKwh })));
 
-  const chartSeries = downsampleSeries(displaySeries, MAX_CHART_BARS);
+  const chartSeries = aggregateEnergySeries(displaySeries, MAX_CHART_BARS);
 
   const handleExport = () => {
     const csv = serializeCsvRows([

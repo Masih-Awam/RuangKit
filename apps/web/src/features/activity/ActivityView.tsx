@@ -46,6 +46,13 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
     return params;
   };
 
+  // Reset cursor pagination whenever filter, search, date range, or auth session changes.
+  useEffect(() => {
+    setServerPage(1);
+    setActiveCursor(null);
+    setCursorTrail([]);
+  }, [fromDate, toDate, sourceFilter, query, token]);
+
   useEffect(() => {
     if (!token) {
       setPersistedPage(null);

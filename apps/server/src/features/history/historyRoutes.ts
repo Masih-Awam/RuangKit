@@ -186,7 +186,16 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
     const source = parseBoundedQueryString(req.query.source);
     const search = parseBoundedQueryString(req.query.search);
     const cursor = parseBoundedQueryString(req.query.cursor);
-    if (from === null || to === null || page === null || pageSize === null || source === null || search === null || cursor === null || !isValidTimeRange(from, to)) {
+    const cursorValid = (() => {
+      if (cursor === undefined) return true;
+      if (cursor === null) return false;
+      const sep = cursor.indexOf('|');
+      if (sep <= 0) return false;
+      const ts = cursor.slice(0, sep);
+      const id = cursor.slice(sep + 1);
+      return Boolean(id && id.length <= 128 && !Number.isNaN(Date.parse(ts)));
+    })();
+    if (from === null || to === null || page === null || pageSize === null || source === null || search === null || !cursorValid || !isValidTimeRange(from, to)) {
       sendProblem(req, res, 422, 'Validation Error', 'Invalid activity query parameters.', 'validation-error');
       return;
     }
@@ -197,7 +206,7 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
       search,
       page,
       pageSize,
-      cursor,
+      cursor: cursor ?? undefined,
     });
     res.json(result);
   });
