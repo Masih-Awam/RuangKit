@@ -71,6 +71,7 @@ export interface DashboardHistorySource {
 
 interface HourlyAccumulator {
   userId: string;
+  targetType: 'device' | 'virtualPin';
   targetId: string;
   targetName: string;
   property: string;
@@ -150,7 +151,7 @@ export class SqliteHistoryRepository {
   private flushAccumulator(acc: HourlyAccumulator): void {
     const avgWatt = acc.wattCount > 0 ? Math.round((acc.wattSum / acc.wattCount) * 10) / 10 : 0;
     this.recordEnergySample(acc.userId, {
-      id: `hr-${acc.targetId}-${acc.property}-${acc.hourBucket}`,
+      id: `hr-${acc.targetType}-${acc.targetId}-${acc.property}-${acc.endpoint}-${acc.hourBucket}`,
       deviceId: acc.targetId,
       deviceName: acc.targetName,
       timestamp: acc.hourBucket,
@@ -165,7 +166,7 @@ export class SqliteHistoryRepository {
    */
   recordHourlyObservation(
     userId: string,
-    obs: { targetId: string; targetName: string; property: string; endpoint?: string; timestamp: string; value: number; kwhTotal?: number }
+    obs: { targetType?: 'device' | 'virtualPin'; targetId: string; targetName: string; property: string; endpoint?: string; timestamp: string; value: number; kwhTotal?: number }
   ): void {
     if (!Number.isFinite(obs.value) || !obs.timestamp) return;
     if (!this.isDashboardSourceEligible(userId, obs.targetId, obs.property, obs.endpoint ?? '')) return;
@@ -190,6 +191,7 @@ export class SqliteHistoryRepository {
     }
     this.hourlyBuffers.set(bufKey, {
       userId,
+      targetType: obs.targetType ?? 'device',
       targetId: obs.targetId,
       targetName: obs.targetName,
       property: obs.property,
@@ -227,12 +229,29 @@ export class SqliteHistoryRepository {
         this.lastMeterSeen.set(seenKey, dev.lastSeen);
         const kwh = typeof dev.metrics?.kwh === 'number' ? dev.metrics.kwh : undefined;
         this.recordHourlyObservation(userId, {
+          targetType: 'device',
           targetId: dev.id,
           targetName: dev.name,
           property: 'power_consumption',
           timestamp: dev.lastSeen,
           value: dev.wattage,
           kwhTotal: kwh,
+        });
+      }
+    }
+    for (const mcu of state.microcontrollers) {
+      for (const pin of mcu.pins) {
+        if (typeof pin.value !== 'number' || !Number.isFinite(pin.value) || !pin.lastUpdated) continue;
+        const seenKey = `${userId}:pin:${mcu.id}:${pin.pin}`;
+        if (this.lastMeterSeen.get(seenKey) === pin.lastUpdated) continue;
+        this.lastMeterSeen.set(seenKey, pin.lastUpdated);
+        this.recordHourlyObservation(userId, {
+          targetType: 'virtualPin',
+          targetId: mcu.id,
+          targetName: `${mcu.name} · ${pin.label || pin.pin}`,
+          property: pin.pin,
+          timestamp: pin.lastUpdated,
+          value: pin.value,
         });
       }
     }

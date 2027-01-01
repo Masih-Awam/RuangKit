@@ -287,11 +287,12 @@ export async function startServer() {
 
   const retentionTimer = setInterval(() => {
     try {
+      historyRepo.flushCompletedHours();
       historyRepo.pruneRetention();
     } catch (error) {
-      console.error('History retention cleanup failed:', error);
+      console.error('History maintenance failed:', error);
     }
-  }, 6 * 60 * 60 * 1000);
+  }, 5 * 60 * 1000);
   retentionTimer.unref?.();
 
   const shutdown = () => {

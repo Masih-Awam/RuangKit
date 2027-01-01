@@ -11,7 +11,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const COMPONENT_LIMITS = {
-  backend: { maxSchemaVersion: 3, requiredTables: ['users', 'workspaces', 'core_nodes'] },
+  backend: { maxSchemaVersion: 4, requiredTables: ['users', 'workspaces', 'core_nodes'] },
   core: { maxSchemaVersion: 4, requiredTables: ['devices', 'zigbee_devices', 'command_journal'] },
 };
 
