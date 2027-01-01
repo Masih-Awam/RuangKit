@@ -5,7 +5,6 @@ import {
 } from '@ruangkit/contracts';
 import { AppError, validationError } from '../../domain/errors.ts';
 import { ingestMqttPacketIntoState } from '../telemetry/telemetryMappers.ts';
-import { applyTuyaDiscoveryTelemetry } from '../telemetry/tuyaDiscoveryTelemetry.ts';
 import {
   applyCoreSnapshotToState,
   applyCoreZigbeeDataToState,
@@ -636,15 +635,6 @@ export class WorkspaceRuntimeUseCases {
             ),
           };
           mutated = true;
-        } else if (
-          pkt.kind === 'tuya_local_discovery' ||
-          pkt.kind === 'tuya_local_discovery_complete'
-        ) {
-          const updated = applyTuyaDiscoveryTelemetry(currentState, client.id, pkt, receivedAtIso);
-          if (updated) {
-            currentState = updated;
-            mutated = true;
-          }
         } else if (pkt.kind === 'log' && pkt.log) {
           const tagged = { ...pkt.log, coreId: client.id };
           currentState = {

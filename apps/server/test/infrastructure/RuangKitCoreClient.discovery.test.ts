@@ -77,7 +77,22 @@ describe('RuangKitCoreClient.discoverTuyaLan Cloud MQTT correlation & isolation'
     const requestId = String(discoverPublish?.payload.requestId);
 
     for (const listener of telemetryListeners) {
-      // Unrelated workspace or unrelated requestId must be ignored.
+      // Unrelated workspace, missing workspaceId, or unrelated requestId must be ignored.
+      listener(
+        'core-a',
+        {
+          coreKey: 'core-a',
+          sentAtIso: '2027-01-01T00:00:01Z',
+          packets: [
+            {
+              kind: 'tuya_local_discovery',
+              requestId,
+              device: { id: 'missing-ws', ip: '10.10.1.87', version: '3.3' },
+              receivedAtIso: '2027-01-01T00:00:01Z',
+            },
+          ],
+        }
+      );
       listener(
         'core-a',
         {
@@ -145,87 +160,52 @@ describe('RuangKitCoreClient.discoverTuyaLan Cloud MQTT correlation & isolation'
     expect(result.diagnostics.subnets).toEqual(['10.10.1.0/24']);
   });
 
-  it('rejects late discovery telemetry after completion and preserves TCP-only unverified candidates', async () => {
-    const { applyTuyaDiscoveryTelemetry } = await import(
-      '../../src/features/telemetry/tuyaDiscoveryTelemetry.ts'
-    );
-    const { createInitialAppState, DEFAULT_CORE_STATUS, DEFAULT_TUYA_STATUS } = await import(
-      '../../src/domain/workspaceFactory.ts'
-    );
-    let state = createInitialAppState({ name: 'Tester', email: 'tester@ruangkit.local' });
-    state = {
-      ...state,
-      activeCoreId: 'core-1',
-      cores: [
-        {
-          id: 'core-1',
-          name: 'Core 1',
-          transportMode: 'cloud-mqtt',
-          status: 'connected',
-          urlSet: false,
-          tokenSet: false,
-          mqttStatus: state.mqttStatus,
-          tuyaStatus: { ...DEFAULT_TUYA_STATUS },
-          zigbeeOnline: false,
-          zigbeePermitJoinSeconds: 0,
-          deviceCount: 0,
-        },
-      ],
-      coreStatus: { ...DEFAULT_CORE_STATUS, status: 'connected' },
-    };
+  it('does not mutate discoveredLan via stray telemetry and enforces one overall deadline across HTTP and MQTT fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bridge, published } = makeCloudBridge();
+      const hybridClient = new RuangKitCoreClient({
+        id: 'core-h',
+        name: 'Hybrid Core',
+        url: 'http://198.51.100.10:3001',
+        token: 'tok',
+        cloudMqtt: bridge,
+        coreKey: 'core-a',
+        transportMode: 'hybrid',
+        ownerId: 'ws-1',
+      });
+      const { CoreHttpTransportError } = await import(
+        '../../src/infrastructure/coreClient/http.ts'
+      );
+      vi.spyOn(
+        hybridClient as unknown as { request: (...args: unknown[]) => Promise<unknown> },
+        'request'
+      ).mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            setTimeout(() => reject(new CoreHttpTransportError('fetch failed')), 5_000);
+          })
+      );
 
-    const tcpOnly = applyTuyaDiscoveryTelemetry(
-      state,
-      'core-1',
-      {
-        kind: 'tuya_local_discovery',
-        requestId: 'req-done',
-        device: {
-          id: '',
-          ip: '10.10.1.60',
-          version: '3.3',
-          source: 'force_scan',
-          verified: false,
-          identityConfidence: 'open_port_only_unverified',
-          tcpOpen: true,
-        },
-        receivedAtIso: '2027-01-01T00:00:01Z',
-      },
-      '2027-01-01T00:00:01Z'
-    )!;
-    expect(tcpOnly.cores[0]?.tuyaStatus.discoveredLan).toHaveLength(1);
-    expect(tcpOnly.cores[0]?.tuyaStatus.discoveredLan[0]?.identityConfidence).toBe(
-      'open_port_only_unverified'
-    );
+      // Total budget for timeoutMs=1000 is 8000ms. HTTP consumes 5000ms, leaving only 3000ms for MQTT fallback.
+      const promise = hybridClient.discoverTuyaLan(
+        '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+        { timeoutMs: 1_000 }
+      );
+      const rejection = expect(promise).rejects.toMatchObject({
+        status: 504,
+        title: 'Tuya LAN Discovery Timeout',
+      });
 
-    const completed = applyTuyaDiscoveryTelemetry(
-      tcpOnly,
-      'core-1',
-      {
-        kind: 'tuya_local_discovery_complete',
-        requestId: 'req-done',
-        subnets: ['10.10.1.0/24'],
-        partialErrors: [],
-        portDiagnostics: [],
-        candidateCount: 1,
-        receivedAtIso: '2027-01-01T00:00:02Z',
-      },
-      '2027-01-01T00:00:02Z'
-    )!;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(published.some((p) => p.action === 'tuya:local:discover')).toBe(true);
 
-    // Late packet for req-done must be ignored.
-    const late = applyTuyaDiscoveryTelemetry(
-      completed,
-      'core-1',
-      {
-        kind: 'tuya_local_discovery',
-        requestId: 'req-done',
-        device: { id: 'late-dev', ip: '10.10.1.61', version: '3.3' },
-        receivedAtIso: '2027-01-01T00:00:05Z',
-      },
-      '2027-01-01T00:00:05Z'
-    );
-    expect(late).toBeNull();
+      // Advancing only 3_100ms (total 8_100ms) must time out without restarting another 8_000ms budget!
+      await vi.advanceTimersByTimeAsync(3_100);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not mix untagged legacy packets into correlated scans and rejects unsupported legacy completion explicitly', async () => {

@@ -607,14 +607,17 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
 
   async discoverTuyaLan(traceparent = createTraceparent(), options?: TuyaLanDiscoveryOptions): Promise<TuyaLanDiscoveryResult> {
     const body = buildTuyaDiscoveryBody(options);
+    const requestedTimeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : 10_000;
+    const deadlineMs = Date.now() + Math.min(requestedTimeoutMs + 7_000, 32_000);
     const seq = ++this.latestDiscoverySeq;
     const updateStatus = (result: TuyaLanDiscoveryResult) => {
       if (seq === this.latestDiscoverySeq) this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: result.devices, discoveryDiagnostics: result.diagnostics };
     };
-    const runMqtt = () => discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
+    const runMqtt = () => discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, deadlineMs, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
     if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) return runMqtt();
     try {
-      const { data } = await this.request<HttpDiscoveryPayload>('POST', '/api/v1/tuya/discover', traceparent, body, 32_000);
+      const remainingMs = Math.max(100, deadlineMs - Date.now());
+      const { data } = await this.request<HttpDiscoveryPayload>('POST', '/api/v1/tuya/discover', traceparent, body, remainingMs);
       const result = parseHttpDiscoveryResponse(data);
       updateStatus(result);
       return result;

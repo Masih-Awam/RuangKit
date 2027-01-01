@@ -60,6 +60,7 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
   ownerId?: string;
   traceparent: string;
   body: Record<string, unknown>;
+  deadlineMs?: number;
   dispatchCloudCommand: (
     action: string,
     payload: Record<string, unknown>,
@@ -74,6 +75,7 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
     ownerId,
     traceparent,
     body,
+    deadlineMs,
     dispatchCloudCommand,
     onResult,
   } = params;
@@ -88,7 +90,16 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
   const requestId = randomUUID();
   const expectedTraceId = traceparent.split('-')[1] ?? '';
   const requestedTimeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : 10_000;
-  const waitMs = Math.min(requestedTimeoutMs + 7_000, 32_000);
+  const defaultBudgetMs = Math.min(requestedTimeoutMs + 7_000, 32_000);
+  const waitMs = deadlineMs !== undefined ? deadlineMs - Date.now() : defaultBudgetMs;
+  if (waitMs <= 0) {
+    throw new AppError(
+      504,
+      'Tuya LAN Discovery Timeout',
+      'Timed out waiting for Core discovery completion.',
+      'tuya-discovery-timeout'
+    );
+  }
   const collected = new Map<string, TuyaDiscoveredLanDevice>();
   let sawUntaggedLegacyPacket = false;
 
@@ -128,7 +139,7 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
 
     const unsubTelemetry = cloudMqtt.onTelemetry((incomingCoreKey, batch, workspaceId) => {
       if (incomingCoreKey !== coreKey) return;
-      if (ownerId && workspaceId && workspaceId !== ownerId) return;
+      if (ownerId && workspaceId !== ownerId) return;
       for (const pkt of batch.packets) {
         if (pkt.kind === 'tuya_local_discovery' && pkt.device) {
           if (!pkt.requestId) {
@@ -161,7 +172,7 @@ export async function discoverTuyaLanViaCloudMqtt(params: {
 
     const unsubAck = cloudMqtt.onAck((incomingCoreKey, ack, workspaceId) => {
       if (incomingCoreKey !== coreKey) return;
-      if (ownerId && workspaceId && workspaceId !== ownerId) return;
+      if (ownerId && workspaceId !== ownerId) return;
       if (expectedTraceId && ack.traceId !== expectedTraceId) return;
       if (!ack.ok) {
         finish(() =>
