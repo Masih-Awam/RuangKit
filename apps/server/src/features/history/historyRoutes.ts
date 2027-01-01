@@ -65,16 +65,32 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
       sendProblem(req, res, 422, 'Validation Error', 'sources array is required.', 'validation-error');
       return;
     }
-    const valid = raw.filter(
-      (s): s is { targetType: 'device' | 'virtualPin'; targetId: string; property: string; endpoint?: string } =>
-        Boolean(
-          s &&
-            typeof s === 'object' &&
-            (s.targetType === 'device' || s.targetType === 'virtualPin') &&
-            typeof s.targetId === 'string' &&
-            typeof s.property === 'string'
-        )
-    );
+    if (raw.length > 64) {
+      sendProblem(req, res, 422, 'Validation Error', 'At most 64 dashboard history sources are allowed.', 'validation-error');
+      return;
+    }
+    const valid: Array<{ targetType: 'device' | 'virtualPin'; targetId: string; property: string; endpoint?: string }> = [];
+    for (const s of raw) {
+      if (
+        !s ||
+        typeof s !== 'object' ||
+        ((s as { targetType?: unknown }).targetType !== 'device' && (s as { targetType?: unknown }).targetType !== 'virtualPin') ||
+        typeof (s as { targetId?: unknown }).targetId !== 'string' ||
+        !(s as { targetId: string }).targetId.trim() ||
+        typeof (s as { property?: unknown }).property !== 'string' ||
+        !(s as { property: string }).property.trim()
+      ) {
+        sendProblem(req, res, 422, 'Validation Error', 'Invalid dashboard history source entry.', 'validation-error');
+        return;
+      }
+      const entry = s as { targetType: 'device' | 'virtualPin'; targetId: string; property: string; endpoint?: unknown };
+      valid.push({
+        targetType: entry.targetType,
+        targetId: entry.targetId.trim(),
+        property: entry.property.trim(),
+        ...(typeof entry.endpoint === 'string' && entry.endpoint.trim() ? { endpoint: entry.endpoint.trim() } : {}),
+      });
+    }
     deps.historyRepo.setDashboardHistorySources(user.id, valid);
     res.json({ sources: deps.historyRepo.getDashboardHistorySources(user.id) });
   });

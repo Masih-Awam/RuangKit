@@ -88,9 +88,9 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
     revokeTimersRef.current.clear();
   }, []);
 
-  const displaySeries = history && history.series.length > 0
+  const displaySeries = history
     ? history.series.map((p) => ({ label: p.bucketKey, kwh: p.kwh, watt: p.avgWatt, maxKwh: Math.max(0.1, ...history.series.map((x) => x.kwh)) }))
-    : series;
+    : (error ? [] : series);
 
   const handleExport = () => {
     const csv = serializeCsvRows([['Timestamp', 'kWh', 'Watt'], ...displaySeries.map((p) => [p.label, p.kwh, p.watt])]);

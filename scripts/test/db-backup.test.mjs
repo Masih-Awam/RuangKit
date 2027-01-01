@@ -26,7 +26,7 @@ test('backupDatabase creates WAL-consistent snapshot with manifest and restoreDa
   const backupDir = path.join(dir, 'backups');
 
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA user_version = 3;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA user_version = 4;');
   db.exec('CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
   db.exec('CREATE TABLE sessions (token_hash TEXT PRIMARY KEY); INSERT INTO sessions VALUES (\'tok1\');');
   db.exec('CREATE TABLE refresh_tokens (token_hash TEXT PRIMARY KEY); INSERT INTO refresh_tokens VALUES (\'ref1\');');
@@ -35,7 +35,7 @@ test('backupDatabase creates WAL-consistent snapshot with manifest and restoreDa
   const { backupFile, manifestFile, manifest } = backupDatabase(dbPath, backupDir);
   db.close();
 
-  assert.equal(manifest.schemaVersion, 3);
+  assert.equal(manifest.schemaVersion, 4);
   assert.ok(fs.existsSync(backupFile));
   assert.ok(fs.existsSync(manifestFile));
 
@@ -67,7 +67,7 @@ test('restoreDatabase refuses tampered backup checksum', () => {
   const backupDir = path.join(dir, 'backups');
 
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA user_version = 3; CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
+  db.exec('PRAGMA user_version = 4; CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
   db.close();
 
   const { backupFile, manifestFile } = backupDatabase(dbPath, backupDir);
@@ -84,7 +84,7 @@ test('restoreDatabase preserves complete WAL target on injected replacement fail
   const backupDir = path.join(dir, 'backups');
 
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA user_version = 3;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA user_version = 4;');
   db.exec('CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
   db.exec('CREATE TABLE sessions (token_hash TEXT PRIMARY KEY); CREATE TABLE refresh_tokens (token_hash TEXT PRIMARY KEY);');
   db.exec("INSERT INTO users VALUES ('u1');");
@@ -114,4 +114,17 @@ test('restoreDatabase preserves complete WAL target on injected replacement fail
   assert.equal(coreBackup.manifest.schemaVersion, 4);
   const coreRestore = restoreDatabase(coreBackup.backupFile, coreDbPath, { confirm: true, component: 'core' });
   assert.equal(coreRestore.component, 'core');
+
+  // Wrong RUANGKIT_SECRET_KEY must refuse restore BEFORE touching target DB.
+  const encDbPath = path.join(dir, 'enc.db');
+  const encDb = new DatabaseSync(encDbPath);
+  encDb.exec('PRAGMA user_version = 4; CREATE TABLE users (id TEXT PRIMARY KEY); CREATE TABLE workspaces (user_id TEXT PRIMARY KEY, state_json TEXT); CREATE TABLE core_nodes (id TEXT PRIMARY KEY, token TEXT);');
+  encDb.exec('CREATE TABLE sessions (token_hash TEXT PRIMARY KEY); CREATE TABLE refresh_tokens (token_hash TEXT PRIMARY KEY);');
+  encDb.exec("INSERT INTO core_nodes VALUES ('c1', 'rksec:v1:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBB:CCCC');");
+  encDb.close();
+  const encBackup = backupDatabase(encDbPath, backupDir);
+  assert.throws(
+    () => restoreDatabase(encBackup.backupFile, encDbPath, { confirm: true, secretKey: Buffer.alloc(32, 7).toString('base64') }),
+    /Encryption key validation failed/
+  );
 });

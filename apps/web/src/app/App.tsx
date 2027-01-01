@@ -84,6 +84,24 @@ export default function App() {
   } = useRuangKitStore();
   const [dismissedFeedbackTrace, setDismissedFeedbackTrace] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!token || !state) return;
+    const sources = state.widgets
+      .filter((w) => w.mcuId && w.virtualPin)
+      .map((w) => ({ targetType: 'virtualPin' as const, targetId: w.mcuId, property: w.virtualPin }));
+    const controller = new AbortController();
+    void fetch('/api/v1/history/selection', {
+      method: 'PUT',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ sources }),
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [token, state?.widgets]);
+
   const dashboardEntities = useMemo(
     () => ({
       widgets: state?.widgets ?? [],
