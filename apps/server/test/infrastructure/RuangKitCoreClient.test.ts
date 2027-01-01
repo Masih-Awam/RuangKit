@@ -134,7 +134,9 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     ).toEqual([]);
     expect(await client.syncTuyaCloud()).toEqual([]);
     await client.sendTuyaCloudCommands('d1', []);
-    expect(await client.discoverTuyaLan()).toEqual([]);
+    await expect(
+      client.discoverTuyaLan('00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', { timeoutMs: 100 })
+    ).rejects.toMatchObject({ status: 504 });
     expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'k1', version: '3.3' })).toEqual({
       deviceId: 'd1',
       dps: {},
@@ -539,7 +541,7 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
       await client.configureTuyaCloud({ region: 'sg', clientId: 'a', clientSecret: 'b' })
     ).toEqual([]);
     expect(await client.syncTuyaCloud()).toEqual([]);
-    expect(await client.discoverTuyaLan()).toEqual([]);
+    expect((await client.discoverTuyaLan()).devices).toEqual([]);
     expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'lk', version: '3.3' })).toEqual({
       deviceId: 'd1',
       dps: {},

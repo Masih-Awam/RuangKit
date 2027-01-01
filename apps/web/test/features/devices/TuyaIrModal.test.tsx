@@ -589,7 +589,8 @@ describe('TuyaIrModal portable IR library export/import', () => {
     expect(preview).toHaveTextContent(/command: AC \/ Power/);
     expect(screen.queryByText(/AQIDBA==/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Confirm import' })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('Import conflict policy'), { target: { value: 'overwrite' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Import conflict policy' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Overwrite existing' }));
     expect(screen.getByRole('button', { name: 'Confirm import' })).not.toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm import' }));
     await waitFor(() => expect(importedBody).not.toBeNull());
@@ -601,7 +602,8 @@ describe('TuyaIrModal portable IR library export/import', () => {
     // Rejection after selecting skip preserves error display and does not expose raw payload.
     const preview2 = await screen.findByLabelText('IR import preview');
     expect(preview2).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Import conflict policy'), { target: { value: 'reject' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Import conflict policy' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Reject conflicts' }));
     expect(screen.getByRole('button', { name: 'Confirm import' })).toBeDisabled();
   });
 
@@ -631,7 +633,8 @@ describe('TuyaIrModal portable IR library export/import', () => {
     }
     fireEvent.change(input, { target: { files: [file] } });
     await screen.findByLabelText('IR import preview');
-    fireEvent.change(screen.getByLabelText('Import conflict policy'), { target: { value: 'skip' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Import conflict policy' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Skip existing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm import' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/IR import conflict/);
     expect(screen.getByLabelText('IR import preview')).toBeInTheDocument();

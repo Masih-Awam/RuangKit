@@ -65,7 +65,12 @@ export function useDeviceActions(
       [send]
     ),
     discoverTuyaLocal: useCallback(
-      (coreId?: string) => send('tuya:local:discover', coreId ? { coreId } : {}),
+      (coreId?: string, options?: { subnet?: string; forceScan?: boolean }) =>
+        send('tuya:local:discover', {
+          ...(coreId ? { coreId } : {}),
+          ...(options?.subnet?.trim() ? { subnet: options.subnet.trim() } : {}),
+          ...(options?.forceScan ? { forceScan: true } : {}),
+        }),
       [send]
     ),
     connectTuyaLocal: useCallback(

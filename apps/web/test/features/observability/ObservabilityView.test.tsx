@@ -219,7 +219,8 @@ describe('ObservabilityView', () => {
     expect(requestedUrls.some((u) => u.includes('cursor=cur-1') && u.includes('limit=50'))).toBe(true);
 
     // Change page size to 25
-    fireEvent.change(screen.getByLabelText('Page size'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Page size' }));
+    fireEvent.click(screen.getByRole('option', { name: '25 / page' }));
     await waitFor(() => {
       expect(requestedUrls.some((u) => u.includes('/api/observability/logs?') && u.includes('limit=25'))).toBe(true);
     });

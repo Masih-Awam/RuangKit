@@ -11,6 +11,8 @@ import type {
   MqttConnectionState,
   MqttPacketLog,
   TuyaConnectionState,
+  TuyaDiscoveryDiagnostics,
+  TuyaDiscoveryPortDiagnostic,
   TuyaDiscoveredLanDevice,
   TuyaLocalVersion,
   TuyaMappedCapability,
@@ -27,10 +29,19 @@ export interface CloudMqttConnectConfig {
   useSharedSub?: boolean;
 }
 
-export const CLOUD_TELEMETRY_KINDS = ['mqtt', 'zigbee', 'tuya_local', 'tuya_conn', 'tuya_local_discovery', 'log'] as const;
+export const CLOUD_TELEMETRY_KINDS = [
+  'mqtt',
+  'zigbee',
+  'tuya_local',
+  'tuya_conn',
+  'tuya_local_discovery',
+  'tuya_local_discovery_complete',
+  'log',
+] as const;
 
 export interface CloudTelemetryBatchItem {
   kind: (typeof CLOUD_TELEMETRY_KINDS)[number];
+  requestId?: string;
   topic?: string;
   payloadText?: string;
   deviceId?: string;
@@ -41,6 +52,10 @@ export interface CloudTelemetryBatchItem {
   metrics?: Record<string, number | boolean | string>;
   online?: boolean;
   device?: TuyaDiscoveredLanDevice;
+  subnets?: string[];
+  partialErrors?: string[];
+  portDiagnostics?: TuyaDiscoveryPortDiagnostic[];
+  candidateCount?: number;
   log?: CoreLogEntry;
   receivedAtIso: string;
 }
@@ -111,6 +126,22 @@ export interface TuyaCloudEvent {
   online?: boolean;
   status: TuyaCloudStatusItem[];
   receivedAtIso: string;
+}
+
+export interface TuyaLanDiscoveryOptions {
+  subnet?: string;
+  interface?: string;
+  timeoutMs?: number;
+  fast?: boolean;
+  forceScan?: boolean;
+  scanSubnet?: string;
+  maxHosts?: number;
+  concurrency?: number;
+}
+
+export interface TuyaLanDiscoveryResult {
+  devices: TuyaDiscoveredLanDevice[];
+  diagnostics: TuyaDiscoveryDiagnostics;
 }
 
 export interface TuyaLocalDeviceConfig {
@@ -292,7 +323,10 @@ export interface IRuangKitCoreClient {
     body: unknown,
     traceparent: string
   ): Promise<{ status: number; data: T }>;
-  discoverTuyaLan(traceparent: string): Promise<TuyaDiscoveredLanDevice[]>;
+  discoverTuyaLan(
+    traceparent: string,
+    options?: TuyaLanDiscoveryOptions
+  ): Promise<TuyaLanDiscoveryResult>;
   connectTuyaLocal(
     config: TuyaLocalDeviceConfig,
     traceparent: string

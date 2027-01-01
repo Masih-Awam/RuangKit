@@ -39,11 +39,13 @@ describe('src/components/views/ActivityView', () => {
     expect(screen.getByText('1/2')).toBeInTheDocument();
 
     // Change page size
-    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '15' }));
     expect(screen.getByText('1/1')).toBeInTheDocument();
 
     // Filter source & search query
-    fireEvent.change(screen.getByLabelText('Filter source'), { target: { value: 'MQTT' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter source' }));
+    fireEvent.click(screen.getByRole('option', { name: 'MQTT' }));
     expect(screen.getByText('5 total')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Search activity'), { target: { value: 'Device 0' } });
     expect(screen.getByText('1 total')).toBeInTheDocument();

@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import type { AppState, Scene, WidgetAccent, WsClientAction } from '@ruangkit/contracts';
 import type { WsCommandResult } from '../../shared/session/commandResult.ts';
 import { describeActions } from './automationCatalog.ts';
+import { Select } from '../../shared/ui/Select.tsx';
 import { AutomationActionEditor, actionsToDraft, draftToSceneAction, type DraftAction } from './AutomationActionEditor.tsx';
 
 interface SceneEditorModalProps {
@@ -89,22 +90,32 @@ export const SceneEditorModal: React.FC<SceneEditorModalProps> = ({
           <input type="text" value={name} onChange={(e) => setName(e.target.value)}
             placeholder="Scene name" aria-label="Scene name" aria-invalid={Boolean(errorMessage)}
             className={inputClass} />
-          <select aria-label="Scene icon" value={icon}
-            onChange={(e) => setIcon(e.target.value as Scene['icon'])} className={inputClass}>
-            <option value="sun">Sun</option>
-            <option value="moon">Moon</option>
-            <option value="shield">Shield</option>
-            <option value="briefcase">Work</option>
-            <option value="film">Media</option>
-          </select>
-          <select aria-label="Scene accent" value={accent}
-            onChange={(e) => setAccent(e.target.value as WidgetAccent)} className={inputClass}>
-            <option value="emerald">Green</option>
-            <option value="amber">Amber</option>
-            <option value="blue">Sage</option>
-            <option value="coral">Coral</option>
-            <option value="purple">Purple</option>
-          </select>
+          <Select
+            ariaLabel="Scene icon"
+            variant="compact"
+            value={icon}
+            onChange={(next) => setIcon(next as Scene['icon'])}
+            options={[
+              { value: 'sun', label: 'Sun' },
+              { value: 'moon', label: 'Moon' },
+              { value: 'shield', label: 'Shield' },
+              { value: 'briefcase', label: 'Work' },
+              { value: 'film', label: 'Media' },
+            ]}
+          />
+          <Select
+            ariaLabel="Scene accent"
+            variant="compact"
+            value={accent}
+            onChange={(next) => setAccent(next as WidgetAccent)}
+            options={[
+              { value: 'emerald', label: 'Green' },
+              { value: 'amber', label: 'Amber' },
+              { value: 'blue', label: 'Sage' },
+              { value: 'coral', label: 'Coral' },
+              { value: 'purple', label: 'Purple' },
+            ]}
+          />
         </div>
 
         <AutomationActionEditor state={state} actions={actions} onChange={setActions}

@@ -21,8 +21,9 @@ describe('src/components/views/HardwareHubView', () => {
       onNotifyError: vi.fn(),
     });
     const { rerender } = render(<HardwareHubView {...props(base)} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Database' }));
     const oldSignal = inspect.mock.calls[0]?.[3];
     expect(oldSignal).toBeInstanceOf(AbortSignal);
     rerender(<HardwareHubView {...props({ ...base, activeCoreId: 'core-2' })} />);
@@ -62,8 +63,9 @@ describe('src/components/views/HardwareHubView', () => {
         onRunCoreConsole={runConsole}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     const form = (await screen.findByPlaceholderText(/help \| status/i)).closest('form')!;
     fireEvent.submit(form);
     fireEvent.submit(form);
@@ -107,8 +109,9 @@ describe('src/components/views/HardwareHubView', () => {
             onNotifyError={vi.fn()}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     const commandInput = await screen.findByPlaceholderText(/help \| status/i);
     fireEvent.change(commandInput, { target: { value: 'status' } });
     fireEvent.submit(commandInput.closest('form')!);
@@ -206,9 +209,10 @@ describe('src/components/views/HardwareHubView', () => {
     expect(screen.queryByRole('button', { name: 'Sync Core' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Pin' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Core 2/i })).toBeNull();
 
-    // TAB 1: MQTT Live
+    // Advanced -> MQTT Live
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'MQTT Live' }));
     fireEvent.click(screen.getByRole('button', { name: 'Zigbee Join' }));
     expect(onStartPermitJoin).toHaveBeenCalledWith('core-1');
 
@@ -227,7 +231,8 @@ describe('src/components/views/HardwareHubView', () => {
     expect(onPublishMqtt).toHaveBeenCalledWith('home/lamp/set', { on: true }, 'core-1');
 
     // TAB 2: Core Logs -> Logs pane
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sync' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     fireEvent.click(screen.getByRole('button', { name: 'Core Setup' }));
@@ -237,7 +242,7 @@ describe('src/components/views/HardwareHubView', () => {
     expect(screen.getByText('err')).toBeInTheDocument();
 
     // Console pane (lazy-loaded on explicit pane selection)
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     fireEvent.click(await screen.findByRole('button', { name: 'help' }));
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'help', expect.any(AbortSignal)));
     expect(screen.getByText('$ help')).toBeInTheDocument();
@@ -252,7 +257,7 @@ describe('src/components/views/HardwareHubView', () => {
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledWith('core-1', 'status', expect.any(AbortSignal)));
 
     // DB pane (lazy-loaded on explicit pane selection)
-    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Database' }));
     expect(await screen.findByText(/Bounded preview: 1 row/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('devices (3)')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'devices (3)' }));
@@ -264,7 +269,7 @@ describe('src/components/views/HardwareHubView', () => {
     await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledTimes(4));
 
     // TAB 3: Nodes
-    fireEvent.click(screen.getByRole('button', { name: 'Nodes' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Hardware' }));
     fireEvent.click(screen.getByRole('button', { name: /ESP32 Living/i }));
     fireEvent.click(screen.getByRole('switch', { name: 'Toggle Relay Toggle' }));
     expect(onUpdateVirtualPin).toHaveBeenCalledWith('mcu-1', 'V4', true);
@@ -272,7 +277,7 @@ describe('src/components/views/HardwareHubView', () => {
     expect(screen.getByText('V5 · Pulse Count')).toBeInTheDocument();
 
     // TAB 4: Spatial Map
-    fireEvent.click(screen.getByRole('button', { name: 'Spatial Map' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Map' }));
     fireEvent.click(screen.getByRole('button', { name: /ESP32 Living/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Raka' }));
 
@@ -327,23 +332,24 @@ describe('src/components/views/HardwareHubView', () => {
     expect(screen.getByText('No rooms or hardware nodes configured yet.')).toBeInTheDocument();
 
     // Empty Nodes
-    fireEvent.click(screen.getByRole('button', { name: 'Nodes' }));
-    expect(screen.getByText('No active nodes yet.')).toBeInTheDocument();
-    expect(screen.getByText('Select a node.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Hardware' }));
+    expect(screen.getByText('No hardware nodes registered yet')).toBeInTheDocument();
+    expect(screen.queryByText('Select a node.')).toBeNull();
 
     // Empty MQTT stream
-    fireEvent.click(screen.getByRole('button', { name: 'MQTT Live' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'MQTT Live' }));
     expect(screen.getByText(/Waiting for Core telemetry/)).toBeInTheDocument();
 
     // Core Logs empty states when disconnected vs connected vs no urlSet
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
     expect(screen.getByText(/Connect RuangKitCore to manage MQTT/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add Core' }));
     expect(onAddCore).toHaveBeenCalledTimes(1);
 
     // Console submit while !state.activeCoreId
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     const disconnectedConsoleInput = await screen.findByPlaceholderText(/help \| status/i);
     fireEvent.change(disconnectedConsoleInput, { target: { value: 'help' } });
     fireEvent.submit(disconnectedConsoleInput.closest('form')!);
@@ -376,17 +382,18 @@ describe('src/components/views/HardwareHubView', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
     expect(screen.getByText('No Core logs yet.')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     expect(await screen.findByText(/Direct HTTP Core URL is required for remote terminal access/)).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'help' }));
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledTimes(1));
     fireEvent.submit(screen.getByPlaceholderText(/help \| status/i).closest('form')!);
     await waitFor(() => expect(onRunCoreConsole).toHaveBeenCalledTimes(2));
 
-    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Database' }));
     expect(await screen.findByText(/Direct HTTP Core URL required to inspect remote SQLite tables/)).toBeInTheDocument();
     await waitFor(() => expect(onInspectCoreDb).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -414,7 +421,7 @@ describe('src/components/views/HardwareHubView', () => {
       />
     );
     expect(await screen.findByText(/Select a table to inspect sanitized SQLite rows/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     expect(await screen.findByText(/Ready.*Run help/)).toBeInTheDocument();
 
     // Disconnected with urlSet
@@ -438,7 +445,7 @@ describe('src/components/views/HardwareHubView', () => {
       />
     );
     expect(await screen.findByText('Connect RuangKitCore first.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Database' }));
     expect(await screen.findByText('Connect RuangKitCore first.')).toBeInTheDocument();
   });
 });
@@ -491,6 +498,8 @@ describe('HardwareHubView pagination and bounded preview', () => {
       onNotifyError: vi.fn(),
     };
     const { rerender } = render(<HardwareHubView {...viewProps} state={state} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'MQTT Live' }));
 
     expect(screen.getByText('60 total')).toBeInTheDocument();
     expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
@@ -525,7 +534,8 @@ describe('HardwareHubView pagination and bounded preview', () => {
     expect(screen.getByText('2/3')).toBeInTheDocument();
 
     // Core logs pagination + module filter resets to page 1.
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
     expect(screen.getByText('60 total')).toBeInTheDocument();
     expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
     expect(screen.getByText('hw-log-1')).toBeInTheDocument();
@@ -535,19 +545,20 @@ describe('HardwareHubView pagination and bounded preview', () => {
     expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
     expect(screen.getByText('hw-log-1')).toBeInTheDocument();
     expect(screen.queryByText('hw-log-2')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '100' }));
     expect(screen.getByText('Showing 1–30')).toBeInTheDocument();
     expect(screen.getByText('1/1')).toBeInTheDocument();
 
     // DB inspector clearly labels its bounded preview and reports table total.
-    fireEvent.click(screen.getByRole('button', { name: 'DB' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Database' }));
     expect(
       await screen.findByText(/Bounded preview: 25 row\(s\) \(max 25 per request; not the full table\)/)
     ).toBeInTheDocument();
     expect(await screen.findByText('Table reports 60 row(s)')).toBeInTheDocument();
 
     // MCU nodes: search + pagination.
-    fireEvent.click(screen.getByRole('button', { name: 'Nodes' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Hardware' }));
     expect(screen.getAllByRole('button', { name: /Hub Node \d+/ })).toHaveLength(20);
     expect(screen.getByText('45 total')).toBeInTheDocument();
     expect(screen.getByText('1/3')).toBeInTheDocument();
@@ -588,8 +599,9 @@ describe('HardwareHubView pagination and bounded preview', () => {
         onNotifyError={vi.fn()}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Advanced' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Console' }));
     fireEvent.click(screen.getByRole('button', { name: 'help' }));
 
     expect(await screen.findByText(/output truncated at 16 KB/)).toBeInTheDocument();
@@ -607,5 +619,82 @@ describe('HardwareHubView pagination and bounded preview', () => {
     const byteLength = new TextEncoder().encode(bounded).byteLength;
     expect(byteLength).toBeLessThanOrEqual(MAX_CONSOLE_OUTPUT_BYTES);
     expect(bounded.endsWith('\n… [output truncated at 16 KB]')).toBe(true);
+  });
+
+  it('defaults to Overview with human-readable hub health, empty state guidance, and Settings/Observability links', () => {
+    const onOpenConnections = vi.fn();
+    const onOpenObservability = vi.fn();
+    const emptyState = createMockAppState({
+      activeCoreId: '',
+      cores: [],
+      coreStatus: { ...createMockAppState().coreStatus, status: 'unconfigured' },
+    });
+    render(
+      <HardwareHubView
+        state={emptyState}
+        onUpdateVirtualPin={vi.fn()}
+        onPublishMqtt={vi.fn()}
+        onAddCore={vi.fn()}
+        onConfigureCore={vi.fn()}
+        onSyncCore={vi.fn()}
+        onClearCoreLogs={vi.fn()}
+        onInspectCoreDb={vi.fn(async () => null)}
+        onRunCoreConsole={vi.fn(async () => null)}
+        onStartPermitJoin={vi.fn()}
+        onNotifyError={vi.fn()}
+        onOpenConnections={onOpenConnections}
+        onOpenObservability={onOpenObservability}
+      />
+    );
+    expect(screen.getByRole('heading', { name: 'Hubs' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByText('Not configured').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Pair your first RuangKitCore hub')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Settings → Connections' })[0]);
+    expect(onOpenConnections).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Observability' })[0]);
+    expect(onOpenObservability).toHaveBeenCalledTimes(1);
+
+    // Accessible tablist keyboard navigation (ArrowRight / End / Home)
+    const overviewTab = screen.getByRole('tab', { name: 'Overview' });
+    fireEvent.keyDown(overviewTab, { key: 'ArrowRight' });
+    expect(screen.getByRole('tab', { name: 'Hardware' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Hardware' }), { key: 'End' });
+    expect(screen.getByRole('tab', { name: 'Advanced' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Advanced' }), { key: 'Home' });
+    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('distinguishes unknown integration telemetry from offline and not-configured states', () => {
+    const base = createMockAppState();
+    const stateWithUnknowns = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [{ ...createMockCoreNode({ id: 'core-1', name: 'Home', status: 'connected' }), zigbeeOnline: undefined as unknown as boolean }],
+      coreStatus: {
+        ...base.coreStatus,
+        status: 'connected',
+        tuyaLocalOnline: undefined as unknown as number,
+        zigbeeOnline: undefined as unknown as boolean,
+      },
+      tuyaStatus: { ...base.tuyaStatus, clientIdSet: false, localDevicesOnline: 0 },
+      cloudMqtt: undefined,
+    });
+    render(
+      <HardwareHubView
+        state={stateWithUnknowns}
+        onUpdateVirtualPin={vi.fn()}
+        onPublishMqtt={vi.fn()}
+        onAddCore={vi.fn()}
+        onConfigureCore={vi.fn()}
+        onSyncCore={vi.fn()}
+        onClearCoreLogs={vi.fn()}
+        onInspectCoreDb={vi.fn(async () => null)}
+        onRunCoreConsole={vi.fn(async () => null)}
+        onStartPermitJoin={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getAllByText('Unknown')).toHaveLength(2);
+    expect(screen.queryByText('Offline')).toBeNull();
   });
 });

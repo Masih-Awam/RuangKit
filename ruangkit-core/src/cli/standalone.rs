@@ -60,7 +60,7 @@ pub(crate) async fn api_request(
     ruangkit_core::ensure_rustls_crypto_provider();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(35))
         .build()
         .map_err(std::io::Error::other)?;
     let url = format!("{base}{path}");

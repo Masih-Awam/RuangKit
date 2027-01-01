@@ -6,9 +6,21 @@ import {
   type TuyaCloudRequestUsage,
   type TuyaConnectionState,
   type TuyaDiscoveredLanDevice,
+  type TuyaDiscoveryDiagnostics,
   type TuyaLocalVersion,
   type TuyaRegion,
 } from '@ruangkit/contracts';
+import { Select } from '../../shared/ui/Select';
+
+const TUYA_REGION_LABELS: Record<TuyaRegion, string> = {
+  sg: 'Singapore (sg)',
+  us: 'Western America (us)',
+  'us-e': 'Eastern America (us-e)',
+  eu: 'Central Europe (eu)',
+  'eu-w': 'Western Europe (eu-w)',
+  in: 'India (in)',
+  cn: 'China (cn)',
+};
 
 const MAX_DISCOVERED_CHOICES = 32;
 
@@ -19,6 +31,11 @@ export interface TuyaLocalPanelProps {
   cloudConfigured: boolean;
   discoveryShown: boolean;
   discoveredLan: readonly TuyaDiscoveredLanDevice[];
+  discoveryDiagnostics?: TuyaDiscoveryDiagnostics;
+  subnetOverride?: string;
+  setSubnetOverride?: (value: string) => void;
+  forceScan?: boolean;
+  setForceScan?: (value: boolean) => void;
   localDeviceId: string;
   setLocalDeviceId: (value: string) => void;
   localKey: string;
@@ -44,6 +61,11 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   cloudConfigured,
   discoveryShown,
   discoveredLan,
+  discoveryDiagnostics,
+  subnetOverride = '',
+  setSubnetOverride,
+  forceScan = false,
+  setForceScan,
   localDeviceId,
   setLocalDeviceId,
   localKey,
@@ -92,13 +114,54 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
       </button>
     </div>
 
+    {(setSubnetOverride || setForceScan) && (
+      <details className="rounded-2xl bg-surface-subtle px-3 py-2">
+        <summary className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink select-none">
+          Scan options (optional subnet / TCP probe)
+        </summary>
+        <div className="mt-2 space-y-2">
+          {setSubnetOverride && (
+            <input
+              type="text"
+              aria-label="Subnet override (optional)"
+              value={subnetOverride}
+              onChange={(e) => setSubnetOverride(e.target.value)}
+              placeholder="Subnet CIDR e.g. 10.10.1.0/24 (auto if blank)"
+              className={`${FIELD_CLS} font-mono`}
+            />
+          )}
+          {setForceScan && (
+            <label className="flex items-center gap-2 text-[11px] text-ink-muted">
+              <input
+                type="checkbox"
+                checked={forceScan}
+                onChange={(e) => setForceScan(e.target.checked)}
+                className="rounded border-border-strong"
+              />
+              <span>Include bounded TCP 6668 probe (opt-in, unverified)</span>
+            </label>
+          )}
+        </div>
+      </details>
+    )}
+
     {discoveryShown && (
       <div className="rounded-2xl bg-surface-subtle p-3 space-y-2">
         <p className="text-[11px] font-semibold text-ink">
           {discoveredLan.length > 0
-            ? `Found ${discoveredLan.length} device${discoveredLan.length === 1 ? '' : 's'}`
+            ? `Found ${discoveredLan.length} candidate${discoveredLan.length === 1 ? '' : 's'}`
             : 'No Tuya Local devices returned. Enter details manually.'}
         </p>
+        {discoveryDiagnostics && discoveryDiagnostics.subnets.length > 0 && (
+          <p className="text-[10px] text-ink-muted font-mono">
+            Scanned: {discoveryDiagnostics.subnets.join(', ')}
+          </p>
+        )}
+        {discoveryDiagnostics && discoveryDiagnostics.partialErrors.length > 0 && (
+          <p role="alert" className="text-[10px] text-error">
+            {discoveryDiagnostics.partialErrors.join('; ')}
+          </p>
+        )}
         {discoveredLan.length > 0 && (
           <input
             type="search"
@@ -112,21 +175,27 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
         {visibleLan.length === 0 ? (
           <p className="text-[11px] text-ink-muted">No matching discovered devices.</p>
         ) : (
-          visibleLan.map((device) => (
-            <button
-              key={device.id}
-              type="button"
-              onClick={() => onSelectDiscovered(device)}
-              className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
-            >
-              <span className="text-[11px] font-mono text-ink truncate">
-                {device.id}
-              </span>
-              <span className="text-[10px] text-ink-muted shrink-0">
-                {device.ip} · v{device.version}
-              </span>
-            </button>
-          ))
+          visibleLan.map((device) => {
+            const isTcpOnly =
+              !device.id || device.identityConfidence === 'open_port_only_unverified';
+            return (
+              <button
+                key={device.id || `tcp-${device.ip}`}
+                type="button"
+                onClick={() => onSelectDiscovered(device)}
+                className="w-full text-left rounded-xl bg-surface px-3 py-2 flex items-center justify-between gap-2 hover:bg-secondary-hover"
+              >
+                <span className="text-[11px] font-mono text-ink truncate">
+                  {isTcpOnly ? `${device.ip} (TCP 6668 open · unverified)` : device.id}
+                </span>
+                <span className="text-[10px] text-ink-muted shrink-0">
+                  {isTcpOnly
+                    ? 'Enter Device ID'
+                    : `${device.ip} · v${device.version || '3.3'} · unverified`}
+                </span>
+              </button>
+            );
+          })
         )}
         {filteredLan.length > MAX_DISCOVERED_CHOICES && (
           <p className="text-[10px] text-ink-muted">
@@ -162,18 +231,15 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
         placeholder="IP e.g. 192.168.1.50 (optional)"
         className={`${FIELD_CLS} font-mono`}
       />
-      <select
-        aria-label="Protocol Version"
+      <Select
+        ariaLabel="Protocol Version"
         value={localVersion}
-        onChange={(e) => setLocalVersion(e.target.value as TuyaLocalVersion)}
-        className={FIELD_CLS}
-      >
-        {TUYA_LOCAL_VERSIONS.map((version) => (
-          <option key={version} value={version}>
-            v{version}
-          </option>
-        ))}
-      </select>
+        onChange={(next) => setLocalVersion(next as TuyaLocalVersion)}
+        options={TUYA_LOCAL_VERSIONS.map((version) => ({
+          value: version,
+          label: `v${version}`,
+        }))}
+      />
     </div>
 
     <input
@@ -268,18 +334,15 @@ export const TuyaCloudPanel: React.FC<TuyaCloudPanelProps> = ({
     return (
       <form onSubmit={onConfigure} className="space-y-3" noValidate>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <select
-            aria-label="Region"
+          <Select
+            ariaLabel="Region"
             value={region}
-            onChange={(e) => setRegion(e.target.value as TuyaRegion)}
-            className={FIELD_CLS}
-          >
-            {TUYA_REGIONS.map((entry) => (
-              <option key={entry} value={entry}>
-                {entry}
-              </option>
-            ))}
-          </select>
+            onChange={(next) => setRegion(next as TuyaRegion)}
+            options={TUYA_REGIONS.map((entry) => ({
+              value: entry,
+              label: TUYA_REGION_LABELS[entry] ?? entry,
+            }))}
+          />
           <input
             type="text"
             aria-label="Access ID"

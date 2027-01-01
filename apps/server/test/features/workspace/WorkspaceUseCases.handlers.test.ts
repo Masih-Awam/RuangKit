@@ -317,7 +317,7 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
     db.close();
   });
 
-  it('applies Tuya LAN discovery telemetry for cloud-only cores', async () => {
+  it('ignores stray Tuya LAN discovery telemetry outside an authoritative scan while marking presence', async () => {
     const core = makeMockCoreClient('core-cloud-only', 'key-cloud-only', false);
     const { uc, db } = setupWorkspace([core]);
     await uc.getOrCreateWorkspace('u1');
@@ -334,9 +334,7 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
       ],
     });
 
-    expect((await uc.getOrCreateWorkspace('u1')).tuyaStatus.discoveredLan).toEqual([
-      { id: 'device-lan-1', ip: '192.168.1.44', version: '3.5' },
-    ]);
+    expect((await uc.getOrCreateWorkspace('u1')).tuyaStatus.discoveredLan).toEqual([]);
     expect(core.markCloudMqttPresence).toHaveBeenCalledWith(true);
     db.close();
   });

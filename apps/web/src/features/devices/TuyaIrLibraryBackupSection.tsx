@@ -1,5 +1,6 @@
 import React from 'react';
 import type { TuyaIrImportMode, TuyaIrImportSummary, TuyaIrRemote } from '@ruangkit/contracts';
+import { Select } from '../../shared/ui/Select';
 
 interface TuyaIrLibraryBackupSectionProps {
   busy: boolean;
@@ -72,19 +73,21 @@ export const TuyaIrLibraryBackupSection: React.FC<TuyaIrLibraryBackupSectionProp
           className="text-xs"
         />
       </label>
-      <label className="text-xs flex items-center gap-2">
+      <div className="text-xs flex items-center gap-2">
         <span>Conflict policy</span>
-        <select
-          aria-label="Import conflict policy"
+        <Select
+          ariaLabel="Import conflict policy"
+          variant="compact"
           value={importMode}
-          onChange={(event) => setImportMode(event.target.value as TuyaIrImportMode)}
-          className={inputClass}
-        >
-          <option value="reject">Reject conflicts</option>
-          <option value="skip">Skip existing</option>
-          <option value="overwrite">Overwrite existing</option>
-        </select>
-      </label>
+          onChange={(next) => setImportMode(next as TuyaIrImportMode)}
+          options={[
+            { value: 'reject', label: 'Reject conflicts' },
+            { value: 'skip', label: 'Skip existing' },
+            { value: 'overwrite', label: 'Overwrite existing' },
+          ]}
+          className="w-auto min-w-[160px]"
+        />
+      </div>
       <button
         type="button"
         disabled={busy || importingLibrary || !importBase64 || (importMode === 'reject' && Boolean(importPreview?.conflictCount))}

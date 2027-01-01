@@ -137,10 +137,11 @@ describe('ProvisionModal onboarding routing and prerequisites', () => {
       ],
     });
     const { rerender } = render(<ProvisionModal {...baseProps(twoCores)} />);
-    const select = screen.getByLabelText('Core') as HTMLSelectElement;
-    expect(select.value).toBe('core-2');
-    fireEvent.change(select, { target: { value: 'core-1' } });
-    expect(select.value).toBe('core-1');
+    const select = screen.getByRole('combobox', { name: 'Core' });
+    expect(select).toHaveTextContent('Core Two');
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole('option', { name: 'Core One' }));
+    expect(select).toHaveTextContent('Core One');
 
     rerender(<ProvisionModal {...baseProps(stateWithCore())} />);
     expect(screen.queryByLabelText('Core')).toBeNull();
@@ -179,12 +180,12 @@ describe('ProvisionModal Tuya Local flow', () => {
     );
     expect(screen.getByRole('status')).toHaveTextContent(/Scan complete/i);
     expect(screen.getByText('lan-1')).toBeInTheDocument();
-    expect(screen.getByText('192.168.1.50 · v3.4')).toBeInTheDocument();
+    expect(screen.getByText(/192\.168\.1\.50 · v3\.4/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('lan-1').closest('button')!);
     expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('lan-1');
     expect(screen.getByLabelText('Device IP')).toHaveValue('192.168.1.50');
-    expect(screen.getByLabelText('Protocol Version')).toHaveValue('3.4');
+    expect(screen.getByRole('combobox', { name: 'Protocol Version' })).toHaveTextContent('v3.4');
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
     expect(screen.getByText('Local key required.')).toBeInTheDocument();
@@ -271,7 +272,8 @@ describe('ProvisionModal Tuya Cloud flow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Configure Tuya Cloud' }));
     expect(screen.getByText('Access ID required.')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Region'), { target: { value: 'eu' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Region' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Central Europe (eu)' }));
     fireEvent.change(screen.getByLabelText('Access ID'), { target: { value: 'cid' } });
     fireEvent.change(screen.getByLabelText('Access Secret'), { target: { value: 'csecret' } });
     fireEvent.change(screen.getByLabelText('UID (optional)'), { target: { value: 'uid-1' } });
@@ -411,7 +413,7 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     rerender(<ProvisionModal {...props} state={offlineZigbee} />);
     expect(screen.getByText(/Zigbee2MQTT is not connected on Core 1/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Open Zigbee Join/i })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Hardware Hub' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Hubs' }));
     expect(props.onOpenHardwareHub).toHaveBeenCalledTimes(1);
   });
 
@@ -425,8 +427,10 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     expect(props.onNotifyError).toHaveBeenCalledWith('Invalid device', 'Name min 2 characters.');
 
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Hall Sensor' } });
-    fireEvent.change(screen.getByLabelText('Room'), { target: { value: 'room-2' } });
-    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'sensors' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Room' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Kitchen' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Category' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Sensor' }));
     fireEvent.click(screen.getByText(/Advanced MQTT topics/i));
     fireEvent.change(screen.getByPlaceholderText('Telemetry topic (optional)'), {
       target: { value: 'zigbee2mqtt/hall' },
@@ -514,5 +518,67 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/Timed out waiting for server confirmation/i);
     rerender(<ProvisionModal {...props} wsStatus="closed" />);
     vi.useRealTimers();
+  });
+
+  it('scopes discoveredLan to selectedCore, reports zero-result completion honestly, and forwards optional scan options', () => {
+    const core1 = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core One',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        discoveredLan: [{ id: 'lan-c1', ip: '10.10.1.50', version: '3.3' }],
+        discoveryDiagnostics: {
+          subnets: ['10.10.1.0/24'],
+          partialErrors: [],
+          portDiagnostics: [{ port: 6667, bound: true, errorCode: null }],
+        },
+      },
+    });
+    const core2 = createMockCoreNode({
+      id: 'core-2',
+      name: 'Core Two',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        discoveredLan: [],
+        discoveryDiagnostics: {
+          subnets: ['192.168.10.0/24'],
+          partialErrors: [],
+          portDiagnostics: [{ port: 6667, bound: true, errorCode: null }],
+        },
+      },
+    });
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [core1, core2],
+      tuyaStatus: core1.tuyaStatus,
+    });
+    const props = baseProps(state);
+    const { rerender } = render(<ProvisionModal {...props} />);
+
+    // Open Scan options and pass explicit subnet + opt-in forceScan
+    fireEvent.click(screen.getByText(/Scan options/i));
+    fireEvent.change(screen.getByLabelText('Subnet override (optional)'), {
+      target: { value: '10.10.1.0/24' },
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: /TCP 6668 probe/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    expect(props.onDiscoverTuyaLocal).toHaveBeenCalledWith('core-1', {
+      subnet: '10.10.1.0/24',
+      forceScan: true,
+    });
+
+    // Switch to Core Two: must NOT leak Core One's lan-c1 candidate and must report 0 devices cleanly.
+    fireEvent.click(screen.getByRole('combobox', { name: 'Core' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Core Two' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, ok: true, action: 'tuya:local:discover', traceparent: 'tp-discover' }}
+      />
+    );
+    expect(screen.queryByText('lan-c1')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Scan complete: 0 devices found.');
+    expect(screen.getByText(/Scanned: 192\.168\.10\.0\/24/)).toBeInTheDocument();
   });
 });

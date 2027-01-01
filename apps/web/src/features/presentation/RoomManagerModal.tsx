@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Layers, Plus, Trash2, X } from 'lucide-react';
 import { AppState, DeviceGroup, Room } from '@ruangkit/contracts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+import { Select } from '../../shared/ui/Select.tsx';
 
 const ROOM_PAGE_SIZES = [8, 16, 32] as const;
 const GROUP_PAGE_SIZES = [8, 16, 32] as const;
@@ -205,17 +206,18 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
                   className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink"
                 />
                 <div className="flex gap-2">
-                  <select
-                    aria-label="Floor level"
+                  <Select
+                    ariaLabel="Floor level"
                     value={roomFloor}
-                    onChange={(e) => setRoomFloor(e.target.value)}
-                    className="flex-1 sm:flex-initial px-3 py-2.5 rounded-2xl bg-surface-subtle border border-border-strong text-xs text-ink"
-                  >
-                    <option value="1st Floor">1st Floor</option>
-                    <option value="2nd Floor">2nd Floor</option>
-                    <option value="Garden">Garden</option>
-                    <option value="Garage">Garage</option>
-                  </select>
+                    onChange={setRoomFloor}
+                    options={[
+                      { value: '1st Floor', label: '1st Floor' },
+                      { value: '2nd Floor', label: '2nd Floor' },
+                      { value: 'Garden', label: 'Garden' },
+                      { value: 'Garage', label: 'Garage' },
+                    ]}
+                    className="flex-1 sm:flex-initial sm:min-w-[120px]"
+                  />
                   <button
                     type="submit"
                     className="px-4 py-2.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold inline-flex items-center gap-1 shrink-0"

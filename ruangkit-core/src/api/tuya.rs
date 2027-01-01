@@ -87,7 +87,6 @@ async fn discover_inner(state: AppState, body: Value, trace: String, named: bool
             let devices: Vec<Value> = outcome
                 .candidates
                 .iter()
-                .filter(|candidate| !candidate.id.is_empty())
                 .map(|candidate| {
                     json!({
                         "id": candidate.id,
@@ -99,6 +98,7 @@ async fn discover_inner(state: AppState, body: Value, trace: String, named: bool
                         "verified": false,
                         "identityConfidence": candidate.identity_confidence,
                         "conflict": candidate.conflict,
+                        "tcpOpen": candidate.tcp_open,
                     })
                 })
                 .collect();
@@ -108,6 +108,7 @@ async fn discover_inner(state: AppState, body: Value, trace: String, named: bool
                 "candidates": outcome.to_json()["candidates"],
                 "portDiagnostics": outcome.to_json()["portDiagnostics"],
                 "partialErrors": outcome.partial_errors,
+                "subnets": outcome.subnets,
             }))
             .into_response()
         }
@@ -152,7 +153,7 @@ async fn discover_inner(state: AppState, body: Value, trace: String, named: bool
     }
 }
 
-async fn discovery_options(state: &AppState, body: &Value) -> Result<DiscoveryOptions, String> {
+pub(crate) async fn discovery_options(state: &AppState, body: &Value) -> Result<DiscoveryOptions, String> {
     let object = body
         .as_object()
         .ok_or_else(|| "Discovery request must be a JSON object".to_owned())?;
@@ -178,8 +179,8 @@ async fn discovery_options(state: &AppState, body: &Value) -> Result<DiscoveryOp
         .get("timeoutMs")
         .and_then(Value::as_u64)
         .unwrap_or(if fast { 5000 } else { 10000 });
-    if !(100..=30_000).contains(&timeout_ms) {
-        return Err("timeoutMs must be within 100..30000".into());
+    if !(100..=25_000).contains(&timeout_ms) {
+        return Err("timeoutMs must be within 100..25000".into());
     }
     let force_scan = object
         .get("forceScan")
@@ -226,6 +227,7 @@ async fn discovery_options(state: &AppState, body: &Value) -> Result<DiscoveryOp
         test_bind_ports,
         test_target,
         test_interfaces: None,
+        test_interface_cidrs: None,
     })
 }
 

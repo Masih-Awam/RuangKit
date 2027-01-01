@@ -11,6 +11,7 @@ import {
   Server,
   Terminal,
 } from 'lucide-react';
+import { Select } from '../../shared/ui/Select';
 import type {
   CoreNode,
   ObservabilityLogEvent,
@@ -495,49 +496,52 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
 
             {subTab === 'logs' && (
               <>
-                <select
-                  aria-label="Filter by severity"
+                <Select
+                  ariaLabel="Filter by severity"
+                  variant="pagination"
                   value={severityFilter}
-                  onChange={(e) => setSeverityFilter(e.target.value as typeof severityFilter)}
-                  className="px-3 py-1.5 rounded-full bg-surface-subtle border border-border text-xs text-ink"
-                >
-                  <option value="all">All severities</option>
-                  <option value="error">Error / Fatal</option>
-                  <option value="warn">Warn</option>
-                  <option value="info">Info</option>
-                  <option value="debug">Debug</option>
-                </select>
-                <select
-                  aria-label="Filter by source"
+                  onChange={(next) => setSeverityFilter(next as typeof severityFilter)}
+                  options={[
+                    { value: 'all', label: 'All severities' },
+                    { value: 'error', label: 'Error / Fatal' },
+                    { value: 'warn', label: 'Warn' },
+                    { value: 'info', label: 'Info' },
+                    { value: 'debug', label: 'Debug' },
+                  ]}
+                  className="py-1.5 font-normal border-border"
+                />
+                <Select
+                  ariaLabel="Filter by source"
+                  variant="pagination"
                   value={sourceFilter}
-                  onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}
-                  className="px-3 py-1.5 rounded-full bg-surface-subtle border border-border text-xs text-ink"
-                >
-                  <option value="all">All sources</option>
-                  <option value="http">HTTP</option>
-                  <option value="ws">WebSocket</option>
-                  <option value="core">Core</option>
-                  <option value="mqtt">MQTT</option>
-                  <option value="nexus">Nexus</option>
-                  <option value="job">Jobs</option>
-                  <option value="browser">Browser</option>
-                  <option value="app">App</option>
-                </select>
+                  onChange={(next) => setSourceFilter(next as typeof sourceFilter)}
+                  options={[
+                    { value: 'all', label: 'All sources' },
+                    { value: 'http', label: 'HTTP' },
+                    { value: 'ws', label: 'WebSocket' },
+                    { value: 'core', label: 'Core' },
+                    { value: 'mqtt', label: 'MQTT' },
+                    { value: 'nexus', label: 'Nexus' },
+                    { value: 'job', label: 'Jobs' },
+                    { value: 'browser', label: 'Browser' },
+                    { value: 'app', label: 'App' },
+                  ]}
+                  className="py-1.5 font-normal border-border"
+                />
               </>
             )}
 
-            <select
-              aria-label="Page size"
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value) as 25 | 50 | 100)}
-              className="px-2.5 py-1.5 rounded-full bg-surface-subtle border border-border text-xs font-mono text-ink"
-            >
-              {PAGE_SIZE_OPTIONS.map((sz) => (
-                <option key={sz} value={sz}>
-                  {sz} / page
-                </option>
-              ))}
-            </select>
+            <Select
+              ariaLabel="Page size"
+              variant="pagination"
+              value={String(pageSize)}
+              onChange={(next) => setPageSize(Number(next) as 25 | 50 | 100)}
+              options={PAGE_SIZE_OPTIONS.map((sz) => ({
+                value: String(sz),
+                label: `${sz} / page`,
+              }))}
+              className="py-1.5 font-mono font-normal border-border"
+            />
           </div>
         </div>
 

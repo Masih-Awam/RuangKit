@@ -160,17 +160,17 @@ describe('server/infrastructure/CoreInstallerService', () => {
     const emptyWs = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-empty-'));
     temps.push(emptyWs);
     const emptySvc = new CoreInstallerService(emptyWs);
-    expect(emptySvc.getCoreVersion()).toBe('1.3.0-rc.1');
+    expect(emptySvc.getCoreVersion()).toBe('1.3.0-rc.2');
     expect(emptySvc.getPublicAssetBaseUrl()).toBe('');
     expect(emptySvc.resolveBinaryAsset('../escape')).toBeNull();
     expect(emptySvc.buildClickablePackage('unknown-pkg', 'https://a.test')).toBeNull();
     expect(emptySvc.buildClickablePackage('windows-amd64-exe', 'https://a.test')).toBeNull();
     expect(emptySvc.buildClickablePackage('linux-amd64-deb', 'https://a.test')).toBeNull();
     const mEmpty = emptySvc.getManifest('https://a.test/', 'mqtt://u:p@b.test');
-    expect(mEmpty.version).toBe('1.3.0-rc.1');
-    expect(mEmpty.commands.unix).toContain('--version v1.3.0-rc.1');
-    expect(mEmpty.commands.windows).toContain('-Version v1.3.0-rc.1');
-    expect(mEmpty.packages.some((p) => p.filename === 'ruangkit-core_1.3.0-rc.1_amd64.deb')).toBe(true);
+    expect(mEmpty.version).toBe('1.3.0-rc.2');
+    expect(mEmpty.commands.unix).toContain('--version v1.3.0-rc.2');
+    expect(mEmpty.commands.windows).toContain('-Version v1.3.0-rc.2');
+    expect(mEmpty.packages.some((p) => p.filename === 'ruangkit-core_1.3.0-rc.2_amd64.deb')).toBe(true);
     expect(mEmpty.prebuiltAvailableCount).toBe(0);
     expect(mEmpty.cloudMqttUrl).toBe('');
 
@@ -305,7 +305,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
 
     // resolveDebAsset falls back to default release tag when explicit releaseTag is invalid (no 2.1.0 deb match)
     const badTagSvc = new CoreInstallerService(ws, { releaseTag: 'bad ver' });
-    expect(badTagSvc.getReleaseTag()).toBe('v1.3.0-rc.1');
+    expect(badTagSvc.getReleaseTag()).toBe('v1.3.0-rc.2');
     expect(badTagSvc.buildClickablePackage('linux-amd64-deb', 'https://cloud.example.com')).toBeNull();
     const longSubDir = path.join(ws, 'ruangkit-core', 'd1234567890', 'd1234567890', 'd1234567890', 'd1234567890', 'd1234567890');
     fs.mkdirSync(longSubDir, { recursive: true });

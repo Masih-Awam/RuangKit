@@ -3,6 +3,7 @@ import { Download, Gauge, Zap } from 'lucide-react';
 import { AppState, createTraceparent, type HistoryEnergyResponse } from '@ruangkit/contracts';
 import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../shared/utils/iotHelpers.ts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+import { Select } from '../../shared/ui/Select.tsx';
 
 const METER_PAGE_SIZES = [6, 12, 24] as const;
 const MAX_CHART_BARS = 24;
@@ -259,17 +260,17 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token, workspaceI
             </button>
           ))}
           {history && history.meters.length > 1 && (
-            <select
-              aria-label="Filter energy meter"
+            <Select
+              ariaLabel="Filter energy meter"
+              variant="pill"
               value={selectedMeter}
-              onChange={(e) => setSelectedMeter(e.target.value)}
-              className="px-3 py-1.5 rounded-full bg-surface text-xs font-semibold text-ink rk-pill-shadow"
-            >
-              <option value="all">All meters</option>
-              {history.meters.map((m) => (
-                <option key={m.deviceId} value={m.deviceId}>{m.deviceName}</option>
-              ))}
-            </select>
+              onChange={setSelectedMeter}
+              options={[
+                { value: 'all', label: 'All meters' },
+                ...history.meters.map((m) => ({ value: m.deviceId, label: m.deviceName })),
+              ]}
+              className="font-semibold"
+            />
           )}
           <button
             type="button"

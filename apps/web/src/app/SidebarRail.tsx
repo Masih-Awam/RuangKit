@@ -21,7 +21,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ 
   { id: 'dashboard', label: 'Home', icon: Home },
   { id: 'devices', label: 'Devices', icon: Grid2x2 },
   { id: 'automations', label: 'Automations', icon: Sparkles },
-  { id: 'hardware', label: 'Hardware Hub', icon: Cpu },
+  { id: 'hardware', label: 'Hubs', icon: Cpu },
   { id: 'energy', label: 'Energy', icon: Zap },
   { id: 'activity', label: 'Activity', icon: Clock },
 ];
@@ -34,7 +34,7 @@ const MOBILE_TABS: Array<{
 }> = [
   { id: 'dashboard', shortLabel: 'Home', label: 'Home', icon: Home },
   { id: 'devices', shortLabel: 'Devices', label: 'Devices', icon: Grid2x2 },
-  { id: 'hardware', shortLabel: 'Hub', label: 'Hardware Hub', icon: Cpu },
+  { id: 'hardware', shortLabel: 'Hubs', label: 'Hubs', icon: Cpu },
   { id: 'automations', shortLabel: 'Auto', label: 'Automations', icon: Sparkles },
   { id: 'energy', shortLabel: 'Energy', label: 'Energy', icon: Zap },
   { id: 'activity', shortLabel: 'Activity', label: 'Activity', icon: Clock },

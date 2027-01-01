@@ -48,7 +48,7 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     const dialog = screen.getByRole('dialog', { name: 'Edit device' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByLabelText('Device name')).toHaveValue('Hall Lamp');
-    expect(screen.getByLabelText('Device room')).toHaveValue('room-1');
+    expect(screen.getByRole('combobox', { name: 'Device room' })).toHaveTextContent('Living Room');
 
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Draft Name' } });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -57,7 +57,8 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit Hall Lamp' }));
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Renamed Lamp' } });
-    fireEvent.change(screen.getByLabelText('Device room'), { target: { value: 'room-2' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Device room' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Kitchen' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(onEditDevice).toHaveBeenCalledWith('d-1', 'Renamed Lamp', 'room-2');
     expect(screen.getByRole('dialog', { name: 'Edit device' })).toBeInTheDocument();
@@ -82,7 +83,8 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     const { rerender } = view([device], onEditDevice, null);
     fireEvent.click(screen.getByRole('button', { name: 'Edit Hall Lamp' }));
     fireEvent.change(screen.getByLabelText('Device name'), { target: { value: 'Room Changed Lamp' } });
-    fireEvent.change(screen.getByLabelText('Device room'), { target: { value: 'room-2' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Device room' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Kitchen' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     rerender(
       <DevicesView
@@ -100,7 +102,7 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
     );
     expect(screen.getByRole('dialog', { name: 'Edit device' })).toBeInTheDocument();
     expect(screen.getByLabelText('Device name')).toHaveValue('Room Changed Lamp');
-    expect(screen.getByLabelText('Device room')).toHaveValue('room-2');
+    expect(screen.getByRole('combobox', { name: 'Device room' })).toHaveTextContent('Kitchen');
     expect(screen.getByRole('alert')).toHaveTextContent('Room change would invalidate group scope.');
   });
 

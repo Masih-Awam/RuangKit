@@ -204,7 +204,8 @@ describe('DashboardCardSettingsModal', () => {
     expect(onUpdateWidget).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText('Widget title'), { target: { value: 'Fan Speed' } });
-    fireEvent.change(screen.getByLabelText('Widget accent'), { target: { value: 'coral' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Widget accent' }));
+    fireEvent.click(screen.getByRole('option', { name: 'coral' }));
     fireEvent.change(screen.getByLabelText('Widget min'), { target: { value: '80' } });
     fireEvent.change(screen.getByLabelText('Widget max'), { target: { value: '20' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save widget' }));

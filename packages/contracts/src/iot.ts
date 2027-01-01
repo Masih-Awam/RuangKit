@@ -335,6 +335,26 @@ export interface TuyaDiscoveredLanDevice {
   ip: string;
   version: TuyaLocalVersion;
   productKey?: string;
+  port?: number;
+  source?: string;
+  verified?: boolean;
+  identityConfidence?: string;
+  conflict?: boolean;
+  tcpOpen?: boolean;
+}
+
+export interface TuyaDiscoveryPortDiagnostic {
+  port: number;
+  bound: boolean;
+  errorCode?: string | null;
+}
+
+export interface TuyaDiscoveryDiagnostics {
+  subnets: string[];
+  partialErrors: string[];
+  portDiagnostics: TuyaDiscoveryPortDiagnostic[];
+  scannedAtIso?: string;
+  completedRequestIds?: string[];
 }
 
 export interface TuyaConnectionState {
@@ -344,6 +364,7 @@ export interface TuyaConnectionState {
   clientIdSet: boolean;
   localDevicesOnline: number;
   discoveredLan: TuyaDiscoveredLanDevice[];
+  discoveryDiagnostics?: TuyaDiscoveryDiagnostics;
   lastSyncIso?: string;
   error?: string;
   requestUsage?: TuyaCloudRequestUsage;

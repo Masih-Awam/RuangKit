@@ -2,7 +2,7 @@ import { applyCoreSnapshotToState, upsertTuyaCloudDevices } from '../telemetry/t
 import { applyTuyaLocalDataToState } from '../telemetry/tuyaMapper.ts';
 import { validationError, AppError } from '../../domain/errors.ts';
 import { deviceRemovalKey, findMatchingRemovedKey, isDeviceRemoved, nowIso } from '@ruangkit/contracts';
-import type { IRuangKitCoreClient } from '../../domain/ports.ts';
+import type { IRuangKitCoreClient, TuyaLanDiscoveryOptions } from '../../domain/ports.ts';
 import type { ActivityLog, AppState, DeviceCategory, TuyaLocalVersion, TuyaRegion } from '@ruangkit/contracts';
 import { clearRemovedBinding } from '../../domain/tombstones.ts';
 
@@ -24,15 +24,49 @@ export async function syncWorkspaceTuyaCloud(
   }
 }
 
+const authoritativeScanSeq = new Map<string, number>();
+
 export async function discoverWorkspaceTuyaLocal(
   state: AppState,
   userId: string,
   coreId: string,
   traceparent: string,
   requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
+  options?: TuyaLanDiscoveryOptions,
+  getLatestState?: () => Promise<AppState | undefined>,
 ): Promise<AppState> {
-  const discovered = await requireCoreClient(userId, coreId).discoverTuyaLan(traceparent);
-  return { ...state, tuyaStatus: { ...state.tuyaStatus, discoveredLan: discovered } };
+  const scopeKey = `${userId}::${coreId}`;
+  const scanSeq = (authoritativeScanSeq.get(scopeKey) ?? 0) + 1;
+  authoritativeScanSeq.set(scopeKey, scanSeq);
+  const result = await requireCoreClient(userId, coreId).discoverTuyaLan(traceparent, options);
+  const latest = (await getLatestState?.()) ?? state;
+  if (authoritativeScanSeq.get(scopeKey) !== scanSeq) {
+    return latest;
+  }
+  const cores = latest.cores.map((core) =>
+    core.id === coreId
+      ? {
+          ...core,
+          tuyaStatus: {
+            ...core.tuyaStatus,
+            discoveredLan: result.devices,
+            discoveryDiagnostics: result.diagnostics,
+          },
+        }
+      : core
+  );
+  const updateGlobal = !latest.activeCoreId || latest.activeCoreId === coreId;
+  return {
+    ...latest,
+    cores,
+    tuyaStatus: updateGlobal
+      ? {
+          ...latest.tuyaStatus,
+          discoveredLan: result.devices,
+          discoveryDiagnostics: result.diagnostics,
+        }
+      : latest.tuyaStatus,
+  };
 }
 
 export async function configureWorkspaceTuyaCloud(

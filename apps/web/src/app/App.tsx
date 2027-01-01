@@ -373,14 +373,10 @@ export default function App() {
       return (
         <>
           <ToastContainer
-        toasts={toasts}
-        onDismiss={dismissToast}
-        onInspectTrace={(traceId) => {
-          setInspectTraceId(traceId);
-          setSettingsSection('observability');
-          setActiveTab('profile');
-        }}
-      />
+            toasts={toasts}
+            onDismiss={dismissToast}
+            onInspectTrace={(traceId) => { setInspectTraceId(traceId); setSettingsSection('observability'); setActiveTab('profile'); }}
+          />
           <AuthBootSkeleton />
         </>
       );
@@ -388,14 +384,10 @@ export default function App() {
     return (
       <>
         <ToastContainer
-        toasts={toasts}
-        onDismiss={dismissToast}
-        onInspectTrace={(traceId) => {
-          setInspectTraceId(traceId);
-          setSettingsSection('observability');
-          setActiveTab('profile');
-        }}
-      />
+          toasts={toasts}
+          onDismiss={dismissToast}
+          onInspectTrace={(traceId) => { setInspectTraceId(traceId); setSettingsSection('observability'); setActiveTab('profile'); }}
+        />
         <Suspense fallback={<AuthBootSkeleton label="Loading sign in" />}>
           <AuthView
             loading={authLoading}
@@ -574,6 +566,8 @@ export default function App() {
                   onRunCoreConsole={actions.runCoreConsole}
                   onStartPermitJoin={actions.startZigbeePermitJoin}
                   onNotifyError={notifyFormError}
+                  onOpenConnections={() => { setSettingsSection('connections'); setActiveTab('profile'); }}
+                  onOpenObservability={() => { setSettingsSection('observability'); setActiveTab('profile'); }}
                 />
               )}
 

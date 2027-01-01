@@ -127,7 +127,10 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
       },
     ]),
     sendTuyaCloudCommands: vi.fn(async () => {}),
-    discoverTuyaLan: vi.fn(async () => [{ id: 'lan1', ip: '192.168.1.40', version: '3.3' as const }]),
+    discoverTuyaLan: vi.fn(async () => ({
+      devices: [{ id: 'lan1', ip: '192.168.1.40', version: '3.3' as const }],
+      diagnostics: { subnets: ['192.168.1.0/24'], partialErrors: [], portDiagnostics: [] },
+    })),
     connectTuyaLocal: vi.fn(async () => ({
       deviceId: 'd1',
       canonicalDeviceId: 'd_0123456789abcdef01234567',

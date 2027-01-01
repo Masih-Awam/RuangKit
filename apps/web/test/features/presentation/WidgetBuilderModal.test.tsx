@@ -112,9 +112,12 @@ describe('WidgetBuilderModal unified card picker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle Switch' }));
     expect(screen.getByText('Configure Toggle Switch')).toBeInTheDocument();
 
-    const sourceSelect = screen.getByLabelText('Source') as HTMLSelectElement;
-    expect(sourceSelect.options).toHaveLength(2);
-    expect(sourceSelect.textContent).not.toContain('Temp');
+    const sourceSelect = screen.getByRole('combobox', { name: 'Source' });
+    fireEvent.click(sourceSelect);
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(2);
+    expect(options.map((option) => option.textContent).join(' ')).not.toContain('Temp');
+    fireEvent.keyDown(sourceSelect, { key: 'Escape' });
 
     const form = screen.getByRole('button', { name: 'Add to Dashboard' }).closest('form')!;
     fireEvent.submit(form);
@@ -123,8 +126,10 @@ describe('WidgetBuilderModal unified card picker', () => {
 
     expect(screen.getByText('More options').closest('details')).not.toHaveAttribute('open');
     fireEvent.click(screen.getByText('More options'));
-    fireEvent.change(sourceSelect, { target: { value: 'mcu-2\u0000V9' } });
-    fireEvent.change(screen.getByLabelText('Room Visibility'), { target: { value: 'room-2' } });
+    fireEvent.click(sourceSelect);
+    fireEvent.click(screen.getByRole('option', { name: /Kitchen.*V9|Kitchen/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Room Visibility' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Kitchen' }));
     fireEvent.click(screen.getByRole('button', { name: 'Select amber accent' }));
     fireEvent.change(screen.getByLabelText('Control Name'), { target: { value: 'Kitchen Switch' } });
     fireEvent.submit(form);
@@ -210,7 +215,7 @@ describe('WidgetBuilderModal unified card picker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle Switch' }));
     expect(screen.getByText('No compatible source available')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add to Dashboard' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Hardware Hub' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Hubs' }));
     expect(onNavigate).toHaveBeenCalledWith('hardware');
   });
 });

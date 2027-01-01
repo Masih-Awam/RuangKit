@@ -4,6 +4,7 @@ import type { AppState, AutomationRule, Scene } from '@ruangkit/contracts';
 import type { WsCommandResult } from '../../shared/session/commandResult.ts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+import { Select } from '../../shared/ui/Select.tsx';
 import { describeRuleIssue, describeRuleSummary, describeSceneSummary } from './automationCatalog.ts';
 import { AutomationEditorModal } from './AutomationEditorModal.tsx';
 import { SceneEditorModal } from './SceneEditorModal.tsx';
@@ -151,20 +152,22 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           />
         </div>
         {tab === 'rules' && (
-          <select
-            aria-label="Filter rules"
+          <Select
+            ariaLabel="Filter rules"
+            variant="pill"
             value={ruleFilter}
-            onChange={(e) => {
-              setRuleFilter(e.target.value as typeof ruleFilter);
+            onChange={(next) => {
+              setRuleFilter(next as typeof ruleFilter);
               rulePagination.resetPage();
             }}
-            className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
-          >
-            <option value="all">All rules</option>
-            <option value="enabled">Enabled</option>
-            <option value="disabled">Disabled</option>
-            <option value="issues">Has issue</option>
-          </select>
+            options={[
+              { value: 'all', label: 'All rules' },
+              { value: 'enabled', label: 'Enabled' },
+              { value: 'disabled', label: 'Disabled' },
+              { value: 'issues', label: 'Has issue' },
+            ]}
+            className="border border-border"
+          />
         )}
       </div>
 

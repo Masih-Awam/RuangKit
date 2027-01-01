@@ -52,7 +52,8 @@ describe('src/components/modals/RoomManagerModal', () => {
     expect(screen.getByText('Enter a room name.')).toBeInTheDocument();
 
     fireEvent.change(roomInput, { target: { value: 'Study' } });
-    fireEvent.change(screen.getByLabelText('Floor level'), { target: { value: '2nd Floor' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Floor level' }));
+    fireEvent.click(screen.getByRole('option', { name: '2nd Floor' }));
     fireEvent.submit(roomInput.closest('form')!);
     expect(onAddRoom).toHaveBeenCalledWith({
       name: 'Study',

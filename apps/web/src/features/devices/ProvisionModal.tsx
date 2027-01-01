@@ -7,12 +7,17 @@ import {
   type TuyaLocalVersion,
   type TuyaRegion,
 } from '@ruangkit/contracts';
+import { Select } from '../../shared/ui/Select.tsx';
 import { TuyaCloudPanel, TuyaLocalPanel } from './TuyaProvisionPanels.tsx';
 import { RemovedDevicesPanel } from './RemovedDevicesPanel.tsx';
 import {
+  DISCOVERY_TIMEOUT_MS,
+  formatDiscoveryOutcome,
   getCorePrerequisite,
   isValidIPv4,
   SUBMISSION_TIMEOUT_MS,
+  type IntegrationChoice,
+  type SubmissionState,
   tuyaCloudGuard,
 } from './provisionModalHelpers.ts';
 
@@ -40,7 +45,10 @@ interface ProvisionModalProps {
     powerContract?: 'state';
     addAsFavorite?: boolean;
   }) => string | undefined;
-  onDiscoverTuyaLocal: (coreId?: string) => string | undefined;
+  onDiscoverTuyaLocal: (
+    coreId?: string,
+    options?: { subnet?: string; forceScan?: boolean }
+  ) => string | undefined;
   onConnectTuyaLocal: (payload: {
     coreId?: string;
     deviceId: string;
@@ -68,25 +76,7 @@ interface ProvisionModalProps {
   onNotifyError: (title: string, message?: string) => void;
 }
 
-type IntegrationChoice = 'tuya_local' | 'tuya_cloud' | 'zigbee' | 'mqtt';
-
-type SubmissionState =
-  | { kind: 'idle' }
-  | {
-      kind: 'pending';
-      action: string;
-      traceparent?: string;
-      prevSeq: number;
-      submittedAt: number;
-      meta?: { deviceId?: string; name?: string };
-    }
-  | { kind: 'result'; tone: 'success' | 'error'; message: string };
-
-const CHOICES: Array<{
-  id: IntegrationChoice;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
+const CHOICES: Array<{ id: IntegrationChoice; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'tuya_local', label: 'Tuya Local', icon: Cpu },
   { id: 'tuya_cloud', label: 'Tuya Cloud', icon: Cloud },
   { id: 'zigbee', label: 'Zigbee', icon: Radio },
@@ -129,6 +119,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [localVersion, setLocalVersion] = useState<TuyaLocalVersion>('3.3');
   const [importCloudKey, setImportCloudKey] = useState(false);
   const [discoveryShown, setDiscoveryShown] = useState(false);
+  const [discoverySubnet, setDiscoverySubnet] = useState('');
+  const [discoveryForceScan, setDiscoveryForceScan] = useState(false);
 
   const [cloudRegion, setCloudRegion] = useState<TuyaRegion>('sg');
   const [cloudClientId, setCloudClientId] = useState('');
@@ -188,21 +180,21 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const pendingSubmittedAt =
     submission.kind === 'pending' ? submission.submittedAt : null;
 
+  const pendingTimeoutMs =
+    submission.kind === 'pending' && submission.action === 'tuya:local:discover'
+      ? DISCOVERY_TIMEOUT_MS
+      : SUBMISSION_TIMEOUT_MS;
   useEffect(() => {
     if (pendingSubmittedAt === null) return;
     const timer = window.setTimeout(() => {
       setSubmission((prev) =>
         prev.kind === 'pending' && prev.submittedAt === pendingSubmittedAt
-          ? {
-              kind: 'result',
-              tone: 'error',
-              message: 'Timed out waiting for server confirmation. Check the device and try again.',
-            }
+          ? { kind: 'result', tone: 'error', message: 'Timed out waiting for server confirmation. Check the device and try again.' }
           : prev
       );
-    }, SUBMISSION_TIMEOUT_MS);
+    }, pendingTimeoutMs);
     return () => window.clearTimeout(timer);
-  }, [pendingSubmittedAt]);
+  }, [pendingSubmittedAt, pendingTimeoutMs]);
 
   useEffect(() => {
     if (wsStatus === 'open') return;
@@ -233,13 +225,18 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   );
   useEffect(() => {
     setDiscoveryShown(false);
+    setSubmission((prev) => (prev.kind === 'pending' && prev.action === 'tuya:local:discover' ? { kind: 'idle' } : prev));
   }, [resolvedCoreId]);
   const prerequisite = selectedCore ? getCorePrerequisite(selectedCore, state) : null;
   const coreTuyaStatus = selectedCore?.tuyaStatus;
   const cloudConfigured = Boolean(coreTuyaStatus?.clientIdSet);
   const cloudUsage = coreTuyaStatus?.requestUsage ?? state.tuyaStatus?.requestUsage;
   const cloudGuard = tuyaCloudGuard(cloudUsage);
-  const discoveredLan = state.tuyaStatus?.discoveredLan ?? [];
+  const discoveredLan =
+    coreTuyaStatus?.discoveredLan ?? (selectedCore ? [] : state.tuyaStatus?.discoveredLan ?? []);
+  const discoveryDiagnostics =
+    coreTuyaStatus?.discoveryDiagnostics ??
+    (!selectedCore ? state.tuyaStatus?.discoveryDiagnostics : undefined);
   const tuyaCloudCount = state.devices.filter(
     (device) =>
       device.protocol === 'tuya_cloud' &&
@@ -270,9 +267,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     if (pending.action === 'tuya:local:discover') setDiscoveryShown(true);
     let message = 'Request confirmed.';
     switch (pending.action) {
-      case 'tuya:local:discover':
-        message = 'Scan complete.';
+      case 'tuya:local:discover': {
+        const outcome = formatDiscoveryOutcome(discoveredLan.length, discoveryDiagnostics);
+        if (outcome.tone === 'error') { setSubmission({ kind: 'result', tone: 'error', message: outcome.message }); return; }
+        message = outcome.message;
         break;
+      }
       case 'tuya:local:connect':
         message = `Connected ${pending.meta?.name || pending.meta?.deviceId || 'Tuya Local device'}.`;
         break;
@@ -337,14 +337,15 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const handleDiscover = () => {
     if (!validateCoreReady() || pending) return;
     setError('');
-    const traceparent = onDiscoverTuyaLocal(resolvedCoreId);
-    startPending('tuya:local:discover', traceparent);
+    const subnet = discoverySubnet.trim();
+    const opts = subnet || discoveryForceScan ? { ...(subnet ? { subnet } : {}), ...(discoveryForceScan ? { forceScan: true } : {}) } : undefined;
+    startPending('tuya:local:discover', opts ? onDiscoverTuyaLocal(resolvedCoreId, opts) : onDiscoverTuyaLocal(resolvedCoreId));
   };
 
   const applyDiscovered = (device: AppState['tuyaStatus']['discoveredLan'][number]) => {
-    setLocalDeviceId(device.id);
+    if (device.id) setLocalDeviceId(device.id);
     setLocalIp(device.ip);
-    setLocalVersion(device.version);
+    if (device.version) setLocalVersion(device.version);
     setError('');
   };
 
@@ -528,18 +529,15 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           ) : (
             <>
               {state.cores.length > 1 ? (
-                <select
+                <Select
+                  ariaLabel="Core"
                   value={resolvedCoreId}
-                  onChange={(e) => setCoreId(e.target.value)}
-                  aria-label="Core"
-                  className={fieldCls}
-                >
-                  {state.cores.map((core) => (
-                    <option key={core.id} value={core.id}>
-                      {core.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setCoreId}
+                  options={state.cores.map((core) => ({
+                    value: core.id,
+                    label: core.name,
+                  }))}
+                />
               ) : (
                 <p className="text-[11px] text-ink-muted">
                   Core: {selectedCore?.name} · {selectedCore?.status}
@@ -579,6 +577,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               cloudConfigured={cloudConfigured}
               discoveryShown={discoveryShown}
               discoveredLan={discoveredLan}
+              discoveryDiagnostics={discoveryDiagnostics}
+              subnetOverride={discoverySubnet}
+              setSubnetOverride={setDiscoverySubnet}
+              forceScan={discoveryForceScan}
+              setForceScan={setDiscoveryForceScan}
               localDeviceId={localDeviceId}
               setLocalDeviceId={setLocalDeviceId}
               localKey={localKey}
@@ -638,7 +641,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     onClick={onOpenHardwareHub}
                     className="px-3 py-1.5 rounded-full bg-surface text-ink text-[11px] font-semibold"
                   >
-                    Open Hardware Hub
+                    Open Hubs
                   </button>
                 </div>
               ) : (
@@ -680,31 +683,27 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <select
+                <Select
+                  ariaLabel="Room"
                   value={roomId}
-                  onChange={(e) => setRoomId(e.target.value)}
-                  aria-label="Room"
-                  className={fieldCls}
-                >
-                  <option value="">Unassigned</option>
-                  {state.rooms.map((room) => (
-                    <option key={room.id} value={room.id}>
-                      {room.name}
-                    </option>
-                  ))}
-                </select>
-                <select
+                  onChange={setRoomId}
+                  options={[
+                    { value: '', label: 'Unassigned' },
+                    ...state.rooms.map((room) => ({ value: room.id, label: room.name })),
+                  ]}
+                />
+                <Select
+                  ariaLabel="Category"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as DeviceCategory)}
-                  aria-label="Category"
-                  className={fieldCls}
-                >
-                  <option value="switches">Switch</option>
-                  <option value="meters">Meter</option>
-                  <option value="sensors">Sensor</option>
-                  <option value="lighting">Light</option>
-                  <option value="climate">Climate</option>
-                </select>
+                  onChange={(next) => setCategory(next as DeviceCategory)}
+                  options={[
+                    { value: 'switches', label: 'Switch' },
+                    { value: 'meters', label: 'Meter' },
+                    { value: 'sensors', label: 'Sensor' },
+                    { value: 'lighting', label: 'Light' },
+                    { value: 'climate', label: 'Climate' },
+                  ]}
+                />
               </div>
 
               <details className="rounded-2xl bg-surface-subtle p-3">

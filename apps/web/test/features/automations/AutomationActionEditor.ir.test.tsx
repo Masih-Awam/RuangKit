@@ -148,7 +148,8 @@ describe('AutomationActionEditor - typed enum and explicit function selection', 
     fireEvent.click(within(p).getByRole('button', { name: 'Living AC — Living Room' }));
     expect(within(p).getByRole('button', { name: 'Add action' })).toBeDisabled();
     fireEvent.click(within(p).getByRole('button', { name: 'Function Fan Level' }));
-    fireEvent.change(within(p).getByLabelText('Function value'), { target: { value: '1' } });
+    fireEvent.click(within(p).getByRole('combobox', { name: 'Function value' }));
+    fireEvent.click(screen.getByRole('option', { name: '2' }));
     expect(within(p).getByRole('button', { name: 'Add action' })).not.toBeDisabled();
     fireEvent.click(within(p).getByRole('button', { name: 'Add action' }));
 
@@ -156,7 +157,8 @@ describe('AutomationActionEditor - typed enum and explicit function selection', 
     fireEvent.click(within(p).getByRole('button', { name: 'Control something' }));
     fireEvent.click(within(p).getByRole('button', { name: 'Living AC — Living Room' }));
     fireEvent.click(within(p).getByRole('button', { name: 'Function Eco' }));
-    fireEvent.change(within(p).getByLabelText('Function value'), { target: { value: '1' } });
+    fireEvent.click(within(p).getByRole('combobox', { name: 'Function value' }));
+    fireEvent.click(screen.getByRole('option', { name: 'false' }));
     fireEvent.click(within(p).getByRole('button', { name: 'Add action' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save rule' }));
 

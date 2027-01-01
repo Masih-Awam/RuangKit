@@ -91,6 +91,7 @@ async fn discover_binds_explicit_ports_reports_bind_failures_and_finds_loopback_
         test_bind_ports: Some(test_ports),
         test_target: Some(responder_addr),
         test_interfaces: Some(vec![("eth0".into(), "10.0.0.2".parse().unwrap())]),
+        test_interface_cidrs: None,
     };
     let outcome = discover(options).await.unwrap();
     assert!(outcome.port_diagnostics.iter().all(|diag| diag.bound));
@@ -184,6 +185,7 @@ async fn force_scan_uses_bounded_explicit_subnet_and_explicit_tcp_probe() {
         test_bind_ports: Some([ports[0], ports[1], ports[2]]),
         test_target: Some(sink_addr),
         test_interfaces: Some(vec![("eth0".into(), "10.0.0.2".parse().unwrap())]),
+        test_interface_cidrs: None,
     })
     .await
     .unwrap();
@@ -193,4 +195,166 @@ async fn force_scan_uses_bounded_explicit_subnet_and_explicit_tcp_probe() {
             && candidate.tcp_open
             && !candidate.verified
     }));
+}
+
+#[test]
+fn ethernet_wifi_multi_interface_cidrs_and_loopback_exclusion() {
+    let cidrs = vec![
+        (
+            "Loopback".to_string(),
+            "127.0.0.1".parse().unwrap(),
+            "255.0.0.0".parse().unwrap(),
+        ),
+        (
+            "Ethernet".to_string(),
+            "192.168.10.42".parse().unwrap(),
+            "255.255.255.0".parse().unwrap(),
+        ),
+        (
+            "Wi-Fi".to_string(),
+            "10.10.1.19".parse().unwrap(),
+            "255.255.255.0".parse().unwrap(),
+        ),
+        (
+            "LinkLocal".to_string(),
+            "169.254.12.3".parse().unwrap(),
+            "255.255.0.0".parse().unwrap(),
+        ),
+    ];
+    let selected = select_private_subnets_with_cidrs(None, None, Some(&cidrs)).unwrap();
+    let names: Vec<String> = selected.iter().map(ToString::to_string).collect();
+    assert_eq!(names, vec!["10.10.1.0/24", "192.168.10.0/24"]);
+
+    let explicit =
+        select_private_subnets_with_cidrs(Some("10.10.1.0/24"), None, Some(&cidrs)).unwrap();
+    assert_eq!(
+        explicit.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        vec!["10.10.1.0/24"]
+    );
+}
+
+#[tokio::test]
+async fn v35_6699_packet_fixture_and_zero_result_completion_subnets() {
+    let subnet = Ipv4Cidr::parse("10.10.1.0/24").unwrap();
+    let peer: SocketAddr = "10.10.1.55:7000".parse().unwrap();
+    let key = udp_discovery_key();
+    let payload = br#"{"gwId":"v35-wifi-dev","ip":"10.10.1.55","version":"3.5","productKey":"pk1"}"#;
+    let framed = crate::tuya::encode_frame(TuyaProtocolVersion::V35, 1, 0x00, payload, &key, None)
+        .unwrap();
+    let (id, parsed) = parse_discovery_packet(&framed, peer, &[subnet], false).unwrap();
+    assert_eq!(id, "v35-wifi-dev");
+    assert_eq!(parsed["version"], "3.5");
+    assert_eq!(parsed["ip"], "10.10.1.55");
+
+    let ports = allocate_udp_ports(3).await;
+    let sink = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let outcome = discover(DiscoveryOptions {
+        timeout: Duration::from_millis(120),
+        allow_loopback_test: true,
+        test_bind_ports: Some([ports[0], ports[1], ports[2]]),
+        test_target: Some(sink.local_addr().unwrap()),
+        test_interface_cidrs: Some(vec![
+            (
+                "Ethernet".into(),
+                "192.168.10.42".parse().unwrap(),
+                "255.255.255.0".parse().unwrap(),
+            ),
+            (
+                "Wi-Fi".into(),
+                "10.10.1.19".parse().unwrap(),
+                "255.255.255.0".parse().unwrap(),
+            ),
+        ]),
+        ..DiscoveryOptions::default()
+    })
+    .await
+    .unwrap();
+    assert!(outcome.candidates.is_empty());
+    assert_eq!(outcome.subnets, vec!["10.10.1.0/24", "192.168.10.0/24"]);
+    assert_eq!(outcome.port_diagnostics.len(), 3);
+}
+
+#[test]
+fn rejects_invalid_explicit_interface_and_keeps_wider_udp_cidr_separate_from_bounded_tcp() {
+    let cidrs = vec![(
+        "Wi-Fi".to_string(),
+        "192.168.2.50".parse().unwrap(),
+        "255.255.252.0".parse().unwrap(), // /22
+    )];
+    // Invalid explicit interface must error instead of falling back to route_local_ip.
+    let err = select_private_subnets_with_cidrs(None, Some("nonexistent0"), Some(&cidrs)).unwrap_err();
+    assert_eq!(err.code, TuyaLocalErrorCode::InvalidRequest);
+
+    // UDP discovery uses actual /22 interface CIDR (192.168.0.0/22).
+    let selected = select_private_subnets_with_cidrs(None, Some("Wi-Fi"), Some(&cidrs)).unwrap();
+    assert_eq!(selected[0].to_string(), "192.168.0.0/22");
+    assert_eq!(selected[0].broadcast().to_string(), "192.168.3.255");
+    // Bounded TCP probe narrows /22 to /24.
+    assert_eq!(selected[0].bounded_tcp_cidr().to_string(), "192.168.0.0/24");
+    // Explicit wider scan_subnet is still rejected for TCP probing.
+    assert!(Ipv4Cidr::parse_bounded_tcp_scan("192.168.0.0/22").is_none());
+}
+
+#[test]
+fn parses_independent_tinytuya_wire_format_fixtures() {
+    use aes::cipher::{BlockCipherEncrypt, KeyInit};
+    use aes_gcm::{aead::Aead, Aes128Gcm};
+
+    let key: [u8; 16] = [
+        0x6c, 0x1e, 0xc8, 0xe2, 0xbb, 0x9b, 0xb5, 0x9a, 0xb5, 0x0b, 0x0d, 0xaf, 0x64, 0x9b, 0x41,
+        0x0a,
+    ]; // MD5("yGAdlopoPVldABfn")
+    let subnet = Ipv4Cidr::parse("10.10.1.0/24").unwrap();
+    let peer: SocketAddr = "10.10.1.77:6667".parse().unwrap();
+
+    // Independent 0x55aa TinyTuya UDP broadcast fixture (AES-128-ECB + PKCS7 + CRC32).
+    let json_body = br#"{"ip":"10.10.1.77","gwId":"bf1234567890abcd","active":2,"version":"3.3"}"#;
+    let pad_len = 16 - (json_body.len() % 16);
+    let mut padded = json_body.to_vec();
+    padded.resize(json_body.len() + pad_len, pad_len as u8);
+    let enc = aes::Aes128::new(&key.into());
+    for chunk in padded.chunks_exact_mut(16) {
+        let block: &mut [u8; 16] = chunk.try_into().unwrap();
+        enc.encrypt_block(block.into());
+    }
+    let mut pkt55aa = Vec::new();
+    pkt55aa.extend_from_slice(&0x0000_55aau32.to_be_bytes());
+    pkt55aa.extend_from_slice(&0u32.to_be_bytes()); // seq
+    pkt55aa.extend_from_slice(&0x13u32.to_be_bytes()); // cmd 19
+    pkt55aa.extend_from_slice(&((padded.len() + 12) as u32).to_be_bytes());
+    pkt55aa.extend_from_slice(&0u32.to_be_bytes()); // retcode
+    pkt55aa.extend_from_slice(&padded);
+    let crc = crc32fast::hash(&pkt55aa);
+    pkt55aa.extend_from_slice(&crc.to_be_bytes());
+    pkt55aa.extend_from_slice(&0x0000_aa55u32.to_be_bytes());
+    let (id55, v55) = parse_discovery_packet(&pkt55aa, peer, &[subnet], false).unwrap();
+    assert_eq!(id55, "bf1234567890abcd");
+    assert_eq!(v55["version"], "3.3");
+
+    // Independent 0x6699 TinyTuya v3.5 UDP fixture (AES-128-GCM + 4-byte retcode + AAD).
+    let cipher = Aes128Gcm::new_from_slice(&key).unwrap();
+    let nonce_bytes = [7u8; 12];
+    let mut plain6699 = vec![0u8; 4]; // retcode 0
+    plain6699.extend_from_slice(br#"{"ip":"10.10.1.77","gwId":"v35indep01","version":"3.5"}"#);
+    let mut pkt6699 = Vec::new();
+    pkt6699.extend_from_slice(&0x0000_6699u32.to_be_bytes());
+    pkt6699.extend_from_slice(&0u16.to_be_bytes()); // version/unknown
+    pkt6699.extend_from_slice(&1u32.to_be_bytes()); // seq
+    pkt6699.extend_from_slice(&0x25u32.to_be_bytes()); // cmd REQ_DEVINFO
+    let ct_len = 12 + plain6699.len() + 16;
+    pkt6699.extend_from_slice(&(ct_len as u32).to_be_bytes());
+    let aad = pkt6699[4..18].to_vec();
+    let ct = cipher
+        .encrypt(
+            (&nonce_bytes).into(),
+            aes_gcm::aead::Payload { msg: &plain6699, aad: &aad },
+        )
+        .unwrap();
+    pkt6699.extend_from_slice(&nonce_bytes);
+    pkt6699.extend_from_slice(&ct);
+    pkt6699.extend_from_slice(&0x0000_9966u32.to_be_bytes());
+    let (id66, v66) =
+        parse_discovery_packet(&pkt6699, "10.10.1.77:7000".parse().unwrap(), &[subnet], false).unwrap();
+    assert_eq!(id66, "v35indep01");
+    assert_eq!(v66["version"], "3.5");
 }

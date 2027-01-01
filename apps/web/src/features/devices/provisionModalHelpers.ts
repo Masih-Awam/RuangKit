@@ -1,6 +1,40 @@
-import type { AppState, CoreNode } from '@ruangkit/contracts';
+import type { AppState, CoreNode, TuyaDiscoveryDiagnostics } from '@ruangkit/contracts';
 
 export const SUBMISSION_TIMEOUT_MS = 30_000;
+export const DISCOVERY_TIMEOUT_MS = 35_000;
+
+export type IntegrationChoice = 'tuya_local' | 'tuya_cloud' | 'zigbee' | 'mqtt';
+
+export type SubmissionState =
+  | { kind: 'idle' }
+  | {
+      kind: 'pending';
+      action: string;
+      traceparent?: string;
+      prevSeq: number;
+      submittedAt: number;
+      meta?: { deviceId?: string; name?: string };
+    }
+  | { kind: 'result'; tone: 'success' | 'error'; message: string };
+
+export function formatDiscoveryOutcome(
+  count: number,
+  diagnostics?: TuyaDiscoveryDiagnostics
+): { tone: 'success' | 'error'; message: string } {
+  if (count === 0 && (diagnostics?.partialErrors?.length ?? 0) > 0) {
+    return {
+      tone: 'error',
+      message: diagnostics!.partialErrors[0] || 'Tuya LAN discovery had port errors.',
+    };
+  }
+  return {
+    tone: 'success',
+    message:
+      count > 0
+        ? `Scan complete. Found ${count} candidate${count === 1 ? '' : 's'}.`
+        : 'Scan complete: 0 devices found.',
+  };
+}
 
 export function getCorePrerequisite(
   core: CoreNode,

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Select } from '../../shared/ui/Select';
 import {
   Activity,
   ArrowLeft,
@@ -472,7 +473,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                     onClick={() => goToTab('hardware')}
                     className="px-3 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-[11px] font-semibold"
                   >
-                    Open Hardware Hub
+                    Open Hubs
                   </button>
                 )}
               </div>
@@ -484,22 +485,20 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                 >
                   Source
                 </label>
-                <select
+                <Select
                   id="wgt-source"
+                  ariaLabel="Source"
                   value={sourceKey}
-                  onChange={(e) => setSourceKey(e.target.value)}
-                  className={INPUT_CLS}
-                >
-                  {compatibleSources.map((source) => {
+                  onChange={setSourceKey}
+                  options={compatibleSources.map((source) => {
                     const key = encodeSourceKey(source.mcuId, source.pin);
                     const statusSuffix = source.online ? '' : ' (Offline)';
-                    return (
-                      <option key={key} value={key}>
-                        {source.mcuName} — {source.label} ({source.capabilityLabel}){statusSuffix}
-                      </option>
-                    );
+                    return {
+                      value: key,
+                      label: `${source.mcuName} — ${source.label} (${source.capabilityLabel})${statusSuffix}`,
+                    };
                   })}
-                </select>
+                />
               </div>
             )}
 
@@ -535,19 +534,16 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
                     >
                       Room Visibility
                     </label>
-                    <select
+                    <Select
                       id="wgt-room"
+                      ariaLabel="Room Visibility"
                       value={roomId}
-                      onChange={(e) => setRoomId(e.target.value)}
-                      className={INPUT_CLS}
-                    >
-                      <option value="all">All Rooms</option>
-                      {state.rooms.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setRoomId}
+                      options={[
+                        { value: 'all', label: 'All Rooms' },
+                        ...state.rooms.map((r) => ({ value: r.id, label: r.name })),
+                      ]}
+                    />
                   </div>
                   {selectedMeta.supportsUnit && (
                     <div>

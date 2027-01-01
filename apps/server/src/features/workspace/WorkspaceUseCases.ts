@@ -573,7 +573,25 @@ export class WorkspaceUseCases {
       }
 
       case 'tuya:local:discover': {
-        state = await discoverWorkspaceTuyaLocal(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        const discoveryOptions = {
+          subnet: typeof data.subnet === 'string' && data.subnet.trim() ? data.subnet.trim() : undefined,
+          interface: typeof data.interface === 'string' && data.interface.trim() ? data.interface.trim() : undefined,
+          timeoutMs: typeof data.timeoutMs === 'number' && Number.isFinite(data.timeoutMs) ? data.timeoutMs : undefined,
+          fast: typeof data.fast === 'boolean' ? data.fast : undefined,
+          forceScan: typeof data.forceScan === 'boolean' ? data.forceScan : undefined,
+          scanSubnet: typeof data.scanSubnet === 'string' && data.scanSubnet.trim() ? data.scanSubnet.trim() : undefined,
+          maxHosts: typeof data.maxHosts === 'number' && Number.isFinite(data.maxHosts) ? data.maxHosts : undefined,
+          concurrency: typeof data.concurrency === 'number' && Number.isFinite(data.concurrency) ? data.concurrency : undefined,
+        };
+        state = await discoverWorkspaceTuyaLocal(
+          state,
+          userId,
+          requestedCoreId,
+          traceparent,
+          (owner, id) => this.runtime.requireCoreClient(owner, id),
+          discoveryOptions,
+          () => this.runtime.workspaceRepo.get(userId),
+        );
         break;
       }
 
