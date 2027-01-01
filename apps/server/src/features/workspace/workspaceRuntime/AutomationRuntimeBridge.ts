@@ -1,6 +1,6 @@
 import type { AppState, AutomationRule } from '@ruangkit/contracts';
 import { AppError } from '../../../domain/errors.ts';
-import type { IRuangKitCoreClient } from '../../../domain/ports.ts';
+import type { CoreStateSnapshot, IRuangKitCoreClient } from '../../../domain/ports.ts';
 import {
   executeActionList,
   type ActionOutcome,
@@ -10,6 +10,7 @@ import {
 import {
   evaluateObservationRules,
   executeAutomationActions,
+  type ObservedSourceScope,
 } from '../../automations/AutomationEvaluator.ts';
 import { AutomationScheduler } from '../../automations/AutomationScheduler.ts';
 import { isSafeAutomationRule } from './helpers.ts';
@@ -99,13 +100,68 @@ export class AutomationRuntimeBridge {
     return true;
   }
 
+  snapshotObservationScope(
+    state: AppState,
+    snapshot: CoreStateSnapshot | undefined,
+    coreId: string
+  ): ObservedSourceScope & { targetIds: Set<string> } {
+    const targetIds = new Set<string>();
+    const timestampsByTarget = new Map<string, string>();
+    if (!snapshot) return { coreId, targetIds, timestampsByTarget };
+    for (const pkt of Array.isArray(snapshot.mqttPackets) ? snapshot.mqttPackets : []) {
+      if (!pkt?.receivedAtIso) continue;
+      for (const d of state.devices) {
+        if (d.coreId === coreId && d.mqttTopic === pkt.topic) {
+          targetIds.add(d.id);
+          timestampsByTarget.set(d.id, pkt.receivedAtIso);
+        }
+      }
+      for (const m of state.microcontrollers) {
+        if (m.coreId === coreId && m.mqttTopic === pkt.topic) {
+          targetIds.add(m.id);
+          timestampsByTarget.set(m.id, pkt.receivedAtIso);
+        }
+      }
+    }
+    for (const zb of Array.isArray(snapshot.zigbeeDevices) ? snapshot.zigbeeDevices : []) {
+      if (!zb?.receivedAtIso) continue;
+      const dev = state.devices.find((d) => d.coreId === coreId && d.ieeeAddress === zb.ieeeAddress);
+      if (dev) {
+        targetIds.add(dev.id);
+        timestampsByTarget.set(dev.id, zb.receivedAtIso);
+      }
+    }
+    for (const tuya of Array.isArray(snapshot.tuyaDevices) ? snapshot.tuyaDevices : []) {
+      if (!tuya?.lastSuccessAt) continue;
+      const dev = state.devices.find((d) =>
+        d.coreId === coreId && d.tuyaDeviceId === tuya.deviceId && (d.tuyaSource ?? d.tuyaMode) === 'local'
+      );
+      if (dev) {
+        targetIds.add(dev.id);
+        timestampsByTarget.set(dev.id, tuya.lastSuccessAt);
+      }
+    }
+    for (const cloud of Array.isArray(snapshot.tuyaCloudDevices) ? snapshot.tuyaCloudDevices : []) {
+      if (!cloud?.updatedAtIso) continue;
+      const dev = state.devices.find((d) =>
+        d.coreId === coreId && d.tuyaDeviceId === cloud.id && (d.tuyaSource ?? d.tuyaMode) === 'cloud'
+      );
+      if (dev) {
+        targetIds.add(dev.id);
+        timestampsByTarget.set(dev.id, cloud.updatedAtIso);
+      }
+    }
+    return { coreId, targetIds, timestampsByTarget };
+  }
+
   evaluateObservations(
     userId: string,
     before: AppState,
     after: AppState,
     traceparent: string,
     observedAtIso?: string,
-    coreId?: string
+    coreId?: string,
+    scope?: ObservedSourceScope
   ): Promise<AppState> {
     return evaluateObservationRules(before, after, userId, traceparent, {
       allowAutomationRun: (id, ruleId) => this.runtime.allowAutomationRun(id, ruleId),
@@ -113,31 +169,7 @@ export class AutomationRuntimeBridge {
       context: this.context,
       executeActions: async (state, id, rule, trace, manual, context) =>
         this.executeRule(id, state, rule, trace, manual, context),
-    }, observedAtIso, coreId);
-  }
-
-  /** Evaluates the exact mapped before/after pair, merging only rule/feedback metadata onto latest state. */
-  queueObservationEvaluation(
-    userId: string,
-    before: AppState,
-    after: AppState,
-    traceparent: string,
-    observedAtIso?: string,
-    coreId?: string
-  ): Promise<void> {
-    return this.runtime.withUserMutation(userId, async () => {
-      const evaluated = await this.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId);
-      const latest = this.runtime.workspaceRepo.get(userId);
-      if (!latest) return;
-      const next: AppState = {
-        ...latest,
-        automations: evaluated.automations,
-        activityLogs: evaluated.activityLogs,
-        lastCommandFeedback: evaluated.lastCommandFeedback,
-      };
-      this.runtime.workspaceRepo.set(userId, next);
-      this.runtime.hub?.broadcastWorkspaceState(userId, next, traceparent);
-    });
+    }, observedAtIso, coreId, scope);
   }
 
   runActions(

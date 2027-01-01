@@ -84,6 +84,12 @@ Final commands and results:
 | 3 | Scene actions 17–32 silently truncated at 16; IR timeout classified failed | `domain/automationExecutor.ts`: execution ceiling aligned with `MAX_SCENE_ACTIONS` (32; rules still bounded to 16 at save), IR status `'timeout'`/`'unknown'` recorded as `unknown` | `domain/automationExecutor.test.ts:executes all 32 validated scene actions...`, `reports IR timeout status as unknown...` | Pass; no silent truncation or ambiguous failure claim |
 | 4 | Raw native `'ON'`/`'OFF'` strings compared against boolean capability thresholds | `domain/automationCatalog.ts` & web `automationCatalog.ts`: verified `mapping.onValue`/`offValue` stored on readable sources; `observeAutomationSource` normalizes only verified boolean mappings (Core `convert_from_device` semantics), unknown strings remain unknown; UI catalog mirrors normalization | `automationCatalog.test.ts:reads endpoint-specific observed properties...`, `WorkspaceUseCases.observations.test.ts:never dispatches on cached startup state and normalizes real Core-derived ON/OFF native metrics` | Pass; no fabricated endpoint state |
 
+## Review d82f9ce — observation serialization & exact source scope
+
+| # | Finding | Implementation | Behavioral regression tests | Result / limitation |
+| --- | --- | --- | --- | --- |
+| 1 | `updateWorkspaceNowOrQueue` + `queueObservationEvaluation` lost queued evaluations, merged stale snapshots, dropped Tuya journal updates, and used Core-only fencing | `WorkspaceRuntimeUseCases.ts` (`handleCoreSnapshot`, `handleCoreZigbeeData`, `handleTuyaLocalData`, `handleCloudCoreState`): single `withUserMutation` per ingress event reads current state, applies mapper, evaluates only exact affected sources, commits complete returned state (including `devices` journal), and broadcasts; `AutomationEvaluator.ts`: `ObservedSourceScope` restricts baseline/fencing to exact observed `targetIds` + `observedKeys` + per-item snapshot timestamps | `WorkspaceUseCases.observations.test.ts`: `isolates two sources on the same Core...`, `serializes concurrent Zigbee events behind a busy mutation and preserves Tuya command journal`, `orders rule disable before queued observation...` | Pass; non-automation paths unchanged; no nested queue or new event bus |
+
 ## Explicit non-goals / limitations
 
 - No automatic vendor polling, Local/Cloud fallback, or cloud IR route.

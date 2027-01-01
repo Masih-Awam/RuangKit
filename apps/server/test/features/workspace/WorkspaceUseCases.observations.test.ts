@@ -17,6 +17,11 @@ function rule(overrides: Partial<AutomationRule>): AutomationRule {
   };
 }
 
+function withUserMutation(uc: ReturnType<typeof setupWorkspace>['uc'], userId: string, op: () => Promise<void>): Promise<void> {
+  return (uc as unknown as { runtime: { withUserMutation(id: string, fn: () => Promise<void>): Promise<void> } })
+    .runtime.withUserMutation(userId, op);
+}
+
 describe('WorkspaceUseCases - exact observation ingress paths', () => {
   it('keeps cached baseline undefined on unrelated Core/source ingress and never fences other Cores', async () => {
     const coreA = makeMockCoreClient('core-a', 'core_one');
@@ -129,6 +134,115 @@ describe('WorkspaceUseCases - exact observation ingress paths', () => {
     });
     await vi.waitFor(() => expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1));
     expect(core.sendDeviceCommand).toHaveBeenCalledWith('d_dual00000000000000000001', 'power', true, expect.any(String), '1');
+    db.close();
+  });
+
+  it('isolates two sources on the same Core so unrelated A never fences or baselines cached B', async () => {
+    const core = makeMockCoreClient('core-a', 'core_one');
+    const { uc, wsRepo, db } = setupWorkspace([core]);
+    const base = fullAutomationState();
+    const ruleB = rule({
+      id: 'rule-zb-b',
+      trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
+      conditionMet: undefined,
+    });
+    wsRepo.set('u1', {
+      ...uc.getOrCreateWorkspace('u1'),
+      ...base,
+      devices: base.devices.map((d) => d.id === 'dev-zb-dual'
+        ? { ...d, metrics: { ...d.metrics, state_l1: 'ON', state_l2: 'OFF' } }
+        : d),
+      automations: [ruleB],
+    });
+
+    // Unrelated MQTT source on the SAME Core arrives at a later timestamp: B must remain undefined.
+    await uc.handleIncomingMqttPacket('core-a', {
+      topic: 'gw/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 120 }),
+      receivedAtIso: '2026-01-01T00:00:10Z',
+    });
+    expect(wsRepo.get('u1')?.automations[0]?.conditionMet).toBeUndefined();
+    expect(core.sendDeviceCommand).not.toHaveBeenCalled();
+
+    // Cached B arrives with an earlier timestamp than A: still accepted as B's first fresh baseline.
+    uc.handleCoreZigbeeData('core-a', {
+      coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
+      online: true, metrics: { state_l1: 'ON', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:05Z',
+    });
+    await vi.waitFor(() => expect(wsRepo.get('u1')?.automations[0]?.conditionMet).toBe(true));
+    expect(core.sendDeviceCommand).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('serializes concurrent Zigbee events behind a busy mutation and preserves Tuya command journal', async () => {
+    const core = makeMockCoreClient('core-a', 'core_one');
+    const { uc, wsRepo, db } = setupWorkspace([core]);
+    const zbRule = rule({
+      id: 'rule-concurrent',
+      trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
+      conditionMet: undefined,
+    });
+    wsRepo.set('u1', {
+      ...uc.getOrCreateWorkspace('u1'),
+      ...fullAutomationState(),
+      automations: [zbRule],
+    });
+
+    let releaseBusy!: () => void;
+    const busy = new Promise<void>((resolve) => { releaseBusy = resolve; });
+    const busyPromise = withUserMutation(uc, 'u1', () => busy);
+
+    // Fire two Zigbee events back-to-back without awaiting while the mutation queue is busy.
+    uc.handleCoreZigbeeData('core-a', {
+      coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
+      online: true, metrics: { state_l1: 'OFF', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:01Z',
+    });
+    uc.handleCoreZigbeeData('core-a', {
+      coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
+      online: true, metrics: { state_l1: 'ON', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:02Z',
+    });
+
+    releaseBusy();
+    await busyPromise;
+    await vi.waitFor(() => expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1));
+    const finalState = wsRepo.get('u1')!;
+    expect(finalState.automations[0]?.conditionMet).toBe(true);
+    expect(finalState.automations[0]?.lastResult).toBe('submitted');
+    // Tuya command journal on target device must survive automatic dispatch.
+    expect(finalState.devices.find((d) => d.id === 'dev-dual')?.tuyaCommand)
+      .toMatchObject({ capability: 'power', desiredValue: true, status: 'accepted' });
+    db.close();
+  });
+
+  it('orders rule disable before queued observation so stale rule never executes', async () => {
+    const core = makeMockCoreClient('core-a', 'core_one');
+    const { uc, wsRepo, db } = setupWorkspace([core]);
+    const zbRule = rule({
+      id: 'rule-disable-race',
+      trigger: { type: 'device', sourceId: 'dev-zb-dual', sourceLabel: 'Zigbee Dual', property: 'power', endpoint: 'l1', operator: 'is', threshold: true },
+      conditionMet: false,
+    });
+    wsRepo.set('u1', {
+      ...uc.getOrCreateWorkspace('u1'),
+      ...fullAutomationState(),
+      automations: [zbRule],
+    });
+
+    const disablePromise = withUserMutation(uc, 'u1', async () => {
+      const current = wsRepo.get('u1')!;
+      wsRepo.set('u1', {
+        ...current,
+        automations: current.automations.map((r) => r.id === 'rule-disable-race' ? { ...r, enabled: false } : r),
+      });
+    });
+    uc.handleCoreZigbeeData('core-a', {
+      coreId: 'core-a', ieeeAddress: '0x0011223344556677', friendlyName: 'Zigbee Dual',
+      online: true, metrics: { state_l1: 'ON', state_l2: 'OFF' }, receivedAtIso: '2026-01-01T00:00:02Z',
+    });
+    await disablePromise;
+    await withUserMutation(uc, 'u1', async () => {});
+    expect(core.sendDeviceCommand).not.toHaveBeenCalled();
+    expect(wsRepo.get('u1')?.automations[0]?.enabled).toBe(false);
     db.close();
   });
 });
