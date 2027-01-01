@@ -28,17 +28,17 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
   it('prevents MQTT, Zigbee, Tuya Local and Tuya Cloud resurrection via telemetry and sync, and persists tombstones across restart', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const mqtt = baseDevice('mqtt-1');
     const zigbee = baseDevice('zb-1', { protocol: 'zigbee2mqtt', ieeeAddress: '0xaabb', mqttTopic: 'zigbee/0xaabb', commandTopic: '' });
     const tuyaLocal = baseDevice('tl-1', { protocol: 'tuya_local', tuyaDeviceId: 'native-1', tuyaMode: 'local', tuyaSource: 'local' });
     const tuyaCloud = baseDevice('tc-1', { protocol: 'tuya_cloud', tuyaDeviceId: 'native-1', tuyaMode: 'cloud', tuyaSource: 'cloud' });
-    ctx.wsRepo.set('u1', { ...base, devices: [mqtt, zigbee, tuyaLocal, tuyaCloud] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [mqtt, zigbee, tuyaLocal, tuyaCloud] });
     const keys = [mqtt, zigbee, tuyaLocal, tuyaCloud].map((d) => deviceRemovalKey(d));
     for (const d of [mqtt, zigbee, tuyaLocal, tuyaCloud]) {
       await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: d.id });
     }
-    expect(ctx.uc.getOrCreateWorkspace('u1').removedDeviceKeys).toEqual(expect.arrayContaining(keys));
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).removedDeviceKeys).toEqual(expect.arrayContaining(keys));
 
     // Background telemetry / Core snapshot must not resurrect tombstoned devices.
     await ctx.uc.handleIncomingMqttPacket('core-1', {
@@ -51,15 +51,15 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
       tuyaDevices: [{ deviceId: 'native-1', version: '3.3', online: true, dps: { '1': true }, lastSuccessAt: '2026-01-01T00:10:00Z' }],
       tuyaCloudDevices: [{ id: 'native-1', name: 'Cloud', category: 'cz', online: true, status: [{ code: 'switch_1', value: true }], updatedAtIso: '2026-01-01T00:10:00Z' }],
     });
-    expect(ctx.uc.getOrCreateWorkspace('u1').devices).toEqual([]);
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).devices).toEqual([]);
 
     // Persist/restart roundtrip through the actual SQLite repository.
     const db2 = openSqliteDatabase(':memory:');
-    new SqliteUserRepository(db2).save({ id: 'u1', name: 'Raka', email: 'raka@ruangkit.io', passwordHash: 'h', role: 'Administrator' });
+    await new SqliteUserRepository(db2).save({ id: 'u1', name: 'Raka', email: 'raka@ruangkit.io', passwordHash: 'h', role: 'Administrator' });
     const repo2 = new SqliteWorkspaceRepository(db2);
-    repo2.set('u1', ctx.uc.getOrCreateWorkspace('u1'));
-    expect(repo2.get('u1')?.removedDeviceKeys).toEqual(expect.arrayContaining(keys));
-    expect(repo2.get('u1')?.removedDeviceBindings?.[keys[0]!]).toMatchObject({ commandTopic: 'home/mqtt-1/set' });
+    await repo2.set('u1', await ctx.uc.getOrCreateWorkspace('u1'));
+    expect((await repo2.get('u1'))?.removedDeviceKeys).toEqual(expect.arrayContaining(keys));
+    expect((await repo2.get('u1'))?.removedDeviceBindings?.[keys[0]!]).toMatchObject({ commandTopic: 'home/mqtt-1/set' });
     db2.close();
     ctx.db.close();
   });
@@ -68,16 +68,16 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
     const coreA = makeMockCoreClient('core-a', 'core_a');
     const coreB = makeMockCoreClient('core-b', 'core_b');
     const ctx = setupWorkspace([coreA, coreB]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const aDevice = baseDevice('a-zb', { coreId: 'core-a', protocol: 'zigbee2mqtt', ieeeAddress: '0xdead', mqttTopic: '', commandTopic: '' });
     const bDevice = baseDevice('b-zb', { coreId: 'core-b', protocol: 'zigbee2mqtt', ieeeAddress: '0xdead', mqttTopic: '', commandTopic: '' });
     const bCloud = baseDevice('b-cloud', { coreId: 'core-b', protocol: 'tuya_cloud', tuyaDeviceId: 'same-native', tuyaMode: 'cloud', tuyaSource: 'cloud' });
     const aLocal = baseDevice('a-local', { coreId: 'core-a', protocol: 'tuya_local', tuyaDeviceId: 'same-native', tuyaMode: 'local', tuyaSource: 'local' });
-    ctx.wsRepo.set('u1', { ...base, devices: [aDevice, bDevice, bCloud, aLocal] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [aDevice, bDevice, bCloud, aLocal] });
     await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: aDevice.id });
     ctx.uc.handleCoreZigbeeData('core-b', { coreId: 'core-b', ieeeAddress: '0xdead', friendlyName: 'Core B Lamp', online: true, metrics: { state: 'ON' }, receivedAtIso: '2026-01-01T00:11:00Z' });
     ctx.uc.handleCoreZigbeeData('core-a', { coreId: 'core-a', ieeeAddress: '0xdead', friendlyName: 'Core A Lamp', online: true, metrics: { state: 'ON' }, receivedAtIso: '2026-01-01T00:11:00Z' });
-    const state = ctx.uc.getOrCreateWorkspace('u1');
+    const state = await ctx.uc.getOrCreateWorkspace('u1');
     expect(state.devices.some((d) => d.id === aDevice.id)).toBe(false);
     expect(state.devices.some((d) => d.id === bDevice.id)).toBe(true);
     expect(state.devices.some((d) => d.id === bCloud.id)).toBe(true);
@@ -88,10 +88,10 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
   it('reimports an explicit MQTT binding and clears only its matching tombstone', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const mqtt = baseDevice('mqtt-1');
     const other = baseDevice('mqtt-2');
-    ctx.wsRepo.set('u1', { ...base, devices: [mqtt, other] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [mqtt, other] });
     const key = deviceRemovalKey(mqtt);
     const otherKey = deviceRemovalKey(other);
     await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: mqtt.id });
@@ -126,11 +126,11 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
       tuyaCloudDevices: [{ id: 'cloud-native', name: 'Cloud Plug', category: 'cz', online: true, status: [{ code: 'switch_1', value: true }], updatedAtIso: '2026-01-01T00:12:00Z' }],
     });
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const zb = baseDevice('zb-1', { protocol: 'zigbee2mqtt', ieeeAddress: '0xbeef', mqttTopic: '', commandTopic: '' });
     const cloud = baseDevice('tc-1', { protocol: 'tuya_cloud', tuyaDeviceId: 'cloud-native', tuyaMode: 'cloud', tuyaSource: 'cloud' });
     const missingLocal = baseDevice('tl-missing', { protocol: 'tuya_local', tuyaDeviceId: 'no-cache', tuyaMode: 'local', tuyaSource: 'local' });
-    ctx.wsRepo.set('u1', { ...base, devices: [zb, cloud, missingLocal] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [zb, cloud, missingLocal] });
     const zbKey = deviceRemovalKey(zb);
     const cloudKey = deviceRemovalKey(cloud);
     const localKey = deviceRemovalKey(missingLocal);
@@ -143,7 +143,7 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
 
     await expect(ctx.uc.executeCommand('u1', 'device:reimport', { key: localKey, forceReimport: true }))
       .rejects.toThrow(/No cached Core inventory/);
-    expect(ctx.uc.getOrCreateWorkspace('u1').removedDeviceKeys).toContain(localKey);
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).removedDeviceKeys).toContain(localKey);
 
     const afterZb = await ctx.uc.executeCommand('u1', 'device:reimport', { key: zbKey, forceReimport: true });
     expect(afterZb.removedDeviceKeys).not.toContain(zbKey);
@@ -158,7 +158,7 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
   it('restores MQTT exact custom command topic, custom key, level-only and read-only bindings without guessing or adding power', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const customPower = baseDevice('mqtt-custom', {
       commandTopic: 'unrelated/actuator/cmd', commandMapping: undefined, commandKey: 'relay1',
     });
@@ -169,12 +169,12 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
     const readOnly = baseDevice('mqtt-ro', {
       name: 'Sensor', category: 'sensors', commandTopic: 'sensors/report/cmd', commandMapping: undefined,
     });
-    ctx.wsRepo.set('u1', { ...base, devices: [customPower, levelOnly, readOnly] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [customPower, levelOnly, readOnly] });
     const keys = [customPower, levelOnly, readOnly].map((d) => deviceRemovalKey(d));
     for (const d of [customPower, levelOnly, readOnly]) {
       await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: d.id });
     }
-    const withMetadata = ctx.uc.getOrCreateWorkspace('u1');
+    const withMetadata = await ctx.uc.getOrCreateWorkspace('u1');
     expect(withMetadata.removedDeviceBindings?.[keys[0]!]).toMatchObject({ commandTopic: 'unrelated/actuator/cmd', commandKey: 'relay1' });
     expect(withMetadata.removedDeviceBindings?.[keys[1]!]).toMatchObject({ commandMapping: { level: 'brightness', levelScale: 254 } });
     expect(withMetadata.removedDeviceBindings?.[keys[2]!]?.commandMapping).toBeUndefined();
@@ -203,7 +203,7 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
   it('restores captured telemetry-only MQTT bindings and authoritative empty/read-only capabilities verbatim', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const telemetryOnly = baseDevice('mqtt-tl', {
       name: 'My Custom Name', commandTopic: undefined, commandMapping: undefined,
       capabilities: [],
@@ -212,12 +212,12 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
       name: 'Read Only Named',
       capabilities: [{ id: 'temperature', access: 'read_only', valueType: 'number' }],
     });
-    ctx.wsRepo.set('u1', { ...base, devices: [telemetryOnly, readOnlyCaps] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [telemetryOnly, readOnlyCaps] });
     const keyTl = deviceRemovalKey(telemetryOnly);
     const keyRo = deviceRemovalKey(readOnlyCaps);
     await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: telemetryOnly.id });
     await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: readOnlyCaps.id });
-    expect(ctx.uc.getOrCreateWorkspace('u1').removedDeviceBindings?.[keyTl]?.name).toBe('My Custom Name');
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).removedDeviceBindings?.[keyTl]?.name).toBe('My Custom Name');
 
     const r1 = await ctx.uc.executeCommand('u1', 'device:reimport', { key: keyTl, forceReimport: true });
     const p1 = r1.devices.find((d) => d.mqttTopic === telemetryOnly.mqttTopic)!;
@@ -238,12 +238,12 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
   it('supports legacy tombstone key formats for telemetry-only restore and explicit configuration recovery', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const legacyKey = ['core-1', 'mqtt', '', 'home/legacy/data'].join('\u001f');
     const colonKey = 'core-1:mqtt:home/legacy/colon';
     expect(parseDeviceRemovalKey(legacyKey)).toEqual({ coreId: 'core-1', protocol: 'mqtt', mode: '', nativeId: 'home/legacy/data' });
     expect(parseDeviceRemovalKey(colonKey)).toEqual({ coreId: 'core-1', protocol: 'mqtt', mode: '', nativeId: 'home/legacy/colon' });
-    ctx.wsRepo.set('u1', { ...base, removedDeviceKeys: [legacyKey, colonKey] });
+    await ctx.wsRepo.set('u1', { ...base, removedDeviceKeys: [legacyKey, colonKey] });
 
     // Legacy telemetry-only binding restores without inventing a command topic or writable control.
     const telemetryOnly = await ctx.uc.executeCommand('u1', 'device:reimport', { key: legacyKey, forceReimport: true });
@@ -268,8 +268,8 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
   it('suppresses MQTT rediscovery for persisted colon and unit-separator tombstones before explicit restore', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
-    ctx.wsRepo.set('u1', {
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.wsRepo.set('u1', {
       ...base,
       removedDeviceKeys: ['core-1:mqtt:home/legacy/colon', ['core-1', 'mqtt', '', 'home/legacy/unit'].join('\u001f')],
     });
@@ -283,7 +283,7 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
       payloadText: JSON.stringify({ temperature: 22 }),
       receivedAtIso: '2026-01-01T00:02:00Z',
     });
-    expect(ctx.uc.getOrCreateWorkspace('u1').devices).toEqual([]);
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).devices).toEqual([]);
     ctx.db.close();
   });
 
@@ -295,10 +295,10 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
       tuyaCloudDevices: [{ id: 'native-tuya', name: 'Cloud', category: 'cz', online: true, status: [{ code: 'switch_1', value: false }], updatedAtIso: '2026-01-01T00:20:00Z' }],
     });
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const localKey = 'core-1:tuya_local:native-tuya';
     const cloudKey = 'core-1:tuya_cloud:native-tuya';
-    ctx.wsRepo.set('u1', { ...base, removedDeviceKeys: [localKey, cloudKey] });
+    await ctx.wsRepo.set('u1', { ...base, removedDeviceKeys: [localKey, cloudKey] });
 
     const localRestored = await ctx.uc.executeCommand('u1', 'device:reimport', { key: localKey, forceReimport: true });
     expect(localRestored.removedDeviceKeys).not.toContain(localKey);
@@ -320,12 +320,12 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
       zigbeeDevices: [{ coreId: 'core-1', ieeeAddress: '0xbeef', friendlyName: 'Zigbee Plug', online: true, metrics: { state: 'ON' }, receivedAtIso: '2026-01-01T00:12:00Z' }],
     });
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const zb = baseDevice('zb-1', { protocol: 'zigbee2mqtt', ieeeAddress: '0xbeef', mqttTopic: '', commandTopic: '' });
-    ctx.wsRepo.set('u1', { ...base, devices: [zb] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [zb] });
     const key = deviceRemovalKey(zb);
     await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: zb.id });
-    const before = ctx.uc.getOrCreateWorkspace('u1');
+    const before = await ctx.uc.getOrCreateWorkspace('u1');
 
     await expect(restoreWorkspaceDevice(
       before, 'u1', { key, forceReimport: true }, '00-00000000000000000000000000000000-0000000000000000-00',
@@ -345,15 +345,15 @@ describe('server/devices/WorkspaceDeviceReimport - tombstones and explicit resto
       capabilities: [{ id: 'power', access: 'read_write', valueType: 'boolean' }], dps: { '1': true },
     });
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const local = baseDevice('tl-recover', {
       protocol: 'tuya_local', tuyaDeviceId: 'tl-recover', tuyaMode: 'local', tuyaSource: 'local',
     });
-    ctx.wsRepo.set('u1', { ...base, devices: [local] });
+    await ctx.wsRepo.set('u1', { ...base, devices: [local] });
     const key = deviceRemovalKey(local);
     await ctx.uc.executeCommand('u1', 'device:delete', { deviceId: local.id });
     expect(core.disconnectTuyaLocal).toHaveBeenCalledWith('tl-recover', expect.any(String));
-    expect(ctx.uc.getOrCreateWorkspace('u1').removedDeviceKeys).toContain(key);
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).removedDeviceKeys).toContain(key);
 
     await expect(ctx.uc.executeCommand('u1', 'tuya:local:connect', { deviceId: 'tl-recover', localKey: 'k' }))
       .rejects.toThrow(/Confirm explicit reimport/);

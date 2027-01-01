@@ -36,7 +36,7 @@ describe('server/application/WorkspaceTuyaCommands - manual Cloud policy', () =>
     const core = makeMockCoreClient();
     const { uc, userRepo, db } = setupWorkspace([core]);
     await userRepo.save({ id: 'u2', name: 'Member', email: 'member@example.com', passwordHash: 'h', role: 'Member' });
-    const initial = uc.getOrCreateWorkspace('u1');
+    const initial = await uc.getOrCreateWorkspace('u1');
     const withMqtt = await uc.executeCommand('u1', 'device:provision', {
       name: 'Plain MQTT',
       protocol: 'mqtt',
@@ -57,7 +57,7 @@ describe('server/application/WorkspaceTuyaCommands - manual Cloud policy', () =>
     await uc.executeCommand('u1', 'tuya:cloud:sync', {});
     expect(core.syncTuyaCloud).toHaveBeenCalledTimes(1);
     expect(core.syncState).toHaveBeenCalledTimes(1);
-    let state = uc.getOrCreateWorkspace('u1');
+    let state = await uc.getOrCreateWorkspace('u1');
     const cloudDevice = state.devices.find((device) => device.tuyaDeviceId === 'tc-1' && device.tuyaMode === 'cloud')!;
     expect(cloudDevice.tuyaCanonicalDeviceId).toBe('d_cloud000000000000000001');
     expect(cloudDevice.isOn).toBe(false);
@@ -72,7 +72,7 @@ describe('server/application/WorkspaceTuyaCommands - manual Cloud policy', () =>
       expect.any(String)
     );
     expect(core.syncState).toHaveBeenCalledTimes(1);
-    state = uc.getOrCreateWorkspace('u1');
+    state = await uc.getOrCreateWorkspace('u1');
     const refreshed = state.devices.find((device) => device.id === cloudDevice.id)!;
     expect(refreshed.isOn).toBe(true);
     expect(refreshed.lastSeen).toBe('2026-01-02T00:00:00.000Z');

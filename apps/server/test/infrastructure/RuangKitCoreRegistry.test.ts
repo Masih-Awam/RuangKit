@@ -65,16 +65,19 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     ];
 
     expect(registry.findClientByCoreKey('   ')).toBeUndefined();
+    await registry.init();
     expect(registry.findClientByCoreKey('pre_key')?.id).toBe('pre-saved');
     expect(registry.findClientByCoreKey('nope')).toBeUndefined();
     expect(registry.getDefaultCoreId()).toBe('pre-saved');
     expect(registry.listNodes()).toHaveLength(1);
     expect(registry.getOwnerId('pre-saved')).toBeUndefined();
-    expect(registry.listNodesForOwner('some-admin')).toEqual([]);
+    expect(await registry.listNodesForOwner('some-admin')).toEqual([]);
 
     // Trigger status listener with changed coreKey so existing record is updated in repo
     registry.getClient('pre-saved')?.setCoreKey('pre_key_v2');
-    expect(await coreRepo.findById('pre-saved')?.coreKey).toBe('pre_key_v2');
+    await vi.waitFor(async () => {
+      expect((await coreRepo.findById('pre-saved'))?.coreKey).toBe('pre_key_v2');
+    });
     await expect(
       registry.addOrConfigureCore({ name: 'Duplicate Key', coreKey: 'pre_key_v2', transportMode: 'cloud-mqtt' })
     ).rejects.toMatchObject({ slug: 'core-key-conflict', status: 409 });
@@ -257,7 +260,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     await registry.clearAllCachedLogs('http-core');
     await registry.clearAllCachedLogs();
     // Log emitted when core row is absent in repo skips appendLog
-    const findSpy = vi.spyOn(coreRepo, 'findById').mockReturnValueOnce(undefined);
+    const findSpy = vi.spyOn(coreRepo, 'findById').mockResolvedValueOnce(undefined);
     c.logListeners.forEach((fn) =>
       fn({ id: 'l-orphan', timestamp: '2026', level: 'info', module: 'core', message: 'orphan' })
     );
@@ -302,6 +305,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       updatedAt: '2026-01-01',
     });
     const registry = new RuangKitCoreRegistry({ coreRepo, cloudMqttBridge: makeMockBridge() });
+    await registry.init();
     const client = registry.getClient('close-core');
     expect(client).toBeTruthy();
     const disconnect = vi.spyOn(client!, 'disconnect');

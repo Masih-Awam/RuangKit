@@ -127,7 +127,7 @@ describe('features/automations/WorkspaceAutomationCommands - validation and life
     expect(enabled.automations[0]!.conditionMet).toBeUndefined();
   });
 
-  it('disables dependent rules and prunes scene actions when device, scene or Core is removed', () => {
+  it('disables dependent rules and prunes scene actions when device, scene or Core is removed', async () => {
     let state = addWorkspaceAutomation(fullAutomationState(), VALID_RULE);
     const ruleId = state.automations[0]!.id;
     state = addWorkspaceScene(state, {
@@ -153,6 +153,6 @@ describe('features/automations/WorkspaceAutomationCommands - validation and life
 
     const registry = { removeCore: () => true, listNodesForOwner: () => [] } as never;
     const ownsCore = () => true;
-    expect(removeWorkspaceCore(afterSceneDelete, 'u1', 'core-a', registry, ownsCore).devices).toHaveLength(0);
+    expect((await removeWorkspaceCore(afterSceneDelete, 'u1', 'core-a', registry, ownsCore)).devices).toHaveLength(0);
   });
 });

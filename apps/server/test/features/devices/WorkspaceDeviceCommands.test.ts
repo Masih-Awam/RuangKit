@@ -26,8 +26,8 @@ describe('server/devices/WorkspaceDeviceCommands - edit, removal references, and
     const other = makeDevice('d-2', 'Bed Lamp');
     const core2 = { ...makeDevice('d-3', 'Kitchen Lamp', 'room-2') };
     const ctx = setupWorkspace();
-    const base = ctx.uc.getOrCreateWorkspace('u1');
-    ctx.wsRepo.set('u1', {
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.wsRepo.set('u1', {
       ...base,
       rooms: ROOMS,
       devices: [core, other, core2],
@@ -52,17 +52,17 @@ describe('server/devices/WorkspaceDeviceCommands - edit, removal references, and
     expect(afterRename.commandTopic).toBe(core.commandTopic);
     expect(afterRename.coreId).toBe('core-1');
     // Rename survives Core sync/telemetry without changing ID.
-    ctx.uc.handleCoreSnapshot('core-1', {
+    await ctx.uc.handleCoreSnapshot('core-1', {
       version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [], tuyaDevices: [],
       zigbeeOnline: true, zigbeePermitJoinSeconds: 0, zigbeeDevices: [], logs: [],
     });
-    expect(ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === 'd-1')?.name).toBe('New Lamp Name');
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === 'd-1')?.name).toBe('New Lamp Name');
 
     await expect(ctx.uc.executeCommand('u1', 'device:update', { deviceId: 'd-1', name: 'X' })).rejects.toThrow(/min 2/);
     await expect(ctx.uc.executeCommand('u1', 'device:update', { deviceId: 'd-1', roomId: 'room-bogus' })).rejects.toThrow(/Invalid room/);
     await expect(ctx.uc.executeCommand('u1', 'device:update', { deviceId: 'd-1', roomId: 'room-2' }))
       .rejects.toMatchObject({ detail: 'Room change would invalidate group scope.', fieldErrors: { roomId: /Remove the device from the room-scoped group first/ } });
-    expect(ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.id === 'd-1')?.roomId).toBe('room-1');
+    expect((await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.id === 'd-1')?.roomId).toBe('room-1');
 
     // All-room group permits the room change and leaves group/scene/automation references intact.
     const moved = await ctx.uc.executeCommand('u1', 'device:update', { deviceId: 'd-3', name: 'Moved Lamp', roomId: 'room-1' });
@@ -75,8 +75,8 @@ describe('server/devices/WorkspaceDeviceCommands - edit, removal references, and
 
   it('rejects group creation with out-of-room, unknown and duplicate members', async () => {
     const ctx = setupWorkspace();
-    const base = ctx.uc.getOrCreateWorkspace('u1');
-    ctx.wsRepo.set('u1', {
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.wsRepo.set('u1', {
       ...base, rooms: ROOMS,
       devices: [makeDevice('d-1', 'A', 'room-1'), makeDevice('d-2', 'B', 'room-2')],
     });
@@ -96,12 +96,12 @@ describe('server/devices/WorkspaceDeviceCommands - edit, removal references, and
     const d1 = makeDevice('d-1', 'Removed Lamp');
     const d2 = makeDevice('d-2', 'Kept Lamp');
     const ctx = setupWorkspace();
-    const base = ctx.uc.getOrCreateWorkspace('u1');
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
     const history = [{
       id: 'log-hist', timestamp: '2026-01-01T00:00:00Z', deviceOrPlace: 'Removed Lamp',
       roomName: 'Living', source: 'Core', sourceDetail: 'dp1:true', statusLabel: 'On', badgeTone: 'green' as const,
     }];
-    ctx.wsRepo.set('u1', {
+    await ctx.wsRepo.set('u1', {
       ...base,
       devices: [d1, d2],
       deviceGroups: [{ id: 'grp-1', name: 'Group', roomId: 'all', deviceIds: ['d-1', 'd-2'], icon: 'lightbulb' }],

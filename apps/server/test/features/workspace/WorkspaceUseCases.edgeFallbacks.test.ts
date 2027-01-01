@@ -60,8 +60,8 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
 
     const s1 = setupWorkspace([bareClient], false);
     // Trigger userRepo.findById returning undefined for existing FK user 'u1'
-    const findUserSpy = vi.spyOn(s1.userRepo, 'findById').mockReturnValue(undefined);
-    const missingUserWs = s1.uc.getOrCreateWorkspace('u1');
+    const findUserSpy = vi.spyOn(s1.userRepo, 'findById').mockResolvedValue(undefined);
+    const missingUserWs = await s1.uc.getOrCreateWorkspace('u1');
     expect(missingUserWs.profile.name).toBe('User');
     expect(missingUserWs.profile.mqttBrokerHost).toBe('');
 
@@ -133,7 +133,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
       thermostat: { ...missingUserWs.thermostat, mcuId: 'mcu-zigbee-0xa4c13831da1c823c', virtualPin: 'TEMP' },
     };
     s1.wsRepo.set('u1', withoutCloudMqtt);
-    const keptSeed = s1.uc.getOrCreateWorkspace('u1');
+    const keptSeed = await s1.uc.getOrCreateWorkspace('u1');
     // room-living kept because widget references it; thermostat kept because mcu exists
     expect(keptSeed.thermostat.mcuId).toBe('mcu-zigbee-0xa4c13831da1c823c');
 
@@ -157,9 +157,9 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     vi.mocked(s2.bridge!.publishCoreCommand).mockRejectedValueOnce(new Error('sync-pub-fail'));
     vi.mocked(s2.registry.findClientByCoreKey).mockImplementation((k) => (k === 'key_http' ? cHttp : undefined));
 
-    s2.uc.getOrCreateWorkspace('u1');
+    await s2.uc.getOrCreateWorkspace('u1');
     // Pre-populate core-add with HTTP only (no persisted broker), plus persisted broker rejecting configureCloudMqtt
-    vi.mocked(s2.bridge!.getPersistedConfig).mockReturnValueOnce(undefined);
+    vi.mocked(s2.bridge!.getPersistedConfig).mockResolvedValueOnce(undefined);
     await s2.uc.executeCommand('u1', 'core:add', {
       name: 'HTTP Plain',
       url: 'https://plain.example.com',
@@ -177,7 +177,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
 
     // core:configure with coreKey only, non-string fields omitted, and rejecting persisted configureCloudMqtt
     await s2.uc.executeCommand('u1', 'core:configure', { coreKey: 'key_only_cfg' });
-    vi.mocked(s2.bridge!.getPersistedConfig).mockReturnValueOnce(undefined);
+    vi.mocked(s2.bridge!.getPersistedConfig).mockResolvedValueOnce(undefined);
     await s2.uc.executeCommand('u1', 'core:configure', {
       url: 'https://onlyhttp.example.com',
       token: 't',
@@ -207,7 +207,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'cloud-mqtt:sync', {});
 
     // Trigger batch telemetry branches: non-mqtt/non-matching kinds, omitted receivedAtIso/sentAtIso, operator default, missing mcu, zigbee/tuya defaults, mismatched coreId tuya_conn
-    const curS2 = s2.uc.getOrCreateWorkspace('u1');
+    const curS2 = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...curS2,
       devices: [
@@ -410,7 +410,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
       commandTopic: 'err/set',
       powerContract: 'state',
     });
-    const autoErrId = s2.uc.getOrCreateWorkspace('u1').devices.find((d) => d.name === 'AutoErrDev')!.id;
+    const autoErrId = (await s2.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.name === 'AutoErrDev')!.id;
     const errAutoRes = await s2.uc.executeCommand('u1', 'automation:add', {
       name: 'Trigger Dispatch Fail',
       enabled: true,
@@ -444,7 +444,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'device:delete', { deviceId: 'dev-missing' });
     await s2.uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'mcu-nopins', pinName: 'OTHER', value: 99 });
     // Link device to mcu-nopins OTHER pin & set non-boolean value
-    const curPinWs = s2.uc.getOrCreateWorkspace('u1');
+    const curPinWs = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...curPinWs,
       devices: curPinWs.devices.map((d) =>
@@ -502,7 +502,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await expect(s2.uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'dev-tc-nodefault', mode: 'local' })).rejects.toThrow(/cannot be switched/i);
 
     // Remove remaining rooms so rooms=[] fallback branches trigger on provision, tuya:local:connect, security:set, member:add
-    const preEmptyRooms = s2.uc.getOrCreateWorkspace('u1');
+    const preEmptyRooms = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...preEmptyRooms,
       homes: [],
@@ -517,7 +517,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'member:add', { name: 'NoHomeMember' });
 
     // core:remove on non-active core when devices/groups/mcus/logs exist
-    const preCoreRem = s2.uc.getOrCreateWorkspace('u1');
+    const preCoreRem = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...preCoreRem,
       activeCoreId: 'other-active',
@@ -554,7 +554,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
       deviceCount: 0,
     });
     const s3 = setupWorkspace([edgeClient], false);
-    const base3 = s3.uc.getOrCreateWorkspace('u1');
+    const base3 = await s3.uc.getOrCreateWorkspace('u1');
     s3.wsRepo.set('u1', {
       ...base3,
       homes: [],
@@ -672,7 +672,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s3.uc.executeCommand('u1', 'automation:test', { ruleId: 'auto-nocore-dev' });
 
     // Cover pin.commandKey truthy, security:set home name fallback, scene:run & group:toggle coreId fallback
-    const cur3 = s3.uc.getOrCreateWorkspace('u1');
+    const cur3 = await s3.uc.getOrCreateWorkspace('u1');
     s3.wsRepo.set('u1', {
       ...cur3,
       homes: [{ id: 'h-v', name: 'Villa', address: 'Addr' }],

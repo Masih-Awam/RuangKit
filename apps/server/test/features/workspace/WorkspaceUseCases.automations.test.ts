@@ -28,7 +28,7 @@ describe('features/workspace/WorkspaceUseCases - automation wiring, concurrency 
     await expect(uc.executeCommand('u1', 'automation:update', {
       ...ruleInput, ruleId: id, action: { ...ruleInput.action, codeId: 'irc_deleted' },
     })).rejects.toThrow();
-    expect(wsRepo.get('u1')?.automations[0]?.name).toBe('Cool room v2');
+    expect((await wsRepo.get('u1'))?.automations[0]?.name).toBe('Cool room v2');
     db.close();
   });
 
@@ -45,8 +45,8 @@ describe('features/workspace/WorkspaceUseCases - automation wiring, concurrency 
     });
     const { uc, wsRepo, db } = setupWorkspace([core]);
     const ir = irBlasterDevice();
-    wsRepo.set('u1', {
-      ...uc.getOrCreateWorkspace('u1'), ...fullAutomationState(),
+    await wsRepo.set('u1', {
+      ...(await uc.getOrCreateWorkspace('u1')), ...fullAutomationState(),
       devices: [...fullAutomationState().devices, ir]
     });
     const created = await uc.executeCommand('u1', 'automation:add', {
@@ -60,7 +60,7 @@ describe('features/workspace/WorkspaceUseCases - automation wiring, concurrency 
       'POST', '/api/v1/tuya/local/ir/codes/irc_hdmi01/send',
       { value: 'press', requestId: expect.stringMatching(/^ir_/) }, expect.any(String)
     );
-    expect(wsRepo.get('u1')?.devices.find((d) => d.id === ir.id)?.isOn).toBe(false);
+    expect((await wsRepo.get('u1'))?.devices.find((d) => d.id === ir.id)?.isOn).toBe(false);
     db.close();
   });
 
@@ -111,10 +111,10 @@ describe('features/workspace/WorkspaceUseCases - automation wiring, concurrency 
       uc.handleIncomingMqttPacket('core-a', packet),
     ]);
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(1);
-    expect(wsRepo.get('u1')?.automations[0]?.lastResult).toBe('submitted');
+    expect((await wsRepo.get('u1'))?.automations[0]?.lastResult).toBe('submitted');
     const sendCount = vi.mocked(core.sendDeviceCommand).mock.calls.length;
-    uc.getOrCreateWorkspace('u1');
-    uc.getOrCreateWorkspace('u1');
+    await uc.getOrCreateWorkspace('u1');
+    await uc.getOrCreateWorkspace('u1');
     expect(core.sendDeviceCommand).toHaveBeenCalledTimes(sendCount);
     db.close();
   });

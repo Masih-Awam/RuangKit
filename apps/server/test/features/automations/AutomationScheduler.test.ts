@@ -30,7 +30,7 @@ function makeHarness(initialState: AppState, now: Date, core: { sendDeviceComman
   const scheduler = new AutomationScheduler({
     entries: async () => [{ userId: 'u1', state }],
     withUserMutation: (_userId, operation) => operation(),
-    getState: () => state,
+    getState: async () => state,
     setState: async (_userId, next) => { state = next; },
     executeDueRule: async (current, userId, rule, traceparent) =>
       (await executeAutomationActions(current, userId, rule, traceparent, false, context,
@@ -131,7 +131,7 @@ describe('features/automations/AutomationScheduler - timezone, at-most-once slot
     const scheduler = new AutomationScheduler({
       entries: async () => [{ userId: 'u1', state: initial }],
       withUserMutation: (_userId, operation) => operation(),
-      getState: () => initial,
+      getState: async () => initial,
       setState: async () => {},
       executeDueRule: async (state) => {
         calls += 1;

@@ -121,7 +121,8 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
     ctx.uc.getOrCreateWorkspace('u1');
-    ctx.uc.handleCoreSnapshot('core-1', {
+    await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.uc.handleCoreSnapshot('core-1', {
       version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [],
       tuyaDevices: [], tuyaCloudDevices: [], logs: [],
       zigbeeOnline: true, zigbeePermitJoinSeconds: 0,
@@ -137,7 +138,7 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
         ],
       }],
     });
-    const device = ctx.uc.getOrCreateWorkspace('u1').devices.find((d) => d.ieeeAddress === '0xaabbccdd')!;
+    const device = (await ctx.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.ieeeAddress === '0xaabbccdd')!;
     expect(device.capabilities?.[0]?.endpoint).toBe('1');
     expect(device.capabilities?.[1]?.mapping).toMatchObject({ conversion: 'percent', deviceMin: 0, deviceMax: 254 });
     await ctx.uc.executeCommand('u1', 'device:level', { deviceId: device.id, level: 50 });
@@ -148,8 +149,8 @@ describe('server/telemetry/zigbeeMapper - Core-scoped identity', () => {
   it('dispatches endpoint-specific Core exposes to the verified native Z2M property', async () => {
     const core = makeMockCoreClient('core-1');
     const ctx = setupWorkspace([core]);
-    const base = ctx.uc.getOrCreateWorkspace('u1');
-    ctx.wsRepo.set('u1', {
+    const base = await ctx.uc.getOrCreateWorkspace('u1');
+    await ctx.wsRepo.set('u1', {
       ...base,
       devices: [{
         id: 'core-zb-core-1-0x1234', name: 'Dual Relay L1', roomId: '', category: 'lighting',

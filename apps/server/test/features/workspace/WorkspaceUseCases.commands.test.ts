@@ -112,8 +112,8 @@ describe('server/application/WorkspaceUseCases - commands', () => {
     expect(provisioned.devices.find((device) => device.name === 'MQTT Switch')?.id)
       .toMatch(/^dev-core-1-[0-9a-f-]{36}$/i);
     // Verified Core capabilities authorize Zigbee commands; telemetry alone never does.
-    const withZigbee = uc.getOrCreateWorkspace('u1');
-    wsRepo.set('u1', {
+    const withZigbee = await uc.getOrCreateWorkspace('u1');
+    await wsRepo.set('u1', {
       ...withZigbee,
       devices: [...withZigbee.devices, {
         id: 'core-1-zb-bulb', name: 'Zigbee Bulb', roomId: studioId, category: 'lighting',
@@ -155,7 +155,7 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       receivedAtIso: '2026-01-01T00:05:00Z',
     });
 
-    const cur = uc.getOrCreateWorkspace('u1');
+    const cur = await uc.getOrCreateWorkspace('u1');
     const mqttDev = cur.devices.find((d) => d.name === 'MQTT Switch')!;
     const zbDev = cur.devices.find((d) => d.name === 'Zigbee Bulb')!;
     const tuyaCloudDev = cur.devices.find((d) => d.tuyaDeviceId === 'tc-1')!;
@@ -318,8 +318,8 @@ describe('server/application/WorkspaceUseCases - commands', () => {
     });
 
     // Inject unread notification so notifications:read-all covers map callback
-    const curWithNotif = uc.getOrCreateWorkspace('u1');
-    wsRepo.set('u1', {
+    const curWithNotif = await uc.getOrCreateWorkspace('u1');
+    await wsRepo.set('u1', {
       ...curWithNotif,
       notifications: [
         {

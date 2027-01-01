@@ -51,11 +51,11 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const sessRepo = new SqliteSessionRepository(db);
     const wsRepo = new SqliteWorkspaceRepository(db);
     const coreRepo = new SqliteCoreRepository(db);
-    const jwks = new JwksService(undefined, db);
+    const jwks = await JwksService.create();
     const auth = new AuthUseCases(userRepo, sessRepo, jwks);
     const coreRegistry = new RuangKitCoreRegistry({ coreRepo, allowLoopbackForTest: true });
     const useCases = new WorkspaceUseCases(wsRepo, userRepo, coreRegistry);
-    const traceLogger = new TraceErrorLogger(db);
+    const traceLogger = new TraceErrorLogger();
 
     const regRes = await auth.register({
       name: 'WS User',

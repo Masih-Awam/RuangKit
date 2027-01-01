@@ -13,7 +13,7 @@ async function startProxyApp(client: Record<string, unknown>) {
   });
   const deps: CoreRouteDeps = {
     auth: {
-      authenticateBearer: (token: string) => {
+      authenticateBearer: async (token: string) => {
         if (token === 'admin') return { id: 'u1', role: 'Administrator' } as never;
         if (token === 'member') return { id: 'u1', role: 'Member' } as never;
         if (token === 'other-admin') return { id: 'u2', role: 'Administrator' } as never;

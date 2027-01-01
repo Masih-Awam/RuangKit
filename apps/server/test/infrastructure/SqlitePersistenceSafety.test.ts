@@ -57,7 +57,7 @@ describe('SQLite schema safety, corrupt workspace isolation, and durable history
       .run('u-bad', '{corrupt-json', '2026-01-01T00:00:00Z');
     await workspaces.set('u-ok', createInitialAppState({ name: 'Ok', email: 'ok@rk.io' }, [], ''));
 
-    expect(() => await workspaces.get('u-bad')).toThrow(/corrupt/);
+    await expect(workspaces.get('u-bad')).rejects.toThrow(/corrupt/);
     const entries = await workspaces.entries();
     expect(entries.map((e) => e.userId)).toEqual(['u-ok']);
     db.close();

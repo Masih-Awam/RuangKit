@@ -92,6 +92,7 @@ describe('server/infrastructure/CloudMqttClient', () => {
         password: 'p1',
       },
     });
+    await bridge.init();
 
     await new Promise((r) => setTimeout(r, 10));
     expect(connectSpy).toHaveBeenCalledTimes(1);
