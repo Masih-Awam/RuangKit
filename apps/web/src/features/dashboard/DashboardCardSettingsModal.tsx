@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, RotateCcw, Settings, X } from 'lucide-react';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import { Select } from '../../shared/ui/Select.tsx';
 import {
   WIDGET_ACCENTS,
@@ -9,21 +10,27 @@ import {
 } from '@ruangkit/contracts';
 import {
   ALLOWED_HERO_IMAGE_TYPES,
+  DEFAULT_CLIMATE_CONFIG,
   DEFAULT_HERO_IMAGE,
   MAX_HERO_IMAGE_BYTES,
   isAllowedHeroImageUrl,
   parseDynamicCardId,
+  type ClimateCardConfig,
   type DashboardCardId,
 } from './dashboardLayoutModel.ts';
+import { ClimateBindingFields } from './ClimateBindingFields.tsx';
 import type { UpdateWidgetPatch } from './DashboardDynamicCards.tsx';
 
 interface DashboardCardSettingsModalProps {
   cardId: DashboardCardId | null;
   state: AppState;
+  token?: string | null;
   heroImage: string;
   isCustomHeroImage: boolean;
+  climateConfig?: ClimateCardConfig;
   onSetHeroImage: (url: string) => { ok: true } | { ok: false; error: string };
   onResetHeroImage: () => void;
+  onSetClimateConfig?: (config: ClimateCardConfig) => void;
   onUpdateWidget?: (widgetId: string, patch: UpdateWidgetPatch) => void;
   onClose: () => void;
 }
@@ -43,16 +50,31 @@ function isExternalHttpUrl(raw: string): boolean {
 }
 
 const HeroSettingsForm: React.FC<{
+  state: AppState;
+  token?: string | null;
   heroImage: string;
   isCustomHeroImage: boolean;
+  climateConfig: ClimateCardConfig;
   onSetHeroImage: (url: string) => { ok: true } | { ok: false; error: string };
   onResetHeroImage: () => void;
+  onSetClimateConfig?: (config: ClimateCardConfig) => void;
   onClose: () => void;
-}> = ({ heroImage, isCustomHeroImage, onSetHeroImage, onResetHeroImage, onClose }) => {
+}> = ({
+  state,
+  token = null,
+  heroImage,
+  isCustomHeroImage,
+  climateConfig,
+  onSetHeroImage,
+  onResetHeroImage,
+  onSetClimateConfig,
+  onClose,
+}) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const readGenerationRef = useRef(0);
   const mountedRef = useRef(true);
   const [imageDraft, setImageDraft] = useState(heroImage);
+  const [climateDraft, setClimateDraft] = useState<ClimateCardConfig>(climateConfig);
   const [urlDraft, setUrlDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isReading, setIsReading] = useState(false);
@@ -146,7 +168,15 @@ const HeroSettingsForm: React.FC<{
     setError(null);
   };
 
-  const handleApplyPhoto = () => {
+  const handleApplySettings = () => {
+    if (climateDraft.sourceKind === 'native' && !climateDraft.deviceId) {
+      setError('Select a native climate device or choose Unbound.');
+      return;
+    }
+    if (climateDraft.sourceKind === 'ir' && (!climateDraft.deviceId || !climateDraft.remoteId)) {
+      setError('Select both a Local IR blaster and a learned IR remote, or choose Unbound.');
+      return;
+    }
     const result =
       imageDraft === DEFAULT_HERO_IMAGE && isCustomHeroImage
         ? (onResetHeroImage(), { ok: true as const })
@@ -155,12 +185,19 @@ const HeroSettingsForm: React.FC<{
       setError(result.error);
       return;
     }
+    onSetClimateConfig?.(climateDraft);
     onClose();
   };
 
   return (
     <>
       <div className="flex-auto min-h-0 overflow-y-auto px-5 py-4 space-y-3">
+        <ClimateBindingFields
+          state={state}
+          token={token}
+          draft={climateDraft}
+          setDraft={setClimateDraft}
+        />
         <div className="rounded-2xl bg-surface-subtle p-3.5 space-y-3">
           <div className="flex items-center gap-3 min-w-0">
             {imageDraft && (
@@ -273,11 +310,11 @@ const HeroSettingsForm: React.FC<{
         </button>
         <button
           type="button"
-          onClick={handleApplyPhoto}
+          onClick={handleApplySettings}
           disabled={isReading}
           className="px-4 py-2 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          Apply Photo
+          Apply Settings
         </button>
       </div>
     </>
@@ -436,10 +473,13 @@ const WidgetSettingsForm: React.FC<{
 export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProps> = ({
   cardId,
   state,
+  token = null,
   heroImage,
   isCustomHeroImage,
+  climateConfig = DEFAULT_CLIMATE_CONFIG,
   onSetHeroImage,
   onResetHeroImage,
+  onSetClimateConfig,
   onUpdateWidget,
   onClose,
 }) => {
@@ -449,31 +489,15 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
   const isHero = cardId === 'hero';
   const visible = Boolean(cardId && (isHero || widget));
 
-  useEffect(() => {
-    if (!visible) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, visible]);
-
   if (!visible || !cardId) return null;
 
-  const heading = isHero ? 'Home Climate' : widget?.title || 'Widget';
+  const heading = isHero ? climateConfig.name || 'Home Climate' : widget?.title || 'Widget';
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${heading} settings`}
-      onClick={onClose}
-    >
+    <ModalDialog open={visible} onClose={onClose} ariaLabel={`${heading} settings`}>
       <div
         data-no-drag
         className="bg-surface rounded-[24px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] flex flex-col overflow-hidden border border-border"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-5 pt-5 pb-3.5 border-b border-border shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -485,7 +509,7 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
                 {heading}
               </h2>
               <p className="text-[11px] text-ink-muted truncate">
-                {isHero ? 'Background photo' : 'Widget settings'}
+                {isHero ? 'Climate binding & background' : 'Widget settings'}
               </p>
             </div>
           </div>
@@ -501,10 +525,14 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
 
         {isHero ? (
           <HeroSettingsForm
+            state={state}
+            token={token}
             heroImage={heroImage}
             isCustomHeroImage={isCustomHeroImage}
+            climateConfig={climateConfig}
             onSetHeroImage={onSetHeroImage}
             onResetHeroImage={onResetHeroImage}
+            onSetClimateConfig={onSetClimateConfig}
             onClose={onClose}
           />
         ) : widget ? (
@@ -516,6 +544,6 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
           />
         ) : null}
       </div>
-    </div>
+    </ModalDialog>
   );
 };

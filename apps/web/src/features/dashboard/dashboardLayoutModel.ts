@@ -50,11 +50,30 @@ export interface DashboardLayoutItem {
 export type DashboardLayout = DashboardLayoutItem[];
 export type DashboardLayouts = Record<DashboardBreakpoint, DashboardLayout>;
 
+export type ClimateSourceKind = 'none' | 'native' | 'ir';
+
+export interface ClimateCardConfig {
+  name: string;
+  sourceKind: ClimateSourceKind;
+  coreId?: string;
+  deviceId?: string;
+  remoteId?: string;
+  remoteName?: string;
+  sensorCoreId?: string;
+  sensorDeviceId?: string;
+}
+
+export const DEFAULT_CLIMATE_CONFIG: ClimateCardConfig = {
+  name: 'Home Climate',
+  sourceKind: 'none',
+};
+
 export interface DashboardPreferences {
   version: 2;
   visibleCards: DashboardCardId[];
   layouts: DashboardLayouts;
   heroImage: string;
+  climateConfig?: ClimateCardConfig;
 }
 
 export interface DashboardCardMeta {
@@ -185,6 +204,7 @@ export function createDefaultPreferences(): DashboardPreferences {
     visibleCards: [...DEFAULT_VISIBLE_CARDS],
     layouts: createDefaultLayouts(),
     heroImage: DEFAULT_HERO_IMAGE,
+    climateConfig: { ...DEFAULT_CLIMATE_CONFIG },
   };
 }
 
@@ -194,6 +214,7 @@ export function clonePreferences(preferences: DashboardPreferences): DashboardPr
     visibleCards: [...preferences.visibleCards],
     layouts: cloneLayouts(preferences.layouts),
     heroImage: preferences.heroImage,
+    climateConfig: normalizeClimateConfig(preferences.climateConfig),
   };
 }
 
@@ -488,6 +509,38 @@ export function isAllowedHeroImageUrl(raw: string): boolean {
   }
 }
 
+function cleanOptionalString(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+export function normalizeClimateConfig(raw: unknown): ClimateCardConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_CLIMATE_CONFIG };
+  const c = raw as Partial<ClimateCardConfig>;
+  const name =
+    typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 64) : 'Home Climate';
+  const sourceKind: ClimateSourceKind =
+    c.sourceKind === 'native' || c.sourceKind === 'ir' ? c.sourceKind : 'none';
+  const coreId = cleanOptionalString(c.coreId);
+  const deviceId = cleanOptionalString(c.deviceId);
+  const remoteId = sourceKind === 'ir' ? cleanOptionalString(c.remoteId) : undefined;
+  const remoteName = sourceKind === 'ir' ? cleanOptionalString(c.remoteName) : undefined;
+  const sensorCoreId = cleanOptionalString(c.sensorCoreId);
+  const sensorDeviceId = cleanOptionalString(c.sensorDeviceId);
+
+  return {
+    name,
+    sourceKind,
+    ...(sourceKind !== 'none' && coreId ? { coreId } : {}),
+    ...(sourceKind !== 'none' && deviceId ? { deviceId } : {}),
+    ...(remoteId ? { remoteId } : {}),
+    ...(remoteName ? { remoteName } : {}),
+    ...(sensorDeviceId && sensorCoreId ? { sensorCoreId } : {}),
+    ...(sensorDeviceId ? { sensorDeviceId } : {}),
+  };
+}
+
 export function normalizePreferences(raw: unknown): DashboardPreferences {
   const defaults = createDefaultPreferences();
   if (!raw || typeof raw !== 'object') return defaults;
@@ -510,7 +563,8 @@ export function normalizePreferences(raw: unknown): DashboardPreferences {
     typeof candidate.heroImage === 'string' && isAllowedHeroImageUrl(candidate.heroImage)
       ? candidate.heroImage
       : DEFAULT_HERO_IMAGE;
-  return { version: 2, visibleCards, layouts, heroImage };
+  const climateConfig = normalizeClimateConfig(candidate.climateConfig);
+  return { version: 2, visibleCards, layouts, heroImage, climateConfig };
 }
 
 export function reorderItem(

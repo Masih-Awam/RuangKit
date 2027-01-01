@@ -5,8 +5,7 @@ import {
   Droplets,
   Gauge,
   Lightbulb,
-  Minus,
-  Plus,
+  SlidersHorizontal,
   Sparkles,
   Thermometer,
   TrendingUp,
@@ -16,7 +15,12 @@ import {
 import type { AppState } from '@ruangkit/contracts';
 import type { NavTab } from '../../shared/navigation.ts';
 import type { buildDashboardModel } from './model.ts';
-import { DEFAULT_HERO_IMAGE, type DashboardCardId } from './dashboardLayoutModel.ts';
+import {
+  DEFAULT_CLIMATE_CONFIG,
+  DEFAULT_HERO_IMAGE,
+  type ClimateCardConfig,
+  type DashboardCardId,
+} from './dashboardLayoutModel.ts';
 
 export interface DashboardCardProps {
   cardId: DashboardCardId;
@@ -27,6 +31,8 @@ export interface DashboardCardProps {
   onAdjustThermostat: (delta: number) => void;
   onNavigate: (tab: NavTab) => void;
   heroImage: string;
+  climateConfig?: ClimateCardConfig;
+  onConfigureClimate?: () => void;
 }
 
 const disabledButtonClass = 'disabled:opacity-40 disabled:cursor-default';
@@ -35,12 +41,38 @@ const HeroCard: React.FC<DashboardCardProps> = ({
   state,
   model: m,
   interactive,
-  onToggleThermostat,
-  onAdjustThermostat,
   heroImage,
+  climateConfig = DEFAULT_CLIMATE_CONFIG,
+  onConfigureClimate,
 }) => {
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
   const resolvedHeroSrc = failedSrc === heroImage ? DEFAULT_HERO_IMAGE : heroImage;
+  const cardTitle = climateConfig.name || 'Home Climate';
+
+  const boundCore = climateConfig.coreId
+    ? state.cores.find((c) => c.id === climateConfig.coreId)
+    : undefined;
+  const boundDevice =
+    climateConfig.sourceKind !== 'none' && climateConfig.deviceId
+      ? state.devices.find(
+          (d) =>
+            d.id === climateConfig.deviceId &&
+            (!climateConfig.coreId || d.coreId === climateConfig.coreId)
+        )
+      : undefined;
+  const boundSensor = climateConfig.sensorDeviceId
+    ? state.devices.find(
+        (d) =>
+          d.id === climateConfig.sensorDeviceId &&
+          (!climateConfig.sensorCoreId || d.coreId === climateConfig.sensorCoreId)
+      )
+    : undefined;
+  const sensorTemp = boundSensor?.metrics?.temperature;
+  const hasSensorTemp = typeof sensorTemp === 'number' && Number.isFinite(sensorTemp);
+  const isUnbound = climateConfig.sourceKind === 'none';
+  const isMissingSource =
+    !isUnbound &&
+    (!boundDevice || (climateConfig.sourceKind === 'ir' && !climateConfig.remoteId));
 
   return (
   <section
@@ -65,30 +97,32 @@ const HeroCard: React.FC<DashboardCardProps> = ({
       className="absolute inset-0 bg-gradient-to-t from-black/25 via-black/5 to-black/10 pointer-events-none"
     />
 
-    <div className="relative z-10 w-full max-w-[270px] rounded-[24px] bg-surface/88 backdrop-blur-md p-4 shadow-modal border border-surface/60 dark:border-ink/10">
-      <div className="flex items-center justify-between gap-2 mb-1">
+    <div className="relative z-10 w-full max-w-[290px] rounded-[24px] bg-surface/90 backdrop-blur-md p-4 shadow-modal border border-surface/60 dark:border-ink/10 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="w-7 h-7 rounded-full bg-secondary text-accent flex items-center justify-center shrink-0">
             <Sparkles className="w-3.5 h-3.5" />
           </span>
           <span className="text-sm font-semibold text-ink truncate">
-            Home Climate
+            {cardTitle}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={onToggleThermostat}
-          disabled={!interactive}
-          aria-label="Toggle climate power"
-          title={state.thermostat.isOn ? 'Turn climate off' : 'Turn climate on'}
-          className={`w-7 h-7 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shadow-xs shrink-0 transition-colors ${disabledButtonClass}`}
-        >
-          <ArrowUpRight className="w-3.5 h-3.5" />
-        </button>
+        {onConfigureClimate && (
+          <button
+            type="button"
+            onClick={onConfigureClimate}
+            disabled={!interactive}
+            aria-label="Configure Climate"
+            title="Configure Climate binding"
+            className={`w-7 h-7 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shadow-xs shrink-0 transition-colors ${disabledButtonClass}`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
-      <div className="relative w-40 h-34 mx-auto flex items-center justify-center">
-        <svg className="w-40 h-40 -rotate-[220deg]" viewBox="0 0 160 160" aria-hidden="true">
+      <div className="relative w-36 h-30 mx-auto flex items-center justify-center">
+        <svg className="w-36 h-36 -rotate-[220deg]" viewBox="0 0 160 160" aria-hidden="true">
           <circle
             cx="80"
             cy="80"
@@ -100,60 +134,85 @@ const HeroCard: React.FC<DashboardCardProps> = ({
             strokeLinecap="round"
             strokeDasharray={`${m.arcLength} ${m.circumference}`}
           />
-          <circle
-            cx="80"
-            cy="80"
-            r={m.radius}
-            fill="none"
-            className={state.thermostat.isOn ? 'stroke-accent' : 'stroke-ink-subtle'}
-            strokeWidth="11"
-            strokeLinecap="round"
-            strokeDasharray={`${m.arcLength} ${m.circumference}`}
-            strokeDashoffset={m.dashOffset}
-          />
+          {!isUnbound && !isMissingSource && (
+            <circle
+              cx="80"
+              cy="80"
+              r={m.radius}
+              fill="none"
+              className={boundDevice?.online ? 'stroke-accent' : 'stroke-ink-subtle'}
+              strokeWidth="11"
+              strokeLinecap="round"
+              strokeDasharray={`${m.arcLength} ${m.circumference}`}
+              strokeDashoffset={m.arcLength}
+            />
+          )}
         </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center pt-2">
-          <span className="text-[28px] leading-none font-bold text-ink tabular-nums">
-            {state.thermostat.targetTemp}°C
+        <div className="absolute inset-0 flex flex-col items-center justify-center pt-2 text-center px-2">
+          <span className="text-[26px] leading-none font-bold text-ink tabular-nums">
+            {hasSensorTemp ? `${sensorTemp}°C` : '--°C'}
           </span>
-          <span className="text-[11px] font-medium text-ink-muted mt-1 tabular-nums">
-            {state.thermostat.isOn ? `Optimal · Now ${m.liveTemp}°C` : 'Climate Paused'}
+          <span className="text-[11px] font-medium text-ink-muted mt-1 truncate max-w-full">
+            {isUnbound
+              ? 'Unconfigured'
+              : isMissingSource
+                ? 'Source unavailable'
+                : hasSensorTemp
+                  ? `Room · ${boundSensor?.name}`
+                  : 'No room sensor'}
           </span>
         </div>
       </div>
 
-      <div className="flex items-center justify-center gap-2.5 mt-1">
-        <button
-          type="button"
-          onClick={() => onAdjustThermostat(-1)}
-          disabled={!interactive}
-          aria-label="Decrease target temperature"
-          className={`w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center transition-colors ${disabledButtonClass}`}
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={onToggleThermostat}
-          disabled={!interactive}
-          aria-label={state.thermostat.isOn ? 'Pause climate' : 'Resume climate'}
-          className={`px-3.5 h-8 rounded-full text-[11px] font-semibold transition-colors ${disabledButtonClass} ${
-            state.thermostat.isOn
-              ? 'bg-success-bg text-success'
-              : 'bg-secondary text-ink-muted'
-          }`}
-        >
-          {state.thermostat.isOn ? state.thermostat.mode : 'Off'}
-        </button>
-        <button
-          type="button"
-          onClick={() => onAdjustThermostat(1)}
-          disabled={!interactive}
-          aria-label="Increase target temperature"
-          className={`w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center transition-colors ${disabledButtonClass}`}
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
+      <div className="text-center space-y-2">
+        {isUnbound ? (
+          <>
+            <p className="text-[11px] text-ink-muted">
+              Bind a Native climate device or Local IR blaster in settings.
+            </p>
+            {onConfigureClimate && (
+              <button
+                type="button"
+                onClick={onConfigureClimate}
+                disabled={!interactive}
+                className={`px-3.5 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold transition-colors ${disabledButtonClass}`}
+              >
+                Configure Climate
+              </button>
+            )}
+          </>
+        ) : isMissingSource ? (
+          <>
+            <p className="text-[11px] text-warning font-medium">
+              Bound device or IR remote is missing.
+            </p>
+            {onConfigureClimate && (
+              <button
+                type="button"
+                onClick={onConfigureClimate}
+                disabled={!interactive}
+                className={`px-3.5 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold transition-colors ${disabledButtonClass}`}
+              >
+                Rebind Climate
+              </button>
+            )}
+          </>
+        ) : (
+          <div className="rounded-2xl bg-surface-subtle px-3 py-2 text-[11px] text-ink-muted space-y-0.5">
+            <div className="font-semibold text-ink truncate">
+              {boundCore ? `${boundCore.name} · ` : ''}
+              {boundDevice?.name}
+              {climateConfig.sourceKind === 'ir' && climateConfig.remoteName
+                ? ` (${climateConfig.remoteName})`
+                : ''}
+            </div>
+            <div>
+              {climateConfig.sourceKind === 'ir'
+                ? `IR Blaster ${boundDevice?.online ? 'Online' : 'Offline'} · Awaiting AC mapping`
+                : `${boundDevice?.online ? 'Online' : 'Offline'} · Controls pending mapping`}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   </section>

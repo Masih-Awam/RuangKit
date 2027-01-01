@@ -29,6 +29,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   selectedRoomId,
   customizeMode,
   layout,
+  token = null,
+  onConfigureClimate,
   onUpdateWidget,
   onRemoveWidget,
   onToggleDevice,
@@ -50,6 +52,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   }, [editing, layout.visibleCards, selectedRoomId, state.widgets]);
   const wasCustomizeModeRef = useRef(false);
+  const pendingHeroSettingsRef = useRef(false);
   const [settingsCardId, setSettingsCardId] = useState<DashboardCardId | null>(null);
   const scopeKey = `${layout.scope.accountId}\u0000${layout.scope.homeId}`;
   const previousScopeKeyRef = useRef(scopeKey);
@@ -65,7 +68,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const wasEditing = wasCustomizeModeRef.current;
     wasCustomizeModeRef.current = customizeMode;
     if (customizeMode && !wasEditing) {
-      setSettingsCardId(null);
+      setSettingsCardId(pendingHeroSettingsRef.current ? 'hero' : null);
+      pendingHeroSettingsRef.current = false;
       layout.beginEdit();
     } else if (!customizeMode && wasEditing) {
       setSettingsCardId(null);
@@ -111,6 +115,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       onAdjustThermostat,
       onNavigate,
       heroImage: layout.heroImage,
+      climateConfig: layout.climateConfig,
+      onConfigureClimate: () => {
+        if (!editing && onConfigureClimate) {
+          pendingHeroSettingsRef.current = true;
+          onConfigureClimate();
+        } else {
+          setSettingsCardId('hero');
+        }
+      },
     });
   };
 
@@ -206,10 +219,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <DashboardCardSettingsModal
               cardId={settingsCardId}
               state={state}
+              token={token}
               heroImage={layout.heroImage}
               isCustomHeroImage={layout.isCustomHeroImage}
+              climateConfig={layout.climateConfig}
               onSetHeroImage={layout.setHeroImage}
               onResetHeroImage={layout.resetHeroImage}
+              onSetClimateConfig={layout.setClimateConfig}
               onUpdateWidget={onUpdateWidget}
               onClose={() => setSettingsCardId(null)}
             />

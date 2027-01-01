@@ -7,6 +7,8 @@ export interface DashboardViewProps {
   selectedRoomId: string | 'all';
   customizeMode: boolean;
   layout: DashboardLayoutController;
+  token?: string | null;
+  onConfigureClimate?: () => void;
   onUpdateWidget?: (
     widgetId: string,
     patch: Partial<Omit<DashboardWidget, 'id' | 'mcuId' | 'virtualPin' | 'type'>>

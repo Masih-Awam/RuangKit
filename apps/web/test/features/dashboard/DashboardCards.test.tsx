@@ -59,14 +59,15 @@ describe('DashboardCards', () => {
     }
   });
 
-  it('keeps card controls interactive only in view mode', () => {
-    const interactive = renderCard('hero');
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle climate power' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Decrease target temperature' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Increase target temperature' }));
-    expect(interactive.props.onToggleThermostat).toHaveBeenCalledTimes(1);
-    expect(interactive.props.onAdjustThermostat).toHaveBeenCalledWith(-1);
-    expect(interactive.props.onAdjustThermostat).toHaveBeenCalledWith(1);
+  it('keeps card controls interactive only in view mode and shows truthful unbound/bound climate states', () => {
+    const onConfigureClimate = vi.fn();
+    const interactive = renderCard('hero', { onConfigureClimate });
+    expect(screen.getByText('--°C')).toBeInTheDocument();
+    expect(screen.getByText('Unconfigured')).toBeInTheDocument();
+    expect(screen.queryByText('24°C')).toBeNull();
+    expect(screen.queryByText('Climate Paused')).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Configure Climate' })[0]);
+    expect(onConfigureClimate).toHaveBeenCalled();
     interactive.unmount();
 
     const metric = renderCard('indoor_climate');
@@ -75,10 +76,63 @@ describe('DashboardCards', () => {
     expect(metric.props.onNavigate).toHaveBeenCalledWith('hardware');
     metric.unmount();
 
-    const editHero = renderCard('hero', { interactive: false });
-    expect(screen.getByRole('button', { name: 'Toggle climate power' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Decrease target temperature' })).toBeDisabled();
+    const editHero = renderCard('hero', { interactive: false, onConfigureClimate });
+    expect(screen.getAllByRole('button', { name: 'Configure Climate' })[0]).toBeDisabled();
     editHero.unmount();
+
+    // Bound IR blaster + independent room sensor renders measured room temp and bound source
+    const boundState = createMockAppState({
+      cores: [{ ...createMockAppState().cores[0], id: 'core-1', name: 'Home', status: 'connected' }],
+      devices: [
+        {
+          id: 'dev-ir-1',
+          name: 'IR AC Rumah',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_local',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T20:00:00Z',
+          tuyaDeviceId: 'ty-ir-1',
+          tuyaMode: 'local',
+          tuyaIrProfile: 'wifi_system_dp201_202_v1',
+          coreId: 'core-1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+        },
+        {
+          id: 'dev-sensor-1',
+          name: 'Living Sensor',
+          roomId: 'room-1',
+          category: 'sensors',
+          protocol: 'zigbee2mqtt',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T20:00:00Z',
+          coreId: 'core-1',
+          metrics: { temperature: 26.4 },
+        },
+      ],
+    });
+    const boundView = renderCard('hero', {
+      state: boundState,
+      climateConfig: {
+        name: 'Living Room AC',
+        sourceKind: 'ir',
+        coreId: 'core-1',
+        deviceId: 'dev-ir-1',
+        remoteId: 'rem-1',
+        remoteName: 'Bedroom AC',
+        sensorCoreId: 'core-1',
+        sensorDeviceId: 'dev-sensor-1',
+      },
+    });
+    expect(screen.getByText('Living Room AC')).toBeInTheDocument();
+    expect(screen.getByText('26.4°C')).toBeInTheDocument();
+    expect(screen.getByText('Room · Living Sensor')).toBeInTheDocument();
+    expect(screen.getByText(/Home · IR AC Rumah \(Bedroom AC\)/)).toBeInTheDocument();
+    boundView.unmount();
 
     renderCard('indoor_climate', { interactive: false });
     expect(screen.getByText('Indoor Climate').closest('[role="button"]')).toBeNull();

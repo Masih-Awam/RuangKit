@@ -70,7 +70,7 @@ describe('DashboardCardSettingsModal', () => {
       target: { value: '/assets/room.jpg' },
     });
     fireEvent.submit(screen.getByLabelText('Custom hero image URL').closest('form')!);
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Photo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Settings' }));
     expect(onSetHeroImage).toHaveBeenCalledWith('/assets/room.jpg');
     expect(onResetHeroImage).not.toHaveBeenCalled();
     first.unmount();
@@ -83,8 +83,54 @@ describe('DashboardCardSettingsModal', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Reset Photo' }));
     expect(screen.getByAltText('Hero photo preview')).toHaveAttribute('src', DEFAULT_HERO_IMAGE);
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Photo' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Settings' }));
     expect(onResetHeroImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates climate binding and persists optional room sensor selection', () => {
+    const onSetClimateConfig = vi.fn();
+    const customState = createMockAppState({
+      cores: [{ ...state.cores[0], id: 'core-1', name: 'Home Core', status: 'connected' }],
+      devices: [
+        {
+          id: 'dev-sensor',
+          coreId: 'core-1',
+          roomId: 'room-1',
+          name: 'Bedroom Temp',
+          category: 'sensors',
+          protocol: 'zigbee2mqtt',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T20:00:00Z',
+          metrics: { temperature: 25.4 },
+        },
+      ],
+    });
+    renderModal({
+      state: customState,
+      onSetClimateConfig,
+    });
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Climate control source' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Native Climate Device' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Settings' }));
+    expect(
+      screen.getByText('Select a native climate device or choose Unbound.')
+    ).toBeInTheDocument();
+    expect(onSetClimateConfig).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Climate control source' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Unbound (no device)' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Temperature sensor' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Home Core · Bedroom Temp (°C)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Settings' }));
+    expect(onSetClimateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceKind: 'none',
+        sensorDeviceId: 'dev-sensor',
+      })
+    );
   });
 
   it('validates uploaded hero images and keeps the previous preview on decode failure', () => {
@@ -173,7 +219,7 @@ describe('DashboardCardSettingsModal', () => {
 
     fireEvent.change(input, { target: { files: [makeFile('first.png')] } });
     expect(screen.getByRole('status')).toHaveTextContent('Reading the selected image');
-    expect(screen.getByRole('button', { name: 'Apply Photo' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Apply Settings' })).toBeDisabled();
 
     fireEvent.change(input, { target: { files: [makeFile('second.png')] } });
     expect(pending).toHaveLength(2);
@@ -183,7 +229,7 @@ describe('DashboardCardSettingsModal', () => {
 
     pending[1].result = 'data:image/png;base64,SECOND';
     act(() => pending[1].onload?.());
-    expect(screen.getByRole('button', { name: 'Apply Photo' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Apply Settings' })).toBeEnabled();
     expect(screen.getByAltText('Hero photo preview')).toHaveAttribute(
       'src',
       'data:image/png;base64,SECOND'
