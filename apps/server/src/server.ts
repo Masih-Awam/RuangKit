@@ -326,40 +326,66 @@ export async function startServer() {
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    const deadlineAt = Date.now() + 4000;
+    let exited = false;
+    const exitOnce = (code: number) => {
+      if (exited) return;
+      exited = true;
+      clearTimeout(deadlineTimer);
+      process.exit(code);
+    };
+    const deadlineTimer = setTimeout(() => {
+      console.error('Graceful shutdown deadline exceeded; forcing exit.');
+      exitOnce(1);
+    }, 4000);
+    deadlineTimer.unref?.();
+
     historyRepo?.shutdown();
     workspaceUseCases?.stopScheduler();
     cloudMqttClient?.close();
     webSocketGateway?.close();
     coreRegistry?.closeAll();
-    let finished = false;
-    let safetyTimer: ReturnType<typeof setTimeout> | undefined;
-    const finish = async () => {
-      if (finished) return;
-      finished = true;
-      if (safetyTimer) clearTimeout(safetyTimer);
+
+    let drainStarted = false;
+    const drainAndExit = async () => {
+      if (drainStarted) return;
+      drainStarted = true;
+      let clean = true;
+      const remaining = () => Math.max(1, deadlineAt - Date.now());
       try {
         if (historyRepo) {
-          await Promise.race([
-            historyRepo.flushCompletedHours().catch(() => {}),
-            new Promise<void>((resolve) => {
-              const t = setTimeout(resolve, 1500);
-              t.unref?.();
+          const flushLimit = Math.min(1500, remaining());
+          let flushTimer: ReturnType<typeof setTimeout> | undefined;
+          const flushed = await Promise.race([
+            historyRepo.flushCompletedHours().then(() => true).catch(() => false),
+            new Promise<boolean>((resolve) => {
+              flushTimer = setTimeout(() => resolve(false), flushLimit);
+              flushTimer.unref?.();
             }),
           ]);
+          if (flushTimer) clearTimeout(flushTimer);
+          if (!flushed) clean = false;
         }
+        let dbTimer: ReturnType<typeof setTimeout> | undefined;
+        const dbClosed = await Promise.race([
+          db.close().then(() => true).catch((err) => {
+            console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
+            return false;
+          }),
+          new Promise<boolean>((resolve) => {
+            dbTimer = setTimeout(() => resolve(false), remaining());
+            dbTimer.unref?.();
+          }),
+        ]);
+        if (dbTimer) clearTimeout(dbTimer);
+        if (!dbClosed) clean = false;
       } finally {
-        try {
-          await db.close();
-        } catch (err) {
-          console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
-        }
-        process.exit(0);
+        exitOnce(clean ? 0 : 1);
       }
     };
-    safetyTimer = setTimeout(finish, 4000);
-    safetyTimer.unref?.();
+
     httpServer.close(() => {
-      void finish();
+      void drainAndExit();
     });
     httpServer.closeAllConnections?.();
   };

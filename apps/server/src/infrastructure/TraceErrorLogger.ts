@@ -13,6 +13,7 @@ export interface ServerTraceRecord {
 }
 
 const MAX_TRACES = 500;
+const MAX_PENDING_TRACE_WRITES = 32;
 const MAX_MESSAGE_CHARS = 1000;
 const MAX_STACK_CHARS = 4000;
 
@@ -30,6 +31,7 @@ export class TraceErrorLogger {
   private readonly db?: PostgresDatabase;
   private readonly ring: ServerTraceRecord[] = [];
   private persistingErrorLogged = false;
+  private pendingWrites = 0;
 
   constructor(db?: PostgresDatabase) {
     this.db = db;
@@ -59,7 +61,8 @@ export class TraceErrorLogger {
       this.ring.length = MAX_TRACES;
     }
 
-    if (this.db) {
+    if (this.db && this.pendingWrites < MAX_PENDING_TRACE_WRITES) {
+      this.pendingWrites += 1;
       void this.db
         .query(
           `INSERT INTO trace_errors (trace_id, traceparent, source, location, status, error_message, stack, created_at)
@@ -92,6 +95,9 @@ export class TraceErrorLogger {
               sanitizeDiagnosticText(dbErr instanceof Error ? dbErr.message : String(dbErr), 300)
             );
           }
+        })
+        .finally(() => {
+          this.pendingWrites = Math.max(0, this.pendingWrites - 1);
         });
     }
 

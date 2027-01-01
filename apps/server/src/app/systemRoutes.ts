@@ -23,28 +23,38 @@ export function registerSystemRoutes(
     });
   });
 
+  let readyProbeInFlight: Promise<boolean> | null = null;
+  const runCoalescedDbCheck = (check: () => Promise<boolean>): Promise<boolean> => {
+    if (readyProbeInFlight) return readyProbeInFlight;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    readyProbeInFlight = Promise.race([
+      check().catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 2000);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+      readyProbeInFlight = null;
+    });
+    return readyProbeInFlight;
+  };
+
   app.get('/api/ready', async (_req, res) => {
-    const shuttingDown = deps.isShuttingDown?.() ?? false;
+    const shuttingDownBefore = deps.isShuttingDown?.() ?? false;
     const signingReady = deps.isSigningReady?.() ?? true;
-    let dbReady = true;
-    if (!shuttingDown && deps.checkDatabaseReady) {
-      dbReady = await Promise.race([
-        deps.checkDatabaseReady().catch(() => false),
-        new Promise<boolean>((resolve) => {
-          const t = setTimeout(() => resolve(false), 2000);
-          t.unref?.();
-        }),
-      ]);
-    } else if (shuttingDown) {
-      dbReady = false;
-    }
+    const dbReady =
+      !shuttingDownBefore && deps.checkDatabaseReady
+        ? await runCoalescedDbCheck(deps.checkDatabaseReady)
+        : !shuttingDownBefore;
+    const shuttingDown = deps.isShuttingDown?.() ?? false;
 
     const ready = !shuttingDown && signingReady && dbReady;
     res.status(ready ? 200 : 503).json({
       status: ready ? 'ready' : 'not_ready',
       timestamp: nowIso(),
       checks: {
-        database: dbReady ? 'ok' : 'unavailable',
+        database: shuttingDown ? 'unavailable' : dbReady ? 'ok' : 'unavailable',
         signing: signingReady ? 'ok' : 'unavailable',
         ...(shuttingDown ? { shuttingDown: true } : {}),
       },
