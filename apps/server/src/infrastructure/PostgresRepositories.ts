@@ -437,7 +437,7 @@ export class PostgresCoreRepository implements ICoreRepository {
       id: r.id,
       coreId: r.core_id,
       level: r.level,
-      module: 'core',
+      module: 'system' as CoreLogEntry['module'],
       message: r.message,
       timestamp: r.timestamp.toISOString(),
     }));

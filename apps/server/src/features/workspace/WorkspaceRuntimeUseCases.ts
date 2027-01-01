@@ -362,7 +362,7 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, coreId)) continue;
       this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => await this.syncCoreMirrors(state, userId),
+        async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
       );
     }
@@ -374,7 +374,7 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, coreId)) continue;
       await this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => await this.syncCoreMirrors({
+        async (state) => await this.syncCoreMirrors({
           ...state,
           coreLogs: [tagged, ...state.coreLogs].slice(0, 160),
         }, userId),
@@ -452,7 +452,7 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, coreId)) continue;
       this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => await this.syncCoreMirrors({
+        async (state) => await this.syncCoreMirrors({
           ...state,
           devices: state.devices.map((d) =>
             d.tuyaDeviceId === deviceId &&
@@ -473,7 +473,7 @@ export class WorkspaceRuntimeUseCases {
       if (!this.ownsCore(userId, coreId)) continue;
       this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => await this.syncCoreMirrors(state, userId),
+        async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
       );
     }
@@ -486,7 +486,7 @@ export class WorkspaceRuntimeUseCases {
       if (userId !== ownerId) continue;
       this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => await this.syncCoreMirrors(state, userId),
+        async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
       );
     }

@@ -128,13 +128,13 @@ export async function syncWorkspaceCore(
   return applyCoreSnapshotToState(state, await client.syncState(traceparent), traceparent, client.id);
 }
 
-export function clearWorkspaceCoreLogs(
+export async function clearWorkspaceCoreLogs(
   state: AppState,
   userId: string,
   rawCoreId: unknown,
   registry: ICoreRegistry,
   ownsCore: (userId: string, coreId: string) => boolean,
-): AppState {
+): Promise<AppState> {
   const target = typeof rawCoreId === 'string' && rawCoreId ? rawCoreId : undefined;
   if (target && !ownsCore(userId, target)) throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
   if (target) await registry.clearAllCachedLogs(target);
