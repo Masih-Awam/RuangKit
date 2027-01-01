@@ -214,8 +214,8 @@ export class WebSocketGateway implements IRealtimeHub {
       }
 
       if (frame.type === 'state:sync') {
-        const state = await this.workspaceUseCases.reconcilePendingTuyaCommands(session.userId, undefined, traceparent)
-          .catch(() => null) ?? this.workspaceUseCases.getOrCreateWorkspace(session.userId);
+        const state = (await this.workspaceUseCases.reconcilePendingTuyaCommands(session.userId, undefined, traceparent)
+          .catch(() => null)) ?? (await this.workspaceUseCases.getOrCreateWorkspace(session.userId));
         this.sendFrame(ws, {
           type: 'state:snapshot',
           timestamp: nowIso(),

@@ -94,7 +94,7 @@ export class WorkspaceUseCases {
     this.runtime.shutdownAutomationRuntime();
   }
 
-  getOrCreateWorkspace(userId: string): AppState {
+  getOrCreateWorkspace(userId: string): Promise<AppState> {
     return this.runtime.getOrCreateWorkspace(userId);
   }
 
@@ -199,7 +199,7 @@ export class WorkspaceUseCases {
     data: Record<string, unknown>,
     traceparent: string
   ): Promise<AppState> {
-    let state = this.runtime.getOrCreateWorkspace(userId);
+    let state = await this.runtime.getOrCreateWorkspace(userId);
     const user = this.runtime.userRepo.findById(userId);
     const adminOnlyActions = new Set<string>([
       'core:select', 'core:add', 'core:configure', 'core:remove', 'core:sync', 'core:logs:clear',
@@ -555,7 +555,7 @@ export class WorkspaceUseCases {
     }
 
     state = this.runtime.syncCoreMirrors(state, userId);
-    this.runtime.workspaceRepo.set(userId, state);
+    await this.runtime.workspaceRepo.set(userId, state);
     this.runtime.hub?.broadcastWorkspaceState(userId, state, traceparent);
     return state;
   }
