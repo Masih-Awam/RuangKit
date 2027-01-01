@@ -149,4 +149,101 @@ describe('src/features/profile/ProfileSettingsView', () => {
     fireEvent.click(screen.getByRole('button', { name: /Reset Workspace/i }));
     expect(onResetWorkspace).toHaveBeenCalledTimes(1);
   });
+
+  it('fails closed on workspace switch: clears stale state/tokens, hides owner actions until verified, and ignores stale responses', async () => {
+    let resolveWsA!: (res: Response) => void;
+    let resolveWsB!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/workspaces/ws-a/members')) {
+          return new Promise<Response>((res) => { resolveWsA = res; });
+        }
+        return new Promise<Response>((res) => { resolveWsB = res; });
+      })
+    );
+
+    const workspaces = [
+      { id: 'ws-a', name: 'Workspace A', role: 'owner' as const, ownerUserId: 'u1' },
+      { id: 'ws-b', name: 'Workspace B', role: 'collaborator' as const, ownerUserId: 'u2' },
+    ];
+
+    const { rerender } = render(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-a"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // Before ws-a resolves, owner actions must NOT be exposed
+    expect(screen.queryByText('Danger Zone')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Invite$/i })).toBeNull();
+
+    // Switch to ws-b before ws-a resolves
+    rerender(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-b"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // Resolve stale ws-a response as owner — must be ignored!
+    resolveWsA(
+      new Response(
+        JSON.stringify({
+          role: 'owner',
+          members: [{ userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+          invitations: [],
+        }),
+        { status: 200 }
+      )
+    );
+    await Promise.resolve();
+    expect(screen.queryByText('Danger Zone')).toBeNull();
+    expect(screen.queryByText('Alice')).toBeNull();
+
+    // Resolve ws-b as collaborator — shows Leave Workspace, never Danger Zone
+    resolveWsB(
+      new Response(
+        JSON.stringify({
+          role: 'collaborator',
+          members: [{ userId: 'u2', name: 'Bob', email: 'b@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+          invitations: [],
+        }),
+        { status: 200 }
+      )
+    );
+    expect(await screen.findByText('Bob')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Leave Workspace/i })).toBeInTheDocument();
+    expect(screen.queryByText('Danger Zone')).toBeNull();
+  });
 });

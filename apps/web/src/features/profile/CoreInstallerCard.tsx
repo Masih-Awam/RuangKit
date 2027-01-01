@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, RefreshCw, Terminal } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, Download, RefreshCw, Terminal } from 'lucide-react';
 import { getSafeDownloadUrl } from '../../shared/utils/secureUrls.ts';
 import { Skeleton } from '../../shared/ui/Skeleton.tsx';
 
@@ -47,8 +47,6 @@ function detectInitialOS(): TargetOS {
 function formatSizeMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-
-const OFFICIAL_CORE_RELEASE_URL = 'https://github.com/Masih-Awam/RuangKit/releases/tag/v1.3.0-rc.1';
 
 export const CoreInstallerCard: React.FC<{ defaultExpanded?: boolean }> = ({ defaultExpanded = true }) => {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -159,7 +157,7 @@ export const CoreInstallerCard: React.FC<{ defaultExpanded?: boolean }> = ({ def
               )}
             </div>
             <p className="text-xs text-ink-muted truncate">
-              {manifest ? `v${manifest.version}` : 'v1.3.0'} · Official release &amp; script setup
+              {manifest ? `v${manifest.version}` : 'Loading version…'} · Auto-generates Auth Token · Opens TUI
             </p>
           </div>
         </button>
@@ -316,15 +314,9 @@ export const CoreInstallerCard: React.FC<{ defaultExpanded?: boolean }> = ({ def
           <span className="text-ink-muted"> · Z2M, Mosquitto, Service</span>
         </div>
         <div className="min-w-0 truncate">
-          <a
-            href={OFFICIAL_CORE_RELEASE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-semibold text-accent hover:underline"
-          >
-            <ExternalLink className="w-3 h-3 shrink-0" />
-            <span>Official Release (v1.3.0-rc.1)</span>
-          </a>
+          <span className="font-semibold text-ink">Reveal Token</span>
+          <span className="text-ink-muted"> · </span>
+          <span className="font-mono text-ink-muted">env get --reveal</span>
         </div>
       </div>
         </>

@@ -490,10 +490,9 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'group:add', { name: 'EmptyIdsGrp', deviceIds: 'not-arr' });
     await s2.uc.executeCommand('u1', 'group:delete', {});
     await s2.uc.executeCommand('u1', 'group:toggle', {});
-    await expect(s2.uc.executeCommand('u1', 'member:add', {})).rejects.toThrow();
-    await s2.uc.executeCommand('u1', 'member:add', { name: 'Admin Person', role: 'Administrator' });
-    await s2.uc.executeCommand('u1', 'member:delete', {});
-    await s2.uc.executeCommand('u1', 'profile:update', {});
+    await expect(s2.uc.executeCommand('u1', 'member:add', { name: 'Admin Person', role: 'Administrator' })).rejects.toMatchObject({ status: 410 });
+    await expect(s2.uc.executeCommand('u1', 'member:delete', {})).rejects.toMatchObject({ status: 410 });
+    await expect(s2.uc.executeCommand('u1', 'profile:update', {})).rejects.toMatchObject({ status: 410 });
     await expect(s2.uc.executeCommand('u1', 'tuya:cloud:configure', { region: 123, clientId: 'a', clientSecret: 99 })).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'tuya:local:connect', {})).rejects.toThrow();
     await s2.uc.executeCommand('u1', 'tuya:local:connect', { deviceId: 'tl-def' });
@@ -514,7 +513,6 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'device:provision', { name: 'NoRoomsDev' });
     await s2.uc.executeCommand('u1', 'tuya:local:connect', { deviceId: 'tl-noroom' });
     await s2.uc.executeCommand('u1', 'security:set', { mode: 'Disarmed' });
-    await s2.uc.executeCommand('u1', 'member:add', { name: 'NoHomeMember' });
 
     // core:remove on non-active core when devices/groups/mcus/logs exist
     const preCoreRem = await s2.uc.getOrCreateWorkspace('u1');
@@ -662,7 +660,6 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await expect(s3.uc.executeCommand('u1', 'scene:add', { name: 'NoActionsScene' })).rejects.toThrow();
     await s3.uc.executeCommand('u1', 'room:delete', { roomId: 'rm-del' });
     await s3.uc.executeCommand('u1', 'group:toggle', { groupId: 'grp-keep' });
-    await s3.uc.executeCommand('u1', 'member:add', { name: 'PlainHome' });
     await s3.uc.executeCommand('u1', 'security:set', { mode: 'Disarmed' });
     await expect(s3.uc.executeCommand('u1', 'tuya:cloud:configure', { clientId: 123, clientSecret: 'sec' })).rejects.toThrow();
     await s3.uc.executeCommand('u1', 'tuya:cloud:configure', { clientId: 'id', clientSecret: 'sec', uid: 123 });

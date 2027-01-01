@@ -478,30 +478,23 @@ export class WorkspaceUseCases {
         break;
       }
 
-      case 'member:add': {
-        state = addWorkspaceMember(state, data);
-        break;
-      }
-
+      case 'member:add':
       case 'member:delete': {
-        state = deleteWorkspaceMember(state, String(data.memberId ?? ''));
-        break;
+        throw new AppError(
+          410,
+          'Gone',
+          'Legacy household member mutations are retired. Use workspace invitations.',
+          'retired-flow'
+        );
       }
 
       case 'profile:update': {
-        const resolvedUser = await this.runtime.userRepo.findById(userId);
-        let updatedProfile: { name: string; email: string } | undefined;
-        state = updateWorkspaceProfile(state, data as Partial<AppState['profile']>, (profile) => {
-          updatedProfile = profile;
-        });
-        if (resolvedUser && updatedProfile) {
-          await this.runtime.userRepo.save({
-            ...resolvedUser,
-            name: updatedProfile.name,
-            email: updatedProfile.email,
-          });
-        }
-        break;
+        throw new AppError(
+          410,
+          'Gone',
+          'Local profile editing is retired. Manage your identity in Masih Awam Nexus.',
+          'retired-flow'
+        );
       }
 
       case 'notifications:read-all': {

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Check, Copy, MailPlus, RefreshCw, RotateCcw, Shield, Trash2, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Check, Copy, MailPlus, RefreshCw, RotateCcw, Shield, Trash2, UserPlus, Users } from 'lucide-react';
 import type {
   WorkspaceAccessRole,
   WorkspaceInvitationInfo,
@@ -38,27 +38,52 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
 }) => {
   const [members, setMembers] = useState<WorkspaceMemberInfo[]>([]);
   const [invitations, setInvitations] = useState<WorkspaceInvitationInfo[]>([]);
-  const [role, setRole] = useState<WorkspaceAccessRole>('owner');
+  const [role, setRole] = useState<WorkspaceAccessRole | null>(null);
+  const [loadingMembers, setLoadingMembers] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState('');
   const [acceptToken, setAcceptToken] = useState('');
+  const [actionMode, setActionMode] = useState<'none' | 'invite' | 'join'>('none');
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [busy, setBusy] = useState(false);
+  const requestSeqRef = useRef(0);
 
   const loadMembers = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    setLoadingMembers(true);
+    setLoadError(null);
     try {
       const data = await fetchWorkspaceMembersRequest(token, activeWorkspaceId);
+      if (seq !== requestSeqRef.current) return;
       setMembers(data.members);
       setInvitations(data.invitations);
       setRole(data.role);
     } catch (err) {
-      onNotifyError('Workspace members', err instanceof Error ? err.message : 'Failed to load members.');
+      if (seq !== requestSeqRef.current) return;
+      setMembers([]);
+      setInvitations([]);
+      setRole(null);
+      const msg = err instanceof Error ? err.message : 'Failed to load members.';
+      setLoadError(msg);
+      onNotifyError('Workspace members', msg);
+    } finally {
+      if (seq === requestSeqRef.current) setLoadingMembers(false);
     }
   }, [token, activeWorkspaceId, onNotifyError]);
 
+  // Fail-closed reset on workspace switch: clear previous workspace state, tokens, and verified role.
   useEffect(() => {
+    setMembers([]);
+    setInvitations([]);
+    setRole(null);
+    setIssuedToken(null);
+    setInviteEmail('');
+    setAcceptToken('');
+    setActionMode('none');
+    setLoadError(null);
     void loadMembers();
-  }, [loadMembers]);
+  }, [activeWorkspaceId, loadMembers]);
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -200,97 +225,124 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
         </div>
       </div>
 
-      {/* Accept Invitation */}
-      <form onSubmit={handleAccept} className="space-y-2 pt-2 border-t border-border">
-        <div className="text-xs font-semibold text-ink">Accept Workspace Invitation</div>
-        {pendingInvitations.length > 0 && (
-          <p className="text-xs text-ink-muted">
-            You have {pendingInvitations.length} pending invitation(s) for this email. Paste the invite token shared by the workspace owner:
-          </p>
-        )}
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={acceptToken}
-            onChange={(e) => setAcceptToken(e.target.value)}
-            placeholder="Paste invitation token…"
-            className="flex-1 px-3.5 py-2 rounded-full bg-secondary border border-border text-xs text-ink"
-          />
-          <button
-            type="submit"
-            disabled={busy || !acceptToken.trim()}
-            className="px-4 py-2 rounded-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-on-primary text-xs font-semibold"
-          >
-            Join Workspace
-          </button>
-        </div>
-      </form>
-
-      {/* Owner Invitation & Collaborator Management */}
-      {role === 'owner' && (
-        <div className="space-y-3 pt-2 border-t border-border">
-          <form onSubmit={handleInvite} className="space-y-2">
-            <label htmlFor="invite-email" className="block text-xs font-semibold text-ink">
-              Invite Collaborator by Email
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="invite-email"
-                type="email"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder="collaborator@example.com"
-                className="flex-1 px-3.5 py-2 rounded-full bg-secondary border border-border text-xs text-ink"
-              />
+      {/* Compact Invite & Join Action Bar */}
+      <div className="space-y-2.5 pt-2 border-t border-border">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-ink-muted">
+            Collaboration
+            {pendingInvitations.length > 0 && (
+              <span className="ml-2 px-2 py-0.5 rounded-full bg-info-bg text-info text-[10px] font-semibold">
+                {pendingInvitations.length} pending
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {role === 'owner' && (
               <button
-                type="submit"
-                disabled={busy}
-                className="px-4 py-2 rounded-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-on-primary text-xs font-semibold inline-flex items-center gap-1.5"
+                type="button"
+                onClick={() => setActionMode((m) => (m === 'invite' ? 'none' : 'invite'))}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors ${
+                  actionMode === 'invite'
+                    ? 'bg-selected text-accent border-selected-border'
+                    : 'bg-primary hover:bg-primary-hover text-on-primary border-transparent'
+                }`}
               >
                 <MailPlus className="w-3.5 h-3.5" /> Invite
               </button>
-            </div>
-          </form>
-
-          {issuedToken && (
-            <div className="p-3 rounded-[14px] bg-secondary border border-border space-y-1.5">
-              <div className="text-xs font-semibold text-ink">One-time invitation token (share privately):</div>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 text-xs font-mono text-ink break-all select-all">{issuedToken}</code>
-                <button
-                  type="button"
-                  onClick={() => void copyToken()}
-                  className="px-3 py-1 rounded-full bg-surface border border-border text-xs font-semibold text-ink inline-flex items-center gap-1"
-                >
-                  {copiedToken ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
-                  {copiedToken ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {pendingActiveInvites.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-ink-muted">Pending Invitations</div>
-              <div className="divide-y divide-border">
-                {pendingActiveInvites.map((inv) => (
-                  <div key={inv.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <span className="text-ink truncate">{inv.recipientEmail}</span>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleRevokeInvite(inv.id)}
-                      className="text-ink-subtle hover:text-error font-semibold shrink-0"
-                    >
-                      Revoke
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => setActionMode((m) => (m === 'join' ? 'none' : 'join'))}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors ${
+                actionMode === 'join'
+                  ? 'bg-selected text-accent border-selected-border'
+                  : 'bg-secondary hover:bg-secondary-hover text-ink border-border'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Join via Token
+            </button>
+          </div>
         </div>
-      )}
+
+        {actionMode === 'join' && (
+          <form onSubmit={handleAccept} className="flex flex-wrap sm:flex-nowrap gap-2">
+            <input
+              type="text"
+              aria-label="Invitation token"
+              value={acceptToken}
+              onChange={(e) => setAcceptToken(e.target.value)}
+              placeholder="Paste invitation token…"
+              className="flex-1 min-w-[180px] px-3.5 py-2 rounded-full bg-secondary border border-border text-xs text-ink"
+            />
+            <button
+              type="submit"
+              disabled={busy || !acceptToken.trim()}
+              className="px-4 py-2 rounded-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-on-primary text-xs font-semibold shrink-0"
+            >
+              Join Workspace
+            </button>
+          </form>
+        )}
+
+        {role === 'owner' && actionMode === 'invite' && (
+          <form onSubmit={handleInvite} className="flex flex-wrap sm:flex-nowrap gap-2">
+            <input
+              id="invite-email"
+              type="email"
+              aria-label="Collaborator email"
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              placeholder="collaborator@example.com"
+              className="flex-1 min-w-[180px] px-3.5 py-2 rounded-full bg-secondary border border-border text-xs text-ink"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-4 py-2 rounded-full bg-primary hover:bg-primary-hover disabled:opacity-50 text-on-primary text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <MailPlus className="w-3.5 h-3.5" /> Send Invite
+            </button>
+          </form>
+        )}
+
+        {role === 'owner' && issuedToken && (
+          <div className="p-3 rounded-[14px] bg-secondary border border-border space-y-1.5">
+            <div className="text-xs font-semibold text-ink">One-time invitation token (share privately):</div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 text-xs font-mono text-ink break-all select-all">{issuedToken}</code>
+              <button
+                type="button"
+                onClick={() => void copyToken()}
+                className="px-3 py-1 rounded-full bg-surface border border-border text-xs font-semibold text-ink inline-flex items-center gap-1"
+              >
+                {copiedToken ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
+                {copiedToken ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {role === 'owner' && pendingActiveInvites.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            <div className="text-xs font-semibold text-ink-muted">Pending Invitations</div>
+            <div className="divide-y divide-border">
+              {pendingActiveInvites.map((inv) => (
+                <div key={inv.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-ink truncate">{inv.recipientEmail}</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRevokeInvite(inv.id)}
+                    className="text-ink-subtle hover:text-error font-semibold shrink-0"
+                  >
+                    Revoke
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Active Workspace Members */}
       <div className="space-y-1.5 pt-2 border-t border-border">
@@ -307,7 +359,14 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
             </button>
           )}
         </div>
-        <div className="divide-y divide-border">
+        {loadError ? (
+          <div className="rounded-xl border border-error-border bg-error-bg px-3 py-2 text-xs text-error">
+            {loadError}
+          </div>
+        ) : loadingMembers && members.length === 0 ? (
+          <div className="py-2 text-xs text-ink-muted">Verifying workspace membership…</div>
+        ) : (
+          <div className="divide-y divide-border">
           {members.map((m) => (
             <div key={m.userId} className="py-2 flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -333,7 +392,8 @@ export const WorkspaceSharingCard: React.FC<WorkspaceSharingCardProps> = ({
               </div>
             </div>
           ))}
-        </div>
+          </div>
+        )}
       </div>
 
       {role === 'owner' && onResetWorkspace && (

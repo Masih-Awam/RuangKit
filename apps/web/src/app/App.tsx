@@ -197,6 +197,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [settingsSection, setSettingsSection] = useState<'account' | 'workspace' | 'connections' | 'observability'>('account');
+  const settingsTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string | 'all'>('all');
   const [customizeMode, setCustomizeMode] = useState(false);
@@ -589,18 +590,15 @@ export default function App() {
                     onKeyDown={(e) => {
                       const order = ['account', 'workspace', 'connections', 'observability'] as const;
                       const idx = order.indexOf(settingsSection);
-                      if (e.key === 'ArrowRight') {
+                      let nextIdx = -1;
+                      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+                      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+                      else if (e.key === 'Home') nextIdx = 0;
+                      else if (e.key === 'End') nextIdx = order.length - 1;
+                      if (nextIdx >= 0) {
                         e.preventDefault();
-                        setSettingsSection(order[(idx + 1) % order.length]);
-                      } else if (e.key === 'ArrowLeft') {
-                        e.preventDefault();
-                        setSettingsSection(order[(idx - 1 + order.length) % order.length]);
-                      } else if (e.key === 'Home') {
-                        e.preventDefault();
-                        setSettingsSection(order[0]);
-                      } else if (e.key === 'End') {
-                        e.preventDefault();
-                        setSettingsSection(order[order.length - 1]);
+                        setSettingsSection(order[nextIdx]);
+                        settingsTabRefs.current[nextIdx]?.focus();
                       }
                     }}
                   >
@@ -611,14 +609,19 @@ export default function App() {
                         { id: 'connections', label: 'Connections' },
                         { id: 'observability', label: 'Observability' },
                       ] as const
-                    ).map((tab) => {
+                    ).map((tab, idx) => {
                       const active = settingsSection === tab.id;
                       return (
                         <button
                           key={tab.id}
+                          ref={(el) => {
+                            settingsTabRefs.current[idx] = el;
+                          }}
+                          id={`settings-tab-${tab.id}`}
                           type="button"
                           role="tab"
                           aria-selected={active}
+                          aria-controls={`settings-panel-${tab.id}`}
                           tabIndex={active ? 0 : -1}
                           onClick={() => setSettingsSection(tab.id)}
                           className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
@@ -631,7 +634,12 @@ export default function App() {
                     })}
                   </div>
 
-                  {settingsSection === 'observability' ? (
+                  <div
+                    role="tabpanel"
+                    id={`settings-panel-${settingsSection}`}
+                    aria-labelledby={`settings-tab-${settingsSection}`}
+                  >
+                    {settingsSection === 'observability' ? (
                     <ObservabilityView
                       token={token ?? ''}
                       workspaceId={activeWorkspaceId}
@@ -662,6 +670,7 @@ export default function App() {
                       onNotifyError={notifyFormError}
                     />
                   )}
+                  </div>
                 </div>
               )}
               </Suspense>
