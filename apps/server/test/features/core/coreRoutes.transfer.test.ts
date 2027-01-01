@@ -24,7 +24,7 @@ async function startProxyApp(client: Record<string, unknown>) {
       getOwnerId: (coreId: string) => (coreId === 'c1' ? 'u1' : undefined),
       getClient: (coreId: string) => (coreId === 'c1' ? client as never : undefined),
     } as CoreRouteDeps['coreRegistry'],
-    traceLogger: { getByTraceId: () => undefined } as CoreRouteDeps['traceLogger'],
+    traceLogger: { getByTraceId: async () => undefined } as CoreRouteDeps['traceLogger'],
   };
   registerTuyaIrRoutes(app, deps);
   registerTuyaCloudRoutes(app, deps);

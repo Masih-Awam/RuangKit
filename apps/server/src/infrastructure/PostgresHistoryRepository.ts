@@ -52,15 +52,146 @@ export interface ActivityRecord {
   sourceId?: string;
 }
 
+interface EnergyAccumulator {
+  ownerId: string;
+  sourceKey: string;
+  bucketTimeIso: string;
+  bucketStartMs: number;
+  deviceId: string;
+  deviceName: string;
+  roomName: string;
+  minWatts: number;
+  maxWatts: number;
+  sumWatts: number;
+  sampleCount: number;
+  lastWatts: number;
+  firstKwh?: number;
+  lastKwh?: number;
+  kwhDelta: number;
+  hasGap: boolean;
+}
+
 export class PostgresHistoryRepository {
+  private readonly energyAccumulators = new Map<string, EnergyAccumulator>();
+  private readonly seenActivityIds = new Map<string, Set<string>>();
+  private flushInFlight: Promise<void> | null = null;
+
   constructor(private readonly db: PostgresDatabase) {}
 
-  recordWorkspaceSnapshot(_userId: string, _state: unknown): void {
-    // No-op: #29 uses fresh observation ingestion rather than whole-workspace snapshot scanning.
+  recordWorkspaceSnapshot(userId: string, state: unknown): void {
+    const appState = state as {
+      devices?: Array<{
+        id: string;
+        name: string;
+        roomId: string;
+        wattage?: number;
+        online?: boolean;
+        metrics?: Record<string, unknown>;
+      }>;
+      rooms?: Array<{ id: string; name: string }>;
+      activityLogs?: Array<{
+        id: string;
+        timestamp: string;
+        deviceOrPlace: string;
+        roomName: string;
+        source: string;
+        sourceDetail: string;
+        statusLabel: string;
+      }>;
+    };
+    if (!appState || typeof appState !== 'object') return;
+
+    const nowMs = Date.now();
+    const bucketDate = new Date(nowMs);
+    bucketDate.setUTCMinutes(0, 0, 0);
+    const bucketStartMs = bucketDate.getTime();
+    const bucketTimeIso = bucketDate.toISOString();
+
+    const roomNames = new Map((appState.rooms ?? []).map((r) => [r.id, r.name]));
+    for (const dev of appState.devices ?? []) {
+      if (!dev.online) continue;
+      const watts = typeof dev.wattage === 'number' && Number.isFinite(dev.wattage) ? dev.wattage : undefined;
+      if (watts === undefined) continue;
+      const key = `${userId}::${dev.id}::${bucketTimeIso}`;
+      const existing = this.energyAccumulators.get(key);
+      if (existing) {
+        existing.minWatts = Math.min(existing.minWatts, watts);
+        existing.maxWatts = Math.max(existing.maxWatts, watts);
+        existing.sumWatts += watts;
+        existing.sampleCount += 1;
+        existing.lastWatts = watts;
+      } else if (this.energyAccumulators.size < 5000) {
+        this.energyAccumulators.set(key, {
+          ownerId: userId,
+          sourceKey: dev.id,
+          bucketTimeIso,
+          bucketStartMs,
+          deviceId: dev.id,
+          deviceName: dev.name,
+          roomName: roomNames.get(dev.roomId) ?? '',
+          minWatts: watts,
+          maxWatts: watts,
+          sumWatts: watts,
+          sampleCount: 1,
+          lastWatts: watts,
+          kwhDelta: 0,
+          hasGap: false,
+        });
+      }
+    }
+
+    let seen = this.seenActivityIds.get(userId);
+    if (!seen) {
+      seen = new Set();
+      this.seenActivityIds.set(userId, seen);
+    }
+    for (const log of (appState.activityLogs ?? []).slice(0, 20)) {
+      if (!log.id || seen.has(log.id)) continue;
+      if (seen.size > 500) seen.clear();
+      seen.add(log.id);
+      void this.recordActivity({
+        bucketTimeIso: log.timestamp || new Date(nowMs).toISOString(),
+        ownerId: userId,
+        eventId: log.id,
+        kind: log.source || 'system',
+        title: log.deviceOrPlace || 'Event',
+        detail: log.sourceDetail || log.statusLabel || '',
+        outcome: log.statusLabel || 'ok',
+        sourceId: log.deviceOrPlace,
+      }).catch(() => undefined);
+    }
   }
 
-  async flushCompletedHours(): Promise<void> {
-    // Hourly aggregation flush hook (populated in #29 observation ingestion).
+  async flushCompletedHours(nowIso = new Date().toISOString()): Promise<void> {
+    if (this.flushInFlight) return this.flushInFlight;
+    this.flushInFlight = (async () => {
+      const nowDate = new Date(nowIso);
+      nowDate.setUTCMinutes(0, 0, 0);
+      const currentHourStartMs = nowDate.getTime();
+      for (const [key, acc] of this.energyAccumulators.entries()) {
+        if (acc.bucketStartMs >= currentHourStartMs) continue;
+        const avgWatts = acc.sampleCount > 0 ? acc.sumWatts / acc.sampleCount : 0;
+        await this.upsertHourlyEnergy({
+          bucketTimeIso: acc.bucketTimeIso,
+          ownerId: acc.ownerId,
+          sourceKey: acc.sourceKey,
+          wattsAvg: avgWatts,
+          wattsMin: acc.minWatts,
+          wattsMax: acc.maxWatts,
+          wattsLast: acc.lastWatts,
+          kwhDelta: acc.kwhDelta,
+          counterStart: null,
+          counterEnd: null,
+          sampleCount: acc.sampleCount,
+          hasReset: false,
+          hasGap: acc.hasGap,
+        });
+        this.energyAccumulators.delete(key);
+      }
+    })().finally(() => {
+      this.flushInFlight = null;
+    });
+    return this.flushInFlight;
   }
 
   async getDashboardHistorySources(ownerId: string): Promise<DashboardHistorySource[]> {

@@ -133,7 +133,7 @@ describe.skipIf(!TEST_DATABASE_URL)('PostgresRepositories (real PostgreSQL)', ()
     await db.query("INSERT INTO workspaces (user_id, state_json) VALUES ('u-bad', '{\"corrupt\": true}'::jsonb)");
     await workspaces.set('u-good', createInitialAppState({ name: 'Good', email: 'good@example.com' }, []));
 
-    await expect(await workspaces.get('u-bad')).rejects.toThrow(/Corrupt workspace state/);
+    await expect(workspaces.get('u-bad')).rejects.toThrow(/Corrupt workspace state/);
     const healthy = await workspaces.entries();
     expect(healthy.map((e) => e.userId)).toEqual(['u-good']);
   });

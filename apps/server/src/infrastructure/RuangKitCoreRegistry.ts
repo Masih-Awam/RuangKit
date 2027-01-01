@@ -296,7 +296,6 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
       if (resolvedMode === 'cloud-mqtt') {
         const ts = nowIso();
         const ownerId = existingRecord?.ownerId || input.ownerId || '';
-        if (ownerId) this.owners.set(targetId, ownerId);
         await this.coreRepo.upsert({
           id: targetId,
           ownerId,
@@ -308,6 +307,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
           createdAt: existingRecord?.createdAt ?? ts,
           updatedAt: ts,
         });
+        if (ownerId) this.owners.set(targetId, ownerId);
         return { client };
       }
 
@@ -316,7 +316,6 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
 
       const ts = nowIso();
       const ownerId = existingRecord?.ownerId || input.ownerId || '';
-      if (ownerId) this.owners.set(targetId, ownerId);
       await this.coreRepo.upsert({
         id: targetId,
         ownerId,
@@ -328,6 +327,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         createdAt: existingRecord?.createdAt ?? ts,
         updatedAt: ts,
       });
+      if (ownerId) this.owners.set(targetId, ownerId);
       for (const entry of Array.isArray(snapshot.logs) ? snapshot.logs : []) {
         this.coreRepo.appendLog(targetId, entry);
       }
@@ -344,9 +344,9 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   async removeCore(coreId: string): Promise<boolean> {
     const existed = this.clients.has(coreId) || Boolean(await this.coreRepo.findById(coreId));
     if (!existed) return false;
+    await this.coreRepo.delete(coreId);
     this.unregisterClient(coreId);
     this.owners.delete(coreId);
-    await this.coreRepo.delete(coreId);
     return true;
   }
 
