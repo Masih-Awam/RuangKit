@@ -91,7 +91,20 @@ export function registerHistoryRoutes(app: Express, deps: HistoryRouteDeps): voi
         ...(typeof entry.endpoint === 'string' && entry.endpoint.trim() ? { endpoint: entry.endpoint.trim() } : {}),
       });
     }
-    deps.historyRepo.setDashboardHistorySources(user.id, valid);
+    await deps.historyRepo.setDashboardHistorySources(
+      user.id,
+      valid.map((entry) => ({
+        sourceKey: `${entry.targetType}:::${entry.targetId}:${entry.property}:${entry.endpoint ?? ''}`,
+        targetType: entry.targetType,
+        coreId: '',
+        adapterMode: '',
+        targetId: entry.targetId,
+        propertyKey: entry.property,
+        endpoint: entry.endpoint ?? '',
+        unit: '',
+        kind: 'sensor' as const,
+      }))
+    );
     res.json({ sources: await deps.historyRepo.getDashboardHistorySources(user.id) });
   });
 }

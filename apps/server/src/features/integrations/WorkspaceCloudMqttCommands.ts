@@ -73,7 +73,7 @@ export async function configureWorkspaceCloudMqtt(
 
   const nextBroker = await bridge.configure({ brokerUrl, username, password, clientGroup, useSharedSub, ownerId: userId }, traceparent);
   let propagationFailedCount = 0;
-  for (const node of registry.listNodesForOwner?.(userId) ?? registry.listNodes()) {
+  for (const node of (await registry.listNodesForOwner?.(userId)) ?? registry.listNodes()) {
     const client = getOwnedClient(userId, node.id);
     if (client && node.urlSet && node.status === 'connected') {
       try {
