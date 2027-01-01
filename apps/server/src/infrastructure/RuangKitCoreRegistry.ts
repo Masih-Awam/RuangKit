@@ -58,8 +58,10 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     this.coreRepo = options.coreRepo;
     this.cloudMqttBridge = options.cloudMqttBridge;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
+  }
 
-    const savedCores = this.coreRepo.list();
+  async init(): Promise<void> {
+    const savedCores = await this.coreRepo.list();
     for (const saved of savedCores) {
       this.registerClient(
         new RuangKitCoreClient({
@@ -81,25 +83,29 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     this.clients.set(coreId, client);
     const hooks = [
       client.onStatus((status) => {
-        const existing = this.coreRepo.findById(coreId);
-        if (existing) {
-          const latestKey = client.getCoreKey();
-          const latestMode = client.getTransportMode();
-          if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
-            this.coreRepo.upsert({
-              ...existing,
-              coreKey: latestKey,
-              transportMode: latestMode,
-              updatedAt: nowIso(),
-            });
+        void (async () => {
+          const existing = await this.coreRepo.findById(coreId);
+          if (existing) {
+            const latestKey = client.getCoreKey();
+            const latestMode = client.getTransportMode();
+            if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
+              await this.coreRepo.upsert({
+                ...existing,
+                coreKey: latestKey,
+                transportMode: latestMode,
+                updatedAt: nowIso(),
+              });
+            }
           }
-        }
+        })().catch(() => {});
         for (const l of this.statusListeners) l(coreId, status);
       }),
       client.onLog((entry) => {
-        if (this.coreRepo.findById(coreId)) {
-          this.coreRepo.appendLog(coreId, entry);
-        }
+        void (async () => {
+          if (await this.coreRepo.findById(coreId)) {
+            await this.coreRepo.appendLog(coreId, entry);
+          }
+        })().catch(() => {});
         for (const l of this.logListeners) l(coreId, entry);
       }),
       client.onMqttPacket((pkt) => {
@@ -118,22 +124,24 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         for (const l of this.zigbeeDataListeners) l(coreId, evt);
       }),
       client.onSnapshot((snap) => {
-        const existing = this.coreRepo.findById(coreId);
-        if (existing) {
-          for (const entry of Array.isArray(snap.logs) ? snap.logs : []) {
-            this.coreRepo.appendLog(coreId, entry);
+        void (async () => {
+          const existing = await this.coreRepo.findById(coreId);
+          if (existing) {
+            for (const entry of Array.isArray(snap.logs) ? snap.logs : []) {
+              await this.coreRepo.appendLog(coreId, entry);
+            }
+            const latestKey = client.getCoreKey();
+            const latestMode = client.getTransportMode();
+            if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
+              await this.coreRepo.upsert({
+                ...existing,
+                coreKey: latestKey,
+                transportMode: latestMode,
+                updatedAt: nowIso(),
+              });
+            }
           }
-          const latestKey = client.getCoreKey();
-          const latestMode = client.getTransportMode();
-          if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
-            this.coreRepo.upsert({
-              ...existing,
-              coreKey: latestKey,
-              transportMode: latestMode,
-              updatedAt: nowIso(),
-            });
-          }
-        }
+        })().catch(() => {});
         for (const l of this.snapshotListeners) l(coreId, snap);
       }),
     ];
@@ -164,8 +172,9 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     );
   }
 
-  listNodesForOwner(ownerId: string, deviceCountByCore: ReadonlyMap<string, number> = new Map()): CoreNode[] {
-    return this.coreRepo.listByOwner(ownerId).flatMap((record) => {
+  async listNodesForOwner(ownerId: string, deviceCountByCore: ReadonlyMap<string, number> = new Map()): Promise<CoreNode[]> {
+    const records = await this.coreRepo.listByOwner(ownerId);
+    return records.flatMap((record) => {
       const client = this.clients.get(record.id);
       return client ? [client.getNodeSummary(deviceCountByCore.get(record.id) ?? 0)] : [];
     });
@@ -175,8 +184,9 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     return this.clients.get(coreId);
   }
 
-  getOwnerId(coreId: string): string | undefined {
-    return this.coreRepo.findById(coreId)?.ownerId || undefined;
+  async getOwnerId(coreId: string): Promise<string | undefined> {
+    const record = await this.coreRepo.findById(coreId);
+    return record?.ownerId || undefined;
   }
 
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined {
@@ -324,19 +334,19 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
   }
 
-  removeCore(coreId: string): boolean {
-    const existed = this.clients.has(coreId) || Boolean(this.coreRepo.findById(coreId));
+  async removeCore(coreId: string): Promise<boolean> {
+    const existed = this.clients.has(coreId) || Boolean(await this.coreRepo.findById(coreId));
     if (!existed) return false;
     this.unregisterClient(coreId);
-    this.coreRepo.delete(coreId);
+    await this.coreRepo.delete(coreId);
     return true;
   }
 
-  getAllCachedLogs(): CoreLogEntry[] {
+  async getAllCachedLogs(): Promise<CoreLogEntry[]> {
     return this.coreRepo.listLogs(undefined, 160);
   }
 
-  clearAllCachedLogs(coreId?: string): void {
+  async clearAllCachedLogs(coreId?: string): Promise<void> {
     if (coreId) {
       this.clients.get(coreId)?.clearCachedLogs();
     } else {
@@ -344,7 +354,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         client.clearCachedLogs();
       }
     }
-    this.coreRepo.clearLogs(coreId);
+    await this.coreRepo.clearLogs(coreId);
   }
 
   onStatus(listener: (coreId: string, status: CoreConnectionState) => void): () => void {

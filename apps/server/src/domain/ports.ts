@@ -396,11 +396,11 @@ export interface IRealtimeHub {
 }
 
 export interface IUserRepository {
-  findByEmail(email: string): StoredUserRecord | undefined;
-  findById(id: string): StoredUserRecord | undefined;
-  hasAdministrator(): boolean;
-  createAdministratorIfNone(user: StoredUserRecord): boolean;
-  save(user: StoredUserRecord): void;
+  findByEmail(email: string): Promise<StoredUserRecord | undefined>;
+  findById(id: string): Promise<StoredUserRecord | undefined>;
+  hasAdministrator(): Promise<boolean>;
+  createAdministratorIfNone(user: StoredUserRecord): Promise<boolean>;
+  save(user: StoredUserRecord): Promise<void>;
 }
 
 export interface StoredUserRecord {
@@ -419,14 +419,14 @@ export interface StoredSessionRecord {
 }
 
 export interface ISessionRepository {
-  save(session: StoredSessionRecord): void;
-  findByTokenHash(tokenHash: string): StoredSessionRecord | undefined;
-  deleteByTokenHash(tokenHash: string): void;
-  deleteExpired(nowMs: number): void;
-  saveRefreshToken?(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): void;
-  rotateRefreshToken?(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): { userId: string; familyId: string } | null;
-  revokeRefreshFamily?(familyId: string): void;
-  revokeRefreshToken?(tokenHash: string): string | null;
+  save(session: StoredSessionRecord): Promise<void>;
+  findByTokenHash(tokenHash: string): Promise<StoredSessionRecord | undefined>;
+  deleteByTokenHash(tokenHash: string): Promise<void>;
+  deleteExpired(nowMs: number): Promise<void>;
+  saveRefreshToken?(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): Promise<void>;
+  rotateRefreshToken?(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): Promise<{ userId: string; familyId: string } | null>;
+  revokeRefreshFamily?(familyId: string): Promise<void>;
+  revokeRefreshToken?(tokenHash: string): Promise<string | null>;
 }
 
 export interface StoredCloudMqttConfig {
@@ -440,9 +440,9 @@ export interface StoredCloudMqttConfig {
 }
 
 export interface ICloudMqttRepository {
-  get(): StoredCloudMqttConfig | undefined;
-  save(config: StoredCloudMqttConfig): void;
-  clear(): void;
+  get(): Promise<StoredCloudMqttConfig | undefined>;
+  save(config: StoredCloudMqttConfig): Promise<void>;
+  clear(): Promise<void>;
 }
 
 export interface StoredCoreRecord {
@@ -458,19 +458,19 @@ export interface StoredCoreRecord {
 }
 
 export interface ICoreRepository {
-  list(): StoredCoreRecord[];
-  listByOwner(ownerId: string): StoredCoreRecord[];
-  findById(id: string): StoredCoreRecord | undefined;
-  findByIdForOwner(id: string, ownerId: string): StoredCoreRecord | undefined;
-  upsert(core: StoredCoreRecord): void;
-  delete(id: string): boolean;
-  appendLog(coreId: string, entry: CoreLogEntry): void;
-  listLogs(coreId?: string, limit?: number): CoreLogEntry[];
-  clearLogs(coreId?: string): void;
+  list(): Promise<StoredCoreRecord[]>;
+  listByOwner(ownerId: string): Promise<StoredCoreRecord[]>;
+  findById(id: string): Promise<StoredCoreRecord | undefined>;
+  findByIdForOwner(id: string, ownerId: string): Promise<StoredCoreRecord | undefined>;
+  upsert(core: StoredCoreRecord): Promise<void>;
+  delete(id: string): Promise<boolean>;
+  appendLog(coreId: string, entry: CoreLogEntry): Promise<void>;
+  listLogs(coreId?: string, limit?: number): Promise<CoreLogEntry[]>;
+  clearLogs(coreId?: string): Promise<void>;
 }
 
 export interface IWorkspaceRepository {
-  get(userId: string): AppState | undefined;
-  set(userId: string, state: AppState): void;
-  entries(): Array<{ userId: string; state: AppState }>;
+  get(userId: string): Promise<AppState | undefined>;
+  set(userId: string, state: AppState): Promise<void>;
+  entries(): Promise<Array<{ userId: string; state: AppState }>>;
 }
