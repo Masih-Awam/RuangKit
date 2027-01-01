@@ -128,6 +128,41 @@ function resolveWorkspaceLockKey(lockPackages, pkgName) {
   return null;
 }
 
+function resolveLicenseFilesWithFallback(root, { name, version, license, author, files, repoNorm, baseNote = null }, filesByRepo) {
+  let resolvedFiles = files;
+  let note = baseNote;
+
+  if (resolvedFiles.length === 0 && repoNorm && filesByRepo.has(repoNorm)) {
+    const sibling = filesByRepo.get(repoNorm);
+    resolvedFiles = sibling.files;
+    note = note
+      ? `${note} License text resolved from same upstream repository package (${sibling.from}).`
+      : `License text resolved from same upstream repository package (${sibling.from}).`;
+  }
+
+  if (resolvedFiles.length === 0 && license === 'Apache-2.0') {
+    const apacheText = readApacheTermsText(root);
+    if (apacheText) {
+      resolvedFiles = [{ name: 'LICENSE-APACHE-2.0 (from repository LICENSE)', text: apacheText }];
+    }
+  }
+
+  if (resolvedFiles.length === 0 && license === 'Unlicense') {
+    resolvedFiles = [{ name: 'UNLICENSE (canonical public-domain dedication)', text: UNLICENSE_TEXT }];
+  }
+
+  if (resolvedFiles.length === 0 && license === 'MIT') {
+    const holder = author || `${name} contributors`;
+    resolvedFiles = [{ name: 'LICENSE-MIT (from package metadata)', text: renderMitText(holder) }];
+  }
+
+  if (resolvedFiles.length === 0) {
+    throw new Error(`Missing upstream license text for shipped package ${name}@${version} (${license || 'UNKNOWN'})`);
+  }
+
+  return { resolvedFiles, note };
+}
+
 export function collectAppDependencies(root) {
   const lockPath = path.join(root, 'package-lock.json');
   const lock = readJson(lockPath);
@@ -182,7 +217,8 @@ export function collectAppDependencies(root) {
     }
   }
 
-  const items = [];
+  const filesByRepo = new Map();
+  const entries = [];
   for (const [key, scopes] of scopesByKey.entries()) {
     if (!key.includes('node_modules/')) continue;
     const lockEntry = lockPackages[key] || {};
@@ -192,17 +228,31 @@ export function collectAppDependencies(root) {
     const pkgJson = fs.existsSync(pkgJsonPath) ? readJson(pkgJsonPath) : {};
     const name = pkgJson.name || key.replace(/^.*node_modules\//, '');
     const version = pkgJson.version || lockEntry.version || 'unknown';
-    const license = pkgJson.license || lockEntry.license || 'UNKNOWN';
-    items.push({
-      name,
-      version,
-      license: typeof license === 'object' ? JSON.stringify(license) : String(license),
-      author: formatAuthor(pkgJson.author),
-      repository: formatRepository(pkgJson.repository),
-      scopes: [...scopes].sort().join(', '),
-      files: collectLicenseFiles(pkgDir),
-    });
+    const rawLicense = pkgJson.license || lockEntry.license || 'UNKNOWN';
+    const license = typeof rawLicense === 'object' ? JSON.stringify(rawLicense) : String(rawLicense);
+    const author = formatAuthor(pkgJson.author);
+    const repository = formatRepository(pkgJson.repository);
+    const repoNorm = normalizeRepoUrl(repository);
+    const files = collectLicenseFiles(pkgDir);
+    if (repoNorm && files.length > 0 && !filesByRepo.has(repoNorm)) {
+      filesByRepo.set(repoNorm, { from: `${name} ${version}`, files });
+    }
+    entries.push({ name, version, license, author, repository, scopes: [...scopes].sort().join(', '), files, repoNorm });
   }
+
+  const items = entries.map((entry) => {
+    const { resolvedFiles, note } = resolveLicenseFilesWithFallback(root, entry, filesByRepo);
+    return {
+      name: entry.name,
+      version: entry.version,
+      license: entry.license,
+      author: entry.author,
+      repository: entry.repository,
+      scopes: entry.scopes,
+      note,
+      files: resolvedFiles,
+    };
+  });
 
   return items.sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
 }
@@ -289,50 +339,30 @@ export function collectCoreDependencies(root, cargoMetadataOverride = null) {
 
   const items = [];
   for (const { pkg, files, repoNorm } of entries) {
-    let resolvedFiles = files;
-    let note =
+    const baseNote =
       pkg.name === 'rumqttc'
         ? 'Vendored at ruangkit-core/vendor/rumqttc/ with RuangKit modifications marked in Cargo.toml, src/lib.rs, src/eventloop.rs, and src/tls.rs.'
         : null;
-
-    if (resolvedFiles.length === 0 && repoNorm && filesByRepo.has(repoNorm)) {
-      const sibling = filesByRepo.get(repoNorm);
-      resolvedFiles = sibling.files;
-      note = note
-        ? `${note} License text resolved from same upstream repository package (${sibling.from}).`
-        : `License text resolved from same upstream repository package (${sibling.from}).`;
-    }
-
-    if (resolvedFiles.length === 0 && pkg.license === 'Apache-2.0') {
-      const apacheText = readApacheTermsText(root);
-      if (apacheText) {
-        resolvedFiles = [{ name: 'LICENSE-APACHE-2.0 (from repository LICENSE)', text: apacheText }];
-      }
-    }
-
-    if (resolvedFiles.length === 0 && pkg.license === 'Unlicense') {
-      resolvedFiles = [{ name: 'UNLICENSE (canonical public-domain dedication)', text: UNLICENSE_TEXT }];
-    }
-
-    if (resolvedFiles.length === 0 && pkg.license === 'MIT') {
-      const holder =
-        Array.isArray(pkg.authors) && pkg.authors.length > 0
-          ? pkg.authors.join(', ')
-          : `${pkg.name} contributors`;
-      resolvedFiles = [{ name: 'LICENSE-MIT (from Cargo.toml metadata)', text: renderMitText(holder) }];
-    }
-
-    if (resolvedFiles.length === 0) {
-      throw new Error(
-        `Missing upstream license text for shipped Core crate ${pkg.name}@${pkg.version} (${pkg.license || 'UNKNOWN'})`
-      );
-    }
+    const author = Array.isArray(pkg.authors) && pkg.authors.length > 0 ? pkg.authors.join(', ') : null;
+    const { resolvedFiles, note } = resolveLicenseFilesWithFallback(
+      root,
+      {
+        name: pkg.name,
+        version: pkg.version,
+        license: pkg.license || 'UNKNOWN',
+        author,
+        files,
+        repoNorm,
+        baseNote,
+      },
+      filesByRepo
+    );
 
     items.push({
       name: pkg.name,
       version: pkg.version,
       license: pkg.license || 'UNKNOWN',
-      author: Array.isArray(pkg.authors) && pkg.authors.length > 0 ? pkg.authors.join(', ') : null,
+      author,
       repository: pkg.repository || null,
       note,
       files: resolvedFiles,

@@ -123,3 +123,61 @@ test('collectCoreDependencies resolves sibling repo licenses, MIT/Unlicense/Apac
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('collectAppDependencies resolves sibling/MIT fallbacks and fails closed when license text is missing', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-notices-app-fail-'));
+  try {
+    fs.mkdirSync(path.join(tmp, 'node_modules/esbuild'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'node_modules/esbuild/package.json'),
+      JSON.stringify({ name: 'esbuild', version: '0.28.2', license: 'MIT', repository: 'git+https://github.com/evanw/esbuild.git' })
+    );
+    fs.writeFileSync(path.join(tmp, 'node_modules/esbuild/LICENSE.md'), 'MIT License\nCopyright Evan Wallace');
+
+    fs.mkdirSync(path.join(tmp, 'node_modules/@esbuild/linux-x64'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'node_modules/@esbuild/linux-x64/package.json'),
+      JSON.stringify({ name: '@esbuild/linux-x64', version: '0.28.2', license: 'MIT', repository: 'git+https://github.com/evanw/esbuild.git' })
+    );
+
+    fs.mkdirSync(path.join(tmp, 'node_modules/pg-types'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'node_modules/pg-types/package.json'),
+      JSON.stringify({ name: 'pg-types', version: '2.2.0', license: 'MIT', author: 'Brian M. Carlson' })
+    );
+
+    fs.writeFileSync(
+      path.join(tmp, 'package-lock.json'),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          'apps/server': { dependencies: { esbuild: '^0.28.2', 'pg-types': '^2.2.0' } },
+          'node_modules/esbuild': { version: '0.28.2', license: 'MIT', optionalDependencies: { '@esbuild/linux-x64': '0.28.2' } },
+          'node_modules/@esbuild/linux-x64': { version: '0.28.2', license: 'MIT' },
+          'node_modules/pg-types': { version: '2.2.0', license: 'MIT' },
+        },
+      })
+    );
+
+    const items = collectAppDependencies(tmp);
+    assert.equal(items.length, 3);
+    const rendered = renderNoticesBundle('app', items);
+    assert.match(rendered, /Copyright Evan Wallace/);
+    assert.match(rendered, /Copyright \(c\) Brian M\. Carlson/);
+
+    // Now add a shipped package with ISC license and no LICENSE file -> must fail closed
+    fs.mkdirSync(path.join(tmp, 'node_modules/unlicensed-pkg'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'node_modules/unlicensed-pkg/package.json'),
+      JSON.stringify({ name: 'unlicensed-pkg', version: '1.0.0', license: 'ISC' })
+    );
+    const lock = JSON.parse(fs.readFileSync(path.join(tmp, 'package-lock.json'), 'utf8'));
+    lock.packages['apps/server'].dependencies['unlicensed-pkg'] = '^1.0.0';
+    lock.packages['node_modules/unlicensed-pkg'] = { version: '1.0.0', license: 'ISC' };
+    fs.writeFileSync(path.join(tmp, 'package-lock.json'), JSON.stringify(lock));
+
+    assert.throws(() => collectAppDependencies(tmp), /Missing upstream license text for shipped package unlicensed-pkg@1\.0\.0 \(ISC\)/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
