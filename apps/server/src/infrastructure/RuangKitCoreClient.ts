@@ -613,7 +613,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     const updateStatus = (result: TuyaLanDiscoveryResult) => {
       if (seq === this.latestDiscoverySeq) this.tuyaStatus = { ...this.tuyaStatus, discoveredLan: result.devices, discoveryDiagnostics: result.diagnostics };
     };
-    const runMqtt = () => discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, deadlineMs, onResult: updateStatus, dispatchCloudCommand: (a, p, tp) => this.dispatchCloudCommand(a, p, tp) });
+    const runMqtt = () => discoverTuyaLanViaCloudMqtt({ cloudMqtt: this.cloudMqtt, coreKey: this.coreKey, coreName: this.name, ownerId: this.ownerId, traceparent, body, deadlineMs, onResult: updateStatus, dispatchCloudCommand: (_a, p, tp) => this.dispatchCloudCommand('tuya:local:discover', p, tp) });
     if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) return runMqtt();
     try {
       const remainingMs = Math.max(100, deadlineMs - Date.now());

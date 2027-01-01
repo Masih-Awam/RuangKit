@@ -52,7 +52,7 @@ describe('shared pagination', () => {
     expect(screen.getByText('1/3')).toHaveAttribute('aria-label', 'Page 1 of 3');
     expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
-    expect(screen.getByLabelText('Rows per page')).toHaveValue('12');
+    expect(screen.getByRole('combobox', { name: 'Rows per page' })).toHaveTextContent('12');
   });
 
   it('supports summary-only visibility for retained-cache lists and invokes page/page-size callbacks', () => {

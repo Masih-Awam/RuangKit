@@ -545,7 +545,8 @@ describe('HardwareHubView pagination and bounded preview', () => {
     expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
     expect(screen.getByText('hw-log-1')).toBeInTheDocument();
     expect(screen.queryByText('hw-log-2')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '100' }));
     expect(screen.getByText('Showing 1–30')).toBeInTheDocument();
     expect(screen.getByText('1/1')).toBeInTheDocument();
 
