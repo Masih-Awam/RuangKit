@@ -57,6 +57,17 @@ export function buildOpenApiPaths(wsActionsCatalog: Record<string, unknown>) {
       },
     },
   },
+  '/api/ready': {
+    get: {
+      tags: ['System'],
+      summary: 'Gateway readiness probe (database, signing, shutdown state)',
+      parameters: [{ $ref: '#/components/parameters/TraceparentHeader' }],
+      responses: {
+        '200': { description: 'Gateway is ready to serve traffic' },
+        '503': { description: 'Mandatory dependency unavailable or shutting down' },
+      },
+    },
+  },
   '/api/openapi.json': {
     get: {
       tags: ['System'],

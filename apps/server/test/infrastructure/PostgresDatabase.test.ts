@@ -47,20 +47,24 @@ describe.skipIf(!TEST_DATABASE_URL)('PostgresDatabase (real PostgreSQL + Timesca
     const res = await db.query<{ version: number; name: string }>(
       'SELECT version, name FROM schema_migrations ORDER BY version ASC'
     );
-    expect(res.rows.map((r) => r.version)).toEqual([1, 2, 3, 4]);
+    expect(res.rows.map((r) => r.version)).toEqual(ALL_MIGRATIONS.map((m) => m.version));
     expect(res.rows[0]?.name).toBe('initial_schema');
   });
 
   it('rolls back failed migration without recording version', async () => {
+    const nextVersion = Math.max(...ALL_MIGRATIONS.map((m) => m.version)) + 1;
     const badMigration: SqlMigration = {
-      version: 5,
+      version: nextVersion,
       name: 'bad_migration',
       sql: 'CREATE TABLE good_tmp (id INT); INVALID SQL SYNTAX HERE;',
     };
-    await expect(db.runMigrations([...ALL_MIGRATIONS, badMigration])).rejects.toThrow(/Migration 5/);
+    await expect(db.runMigrations([...ALL_MIGRATIONS, badMigration])).rejects.toThrow(
+      new RegExp(`Migration ${nextVersion}`)
+    );
 
     const res = await db.query<{ version: number }>(
-      'SELECT version FROM schema_migrations WHERE version = 5'
+      'SELECT version FROM schema_migrations WHERE version = $1',
+      [nextVersion]
     );
     expect(res.rows).toHaveLength(0);
   });

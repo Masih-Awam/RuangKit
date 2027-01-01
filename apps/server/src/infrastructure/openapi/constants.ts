@@ -2,6 +2,7 @@ export const CLOUD_REST_ENDPOINTS = [
   'GET /.well-known/jwks.json',
   'GET /api/auth/jwks.json',
   'GET /api/health',
+  'GET /api/ready',
   'GET /api/openapi.json',
   'POST /api/auth/register',
   'POST /api/auth/login',
