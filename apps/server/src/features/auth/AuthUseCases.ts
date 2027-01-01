@@ -267,7 +267,15 @@ export class AuthUseCases {
       return this.invalidRefresh();
     }
     const user = this.toPublicUser(stored);
-    const token = await this.issueAccessJwt(user, rotated.familyId);
+    let token: string;
+    try {
+      token = await this.issueAccessJwt(user, rotated.familyId);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'SessionFamilyRevokedError') {
+        return this.invalidRefresh();
+      }
+      throw err;
+    }
     if (await this.sessionRepo.isRefreshFamilyRevoked?.(rotated.familyId)) {
       await this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
       return this.invalidRefresh();

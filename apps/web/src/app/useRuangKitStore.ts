@@ -297,7 +297,15 @@ export function useRuangKitStore() {
     setLastProblem(null);
     pushToast({ tone: 'info', title: 'Signed out' });
     if (current) {
-      await logoutRequest(current);
+      try {
+        await logoutRequest(current);
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: 'Server sign-out failed',
+          message: err instanceof Error ? err.message : 'Session revocation failed.',
+        });
+      }
     }
   }, [pushToast]);
 

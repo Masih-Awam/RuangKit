@@ -87,6 +87,13 @@ export class PostgresUserRepository implements IUserRepository {
   }
 }
 
+export class SessionFamilyRevokedError extends Error {
+  constructor() {
+    super('Session refresh family has been revoked.');
+    this.name = 'SessionFamilyRevokedError';
+  }
+}
+
 export class PostgresSessionRepository implements ISessionRepository {
   private static readonly REFRESH_TOMBSTONE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -94,19 +101,29 @@ export class PostgresSessionRepository implements ISessionRepository {
 
   async save(session: StoredSessionRecord): Promise<void> {
     if (session.familyId) {
-      await this.db.query(
-        `INSERT INTO sessions (token_hash, user_id, family_id, created_at, expires_at)
-         SELECT $1, $2, $3, $4, $5
-         WHERE NOT EXISTS (
-           SELECT 1 FROM refresh_tokens WHERE family_id = $3 AND revoked_at IS NOT NULL
-         )
-         ON CONFLICT (token_hash) DO UPDATE SET
-           user_id = EXCLUDED.user_id,
-           family_id = EXCLUDED.family_id,
-           created_at = EXCLUDED.created_at,
-           expires_at = EXCLUDED.expires_at`,
-        [session.tokenHash, session.userId, session.familyId, session.createdAt, session.expiresAt]
-      );
+      const inserted = await this.db.withTransaction(async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [session.familyId]);
+        const res = await client.query(
+          `INSERT INTO sessions (token_hash, user_id, family_id, created_at, expires_at)
+           SELECT $1, $2, $3, $4, $5
+           WHERE EXISTS (
+             SELECT 1 FROM refresh_tokens WHERE family_id = $3 AND revoked_at IS NULL
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM refresh_tokens WHERE family_id = $3 AND revoked_at IS NOT NULL
+           )
+           ON CONFLICT (token_hash) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             family_id = EXCLUDED.family_id,
+             created_at = EXCLUDED.created_at,
+             expires_at = EXCLUDED.expires_at`,
+          [session.tokenHash, session.userId, session.familyId, session.createdAt, session.expiresAt]
+        );
+        return (res.rowCount ?? 0) > 0;
+      });
+      if (!inserted) {
+        throw new SessionFamilyRevokedError();
+      }
       return;
     }
     await this.db.query(
@@ -172,6 +189,16 @@ export class PostgresSessionRepository implements ISessionRepository {
     expiresAt: number
   ): Promise<{ userId: string; familyId: string } | null> {
     return this.db.withTransaction(async (client) => {
+      const lookup = await client.query<{ family_id: string }>(
+        'SELECT family_id FROM refresh_tokens WHERE token_hash = $1',
+        [tokenHash]
+      );
+      const familyId = lookup.rows[0]?.family_id;
+      if (!familyId) return null;
+
+      // Serialize all mutations for this family on one stable advisory lock to prevent deadlocks.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [familyId]);
+
       const res = await client.query<{
         user_id: string;
         family_id: string;
@@ -221,6 +248,7 @@ export class PostgresSessionRepository implements ISessionRepository {
 
   async revokeRefreshFamily(familyId: string): Promise<void> {
     await this.db.withTransaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [familyId]);
       await client.query(
         'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2',
         [Date.now(), familyId]
@@ -231,21 +259,19 @@ export class PostgresSessionRepository implements ISessionRepository {
 
   async revokeRefreshToken(tokenHash: string): Promise<string | null> {
     return this.db.withTransaction(async (client) => {
-      const res = await client.query<{ family_id: string }>(
-        `UPDATE refresh_tokens
-         SET revoked_at = COALESCE(revoked_at, $1)
-         WHERE token_hash = $2
-         RETURNING family_id`,
-        [Date.now(), tokenHash]
+      const lookup = await client.query<{ family_id: string }>(
+        'SELECT family_id FROM refresh_tokens WHERE token_hash = $1',
+        [tokenHash]
       );
-      const familyId = res.rows[0]?.family_id ?? null;
-      if (familyId) {
-        await client.query(
-          'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2',
-          [Date.now(), familyId]
-        );
-        await client.query('DELETE FROM sessions WHERE family_id = $1', [familyId]);
-      }
+      const familyId = lookup.rows[0]?.family_id ?? null;
+      if (!familyId) return null;
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [familyId]);
+      const now = Date.now();
+      await client.query(
+        'UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2',
+        [now, familyId]
+      );
+      await client.query('DELETE FROM sessions WHERE family_id = $1', [familyId]);
       return familyId;
     });
   }

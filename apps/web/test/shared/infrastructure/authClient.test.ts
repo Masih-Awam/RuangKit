@@ -185,6 +185,10 @@ describe('src/infrastructure/authClient', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
     fetchSpy.mockRejectedValueOnce(new Error('offline'));
+    await expect(logoutRequest('tok')).rejects.toThrow('offline');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ status: 500, title: 'Server Error' }), { status: 500 }));
+    await expect(logoutRequest('tok')).rejects.toBeInstanceOf(ApiProblemError);
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     await expect(logoutRequest('tok')).resolves.toBeUndefined();
 
     fetchSpy.mockResolvedValueOnce(

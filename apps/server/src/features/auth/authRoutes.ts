@@ -50,6 +50,9 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
   const allowRefreshAttempt = (req: Request): boolean => {
     return recordRateHit(`refresh:${(req.ip || 'unknown').slice(0, 64)}`, 20);
   };
+  const allowLogoutAttempt = (req: Request): boolean => {
+    return recordRateHit(`logout:${(req.ip || 'unknown').slice(0, 64)}`, 60);
+  };
 
   app.get('/.well-known/jwks.json', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -182,6 +185,11 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
     try {
       if (!isSameOriginRequest(req, publicBaseUrl, allowedOrigins)) {
         sendProblem(req, res, 403, 'Forbidden', 'Cross-origin authentication request rejected.', 'csrf-rejected');
+        return;
+      }
+      if (!allowLogoutAttempt(req)) {
+        res.setHeader('Retry-After', '60');
+        sendProblem(req, res, 429, 'Too Many Requests', 'Slow down and try again later.', 'auth-rate-limited');
         return;
       }
       if (!allowRefreshAttempt(req)) {
