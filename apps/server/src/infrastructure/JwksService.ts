@@ -118,69 +118,25 @@ export class JwksService {
   private readonly publicJwks: PublicJwk[] = [];
   private readonly publicKeysByKid = new Map<string, KeyObject>();
 
-  constructor(privateJwkJson = process.env.AUTH_JWKS_PRIVATE_JWK, db?: DatabaseSync) {
-    const secrets = new SecretStore();
-    if (db) secrets.migrateColumn(db, 'jwks_keys', 'private_jwk_json');
+  constructor(privateJwkJson = process.env.AUTH_JWKS_PRIVATE_JWK) {
     let loadedPrivate: KeyObject | null = null;
     let loadedPublicJwk: PublicJwk | null = null;
-    const persistedKeys: Array<{ privateKey: KeyObject; publicJwk: PublicJwk }> = [];
 
     const envJwkPresent = Boolean(privateJwkJson?.trim());
     if (envJwkPresent) {
       const parsed = parsePrivateEcJwk(privateJwkJson!);
       if (!parsed) {
-        throw new Error('AUTH_JWKS_PRIVATE_JWK is set but is not a valid ES256 P-256 private JWK.');
+        throw new Error("AUTH_JWKS_PRIVATE_JWK is set but is not a valid ES256 P-256 private JWK.");
       }
       loadedPrivate = parsed.privateKey;
       loadedPublicJwk = parsed.publicJwk;
     }
 
-    // Persist configured environment keys too, so a later rotation can keep the
-    // previous signing key in the grace verification set across restarts.
-    if (db && envJwkPresent && loadedPublicJwk) {
-      db.prepare(
-        'INSERT OR IGNORE INTO jwks_keys (kid, private_jwk_json, created_at) VALUES (?, ?, ?)'
-      ).run(loadedPublicJwk.kid, secrets.encrypt(privateJwkJson!), new Date().toISOString());
-    }
-
-    if (db) {
-      const rows = db
-        .prepare('SELECT private_jwk_json FROM jwks_keys ORDER BY created_at DESC LIMIT ?')
-        .all(MAX_VERIFY_KEYS) as Array<{ private_jwk_json?: string }>;
-      for (const row of rows) {
-        if (!row.private_jwk_json) continue;
-        try {
-          const parsed = parsePrivateEcJwk(secrets.decrypt(row.private_jwk_json));
-          if (parsed && !persistedKeys.some((entry) => entry.publicJwk.kid === parsed.publicJwk.kid)) {
-            persistedKeys.push(parsed);
-          }
-        } catch {
-          // A corrupt grace key must not displace other valid keys.
-        }
-      }
-    }
-
-    // Without an env override, the newest persisted key is the active signer.
     if (!loadedPrivate || !loadedPublicJwk) {
-      const active = persistedKeys[0];
-      if (active) {
-        loadedPrivate = active.privateKey;
-        loadedPublicJwk = active.publicJwk;
-      }
-    }
-
-    if (!loadedPrivate || !loadedPublicJwk) {
-      const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', {
-        namedCurve: 'prime256v1',
+      const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", {
+        namedCurve: "prime256v1",
       });
-      const exportedPriv = privateKey.export({ format: 'jwk' }) as {
-        kty: string;
-        crv: string;
-        x: string;
-        y: string;
-        d: string;
-      };
-      const exportedPub = publicKey.export({ format: 'jwk' }) as {
+      const exportedPub = publicKey.export({ format: "jwk" }) as {
         kty: string;
         crv: string;
         x: string;
@@ -189,54 +145,129 @@ export class JwksService {
       const kid = computeEcThumbprintKid(exportedPub);
       loadedPrivate = privateKey;
       loadedPublicJwk = {
-        kty: 'EC',
-        crv: 'P-256',
-        x: exportedPub.x,
-        y: exportedPub.y,
+        kty: "EC",
+        crv: "P-256",
+        x: String(exportedPub.x),
+        y: String(exportedPub.y),
+        use: "sig",
+        alg: "ES256",
         kid,
-        use: 'sig',
-        alg: 'ES256',
       };
-
-      if (db) {
-        try {
-          const persistedPayload = JSON.stringify({
-            kty: 'EC',
-            crv: 'P-256',
-            x: exportedPriv.x,
-            y: exportedPriv.y,
-            d: exportedPriv.d,
-            kid,
-          });
-          db.prepare(
-            'INSERT OR REPLACE INTO jwks_keys (kid, private_jwk_json, created_at) VALUES (?, ?, ?)'
-          ).run(kid, secrets.encrypt(persistedPayload), new Date().toISOString());
-        } catch {
-          // Non-fatal: continue with in-memory keypair
-        }
-      }
-    }
-
-    for (const persisted of persistedKeys) {
-      if (
-        persisted.publicJwk.kid === loadedPublicJwk.kid &&
-        (persisted.publicJwk.x !== loadedPublicJwk.x || persisted.publicJwk.y !== loadedPublicJwk.y)
-      ) {
-        throw new Error('AUTH_JWKS_PRIVATE_JWK kid collides with a different persisted signing key.');
-      }
     }
 
     this.activeKid = loadedPublicJwk.kid;
     this.privateKey = loadedPrivate;
-    const verificationKeys = [loadedPublicJwk, ...persistedKeys.map((entry) => entry.publicJwk)];
-    for (const publicJwk of verificationKeys) {
-      if (this.publicKeysByKid.has(publicJwk.kid)) continue;
-      this.publicJwks.push(publicJwk);
-      this.publicKeysByKid.set(
-        publicJwk.kid,
-        crypto.createPublicKey({ key: { ...publicJwk } as crypto.webcrypto.JsonWebKey, format: 'jwk' })
+    this.publicJwks.push(loadedPublicJwk);
+    this.publicKeysByKid.set(
+      loadedPublicJwk.kid,
+      crypto.createPublicKey({ key: { ...loadedPublicJwk } as crypto.webcrypto.JsonWebKey, format: "jwk" })
+    );
+  }
+
+  static async create(
+    privateJwkJson = process.env.AUTH_JWKS_PRIVATE_JWK,
+    db?: PostgresDatabase,
+    secrets = new SecretStore()
+  ): Promise<JwksService> {
+    if (!db) return new JwksService(privateJwkJson);
+
+    let loadedPrivate: KeyObject | null = null;
+    let loadedPublicJwk: PublicJwk | null = null;
+    const persistedKeys: Array<{ privateKey: KeyObject; publicJwk: PublicJwk }> = [];
+
+    const envJwkPresent = Boolean(privateJwkJson?.trim());
+    if (envJwkPresent) {
+      const parsed = parsePrivateEcJwk(privateJwkJson!);
+      if (!parsed) {
+        throw new Error("AUTH_JWKS_PRIVATE_JWK is set but is not a valid ES256 P-256 private JWK.");
+      }
+      loadedPrivate = parsed.privateKey;
+      loadedPublicJwk = parsed.publicJwk;
+      await db.query(
+        `INSERT INTO jwks_keys (kid, alg, public_jwk, private_jwk, created_at, is_active)
+         VALUES ($1, $2, $3::jsonb, $4, $5, TRUE)
+         ON CONFLICT (kid) DO NOTHING`,
+        [
+          loadedPublicJwk.kid,
+          "ES256",
+          JSON.stringify(loadedPublicJwk),
+          secrets.encrypt(privateJwkJson!),
+          Date.now(),
+        ]
       );
     }
+
+    const rows = await db.query<{ private_jwk: string }>(
+      "SELECT private_jwk FROM jwks_keys ORDER BY created_at DESC LIMIT $1",
+      [MAX_VERIFY_KEYS]
+    );
+    for (const row of rows.rows) {
+      if (!row.private_jwk) continue;
+      // Fail closed if decryption fails (e.g. wrong RUANGKIT_SECRET_KEY)
+      const decrypted = secrets.decrypt(row.private_jwk);
+      const parsed = parsePrivateEcJwk(decrypted);
+      if (parsed && !persistedKeys.some((entry) => entry.publicJwk.kid === parsed.publicJwk.kid)) {
+        persistedKeys.push(parsed);
+      }
+    }
+
+    if (!loadedPrivate && persistedKeys.length > 0) {
+      loadedPrivate = persistedKeys[0].privateKey;
+      loadedPublicJwk = persistedKeys[0].publicJwk;
+    }
+
+    if (!loadedPrivate || !loadedPublicJwk) {
+      const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", {
+        namedCurve: "prime256v1",
+      });
+      const exportedPriv = privateKey.export({ format: "jwk" }) as Record<string, unknown>;
+      const exportedPub = publicKey.export({ format: "jwk" }) as {
+        kty: string;
+        crv: string;
+        x: string;
+        y: string;
+      };
+      const kid = computeEcThumbprintKid(exportedPub);
+      loadedPrivate = privateKey;
+      loadedPublicJwk = {
+        kty: "EC",
+        crv: "P-256",
+        x: String(exportedPub.x),
+        y: String(exportedPub.y),
+        use: "sig",
+        alg: "ES256",
+        kid,
+      };
+      const persistedPayload = JSON.stringify({
+        kty: "EC",
+        crv: "P-256",
+        x: exportedPriv.x,
+        y: exportedPriv.y,
+        d: exportedPriv.d,
+        kid,
+      });
+      await db.query(
+        `INSERT INTO jwks_keys (kid, alg, public_jwk, private_jwk, created_at, is_active)
+         VALUES ($1, $2, $3::jsonb, $4, $5, TRUE)
+         ON CONFLICT (kid) DO UPDATE SET private_jwk = EXCLUDED.private_jwk, is_active = TRUE`,
+        [kid, "ES256", JSON.stringify(loadedPublicJwk), secrets.encrypt(persistedPayload), Date.now()]
+      );
+    }
+
+    const svc = new JwksService(JSON.stringify({
+      ...(loadedPrivate.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: loadedPublicJwk.kid,
+    }));
+    for (const persisted of persistedKeys) {
+      if (!svc.publicKeysByKid.has(persisted.publicJwk.kid)) {
+        svc.publicJwks.push(persisted.publicJwk);
+        svc.publicKeysByKid.set(
+          persisted.publicJwk.kid,
+          crypto.createPublicKey({ key: { ...persisted.publicJwk } as crypto.webcrypto.JsonWebKey, format: "jwk" })
+        );
+      }
+    }
+    return svc;
   }
 
   getJwks(): JwksDocument {

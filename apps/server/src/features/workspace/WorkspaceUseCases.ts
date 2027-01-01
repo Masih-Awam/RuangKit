@@ -485,10 +485,17 @@ export class WorkspaceUseCases {
 
       case 'profile:update': {
         const resolvedUser = await user;
+        let updatedProfile: { name: string; email: string } | undefined;
         state = updateWorkspaceProfile(state, data as Partial<AppState['profile']>, (profile) => {
-          if (!resolvedUser) return;
-          void this.runtime.userRepo.save({ ...resolvedUser, name: profile.name, email: profile.email }).catch(() => {});
+          updatedProfile = profile;
         });
+        if (resolvedUser && updatedProfile) {
+          await this.runtime.userRepo.save({
+            ...resolvedUser,
+            name: updatedProfile.name,
+            email: updatedProfile.email,
+          });
+        }
         break;
       }
 

@@ -332,9 +332,9 @@ export interface IRuangKitCoreClient {
 
 export interface ICoreRegistry {
   listNodes(deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
-  listNodesForOwner?(ownerId: string, deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
+  listNodesForOwner?(ownerId: string, deviceCountByCore?: ReadonlyMap<string, number>): Promise<CoreNode[]>;
   getClient(coreId: string): IRuangKitCoreClient | undefined;
-  getOwnerId?(coreId: string): string | undefined;
+  getOwnerId?(coreId: string): Promise<string | undefined>;
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined;
   getDefaultCoreId(): string;
   addOrConfigureCore(
@@ -349,9 +349,9 @@ export interface ICoreRegistry {
     },
     traceparent: string
   ): Promise<{ client: IRuangKitCoreClient; snapshot?: CoreStateSnapshot }>;
-  removeCore(coreId: string): boolean;
-  getAllCachedLogs(): CoreLogEntry[];
-  clearAllCachedLogs(coreId?: string): void;
+  removeCore(coreId: string): Promise<boolean>;
+  getAllCachedLogs(): Promise<CoreLogEntry[]>;
+  clearAllCachedLogs(coreId?: string): Promise<void>;
   onStatus(listener: (coreId: string, status: CoreConnectionState) => void): () => void;
   onLog(listener: (coreId: string, entry: CoreLogEntry) => void): () => void;
   onMqttPacket(listener: (coreId: string, packet: IncomingMqttPacket) => void): () => void;

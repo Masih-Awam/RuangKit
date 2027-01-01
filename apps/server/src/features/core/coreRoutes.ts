@@ -45,7 +45,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
         return;
       }
       const coreId = String(req.params.coreId).trim();
-      if (coreRegistry.getOwnerId(coreId) !== user.id) {
+      if ((await coreRegistry.getOwnerId(coreId)) !== user.id) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
         return;
       }
@@ -75,7 +75,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
         return;
       }
       const coreId = String(req.params.coreId).trim();
-      if (coreRegistry.getOwnerId(coreId) !== user.id) {
+      if ((await coreRegistry.getOwnerId(coreId)) !== user.id) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
         return;
       }
@@ -124,7 +124,7 @@ async function requireOwnedCore(
     return null;
   }
   const coreId = String(req.params.coreId || '').trim();
-  if (!coreId || deps.coreRegistry.getOwnerId(coreId) !== user.id) {
+  if (!coreId || (await deps.coreRegistry.getOwnerId(coreId)) !== user.id) {
     sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
     return null;
   }
