@@ -43,10 +43,11 @@ pub(super) fn ack_payload(
 }
 
 pub fn validate_inbound_timestamp(timestamp: &str) -> Result<(), String> {
-    let parsed = chrono::DateTime::parse_from_rfc3339(timestamp)
-        .map_err(|_| "timestamp must be RFC 3339 UTC".to_owned())?;
-    let skew = (chrono::Utc::now() - parsed.with_timezone(&chrono::Utc))
-        .num_seconds()
+    let parsed =
+        time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| "timestamp must be RFC 3339 UTC".to_owned())?;
+    let skew = (time::OffsetDateTime::now_utc() - parsed)
+        .whole_seconds()
         .unsigned_abs();
     if skew > 300 {
         return Err("timestamp is outside the allowed 300 second clock skew".into());

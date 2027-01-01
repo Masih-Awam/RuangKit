@@ -76,7 +76,9 @@ export async function fetchAuthJwks(
 
 async function verifyJwtWithJwks(token: string, jwksUri = '/.well-known/jwks.json'): Promise<boolean> {
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return false;
+  const insecureHttpContext =
+    typeof window !== 'undefined' && window.isSecureContext === false;
+  if (!subtle && !insecureHttpContext) return false;
 
   const parts = token.split('.');
   if (parts.length !== 3) return false;
@@ -110,6 +112,13 @@ async function verifyJwtWithJwks(token: string, jwksUri = '/.well-known/jwks.jso
   }
   if (!matchingKey) {
     return false;
+  }
+
+  // Browsers disable Web Crypto (`crypto.subtle`) on plain HTTP non-localhost
+  // origins (e.g. LAN/Tailscale IPs). Still enforce structure, claims, and kid
+  // membership above; the backend verifies the ES256 signature on every API call.
+  if (!subtle) {
+    return true;
   }
 
   const cryptoKey = await subtle.importKey(
@@ -230,16 +239,34 @@ export function registerRequest(name: string, email: string, password: string): 
 }
 
 let refreshInFlight: Promise<AuthResponse> | undefined;
+let authEpoch = 0;
 
 async function performRefreshRequest(): Promise<AuthResponse> {
+  const epochAtStart = authEpoch;
   const res = await fetch('/api/auth/refresh', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
     headers: { traceparent: createTraceparent() },
   });
   if (!res.ok) throw new ApiProblemError(await parseProblemResponse(res, 'Session refresh failed.'));
   const auth = await res.json() as AuthResponse;
+  if (epochAtStart !== authEpoch) {
+    throw new ApiProblemError({
+      type: 'https://ruangkit.io/problems/session-invalidated',
+      title: 'Unauthorized',
+      status: 401,
+      detail: 'Session was logged out while refreshing.',
+    });
+  }
   if (!(await verifyJwtWithJwks(auth.token, auth.jwksUri))) {
     throw new ApiProblemError({ type: 'https://ruangkit.io/problems/invalid-jwks-signature', title: 'Unauthorized', status: 401, detail: 'JWT signature could not be verified against JWKS.' });
+  }
+  if (epochAtStart !== authEpoch) {
+    throw new ApiProblemError({
+      type: 'https://ruangkit.io/problems/session-invalidated',
+      title: 'Unauthorized',
+      status: 401,
+      detail: 'Session was logged out while refreshing.',
+    });
   }
   return auth;
 }
@@ -255,14 +282,20 @@ export function refreshRequest(): Promise<AuthResponse> {
 }
 
 export function logoutRequest(token: string): Promise<void> {
+  authEpoch += 1;
+  refreshInFlight = undefined;
   return withAuthLock(async () => {
-    await fetch('/api/auth/logout', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      traceparent: createTraceparent(),
-    },
-    }).catch(() => {});
+    const res = await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        traceparent: createTraceparent(),
+      },
+    });
+    if (!res.ok) {
+      throw new ApiProblemError(await parseProblemResponse(res, 'Sign out failed.'));
+    }
   });
 }
 
@@ -308,4 +341,168 @@ export async function runCoreConsoleRequest(
     throw new ApiProblemError(await parseProblemResponse(res, 'Console command failed.'));
   }
   return (await res.json()) as CoreConsoleResult;
+}
+
+// ---- Local Tuya IR proxy (Core remains sole IR/protocol/storage authority) ----
+
+function coreIrUrl(coreId: string, suffix: string): string {
+  return `/api/cores/${encodeURIComponent(coreId)}/tuya/ir/${suffix}`;
+}
+
+async function coreIrRequest<T>(
+  token: string,
+  coreId: string,
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  suffix: string,
+  body?: unknown,
+  signal?: AbortSignal
+): Promise<T> {
+  const res = await fetch(coreIrUrl(coreId, suffix), {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      traceparent: createTraceparent(),
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiProblemError(await parseProblemResponse(res, 'Tuya IR request failed.'));
+  }
+  return (await res.json()) as T;
+}
+
+export function listTuyaIrRemotesRequest(token: string, coreId: string, deviceId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemoteListResponse>(
+    token, coreId, 'GET', `remotes?deviceId=${encodeURIComponent(deviceId)}`, undefined, signal
+  );
+}
+
+export function createTuyaIrRemoteRequest(token: string, coreId: string, deviceId: string, name: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemote>(token, coreId, 'POST', 'remotes', { deviceId, name }, signal);
+}
+
+export function renameTuyaIrRemoteRequest(token: string, coreId: string, remoteId: string, name: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrRemote>(
+    token, coreId, 'PATCH', `remotes/${encodeURIComponent(remoteId)}`, { name }, signal
+  );
+}
+
+export function deleteTuyaIrRemoteRequest(token: string, coreId: string, remoteId: string, signal?: AbortSignal) {
+  return coreIrRequest<{ ok: boolean; id: string; removed: boolean }>(
+    token, coreId, 'DELETE', `remotes/${encodeURIComponent(remoteId)}`, undefined, signal
+  );
+}
+
+export function listTuyaIrCodesRequest(token: string, coreId: string, remoteId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCodeListResponse>(
+    token, coreId, 'GET', `remotes/${encodeURIComponent(remoteId)}/codes`, undefined, signal
+  );
+}
+
+export function createTuyaIrCodeRequest(
+  token: string, coreId: string, remoteId: string,
+  payload: { commandName: string; rawCode: string; head?: string; overwrite?: boolean },
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCode>(
+    token, coreId, 'POST', `remotes/${encodeURIComponent(remoteId)}/codes`, payload, signal
+  );
+}
+
+export function renameTuyaIrCodeRequest(token: string, coreId: string, codeId: string, commandName: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCode>(
+    token, coreId, 'PATCH', `codes/${encodeURIComponent(codeId)}`, { commandName }, signal
+  );
+}
+
+export function deleteTuyaIrCodeRequest(token: string, coreId: string, codeId: string, signal?: AbortSignal) {
+  return coreIrRequest<{ ok: boolean; id: string; removed?: boolean }>(
+    token, coreId, 'DELETE', `codes/${encodeURIComponent(codeId)}`, undefined, signal
+  );
+}
+
+export function sendTuyaIrCodeRequest(
+  token: string, coreId: string, codeId: string, requestId?: string, signal?: AbortSignal
+) {
+  const payload = { value: 'press' as const, ...(requestId ? { requestId } : {}) };
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCommandResponse>(
+    token, coreId, 'POST', `codes/${encodeURIComponent(codeId)}/send`, payload, signal
+  );
+}
+
+export function learnTuyaIrRequest(
+  token: string, coreId: string,
+  payload: import('@ruangkit/contracts').TuyaIrLearnRequest,
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(token, coreId, 'POST', 'learn', payload, signal);
+}
+
+export function listTuyaIrOperationsRequest(token: string, coreId: string, deviceId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperationListResponse>(
+    token, coreId, 'GET', `operations?deviceId=${encodeURIComponent(deviceId)}&limit=20`, undefined, signal
+  );
+}
+
+export function getTuyaIrOperationRequest(token: string, coreId: string, operationId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(
+    token, coreId, 'GET', `operations/${encodeURIComponent(operationId)}`, undefined, signal
+  );
+}
+
+export function cancelTuyaIrOperationRequest(token: string, coreId: string, operationId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(
+    token, coreId, 'DELETE', `operations/${encodeURIComponent(operationId)}`, undefined, signal
+  );
+}
+
+export function remediateTuyaIrOperationRequest(token: string, coreId: string, operationId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrOperation>(
+    token, coreId, 'POST', `operations/${encodeURIComponent(operationId)}/remediate`, {}, signal
+  );
+}
+
+export function getTuyaIrCommandRequest(token: string, coreId: string, commandId: string, signal?: AbortSignal) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrCommandResponse>(
+    token, coreId, 'GET', `commands/${encodeURIComponent(commandId)}`, undefined, signal
+  );
+}
+export function exportTuyaIrLibraryRequest(
+  token: string,
+  coreId: string,
+  deviceId: string,
+  selection?: { remotes?: string[]; commands?: string[] },
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrLibraryDocument>(
+    token, coreId, 'POST', 'export', { deviceId, ...(selection ?? {}) }, signal
+  );
+}
+
+export function previewTuyaIrImportRequest(
+  token: string,
+  coreId: string,
+  deviceId: string,
+  libraryBase64: string,
+  onConflict: import('@ruangkit/contracts').TuyaIrImportMode = 'reject',
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrImportSummary>(
+    token, coreId, 'POST', 'import/preview', { deviceId, libraryBase64, onConflict }, signal
+  );
+}
+
+export function importTuyaIrLibraryRequest(
+  token: string,
+  coreId: string,
+  deviceId: string,
+  libraryBase64: string,
+  onConflict: import('@ruangkit/contracts').TuyaIrImportMode = 'reject',
+  signal?: AbortSignal
+) {
+  return coreIrRequest<import('@ruangkit/contracts').TuyaIrImportSummary>(
+    token, coreId, 'POST', 'import', { deviceId, libraryBase64, dryRun: false, onConflict }, signal
+  );
 }

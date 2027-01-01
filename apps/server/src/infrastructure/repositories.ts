@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { SecretStore } from './SecretStore.ts';
+import { AppError } from '../domain/errors.ts';
 import { nowIso } from '@ruangkit/contracts';
 import type { AppState, CoreLogEntry, CoreLogLevel, CoreLogModule } from '@ruangkit/contracts';
 import type {
@@ -21,7 +22,7 @@ export class SqliteUserRepository implements IUserRepository {
     this.db = db;
   }
 
-  findByEmail(email: string): StoredUserRecord | undefined {
+  async findByEmail(email: string): Promise<StoredUserRecord | undefined> {
     const row = this.db
       .prepare('SELECT id, name, email, password_hash, role FROM users WHERE lower(email) = ? LIMIT 1')
       .get(email.toLowerCase()) as
@@ -38,7 +39,7 @@ export class SqliteUserRepository implements IUserRepository {
     };
   }
 
-  findById(id: string): StoredUserRecord | undefined {
+  async findById(id: string): Promise<StoredUserRecord | undefined> {
     const row = this.db
       .prepare('SELECT id, name, email, password_hash, role FROM users WHERE id = ? LIMIT 1')
       .get(id) as
@@ -55,11 +56,11 @@ export class SqliteUserRepository implements IUserRepository {
     };
   }
 
-  hasAdministrator(): boolean {
+  async hasAdministrator(): Promise<boolean> {
     return Boolean(this.db.prepare("SELECT 1 FROM users WHERE role = 'Administrator' LIMIT 1").get());
   }
 
-  createAdministratorIfNone(user: StoredUserRecord): boolean {
+  async createAdministratorIfNone(user: StoredUserRecord): Promise<boolean> {
     const result = this.db
       .prepare(
         `INSERT INTO users (id, name, email, password_hash, role, created_at)
@@ -71,7 +72,7 @@ export class SqliteUserRepository implements IUserRepository {
     return Number(result.changes) === 1;
   }
 
-  save(user: StoredUserRecord): void {
+  async save(user: StoredUserRecord): Promise<void> {
     this.db
       .prepare(
         `INSERT INTO users (id, name, email, password_hash, role, created_at)
@@ -87,55 +88,60 @@ export class SqliteUserRepository implements IUserRepository {
 }
 
 export class SqliteSessionRepository implements ISessionRepository {
+  private static readonly REFRESH_TOMBSTONE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
   private readonly db: DatabaseSync;
 
   constructor(db: DatabaseSync) {
     this.db = db;
   }
 
-  save(session: StoredSessionRecord): void {
+  async save(session: StoredSessionRecord): Promise<void> {
     this.db
       .prepare(
-        `INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO sessions (token_hash, user_id, family_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(token_hash) DO UPDATE SET
            user_id = excluded.user_id,
+           family_id = excluded.family_id,
            expires_at = excluded.expires_at`
       )
-      .run(session.tokenHash, session.userId, session.createdAt, session.expiresAt);
+      .run(session.tokenHash, session.userId, session.familyId ?? null, session.createdAt, session.expiresAt);
   }
 
-  findByTokenHash(tokenHash: string): StoredSessionRecord | undefined {
+  async findByTokenHash(tokenHash: string): Promise<StoredSessionRecord | undefined> {
     const row = this.db
-      .prepare('SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = ? LIMIT 1')
+      .prepare('SELECT token_hash, user_id, family_id, created_at, expires_at FROM sessions WHERE token_hash = ? LIMIT 1')
       .get(tokenHash) as
-      | { token_hash: string; user_id: string; created_at: number; expires_at: number }
+      | { token_hash: string; user_id: string; family_id: string | null; created_at: number; expires_at: number }
       | undefined;
 
     if (!row) return undefined;
     return {
       tokenHash: row.token_hash,
       userId: row.user_id,
+      ...(row.family_id ? { familyId: row.family_id } : {}),
       createdAt: row.created_at,
       expiresAt: row.expires_at,
     };
   }
 
-  deleteByTokenHash(tokenHash: string): void {
+  async deleteByTokenHash(tokenHash: string): Promise<void> {
     this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
   }
 
-  deleteExpired(nowMs: number): void {
+  async deleteExpired(nowMs: number): Promise<void> {
     this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowMs);
-    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at <= ?').run(nowMs);
+    this.db.prepare('DELETE FROM refresh_tokens WHERE expires_at <= ?').run(
+      nowMs - SqliteSessionRepository.REFRESH_TOMBSTONE_GRACE_MS
+    );
   }
 
-  saveRefreshToken(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): void {
+  async saveRefreshToken(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): Promise<void> {
     this.db.prepare('INSERT INTO refresh_tokens (token_hash, user_id, family_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
       .run(tokenHash, userId, familyId, createdAt, expiresAt);
   }
 
-  rotateRefreshToken(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): { userId: string; familyId: string } | null {
+  async rotateRefreshToken(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): Promise<{ userId: string; familyId: string } | null> {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const row = this.db.prepare('SELECT user_id, family_id, expires_at, used_at FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as
@@ -145,12 +151,14 @@ export class SqliteSessionRepository implements ISessionRepository {
         return null;
       }
       if (row.used_at !== null) {
-        this.revokeRefreshFamily(row.family_id);
+        this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+        this.db.prepare('DELETE FROM sessions WHERE family_id = ?').run(row.family_id);
         this.db.exec('COMMIT');
         return null;
       }
       this.db.prepare('UPDATE refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL').run(nowMs, tokenHash);
-      this.saveRefreshToken(replacementHash, row.user_id, row.family_id, nowMs, expiresAt);
+      this.db.prepare('INSERT INTO refresh_tokens (token_hash, user_id, family_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)')
+        .run(replacementHash, row.user_id, row.family_id, nowMs, expiresAt);
       this.db.exec('COMMIT');
       return { userId: row.user_id, familyId: row.family_id };
     } catch (error) {
@@ -159,16 +167,17 @@ export class SqliteSessionRepository implements ISessionRepository {
     }
   }
 
-  revokeRefreshFamily(familyId: string): void {
-    const rows = this.db.prepare('SELECT DISTINCT user_id FROM refresh_tokens WHERE family_id = ?').all(familyId) as Array<{ user_id: string }>;
+  async revokeRefreshFamily(familyId: string): Promise<void> {
     this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(familyId);
-    // A replay means the family may have been stolen. Invalidate that user's outstanding access sessions.
-    for (const row of rows) this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.user_id);
+    this.db.prepare('DELETE FROM sessions WHERE family_id = ?').run(familyId);
   }
 
-  revokeRefreshToken(tokenHash: string): string | null {
+  async revokeRefreshToken(tokenHash: string): Promise<string | null> {
     const row = this.db.prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ?').get(tokenHash) as { family_id: string } | undefined;
-    if (row) this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+    if (row) {
+      this.db.prepare('DELETE FROM refresh_tokens WHERE family_id = ?').run(row.family_id);
+      this.db.prepare('DELETE FROM sessions WHERE family_id = ?').run(row.family_id);
+    }
     return row?.family_id ?? null;
   }
 }
@@ -180,20 +189,48 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
     this.db = db;
   }
 
-  get(userId: string): AppState | undefined {
+  private parseWorkspaceState(userId: string, rawJson: string): AppState {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw new AppError(
+        500,
+        'Internal Server Error',
+        `Stored workspace state for user ${userId} is corrupt; manual recovery required.`,
+        'workspace-corrupt'
+      );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new AppError(
+        500,
+        'Internal Server Error',
+        `Stored workspace state for user ${userId} has invalid structure; manual recovery required.`,
+        'workspace-corrupt'
+      );
+    }
+    const candidate = parsed as Partial<AppState>;
+    if (!Array.isArray(candidate.devices) || !Array.isArray(candidate.rooms)) {
+      throw new AppError(
+        500,
+        'Internal Server Error',
+        `Stored workspace state for user ${userId} is missing required collections; manual recovery required.`,
+        'workspace-corrupt'
+      );
+    }
+    return candidate as AppState;
+  }
+
+  async get(userId: string): Promise<AppState | undefined> {
     const row = this.db
       .prepare('SELECT state_json FROM workspaces WHERE user_id = ? LIMIT 1')
       .get(userId) as { state_json: string } | undefined;
 
     if (!row) return undefined;
-    try {
-      return JSON.parse(row.state_json) as AppState;
-    } catch {
-      return undefined;
-    }
+    return this.parseWorkspaceState(userId, row.state_json);
   }
 
-  set(userId: string, state: AppState): void {
+  async set(userId: string, state: AppState): Promise<void> {
     this.db
       .prepare(
         `INSERT INTO workspaces (user_id, state_json, updated_at)
@@ -205,7 +242,7 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
       .run(userId, JSON.stringify(state), nowIso());
   }
 
-  entries(): Array<{ userId: string; state: AppState }> {
+  async entries(): Promise<Array<{ userId: string; state: AppState }>> {
     const rows = this.db
       .prepare('SELECT user_id, state_json FROM workspaces')
       .all() as Array<{ user_id: string; state_json: string }>;
@@ -215,10 +252,11 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
       try {
         result.push({
           userId: row.user_id,
-          state: JSON.parse(row.state_json) as AppState,
+          state: this.parseWorkspaceState(row.user_id, row.state_json),
         });
-      } catch {
-        // Ignore corrupt JSON row
+      } catch (error) {
+        // Isolate corrupt workspace row so healthy workspaces continue operating.
+        console.error(`Skipping corrupt workspace row for user ${row.user_id}:`, error instanceof Error ? error.message : 'corrupt');
       }
     }
     return result;
@@ -236,7 +274,7 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
     this.secrets.migrateColumn(db, 'cloud_mqtt_config', 'password');
   }
 
-  get(): StoredCloudMqttConfig | undefined {
+  async get(): Promise<StoredCloudMqttConfig | undefined> {
     const row = this.db
       .prepare(
         `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
@@ -266,7 +304,7 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
     };
   }
 
-  save(config: StoredCloudMqttConfig): void {
+  async save(config: StoredCloudMqttConfig): Promise<void> {
     this.db
       .prepare(
         `INSERT INTO cloud_mqtt_config (id, owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at)
@@ -293,7 +331,7 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
       );
   }
 
-  clear(): void {
+  async clear(): Promise<void> {
     this.db.prepare(`DELETE FROM cloud_mqtt_config WHERE id = 'default'`).run();
   }
 }
@@ -309,7 +347,7 @@ export class SqliteCoreRepository implements ICoreRepository {
     this.secrets.migrateColumn(db, 'core_nodes', 'token');
   }
 
-  list(): StoredCoreRecord[] {
+  async list(): Promise<StoredCoreRecord[]> {
     const rows = this.db
       .prepare(
         'SELECT id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes ORDER BY created_at ASC'
@@ -342,11 +380,11 @@ export class SqliteCoreRepository implements ICoreRepository {
     }));
   }
 
-  listByOwner(ownerId: string): StoredCoreRecord[] {
-    return this.list().filter((record) => record.ownerId === ownerId);
+  async listByOwner(ownerId: string): Promise<StoredCoreRecord[]> {
+    return (await this.list()).filter((record) => record.ownerId === ownerId);
   }
 
-  findById(id: string): StoredCoreRecord | undefined {
+  async findById(id: string): Promise<StoredCoreRecord | undefined> {
     const row = this.db
       .prepare(
         'SELECT id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at FROM core_nodes WHERE id = ? LIMIT 1'
@@ -382,12 +420,12 @@ export class SqliteCoreRepository implements ICoreRepository {
     };
   }
 
-  findByIdForOwner(id: string, ownerId: string): StoredCoreRecord | undefined {
-    const record = this.findById(id);
+  async findByIdForOwner(id: string, ownerId: string): Promise<StoredCoreRecord | undefined> {
+    const record = await this.findById(id);
     return record?.ownerId === ownerId ? record : undefined;
   }
 
-  upsert(core: StoredCoreRecord): void {
+  async upsert(core: StoredCoreRecord): Promise<void> {
     this.db
       .prepare(
         `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
@@ -414,14 +452,14 @@ export class SqliteCoreRepository implements ICoreRepository {
       );
   }
 
-  delete(id: string): boolean {
+  async delete(id: string): Promise<boolean> {
     const res = this.db.prepare('DELETE FROM core_nodes WHERE id = ?').run(id);
     return Number(res.changes) > 0;
   }
 
-  appendLog(coreId: string, entry: CoreLogEntry): void {
+  async appendLog(coreId: string, entry: CoreLogEntry): Promise<void> {
     const logId = entry.id || `cl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const ownerId = this.findById(coreId)?.ownerId || '';
+    const ownerId = (await this.findById(coreId))?.ownerId || '';
     this.db
       .prepare(
         `INSERT OR IGNORE INTO core_logs (id, owner_id, core_id, timestamp, level, module, device_id, message, traceparent)
@@ -451,7 +489,7 @@ export class SqliteCoreRepository implements ICoreRepository {
     }
   }
 
-  listLogs(coreId?: string, limit = 160): CoreLogEntry[] {
+  async listLogs(coreId?: string, limit = 160): Promise<CoreLogEntry[]> {
     const safeLimit = Math.min(300, Math.max(1, limit));
     const rows = (
       coreId
@@ -490,7 +528,7 @@ export class SqliteCoreRepository implements ICoreRepository {
     }));
   }
 
-  clearLogs(coreId?: string): void {
+  async clearLogs(coreId?: string): Promise<void> {
     if (coreId) {
       this.db.prepare('DELETE FROM core_logs WHERE core_id = ?').run(coreId);
       return;

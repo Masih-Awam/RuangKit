@@ -1,9 +1,10 @@
-import { upsertTuyaCloudDevices } from '../telemetry/tuyaMapper.ts';
+import { applyCoreSnapshotToState, upsertTuyaCloudDevices } from '../telemetry/tuyaMapper.ts';
 import { applyTuyaLocalDataToState } from '../telemetry/tuyaMapper.ts';
 import { validationError, AppError } from '../../domain/errors.ts';
-import { nowIso } from '@ruangkit/contracts';
+import { deviceRemovalKey, findMatchingRemovedKey, isDeviceRemoved, nowIso } from '@ruangkit/contracts';
 import type { IRuangKitCoreClient } from '../../domain/ports.ts';
 import type { ActivityLog, AppState, DeviceCategory, TuyaLocalVersion, TuyaRegion } from '@ruangkit/contracts';
+import { clearRemovedBinding } from '../../domain/tombstones.ts';
 
 export async function syncWorkspaceTuyaCloud(
   state: AppState,
@@ -14,7 +15,13 @@ export async function syncWorkspaceTuyaCloud(
 ): Promise<AppState> {
   const core = requireCoreClient(userId, coreId);
   const snapshots = await core.syncTuyaCloud(traceparent);
-  return upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
+  const next = upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
+  try {
+    const snapshot = await core.syncState(traceparent);
+    return applyCoreSnapshotToState(next, snapshot, traceparent, core.id);
+  } catch {
+    return next;
+  }
 }
 
 export async function discoverWorkspaceTuyaLocal(
@@ -46,7 +53,15 @@ export async function configureWorkspaceTuyaCloud(
   if (!clientSecret) fieldErrors.clientSecret = 'Access Secret required.';
   if (Object.keys(fieldErrors).length) throw validationError(Object.values(fieldErrors)[0], fieldErrors);
   const core = requireCoreClient(userId, coreId);
-  const snapshots = await core.configureTuyaCloud({ region, clientId, clientSecret, uid }, traceparent);
+  const snapshots = await core.configureTuyaCloud({
+    region,
+    clientId,
+    clientSecret,
+    uid,
+    ...(typeof data.localDailyBudget === 'number' ? { localDailyBudget: data.localDailyBudget } : {}),
+    ...(typeof data.refreshCooldownSeconds === 'number' ? { refreshCooldownSeconds: data.refreshCooldownSeconds } : {}),
+    ...(typeof data.enabled === 'boolean' ? { enabled: data.enabled } : {}),
+  }, traceparent);
   const next = upsertTuyaCloudDevices(state, snapshots, () => false, traceparent, core.id);
   return {
     ...next,
@@ -69,14 +84,59 @@ export async function connectWorkspaceTuyaLocal(
   const localKey = typeof data.localKey === 'string' ? data.localKey.trim() : '';
   const ip = typeof data.ip === 'string' ? data.ip.trim() : undefined;
   const version = (typeof data.version === 'string' ? data.version : '3.3') as TuyaLocalVersion;
-  const dpIndex = Number(data.dpIndex) || 1;
-  const dpCode = typeof data.dpCode === 'string' ? data.dpCode.trim() : 'switch_1';
+  const dpIndex = Number.isInteger(Number(data.dpIndex)) && Number(data.dpIndex) >= 1
+    ? Number(data.dpIndex)
+    : undefined;
+  const dpCode = typeof data.dpCode === 'string' && data.dpCode.trim() ? data.dpCode.trim() : undefined;
   const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
   const roomId = typeof data.roomId === 'string' ? data.roomId : state.rooms[0]?.id;
   const category = (data.category as DeviceCategory) || 'switches';
   if (!deviceId) throw validationError('Tuya Device ID required.', { deviceId: 'Device ID required.' });
-  const dps = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, dpIndex, dpCode }, traceparent);
-  const applied = applyTuyaLocalDataToState(state, { coreId: core.id, deviceId, dps, online: true, receivedAtIso: nowIso() }, { name, roomId, category, ip, version, dpIndex, dpCode }, traceparent);
+  const localTombstone = deviceRemovalKey({
+    coreId: core.id, protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: deviceId,
+  });
+  const matchingTombstone = findMatchingRemovedKey(state.removedDeviceKeys, localTombstone);
+  const wasTombstoned = Boolean(matchingTombstone);
+  const explicitReconnect = data.forceReimport === true;
+  if (wasTombstoned && !explicitReconnect) {
+    throw new AppError(409, 'Conflict', 'This Tuya Local device was removed from the workspace. Confirm explicit reimport to reconnect it.', 'device-removed');
+  }
+  const importCloudKey = data.importCloudKey === true;
+  const irProfile = typeof data.irProfile === 'string' && data.irProfile.trim() ? data.irProfile.trim() : undefined;
+  const productKey = typeof data.productKey === 'string' && data.productKey.trim() ? data.productKey.trim() : undefined;
+  const productId = typeof data.productId === 'string' && data.productId.trim() ? data.productId.trim() : undefined;
+  const firmware = typeof data.firmware === 'string' && data.firmware.trim() ? data.firmware.trim() : undefined;
+  const profileId = typeof data.profileId === 'string' && data.profileId.trim() ? data.profileId.trim() : undefined;
+  const connected = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, ...(dpIndex !== undefined ? { dpIndex } : {}), ...(dpCode ? { dpCode } : {}), importCloudKey, irProfile, productKey, productId, firmware, profileId }, traceparent);
+  // Connect succeeded on Core; only now clear the matching tombstone before projection.
+  const candidateState = wasTombstoned && explicitReconnect
+    ? clearRemovedBinding({
+        ...state,
+        removedDeviceKeys: (state.removedDeviceKeys || []).filter((item) => item !== matchingTombstone && item !== localTombstone),
+      }, matchingTombstone || localTombstone)
+    : state;
+  const dps = connected.dps;
+  const capabilities = connected.capabilities;
+  const applied = applyTuyaLocalDataToState(
+    candidateState,
+    { coreId: core.id, deviceId, dps, online: true, receivedAtIso: nowIso() },
+    {
+      name, roomId, category, ip, version,
+      ...(connected.canonicalDeviceId ? { canonicalDeviceId: connected.canonicalDeviceId } : {}),
+      canonicalCoreId: core.id,
+      ...(irProfile ? { irProfile } : {}),
+      capabilities: capabilities ?? [],
+    },
+    traceparent
+  );
+  if (wasTombstoned && explicitReconnect) {
+    const restored = applied.nextState.devices.find((d) =>
+      d.coreId === core.id && d.protocol === 'tuya_local' && d.tuyaDeviceId === deviceId
+    );
+    if (!restored) {
+      throw new AppError(409, 'Conflict', 'Tuya Local reconnect did not restore the expected device.', 'reimport-projection-failed');
+    }
+  }
   return {
     ...applied.nextState,
     activityLogs: [makeLog({
@@ -93,31 +153,69 @@ export async function connectWorkspaceTuyaLocal(
 
 export async function switchWorkspaceTuyaMode(
   state: AppState,
+  _userId: string,
+  _data: Record<string, unknown>,
+  _traceparent: string,
+  _requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
+): Promise<AppState> {
+  void state;
+  // Local and Cloud are independent integrations. Silently switching/rebinding
+  // an existing device is forbidden; clients must enroll/control each adapter
+  // explicitly using its own canonical identity.
+  throw new AppError(
+    409,
+    'Independent Tuya adapters',
+    'Tuya Local and Tuya Cloud cannot be switched or rebound on the same logical device; enroll each adapter explicitly.',
+    'tuya-mode-switch-unsupported'
+  );
+}
+
+export async function refreshWorkspaceTuyaCloudDevice(
+  state: AppState,
   userId: string,
   data: Record<string, unknown>,
   traceparent: string,
   requireCoreClient: (userId: string, coreId: string) => IRuangKitCoreClient,
 ): Promise<AppState> {
   const deviceId = String(data.deviceId ?? '');
-  const nextMode = data.mode === 'local' ? 'local' : 'cloud';
   const device = state.devices.find((item) => item.id === deviceId);
-  if (!device || !device.tuyaDeviceId) throw new AppError(404, 'Not Found', 'Tuya device not found.', 'device-not-found');
-  const core = requireCoreClient(userId, device.coreId || state.activeCoreId);
-  if (nextMode === 'local') {
-    await core.connectTuyaLocal({
-      deviceId: device.tuyaDeviceId,
-      localKey: typeof data.localKey === 'string' ? data.localKey.trim() : '',
-      ip: device.tuyaLocalIp,
-      version: device.tuyaLocalVersion ?? '3.3',
-      name: device.name,
-      dpIndex: device.tuyaLocalDpIndex ?? 1,
-      dpCode: device.tuyaDpCode ?? 'switch_1',
-    }, traceparent);
+  if (!device) throw new AppError(404, 'Not Found', 'Device not found.', 'device-not-found');
+  const source = device.tuyaSource ?? device.tuyaMode;
+  if (
+    !device.tuyaDeviceId ||
+    source !== 'cloud' ||
+    device.tuyaMode !== 'cloud' ||
+    device.protocol !== 'tuya_cloud' ||
+    !device.coreId
+  ) {
+    throw new AppError(
+      409,
+      'Ambiguous Tuya Cloud device',
+      'Manual Cloud refresh requires an explicit synchronized Cloud device with Core ownership.',
+      'tuya-control-ambiguous'
+    );
   }
-  return {
-    ...state,
-    devices: state.devices.map((item) => item.id === deviceId
-      ? { ...item, tuyaMode: nextMode, protocol: nextMode === 'local' ? 'tuya_local' : 'tuya_cloud', coreManaged: true }
-      : item),
-  };
+  const canonical = device.tuyaCanonicalDeviceId;
+  if (typeof canonical !== 'string' || !/^d_[A-Za-z0-9_-]+$/.test(canonical)) {
+    throw new AppError(
+      409,
+      'Tuya Cloud unavailable',
+      'Manual Cloud refresh requires a synchronized canonical Core device ID.',
+      'tuya-control-unmapped'
+    );
+  }
+  const core = requireCoreClient(userId, device.coreId || state.activeCoreId);
+  if (device.tuyaCanonicalCoreId && device.tuyaCanonicalCoreId !== core.id) {
+    throw new AppError(409, 'Tuya control unavailable', 'Canonical Core owner mismatch.', 'tuya-control-unmapped');
+  }
+  await core.refreshTuyaCloudDevice(canonical, { force: data.force === true }, traceparent);
+  // Refresh is explicit. Reading Core's cached state is a local read only and
+  // carries Core's real observation timestamps; no vendor request is added.
+  try {
+    const snapshot = await core.syncState(traceparent);
+    return applyCoreSnapshotToState(state, snapshot, traceparent, core.id);
+  } catch {
+    return state;
+  }
 }
+

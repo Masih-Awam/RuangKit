@@ -53,14 +53,32 @@ pub fn update_zigbee_metrics(
     if first.is_empty() || first == "request" || first == "response" {
         return Ok(Vec::new());
     }
-    let ieee = first;
+    let ieee_resolved: Option<String> = db
+        .query_row(
+            "SELECT ieee_address FROM zigbee_devices WHERE friendly_name=?1",
+            [first],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let ieee_owned = ieee_resolved.unwrap_or_else(|| first.to_owned());
+    let ieee = ieee_owned.as_str();
     let parsed: Value =
         serde_json::from_str(payload).unwrap_or_else(|_| json!({"payloadText": payload}));
+    let existing_friendly: Option<String> = db
+        .query_row(
+            "SELECT friendly_name FROM zigbee_devices WHERE ieee_address=?1",
+            [ieee],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
     let friendly_name = parsed
         .get("friendly_name")
         .and_then(Value::as_str)
-        .unwrap_or(ieee)
-        .to_owned();
+        .map(str::to_owned)
+        .or(existing_friendly)
+        .unwrap_or_else(|| ieee.to_owned());
     let model = parsed
         .get("model")
         .and_then(Value::as_str)
@@ -102,8 +120,63 @@ pub fn update_zigbee_metrics(
             apply_zigbee_exposes(db, &device_id, &exposes)?;
         }
     }
-    let outcome = refresh_legacy_state(db, core_id, &device_id)?;
+    // Actual Zigbee2MQTT metrics are real observations: map only values
+    // present in this payload and feed the evidence pipeline so state events,
+    // command confirmation, event capabilities and freshness are preserved.
+    // Startup/profile/reconciliation still use the cache-only refresh path.
+    let values = mapped_zigbee_values(db, &device_id, &metrics)?;
+    let outcome = observe_state_with_evidence(
+        db,
+        core_id,
+        &device_id,
+        &values,
+        Some(Availability::Online),
+        &observed_at,
+        Some(&ObservationEvidence {
+            adapter: ADAPTER_ZIGBEE.into(),
+            native_id: ieee.to_owned(),
+            generation: None,
+            source: "zigbee_mqtt".into(),
+            event_sequence: None,
+            observation_revision: None,
+        }),
+    )?;
     Ok(outcome.events)
+}
+
+fn mapped_zigbee_values(
+    db: &Connection,
+    device_id: &str,
+    metrics: &Value,
+) -> Result<Map<String, Value>, String> {
+    let metrics = metrics
+        .get("values")
+        .and_then(Value::as_object)
+        .or_else(|| metrics.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let capabilities = load_capabilities(db, device_id)?;
+    let mappings = load_device_mappings(db, device_id)?;
+    let mut output = Map::new();
+    for (endpoint, capability) in capabilities {
+        let Some(mapping) = mappings.iter().find(|mapping| {
+            mapping.adapter == ADAPTER_ZIGBEE
+                && mapping.endpoint == endpoint
+                && mapping.capability_id == capability.id
+        }) else {
+            continue;
+        };
+        let Some(property) = mapping.mapping.get("property").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(raw_value) = metrics.get(property) else {
+            continue;
+        };
+        if let Some(value) = convert_from_device(&capability, raw_value, &mapping.mapping) {
+            output.insert(state_key(&endpoint, &capability.id), value);
+        }
+    }
+    Ok(output)
 }
 
 fn persist_zigbee_bridge_devices(db: &Connection, payload: &str) -> Result<(), String> {
@@ -151,3 +224,7 @@ fn persist_zigbee_bridge_devices(db: &Connection, payload: &str) -> Result<(), S
 // ---------------------------------------------------------------------------
 // Legacy device synchronisation
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+#[path = "../../test/zigbee.rs"]
+mod tests;

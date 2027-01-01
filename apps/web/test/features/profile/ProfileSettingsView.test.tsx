@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import { createMockAppState, createMockCoreNode, mockUser } from '../../fixtures/mockAppState.ts';
 
 vi.mock('../../../src/features/profile/CoreInstallerCard.tsx', () => ({
@@ -24,7 +24,6 @@ describe('src/components/views/ProfileSettingsView', () => {
     const onOpenMqttConnect = vi.fn();
     const onOpenCoreConnect = vi.fn();
     const onSyncCore = vi.fn();
-    const onAddCore = vi.fn();
     const onRemoveCore = vi.fn();
     const onResetWorkspace = vi.fn();
     const onLogout = vi.fn();
@@ -49,7 +48,6 @@ describe('src/components/views/ProfileSettingsView', () => {
         onOpenMqttConnect={onOpenMqttConnect}
         onOpenCoreConnect={onOpenCoreConnect}
         onSyncCore={onSyncCore}
-        onAddCore={onAddCore}
         onRemoveCore={onRemoveCore}
         onResetWorkspace={onResetWorkspace}
         onLogout={onLogout}
@@ -99,9 +97,9 @@ describe('src/components/views/ProfileSettingsView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Nadia Kusuma' }));
     expect(onRemoveMember).toHaveBeenCalledWith('mem-2');
 
-    // 2FA is clearly disabled until real enrollment and login challenge support exists.
-    expect(screen.getByText('Coming soon')).toBeInTheDocument();
-    expect(screen.queryByRole('switch', { name: 'Toggle 2FA' })).toBeNull();
+    // Nonfunctional 2FA placeholder is removed from Gateway.
+    expect(screen.queryByText(/2FA/i)).toBeNull();
+    expect(screen.queryByText('Coming soon')).toBeNull();
 
     const configureButtons = screen.getAllByRole('button', { name: 'Configure' });
     fireEvent.click(configureButtons[0]);
@@ -115,9 +113,7 @@ describe('src/components/views/ProfileSettingsView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Core Hybrid' }));
     expect(onRemoveCore).toHaveBeenCalledWith('c1');
-
-    fireEvent.click(screen.getByRole('button', { name: /Core$/i }));
-    expect(onAddCore).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /Core$/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
     expect(onResetWorkspace).toHaveBeenCalledTimes(1);
@@ -150,7 +146,6 @@ describe('src/components/views/ProfileSettingsView', () => {
         onOpenMqttConnect={onOpenMqttConnect}
         onOpenCoreConnect={onOpenCoreConnect}
         onSyncCore={onSyncCore}
-        onAddCore={onAddCore}
         onRemoveCore={onRemoveCore}
         onResetWorkspace={onResetWorkspace}
         onLogout={onLogout}
@@ -160,8 +155,8 @@ describe('src/components/views/ProfileSettingsView', () => {
 
     expect(screen.getByText('No Core nodes saved yet.')).toBeInTheDocument();
     expect(screen.getByText('Not configured')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Add Core' }));
-    expect(onAddCore).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: 'Add Core' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Core$/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
     fireEvent.change(screen.getByLabelText('Member name'), { target: { value: 'Clara' } });
@@ -182,7 +177,6 @@ describe('src/components/views/ProfileSettingsView', () => {
       onOpenMqttConnect: vi.fn(),
       onOpenCoreConnect: vi.fn(),
       onSyncCore: vi.fn(),
-      onAddCore: vi.fn(),
       onRemoveCore: vi.fn(),
       onResetWorkspace: vi.fn(),
       onLogout: vi.fn(),
@@ -219,7 +213,6 @@ describe('src/components/views/ProfileSettingsView', () => {
         onOpenMqttConnect={vi.fn()}
         onOpenCoreConnect={vi.fn()}
         onSyncCore={vi.fn()}
-        onAddCore={vi.fn()}
         onRemoveCore={vi.fn()}
         onResetWorkspace={onResetWorkspace}
         onLogout={vi.fn()}
@@ -229,5 +222,56 @@ describe('src/components/views/ProfileSettingsView', () => {
     fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
     expect(confirm).toHaveBeenCalled();
     expect(onResetWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+describe('ProfileSettingsView pagination', () => {
+  it('paginates members and Core nodes independently when lists grow', () => {
+    const base = createMockAppState();
+    const state = createMockAppState({
+      members: Array.from({ length: 20 }, (_, index) => ({
+        ...base.members[0],
+        id: `pg-member-${index}`,
+        name: `Member ${index + 1}`,
+        role: index === 0 ? ('Administrator' as const) : ('Member' as const),
+      })),
+      cores: Array.from({ length: 10 }, (_, index) =>
+        createMockCoreNode({ id: `pg-core-${index}`, name: `Core ${index + 1}` })
+      ),
+      activeCoreId: 'pg-core-0',
+    });
+    render(
+      <ProfileSettingsView
+        state={state}
+        user={mockUser}
+        onUpdateProfile={vi.fn()}
+        onAddMember={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    const access = screen.getByRole('heading', { name: 'Access' }).closest('section')!;
+    const gateway = screen.getByRole('heading', { name: 'Gateway' }).closest('section')!;
+    expect(within(access).getByText('20 total')).toBeInTheDocument();
+    expect(within(access).getByText('1/3')).toBeInTheDocument();
+    expect(within(access).getByText('Member 8')).toBeInTheDocument();
+    expect(within(access).queryByText('Member 9')).toBeNull();
+    fireEvent.click(within(access).getByRole('button', { name: 'Next' }));
+    expect(within(access).getByText('2/3')).toBeInTheDocument();
+    expect(within(access).getByText('Member 9')).toBeInTheDocument();
+
+    expect(within(gateway).getByText('10 total')).toBeInTheDocument();
+    expect(within(gateway).getByText('1/2')).toBeInTheDocument();
+    expect(within(gateway).getByText(/Core 6/)).toBeInTheDocument();
+    expect(within(gateway).queryByText(/Core 7/)).toBeNull();
+    fireEvent.click(within(gateway).getByRole('button', { name: 'Next' }));
+    expect(within(gateway).getByText('2/2')).toBeInTheDocument();
+    expect(within(gateway).getByText(/Core 7/)).toBeInTheDocument();
   });
 });

@@ -51,11 +51,11 @@ describe('server/infrastructure/WebSocketGateway', () => {
     const sessRepo = new SqliteSessionRepository(db);
     const wsRepo = new SqliteWorkspaceRepository(db);
     const coreRepo = new SqliteCoreRepository(db);
-    const jwks = new JwksService(undefined, db);
+    const jwks = await JwksService.create();
     const auth = new AuthUseCases(userRepo, sessRepo, jwks);
     const coreRegistry = new RuangKitCoreRegistry({ coreRepo, allowLoopbackForTest: true });
     const useCases = new WorkspaceUseCases(wsRepo, userRepo, coreRegistry);
-    const traceLogger = new TraceErrorLogger(db);
+    const traceLogger = new TraceErrorLogger();
 
     const regRes = await auth.register({
       name: 'WS User',
@@ -149,6 +149,10 @@ describe('server/infrastructure/WebSocketGateway', () => {
       await new Promise<void>((resolve) => c1.ws.once('close', () => resolve()));
     }
     expect(c1.frames.some((f) => f.type === 'pong')).toBe(true);
+    await waitFor(
+      () => (gw as unknown as { clients: Map<string, unknown> }).clients.size === 0,
+      5000
+    );
 
     const idleSockets: WebSocket[] = [];
     for (let i = 0; i < 10; i += 1) idleSockets.push((await connectWs()).ws);
@@ -240,7 +244,7 @@ describe('server/infrastructure/WebSocketGateway', () => {
       )
     );
 
-    const state = useCases.getOrCreateWorkspace(regRes.user.id);
+    const state = await useCases.getOrCreateWorkspace(regRes.user.id);
     // Test broadcastAllWorkspaces with undefined provider return AND defined provider return
     gw.broadcastAllWorkspaces(() => undefined);
     gw.broadcastAllWorkspaces((uid) => (uid === regRes.user.id ? state : undefined));

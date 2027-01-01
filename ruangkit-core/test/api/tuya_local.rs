@@ -16,13 +16,25 @@ fn tuya_common_raw_local_keys_are_not_misread_as_base64() {
 }
 
 #[tokio::test]
-async fn tuya_disconnect_cancels_the_tracked_device_task() {
-    let token = tokio_util::sync::CancellationToken::new();
-    let mut sessions = std::collections::HashMap::new();
-    sessions.insert("device-1".into(), token.clone());
-    assert!(super::cancel_tuya_session(&mut sessions, "device-1"));
-    assert!(token.is_cancelled());
-    assert!(!super::cancel_tuya_session(&mut sessions, "device-1"));
+async fn tuya_disconnect_shuts_down_the_owned_session_handle() {
+    let config = crate::tuya_session::SessionConfig::new(
+        "device-1",
+        "192.168.1.10",
+        *b"0123456789abcdef",
+        crate::tuya::TuyaProtocolVersion::V33,
+    );
+    // Avoid waiting for a real network connection in this unit test; the
+    // handle shutdown path must still transition the owned task to stopped.
+    let mut config = config;
+    config.backoff_base = std::time::Duration::from_millis(20);
+    config.backoff_max = std::time::Duration::from_millis(20);
+    let handle = crate::tuya_session::LocalSession::spawn(config).unwrap();
+    handle.shutdown().await;
+    assert!(matches!(
+        handle.status().state,
+        crate::tuya_session::SessionState::Stopped
+            | crate::tuya_session::SessionState::Disconnected
+    ));
 }
 
 #[test]
@@ -41,15 +53,18 @@ fn resolves_auto_and_explicit_tuya_protocol_versions() {
 }
 
 #[test]
-fn lookup_encrypted_tuya_key_prefers_cloud_and_falls_back_to_local() {
+fn local_and_cloud_encrypted_key_lookups_are_independent_and_explicit() {
     let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
     let db =
         crate::persistence::open_with_secrets(std::path::Path::new(":memory:"), &secrets).unwrap();
     assert_eq!(
-        super::lookup_encrypted_tuya_key(&db, "dev-1").unwrap(),
+        crate::registry::lookup_local_encrypted_key(&db, "dev-1").unwrap(),
         None
     );
-
+    assert_eq!(
+        crate::registry::lookup_cloud_encrypted_key(&db, "dev-1").unwrap(),
+        None
+    );
     let local_enc = secrets.encrypt("aaaaaaaaaaaaaaaa").unwrap();
     db.execute(
         "INSERT INTO tuya_local_devices(device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,updated_at) VALUES('dev-1',?1,'192.168.10.20','3.3','Test',1,'','{}',0,'2026-12-30T00:00:00Z')",
@@ -57,19 +72,23 @@ fn lookup_encrypted_tuya_key_prefers_cloud_and_falls_back_to_local() {
     )
     .unwrap();
     assert_eq!(
-        super::lookup_encrypted_tuya_key(&db, "dev-1").unwrap(),
-        Some(local_enc)
+        crate::registry::lookup_local_encrypted_key(&db, "dev-1").unwrap(),
+        Some(local_enc.clone())
     );
-
     let cloud_enc = secrets.encrypt("bbbbbbbbbbbbbbbb").unwrap();
     db.execute(
         "INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,ip,status_json,local_key,updated_at) VALUES('dev-1','Test','wnykq','IR',1,'','[]',?1,'2026-12-30T00:00:00Z')",
         [&cloud_enc],
     )
     .unwrap();
-    let found = super::lookup_encrypted_tuya_key(&db, "dev-1")
-        .unwrap()
-        .unwrap();
-    assert_eq!(found, cloud_enc);
-    assert_eq!(secrets.decrypt(&found).unwrap(), "bbbbbbbbbbbbbbbb");
+    // Local lookup never reads Cloud credentials implicitly; Cloud requires an
+    // explicitly requested import path in the API.
+    assert_eq!(
+        crate::registry::lookup_local_encrypted_key(&db, "dev-1").unwrap(),
+        Some(local_enc)
+    );
+    assert_eq!(
+        crate::registry::lookup_cloud_encrypted_key(&db, "dev-1").unwrap(),
+        Some(cloud_enc)
+    );
 }

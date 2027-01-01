@@ -10,7 +10,8 @@ import {
   type WsClientFrame,
   type WsServerFrame,
 } from '@ruangkit/contracts';
-import type { AppState, MqttPacketLog } from '@ruangkit/contracts';
+import type { AppState, AuthUser, MqttPacketLog } from '@ruangkit/contracts';
+import { hasUnsafeJsonShape } from '../app/http.ts';
 import type { AuthUseCases } from '../features/auth/AuthUseCases.ts';
 import type { WorkspaceUseCases } from '../features/workspace/WorkspaceUseCases.ts';
 import { AppError } from '../domain/errors.ts';
@@ -21,10 +22,28 @@ interface ClientSession {
   id: string;
   socket: WebSocket;
   userId: string | null;
+  role: AuthUser['role'] | null;
   token: string | null;
+  authGeneration: number;
+  expiresAt: number;
+  lastValidatedAt: number;
+  closed: boolean;
   alive: boolean;
   ip: string;
   messageTimes: number[];
+}
+
+function decodeJwtExpMs(token: string): number {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return Date.now() + 15 * 60 * 1000;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+      ? payload.exp * 1000
+      : Date.now() + 15 * 60 * 1000;
+  } catch {
+    return Date.now() + 15 * 60 * 1000;
+  }
 }
 
 export class WebSocketGateway implements IRealtimeHub {
@@ -34,10 +53,11 @@ export class WebSocketGateway implements IRealtimeHub {
   private readonly authUseCases: AuthUseCases;
   private readonly workspaceUseCases: WorkspaceUseCases;
   private readonly traceLogger: TraceErrorLogger;
+  private readonly upgradeHandler: (req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) => void;
   private closed = false;
 
   constructor(
-    httpServer: HttpServer,
+    private readonly httpServer: HttpServer,
     authUseCases: AuthUseCases,
     workspaceUseCases: WorkspaceUseCases,
     traceLogger: TraceErrorLogger = new TraceErrorLogger(),
@@ -50,7 +70,8 @@ export class WebSocketGateway implements IRealtimeHub {
     this.wss.on('error', () => {});
     this.workspaceUseCases.attachRealtimeHub(this);
 
-    httpServer.on('upgrade', (req: IncomingMessage, socket, head) => {
+    this.upgradeHandler = (req: IncomingMessage, socket, head) => {
+      if (this.closed) { socket.destroy?.(); return; }
       let url: URL;
       try { url = new URL(req.url || '/', 'http://localhost'); } catch { socket.destroy(); return; }
       if (url.pathname !== '/ws') { socket.destroy?.(); return; }
@@ -71,17 +92,42 @@ export class WebSocketGateway implements IRealtimeHub {
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.wss.emit('connection', ws, req);
       });
-    });
+    };
+    this.httpServer.on('upgrade', this.upgradeHandler);
 
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req.socket.remoteAddress || 'unknown'));
 
-    // RFC 6455 Ping/Pong keepalive every 25s
+    // RFC 6455 Ping/Pong keepalive every 25s + bounded idle session/role revalidation
     this.heartbeatTimer = setInterval(() => {
+      const now = Date.now();
       for (const [id, client] of this.clients.entries()) {
         if (!client.alive) {
+          client.closed = true;
           client.socket.terminate();
           this.clients.delete(id);
           continue;
+        }
+        if (client.userId && client.expiresAt > 0 && client.expiresAt <= now) {
+          this.expireClient(id, client, 'Session expired');
+          continue;
+        }
+        if (client.userId && client.token && now - client.lastValidatedAt >= 30_000) {
+          const token = client.token;
+          const expectedRole = client.role;
+          const gen = client.authGeneration;
+          void this.authUseCases.authenticateBearer(token)
+            .then((user) => {
+              if (client.closed || client.authGeneration !== gen || client.token !== token) return;
+              if (!user || user.role !== expectedRole) {
+                this.expireClient(id, client, 'Session expired or role changed');
+              } else {
+                client.lastValidatedAt = Date.now();
+              }
+            })
+            .catch(() => {
+              if (client.closed || client.authGeneration !== gen || client.token !== token) return;
+              this.expireClient(id, client, 'Session validation unavailable');
+            });
         }
         client.alive = false;
         if (client.socket.readyState === WebSocket.OPEN) {
@@ -92,13 +138,36 @@ export class WebSocketGateway implements IRealtimeHub {
     this.heartbeatTimer.unref?.();
   }
 
+  private expireClient(id: string, client: ClientSession, reason: string, traceparent = createTraceparent()): void {
+    if (client.closed) return;
+    client.closed = true;
+    if (client.socket.readyState === WebSocket.OPEN) {
+      this.sendFrame(client.socket, {
+        type: 'problem',
+        timestamp: nowIso(),
+        traceparent,
+        payload: createProblem(401, 'Unauthorized', reason, 'unauthorized', '/ws', traceparent),
+      });
+      client.socket.close(1008, reason);
+    }
+    client.userId = null;
+    client.role = null;
+    client.token = null;
+    this.clients.delete(id);
+  }
+
   private handleConnection(ws: WebSocket, ip: string): void {
     const clientId = crypto.randomBytes(6).toString('hex');
     const session: ClientSession = {
       id: clientId,
       socket: ws,
       userId: null,
+      role: null,
       token: null,
+      authGeneration: 0,
+      expiresAt: 0,
+      lastValidatedAt: 0,
+      closed: false,
       alive: true,
       ip,
       messageTimes: [],
@@ -122,12 +191,28 @@ export class WebSocketGateway implements IRealtimeHub {
     });
     ws.on('error', () => {});
 
-    ws.on('message', async (raw) => {
-      try {
+    let messageChain = Promise.resolve();
+    let pendingFrames = 0;
+    ws.on('message', (raw) => {
+      if (session.closed || ws.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
       session.messageTimes = session.messageTimes.filter((time) => now - time < 10_000);
       session.messageTimes.push(now);
-      if (session.messageTimes.length > 60) { ws.close(1008, 'Message rate exceeded'); return; }
+      if (session.messageTimes.length > 60) {
+        session.closed = true;
+        ws.close(1008, 'Message rate exceeded');
+        return;
+      }
+      if (pendingFrames >= 32) {
+        session.closed = true;
+        ws.close(1008, 'Too many pending frames');
+        return;
+      }
+      pendingFrames += 1;
+      messageChain = messageChain
+        .then(async () => {
+      if (session.closed || ws.readyState !== WebSocket.OPEN) return;
+      try {
       let frame: WsClientFrame;
       let parsed: unknown;
       try {
@@ -139,10 +224,10 @@ export class WebSocketGateway implements IRealtimeHub {
         );
         return;
       }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { type?: unknown }).type !== 'string') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { type?: unknown }).type !== 'string' || hasUnsafeJsonShape(parsed)) {
         this.sendProblem(
           clientId,
-          createProblem(400, 'Invalid Frame', 'WebSocket payload must be an object with a string type.', 'invalid-frame')
+          createProblem(400, 'Invalid Frame', 'WebSocket payload must be a valid object with a string type.', 'invalid-frame')
         );
         return;
       }
@@ -167,7 +252,8 @@ export class WebSocketGateway implements IRealtimeHub {
         const token = frame.payload && typeof frame.payload === 'object'
           ? (frame.payload as { token?: unknown }).token
           : undefined;
-        const user = typeof token === 'string' ? this.authUseCases.authenticateBearer(token) : null;
+        const user = typeof token === 'string' ? await this.authUseCases.authenticateBearer(token) : null;
+        if (session.closed || ws.readyState !== WebSocket.OPEN) return;
         if (!user) {
           this.sendProblem(
             clientId,
@@ -178,9 +264,17 @@ export class WebSocketGateway implements IRealtimeHub {
           return;
         }
         clearTimeout(authTimeout);
+        const gen = ++session.authGeneration;
         session.userId = user.id;
+        session.role = user.role;
         session.token = token as string;
-        const state = this.workspaceUseCases.getOrCreateWorkspace(user.id);
+        session.expiresAt = decodeJwtExpMs(token as string);
+        session.lastValidatedAt = Date.now();
+        const state = (await this.workspaceUseCases.reconcilePendingTuyaCommands(user.id, undefined, traceparent)
+          .catch(() => null)) ?? (await this.workspaceUseCases.getOrCreateWorkspace(user.id));
+        if (session.closed || ws.readyState !== WebSocket.OPEN || session.authGeneration !== gen || session.token !== token) {
+          return;
+        }
         this.sendFrame(ws, {
           type: 'auth:ok',
           timestamp: nowIso(),
@@ -200,16 +294,22 @@ export class WebSocketGateway implements IRealtimeHub {
         return;
       }
 
-      if (!session.token || !this.authUseCases.authenticateBearer(session.token)) {
-        session.userId = null;
-        session.token = null;
-        this.sendProblem(clientId, createProblem(401, 'Unauthorized', 'Session expired or revoked.', 'unauthorized', '/ws', traceparent), traceparent);
-        ws.close(1008, 'Session expired');
+      const tokenBefore = session.token;
+      const genBefore = session.authGeneration;
+      const userIdBefore = session.userId;
+      const currentUser = tokenBefore ? await this.authUseCases.authenticateBearer(tokenBefore) : null;
+      if (session.closed || ws.readyState !== WebSocket.OPEN || session.authGeneration !== genBefore || session.token !== tokenBefore || session.userId !== userIdBefore) {
         return;
       }
+      if (!currentUser || currentUser.id !== userIdBefore || (session.role && currentUser.role !== session.role)) {
+        this.expireClient(clientId, session, currentUser ? 'Role changed' : 'Session expired or revoked.', traceparent);
+        return;
+      }
+      session.lastValidatedAt = Date.now();
 
       if (frame.type === 'state:sync') {
-        const state = this.workspaceUseCases.getOrCreateWorkspace(session.userId);
+        const state = (await this.workspaceUseCases.reconcilePendingTuyaCommands(session.userId, undefined, traceparent)
+          .catch(() => null)) ?? (await this.workspaceUseCases.getOrCreateWorkspace(session.userId));
         this.sendFrame(ws, {
           type: 'state:snapshot',
           timestamp: nowIso(),
@@ -241,7 +341,10 @@ export class WebSocketGateway implements IRealtimeHub {
             payload: { action },
           });
         } catch (err) {
-          if (err instanceof AppError && err.status < 500) {
+          const detailed =
+            err instanceof AppError &&
+            (err.status < 500 || err.slug === 'upstream-core-error' || err.slug === 'core-client-error');
+          if (detailed && err instanceof AppError) {
             this.sendProblem(
               clientId,
               createProblem(
@@ -255,6 +358,15 @@ export class WebSocketGateway implements IRealtimeHub {
               ),
               traceparent
             );
+            if (err.status >= 500) {
+              this.traceLogger.record({
+                status: err.status,
+                traceparent,
+                source: 'ws',
+                location: `/ws#${action}`,
+                error: err,
+              });
+            }
             return;
           }
 
@@ -278,10 +390,17 @@ export class WebSocketGateway implements IRealtimeHub {
           clientId,
           createProblem(400, 'Invalid Frame', 'WebSocket frame could not be processed.', 'invalid-frame')
         );
+      } finally {
+        pendingFrames = Math.max(0, pendingFrames - 1);
       }
+        })
+        .catch(() => {
+          pendingFrames = Math.max(0, pendingFrames - 1);
+        });
     });
 
     ws.on('close', () => {
+      session.closed = true;
       clearTimeout(authTimeout);
       this.clients.delete(clientId);
     });
@@ -305,8 +424,13 @@ export class WebSocketGateway implements IRealtimeHub {
     provider: (userId: string) => AppState | undefined,
     traceparent = createTraceparent()
   ): void {
-    for (const client of this.clients.values()) {
-      if (!client.userId || client.socket.readyState !== WebSocket.OPEN) continue;
+    const now = Date.now();
+    for (const [id, client] of this.clients.entries()) {
+      if (!client.userId || client.closed || client.socket.readyState !== WebSocket.OPEN) continue;
+      if (client.expiresAt > 0 && client.expiresAt <= now) {
+        this.expireClient(id, client, 'Session expired');
+        continue;
+      }
       const state = provider(client.userId);
       if (state) {
         this.sendFrame(client.socket, {
@@ -350,11 +474,13 @@ export class WebSocketGateway implements IRealtimeHub {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.httpServer.off('upgrade', this.upgradeHandler);
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
     for (const session of this.clients.values()) {
+      session.closed = true;
       try {
         session.socket.close(1001, 'Server shutting down');
         session.socket.terminate();
@@ -369,24 +495,34 @@ export class WebSocketGateway implements IRealtimeHub {
   revokeToken(token: string): void {
     for (const [id, session] of this.clients) {
       if (session.token !== token) continue;
-      session.token = null;
-      session.userId = null;
-      session.socket.close(1008, 'Session revoked');
-      this.clients.delete(id);
+      this.expireClient(id, session, 'Session revoked');
+    }
+  }
+
+  revokeUser(userId: string, onlyToken?: string): void {
+    for (const [id, session] of this.clients) {
+      if (session.userId !== userId) continue;
+      if (onlyToken && session.token !== onlyToken) continue;
+      this.expireClient(id, session, 'Session revoked');
     }
   }
 
   private sendToUser(userId: string, frame: WsServerFrame): void {
     const serialized = JSON.stringify(frame);
-    for (const client of this.clients.values()) {
-      if (client.userId === userId && client.socket.readyState === WebSocket.OPEN) {
-        if (client.socket.bufferedAmount > 1_048_576) {
-          client.socket.close(1013, 'Client is too slow');
-          this.clients.delete(client.id);
-          continue;
-        }
-        client.socket.send(serialized);
+    const now = Date.now();
+    for (const [id, client] of this.clients.entries()) {
+      if (client.userId !== userId || client.closed || client.socket.readyState !== WebSocket.OPEN) continue;
+      if (client.expiresAt > 0 && client.expiresAt <= now) {
+        this.expireClient(id, client, 'Session expired');
+        continue;
       }
+      if (client.socket.bufferedAmount > 1_048_576) {
+        client.closed = true;
+        client.socket.close(1013, 'Client is too slow');
+        this.clients.delete(id);
+        continue;
+      }
+      client.socket.send(serialized);
     }
   }
 

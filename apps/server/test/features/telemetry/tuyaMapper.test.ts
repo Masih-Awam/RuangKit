@@ -17,7 +17,7 @@ function makeBaseState(): AppState {
 }
 
 describe('server/domain/tuyaMapper', () => {
-  it('keeps a repeated Tuya device ID separate across Cores', () => {
+  it('keeps a repeated Tuya device ID separate across Cores', async () => {
     const base = makeBaseState();
     const first = applyTuyaLocalDataToState(base, {
       coreId: 'core-a', deviceId: 'same-device', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z',
@@ -32,7 +32,7 @@ describe('server/domain/tuyaMapper', () => {
       ]));
   });
 
-  it('applies a Tuya Cloud event only to the matching Core', () => {
+  it('applies a Tuya Cloud event only to the matching Core', async () => {
     const base = makeBaseState();
     const seeded = upsertTuyaCloudDevices(base, [
       { id: 'same-cloud-id', name: 'Cloud A', category: 'cz', online: true, status: [] },
@@ -49,7 +49,7 @@ describe('server/domain/tuyaMapper', () => {
       .toBe(true);
   });
 
-  it('maps Tuya categories and extracts cloud status and local DPS metrics', () => {
+  it('maps Tuya categories and extracts cloud status and local DPS metrics', async () => {
     expect(mapTuyaCategory('DJ')).toBe('lighting');
     expect(mapTuyaCategory('unknown_cat')).toBe('switches');
 
@@ -95,8 +95,8 @@ describe('server/domain/tuyaMapper', () => {
     expect(fallbackSw.isOn).toBe(true);
     expect(fallbackSw.dpCode).toBe('switch_led');
 
-    expect(extractMetricsFromLocalDps(null).dpIndex).toBe(1);
-    expect(extractMetricsFromLocalDps([] as unknown as Record<string, unknown>).dpIndex).toBe(1);
+    expect(extractMetricsFromLocalDps(null).dpIndex).toBeUndefined();
+    expect(extractMetricsFromLocalDps([] as unknown as Record<string, unknown>).dpIndex).toBeUndefined();
 
     const localParsed = extractMetricsFromLocalDps({
       '20': true,
@@ -179,7 +179,8 @@ describe('server/domain/tuyaMapper', () => {
       [{ id: 'dev001', name: 'Smart Plug', category: 'cz', online: true, status: [] }],
       () => false
     );
-    expect(s2.devices[0].protocol).toBe('tuya_local');
+    expect(s2.devices.find((d) => d.id === s1.devices[0].id)?.protocol).toBe('tuya_local');
+    expect(s2.devices.some((d) => d.tuyaSource === 'cloud' && d.id !== s1.devices[0].id)).toBe(true);
 
     // Upsert into workspace with empty rooms triggers '' roomId fallback
     const noRoomCloud = upsertTuyaCloudDevices(
@@ -247,7 +248,7 @@ describe('server/domain/tuyaMapper', () => {
     // Local DPS new & existing
     const loc1 = applyTuyaLocalDataToState(
       base,
-      { coreId: '', deviceId: 'loc9999', dps: { '1': true }, online: true, receivedAtIso: '' },
+      { coreId: '', deviceId: 'loc9999', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
       undefined
     );
     expect(loc1.eventLog.summary).toBe('dp1:true');
@@ -266,7 +267,7 @@ describe('server/domain/tuyaMapper', () => {
         deviceId: 'loc9999',
         dps: null as unknown as Record<string, unknown>,
         online: false,
-        receivedAtIso: '2026-01-01T00:00:00Z',
+        receivedAtIso: '2026-01-01T00:00:01Z',
       },
       { ip: '192.168.1.99', version: '3.4' }
     );
@@ -279,7 +280,7 @@ describe('server/domain/tuyaMapper', () => {
       friendlyName: '',
       online: true,
       metrics: { state: 'ON', power: 15.2, temperature: 25.1, linkquality: 180, nested: { a: 1 } as unknown as string },
-      receivedAtIso: '',
+      receivedAtIso: '2026-01-01T00:00:00Z',
     });
     expect(zb1.nextState.devices[0].category).toBe('sensors');
 
@@ -298,7 +299,7 @@ describe('server/domain/tuyaMapper', () => {
         friendlyName: '',
         online: false,
         metrics: { state: false, watt: 8.5, brightness: 200 },
-        receivedAtIso: '2026-01-01T00:00:00Z',
+        receivedAtIso: '2026-01-01T00:00:01Z',
       }
     );
     expect(zb2.nextState.devices[0].isOn).toBe(false);
@@ -467,4 +468,112 @@ describe('server/domain/tuyaMapper', () => {
     );
     expect(snappedMissingOptionals.zigbee.permitJoinSeconds).toBe(0);
   });
+});
+
+describe('Tuya Local/Cloud canonical identity mapping', () => {
+  it('keeps Local and Cloud with the same native ID distinct and carries canonical IR identity', async () => {
+    const base = makeBaseState();
+    const cloud = upsertTuyaCloudDevices(base, [
+      { id: 'native-same', name: 'Cloud Same', category: 'cz', online: true, status: [] },
+    ], () => false, undefined, 'core-a');
+    const local = applyTuyaLocalDataToState(
+      cloud,
+      { coreId: 'core-a', deviceId: 'native-same', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
+      {
+        name: 'Local Same',
+        canonicalDeviceId: 'd_0123456789abcdef01234567',
+        canonicalCoreId: 'core-a',
+        irProfile: 'wifi_system_dp201_202_v1',
+      }
+    ).nextState;
+    const sameNative = local.devices.filter((device) => device.tuyaDeviceId === 'native-same');
+    expect(sameNative).toHaveLength(2);
+    const localDevice = sameNative.find((device) => device.tuyaMode === 'local');
+    const cloudDevice = sameNative.find((device) => device.tuyaMode === 'cloud');
+    expect(localDevice).toMatchObject({
+      id: 'core-a-tuya-local-native-same',
+      tuyaSource: 'local',
+      tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+      tuyaCanonicalCoreId: 'core-a',
+      tuyaIrProfile: 'wifi_system_dp201_202_v1',
+      tuyaIrCapable: true,
+    });
+    expect(cloudDevice).toMatchObject({
+      id: 'core-a-tuya-native-same',
+      tuyaSource: 'cloud',
+      tuyaIrCapable: false,
+    });
+    // Re-applying a Local update never mutates the Cloud row.
+    const updated = applyTuyaLocalDataToState(
+      local,
+      { coreId: 'core-a', deviceId: 'native-same', dps: { '1': false }, online: false, receivedAtIso: '2026-01-01T00:00:02Z' },
+      { canonicalDeviceId: 'd_0123456789abcdef01234567', canonicalCoreId: 'core-a', irProfile: 'wifi_system_dp201_202_v1' }
+    ).nextState;
+    expect(updated.devices.find((d) => d.id === 'core-a-tuya-native-same')?.tuyaMode).toBe('cloud');
+    expect(updated.devices.find((d) => d.id === 'core-a-tuya-local-native-same')?.isOn).toBe(false);
+  });
+
+  it('preserves IR metadata across metadata-free deltas and reconciles snapshot removals authoritatively', async () => {
+    const base = makeBaseState();
+    const first = applyTuyaLocalDataToState(
+      base,
+      { coreId: 'core-a', deviceId: 'meta-delta', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
+      { canonicalDeviceId: 'd_0123456789abcdef01234567', canonicalCoreId: 'core-a', irProfile: 'wifi_system_dp201_202_v1' }
+    ).nextState;
+    const delta = applyTuyaLocalDataToState(
+      first,
+      { coreId: 'core-a', deviceId: 'meta-delta', dps: { '1': false }, online: true, receivedAtIso: '2026-01-01T00:00:01Z' },
+      undefined
+    ).nextState;
+    const local = delta.devices.find((d) => d.tuyaDeviceId === 'meta-delta')!;
+    expect(local.tuyaCanonicalDeviceId).toBe('d_0123456789abcdef01234567');
+    expect(local.tuyaIrProfile).toBe('wifi_system_dp201_202_v1');
+    expect(local.tuyaIrCapable).toBe(true);
+    const snapWith = applyCoreSnapshotToState(
+      delta,
+      {
+        version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 1,
+        tuyaDevices: [{ deviceId: 'meta-delta', canonicalDeviceId: 'd_0123456789abcdef01234567', irProfile: 'wifi_system_dp201_202_v1', online: true, dps: { '1': true }, version: '3.3' }],
+        zigbeeOnline: false, zigbeeDevices: [], logs: [],
+      } as unknown as Parameters<typeof applyCoreSnapshotToState>[1],
+      '',
+      'core-a'
+    );
+    const snapRemoved = applyCoreSnapshotToState(
+      snapWith,
+      {
+        version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 1,
+        tuyaDevices: [{ deviceId: 'meta-delta', online: true, dps: { '1': true }, version: '3.3' }],
+        zigbeeOnline: false, zigbeeDevices: [], logs: [],
+      } as unknown as Parameters<typeof applyCoreSnapshotToState>[1],
+      '',
+      'core-a'
+    );
+    const removed = snapRemoved.devices.find((d) => d.tuyaDeviceId === 'meta-delta')!;
+    expect(removed.tuyaCanonicalDeviceId).toBeUndefined();
+    expect(removed.tuyaIrProfile).toBeUndefined();
+    expect(removed.tuyaIrCapable).toBe(false);
+  });
+
+  it('applies Cloud events only to Cloud rows and ignores events without Core owner', async () => {
+    const base = makeBaseState();
+    const cloud = upsertTuyaCloudDevices(base, [
+      { id: 'same-native', name: 'Cloud', category: 'cz', online: true, status: [] },
+    ], () => false, undefined, 'core-a');
+    const both = applyTuyaLocalDataToState(
+      cloud,
+      { coreId: 'core-a', deviceId: 'same-native', dps: { '1': true }, online: true, receivedAtIso: '2026-01-01T00:00:00Z' },
+      { canonicalDeviceId: 'd_0123456789abcdef01234567', canonicalCoreId: 'core-a' }
+    ).nextState;
+    const updated = applyTuyaCloudEventToState(both, {
+      coreId: 'core-a', deviceId: 'same-native', online: false, status: [], receivedAtIso: '2026-01-01T00:00:01Z',
+    }).nextState;
+    expect(updated.devices.find((d) => d.tuyaSource === 'cloud')?.online).toBe(false);
+    expect(updated.devices.find((d) => d.tuyaSource === 'local')?.online).toBe(true);
+    const noOwner = applyTuyaCloudEventToState(updated, {
+      deviceId: 'same-native', online: true, status: [], receivedAtIso: '2026-01-01T00:00:02Z',
+    }).nextState;
+    expect(noOwner.devices.find((d) => d.tuyaSource === 'cloud')?.online).toBe(false);
+  });
+
 });

@@ -11,7 +11,8 @@ fn parse_capability_row(
         CapabilityAccess::parse(&row.get::<_, String>(2)?).unwrap_or(CapabilityAccess::ReadOnly);
     let value_type = ValueType::parse(&row.get::<_, String>(3)?).unwrap_or(ValueType::String);
     let enum_json: Option<String> = row.get(8)?;
-    let fields_json: Option<String> = row.get(10)?;
+    let display_name: Option<String> = row.get(10)?;
+    let fields_json: Option<String> = row.get(11)?;
     Ok((
         endpoint,
         Capability {
@@ -25,6 +26,7 @@ fn parse_capability_row(
             step: row.get(7)?,
             enum_values: enum_json.and_then(|text| serde_json::from_str(&text).ok()),
             device_class: row.get(9)?,
+            display_name,
             fields: fields_json.and_then(|text| serde_json::from_str(&text).ok()),
         },
     ))
@@ -36,11 +38,11 @@ pub fn load_capabilities(
 ) -> Result<Vec<(String, Capability)>, String> {
     let mut statement = db
         .prepare(
-            "SELECT capability_id,kind,access,value_type,unit,min,max,step,enum_json,device_class,fields_json,endpoint FROM device_capabilities WHERE device_id=?1 ORDER BY endpoint, capability_id",
+            "SELECT capability_id,kind,access,value_type,unit,min,max,step,enum_json,device_class,display_name,fields_json,endpoint FROM device_capabilities WHERE device_id=?1 ORDER BY endpoint, capability_id",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
-        .query_map([device_id], |row| parse_capability_row(row.get(11)?, row))
+        .query_map([device_id], |row| parse_capability_row(row.get(12)?, row))
         .map_err(|error| error.to_string())?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|error| error.to_string())
@@ -105,19 +107,38 @@ pub fn ensure_binding(
     if let Some(found) = binding_lookup(db, adapter, native_id, endpoint)? {
         return Ok(found);
     }
-    let device_id = generate_device_id()?;
     let now = now_iso();
-    db.execute(
-        "INSERT INTO devices(id,name,type,manufacturer,model,availability,revision,state_json,removed,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'unknown',0,'{}',0,?6,?6)",
-        params![device_id, name, device_type, manufacturer, model, now],
-    )
-    .map_err(|error| format!("could not create device: {error}"))?;
-    db.execute(
-        "INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-        params![device_id, adapter, native_id, endpoint, priority, now],
-    )
-    .map_err(|error| format!("could not create device binding: {error}"))?;
-    Ok((device_id, false))
+    let device_id = generate_device_id()?;
+    db.execute_batch("SAVEPOINT ensure_binding")
+        .map_err(|e| e.to_string())?;
+    let created = (|| -> Result<(), String> {
+        db.execute(
+            "INSERT INTO devices(id,name,type,manufacturer,model,availability,revision,state_json,removed,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'unknown',0,'{}',0,?6,?6)",
+            params![device_id, name, device_type, manufacturer, model, now],
+        )
+        .map_err(|error| format!("could not create device: {error}"))?;
+        db.execute(
+            "INSERT INTO device_bindings(device_id,adapter,native_id,endpoint,priority,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![device_id, adapter, native_id, endpoint, priority, now],
+        )
+        .map_err(|error| format!("could not create device binding: {error}"))?;
+        Ok(())
+    })();
+    match created {
+        Ok(()) => {
+            db.execute_batch("RELEASE ensure_binding")
+                .map_err(|e| e.to_string())?;
+            Ok((device_id, false))
+        }
+        Err(error) => {
+            let _ = db.execute_batch("ROLLBACK TO ensure_binding; RELEASE ensure_binding");
+            if let Some(found) = binding_lookup(db, adapter, native_id, endpoint)? {
+                Ok(found)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 pub fn associate_binding(
@@ -146,6 +167,7 @@ pub fn associate_binding(
     if !device_exists(db, device_id)? {
         return Err("Device not found or removed".into());
     }
+    ensure_binding_allowed(db, device_id, adapter, native_id, endpoint)?;
     let default_priority = match adapter {
         ADAPTER_TUYA_LOCAL => PRIORITY_TUYA_LOCAL,
         ADAPTER_ZIGBEE => PRIORITY_ZIGBEE,
@@ -249,18 +271,16 @@ fn stale_after_seconds() -> i64 {
 
 fn effective_availability(
     stored: Availability,
-    observed_at: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
+    availability_at: Option<&str>,
+    now: time::OffsetDateTime,
 ) -> (Availability, bool) {
     if stored != Availability::Online {
         return (stored, false);
     }
-    let Some(observed) =
-        observed_at.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-    else {
+    let Some(observed) = availability_at.and_then(crate::time_util::parse_rfc3339) else {
         return (Availability::Stale, true);
     };
-    let age = (now - observed.with_timezone(&chrono::Utc)).num_seconds();
+    let age = (now - observed).whole_seconds();
     if age > stale_after_seconds() {
         (Availability::Stale, true)
     } else {
@@ -275,7 +295,7 @@ pub fn device_view(
 ) -> Result<Option<DeviceView>, String> {
     let row = db
         .query_row(
-            "SELECT name,type,manufacturer,model,availability,revision,state_json,observed_at,removed FROM devices WHERE id=?1",
+            "SELECT name,type,manufacturer,model,availability,revision,state_json,observed_at,removed,availability_at FROM devices WHERE id=?1",
             [device_id],
             |row| {
                 Ok((
@@ -288,6 +308,7 @@ pub fn device_view(
                     row.get::<_, String>(6)?,
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, i64>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             },
         )
@@ -303,6 +324,7 @@ pub fn device_view(
         state_json,
         observed_at,
         removed,
+        availability_at,
     )) = row
     else {
         return Ok(None);
@@ -318,8 +340,8 @@ pub fn device_view(
     let stored_availability = Availability::parse(&availability).unwrap_or(Availability::Unknown);
     let (effective, _stale) = effective_availability(
         stored_availability,
-        observed_at.as_deref(),
-        chrono::Utc::now(),
+        availability_at.as_deref(),
+        crate::time_util::now_utc(),
     );
     let capabilities = load_capabilities(db, device_id)?
         .into_iter()
@@ -350,7 +372,7 @@ pub fn device_state_view(
 ) -> Result<Option<DeviceStateView>, String> {
     let row = db
         .query_row(
-            "SELECT availability,revision,state_json,observed_at,removed FROM devices WHERE id=?1",
+            "SELECT availability,revision,state_json,observed_at,removed,availability_at FROM devices WHERE id=?1",
             [device_id],
             |row| {
                 Ok((
@@ -359,20 +381,25 @@ pub fn device_state_view(
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             },
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some((availability, revision, state_json, observed_at, removed)) = row else {
+    let Some((availability, revision, state_json, observed_at, removed, availability_at)) = row
+    else {
         return Ok(None);
     };
     if removed != 0 {
         return Ok(None);
     }
     let stored = Availability::parse(&availability).unwrap_or(Availability::Unknown);
-    let (effective, stale) =
-        effective_availability(stored, observed_at.as_deref(), chrono::Utc::now());
+    let (effective, stale) = effective_availability(
+        stored,
+        availability_at.as_deref(),
+        crate::time_util::now_utc(),
+    );
     Ok(Some(DeviceStateView {
         schema_version: CONTRACT_SCHEMA_VERSION,
         core_id: core_id.to_owned(),
@@ -474,6 +501,66 @@ pub fn capability_for(
             binding_endpoint == endpoint && capability.id == capability_id
         })
         .map(|(_, capability)| capability))
+}
+
+/// Canonical capabilities that have an explicit mapping for one adapter.
+/// Telemetry/projection layers must treat this as the only source of writable
+/// control metadata; an observed value or legacy DP column never creates one.
+pub fn mapped_capabilities(
+    db: &Connection,
+    device_id: &str,
+    adapter: &str,
+) -> Result<Vec<Value>, String> {
+    let mut statement = db
+        .prepare(
+            "SELECT d.endpoint,d.capability_id,d.kind,d.access,d.value_type,d.device_class,d.display_name,d.unit,d.min,d.max,d.step,d.enum_json,d.fields_json FROM device_capabilities d JOIN capability_mappings m ON m.device_id=d.device_id AND m.endpoint=d.endpoint AND m.capability_id=d.capability_id AND m.adapter=?2 WHERE d.device_id=?1 ORDER BY d.endpoint,d.capability_id",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(params![device_id, adapter], |row| {
+            let mut value = Map::new();
+            value.insert("id".into(), json!(row.get::<_, String>(1)?));
+            value.insert("endpoint".into(), json!(row.get::<_, String>(0)?));
+            value.insert("kind".into(), json!(row.get::<_, String>(2)?));
+            value.insert("access".into(), json!(row.get::<_, String>(3)?));
+            value.insert("valueType".into(), json!(row.get::<_, String>(4)?));
+            if let Some(device_class) = row.get::<_, Option<String>>(5)? {
+                value.insert("deviceClass".into(), json!(device_class));
+            }
+            if let Some(display_name) = row.get::<_, Option<String>>(6)? {
+                value.insert("displayName".into(), json!(display_name));
+            }
+            if let Some(unit) = row.get::<_, Option<String>>(7)? {
+                value.insert("unit".into(), json!(unit));
+            }
+            if let Some(min) = row.get::<_, Option<f64>>(8)? {
+                value.insert("min".into(), json!(min));
+            }
+            if let Some(max) = row.get::<_, Option<f64>>(9)? {
+                value.insert("max".into(), json!(max));
+            }
+            if let Some(step) = row.get::<_, Option<f64>>(10)? {
+                value.insert("step".into(), json!(step));
+            }
+            let enum_values = row
+                .get::<_, Option<String>>(11)?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| value.as_array().cloned());
+            if let Some(enum_values) = enum_values {
+                value.insert("enum".into(), json!(enum_values));
+            }
+            let fields = row
+                .get::<_, Option<String>>(12)?
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| value.as_array().cloned());
+            if let Some(fields) = fields {
+                value.insert("fields".into(), json!(fields));
+            }
+            Ok(Value::Object(value))
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------

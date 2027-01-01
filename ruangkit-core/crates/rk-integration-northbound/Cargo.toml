@@ -11,7 +11,6 @@ path = "src/lib.rs"
 
 [dependencies]
 bytes.workspace = true
-chrono.workspace = true
 futures-util.workspace = true
 rand.workspace = true
 reqwest.workspace = true
@@ -24,6 +23,7 @@ rumqttc.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 uuid.workspace = true

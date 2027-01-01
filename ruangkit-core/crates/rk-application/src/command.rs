@@ -35,6 +35,90 @@ pub struct DispatchBinding {
     pub mapping: Value,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct DispatchReceipt {
+    /// Actual adapter/session generation that accepted the write, when the
+    /// adapter exposes generation-fenced ownership.
+    pub generation: Option<u64>,
+    /// Actual actor/client send timestamp when available.
+    pub sent_at: Option<String>,
+    /// Actor event boundary sequence for correlation when available.
+    pub boundary_sequence: Option<u64>,
+    /// Cloud/account config revision used for admission, when applicable.
+    pub config_revision: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchFailureKind {
+    NotSent,
+    Rejected,
+    UnknownOutcome,
+}
+
+#[derive(Clone, Debug)]
+pub struct DispatchFailure {
+    pub kind: DispatchFailureKind,
+    pub code: String,
+    pub stage: String,
+    pub message: String,
+}
+
+impl DispatchFailure {
+    pub fn new(
+        kind: DispatchFailureKind,
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            code: code.into(),
+            stage: stage.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn not_sent(
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::new(DispatchFailureKind::NotSent, code, stage, message)
+    }
+
+    pub fn rejected(
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::new(DispatchFailureKind::Rejected, code, stage, message)
+    }
+
+    pub fn unknown_outcome(
+        code: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::new(DispatchFailureKind::UnknownOutcome, code, stage, message)
+    }
+
+    pub fn kind_str(&self) -> &'static str {
+        match self.kind {
+            DispatchFailureKind::NotSent => "not_sent",
+            DispatchFailureKind::Rejected => "rejected",
+            DispatchFailureKind::UnknownOutcome => "unknown_outcome",
+        }
+    }
+
+    pub fn safe_error(&self) -> String {
+        format!("{} at {}: {}", self.code, self.stage, self.message)
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(256)
+            .collect()
+    }
+}
+
 /// Application-owned repository port for command validation and journal state.
 pub trait CommandRepository: Send + Sync {
     fn cleanup_expired_commands(&self) -> BoxFuture<'_, ()>;
@@ -60,6 +144,7 @@ pub trait CommandRepository: Send + Sync {
         endpoint: &'a str,
         value: &'a Value,
         ttl_seconds: i64,
+        execution_expires_at: Option<&'a str>,
     ) -> BoxFuture<'a, Result<CommandView, String>>;
     fn update_command_status<'a>(
         &'a self,
@@ -67,10 +152,30 @@ pub trait CommandRepository: Send + Sync {
         status: CommandStatus,
         error: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>>;
+    #[allow(clippy::too_many_arguments)]
+    fn update_command_outcome<'a>(
+        &'a self,
+        command_id: &'a str,
+        status: CommandStatus,
+        error: Option<&'a str>,
+        error_code: Option<&'a str>,
+        error_stage: Option<&'a str>,
+        error_kind: Option<&'a str>,
+        dispatch_generation: Option<u64>,
+        sent_at: Option<&'a str>,
+        dispatch_config_revision: Option<i64>,
+        dispatch_boundary_sequence: Option<u64>,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>>;
     fn get_command<'a>(
         &'a self,
         command_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<CommandView>, String>>;
+    fn confirm_from_fresh_state<'a>(
+        &'a self,
+        _command_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// Application-owned port that resolves adapter readiness/bindings and
@@ -89,9 +194,14 @@ pub trait CommandDispatcher: Send + Sync {
         device_id: &'a str,
         capability: &'a Capability,
         value: &'a Value,
-    ) -> BoxFuture<'a, Result<(), String>>;
-    fn confirm<'a>(&'a self, device_id: &'a str, binding: &'a DispatchBinding)
-        -> BoxFuture<'a, ()>;
+        expires_at: &'a str,
+    ) -> BoxFuture<'a, Result<DispatchReceipt, DispatchFailure>>;
+    fn confirm<'a>(
+        &'a self,
+        command_id: &'a str,
+        device_id: &'a str,
+        binding: &'a DispatchBinding,
+    ) -> BoxFuture<'a, ()>;
 }
 
 /// Application-owned event sink; concrete runtime wires this to its bus.
@@ -252,6 +362,7 @@ impl CommandService {
                 &endpoint,
                 &value,
                 ttl,
+                request.expires_at.as_deref(),
             )
             .await
             .map_err(CommandError::BadRequest)?;
@@ -282,7 +393,39 @@ impl CommandService {
     ) {
         let lock = self.locks.lock_for(&device_id);
         let _guard = lock.lock().await;
-
+        if self.shutdown.is_cancelled() {
+            self.fail_command_code(
+                &command_id,
+                "TUYA_SHUTDOWN",
+                "shutdown",
+                "not_sent",
+                "Core is shutting down; command was not sent",
+            )
+            .await;
+            return;
+        }
+        let command_row = match self.repository.get_command(&command_id).await {
+            Ok(Some(command)) => command,
+            _ => return,
+        };
+        if command_row.status != CommandStatus::Accepted {
+            return;
+        }
+        if command_row
+            .execution_expires_at
+            .as_deref()
+            .is_some_and(|expires| rk_domain::parse_expiry(expires).is_err())
+        {
+            self.fail_command_code(
+                &command_id,
+                "TUYA_COMMAND_EXPIRED",
+                "expiry",
+                "not_sent",
+                "Command expired before dispatch",
+            )
+            .await;
+            return;
+        }
         let binding = match self.repository.device_exists(&device_id).await {
             Ok(true) => match self
                 .dispatcher
@@ -310,37 +453,157 @@ impl CommandService {
                 return;
             }
         };
+        if command_row
+            .execution_expires_at
+            .as_deref()
+            .is_some_and(|expires| rk_domain::parse_expiry(expires).is_err())
+        {
+            self.fail_command_code(
+                &command_id,
+                "TUYA_COMMAND_EXPIRED",
+                "expiry",
+                "not_sent",
+                "Command expired before transmission",
+            )
+            .await;
+            return;
+        }
+        let execution_expiry = command_row.execution_expires_at.clone().unwrap_or_default();
         let result = self
             .dispatcher
-            .dispatch(&binding, &device_id, &capability, &value)
+            .dispatch(&binding, &device_id, &capability, &value, &execution_expiry)
             .await;
         match result {
-            Ok(()) => {
+            Ok(receipt) => {
+                if capability.kind == CapabilityKind::Action {
+                    // Documented contract: for stateless Actions, Confirmed
+                    // means the adapter/protocol accepted the action request;
+                    // it never claims physical appliance actuation or state.
+                    if let Ok(Some(updated)) = self
+                        .repository
+                        .update_command_outcome(
+                            &command_id,
+                            CommandStatus::Confirmed,
+                            None,
+                            None,
+                            None,
+                            None,
+                            receipt.generation,
+                            receipt.sent_at.as_deref(),
+                            receipt.config_revision,
+                            receipt.boundary_sequence,
+                        )
+                        .await
+                    {
+                        if updated.status == CommandStatus::Confirmed {
+                            self.emit_command_event(&updated);
+                        }
+                    }
+                    return;
+                }
                 if let Ok(Some(updated)) = self
                     .repository
-                    .update_command_status(&command_id, CommandStatus::Dispatched, None)
+                    .update_command_outcome(
+                        &command_id,
+                        CommandStatus::Dispatched,
+                        None,
+                        None,
+                        None,
+                        None,
+                        receipt.generation,
+                        receipt.sent_at.as_deref(),
+                        receipt.config_revision,
+                        receipt.boundary_sequence,
+                    )
                     .await
                 {
-                    self.emit_command_event(&updated);
+                    if updated.status == CommandStatus::Dispatched {
+                        self.emit_command_event(&updated);
+                    }
                 }
-                self.dispatcher.confirm(&device_id, &binding).await;
+                if let Ok(Some(confirmed)) =
+                    self.repository.confirm_from_fresh_state(&command_id).await
+                {
+                    if confirmed.status == CommandStatus::Confirmed {
+                        self.emit_command_event(&confirmed);
+                    }
+                }
+                self.dispatcher
+                    .confirm(&command_id, &device_id, &binding)
+                    .await;
                 self.spawn_timeout(command_id);
             }
-            Err(message) => {
-                let safe: String = message.chars().take(256).collect();
-                self.fail_command(&command_id, &safe).await;
+            Err(failure) => {
+                let status = match failure.kind {
+                    DispatchFailureKind::UnknownOutcome => CommandStatus::Unknown,
+                    DispatchFailureKind::NotSent | DispatchFailureKind::Rejected => {
+                        CommandStatus::Failed
+                    }
+                };
+                let safe = failure.safe_error();
+                if let Ok(Some(updated)) = self
+                    .repository
+                    .update_command_outcome(
+                        &command_id,
+                        status,
+                        Some(&safe),
+                        Some(&failure.code),
+                        Some(&failure.stage),
+                        Some(failure.kind_str()),
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await
+                {
+                    if updated.status == status {
+                        self.emit_command_event(&updated);
+                    }
+                }
             }
         }
     }
 
     async fn fail_command(&self, command_id: &str, message: &str) {
+        self.fail_command_code(
+            command_id,
+            "TUYA_DISPATCH_FAILED",
+            "select_binding",
+            "not_sent",
+            message,
+        )
+        .await;
+    }
+
+    async fn fail_command_code(
+        &self,
+        command_id: &str,
+        code: &str,
+        stage: &str,
+        kind: &str,
+        message: &str,
+    ) {
         let safe: String = message.chars().take(256).collect();
         if let Ok(Some(updated)) = self
             .repository
-            .update_command_status(command_id, CommandStatus::Failed, Some(&safe))
+            .update_command_outcome(
+                command_id,
+                CommandStatus::Failed,
+                Some(&safe),
+                Some(code),
+                Some(stage),
+                Some(kind),
+                None,
+                None,
+                None,
+                None,
+            )
             .await
         {
-            self.emit_command_event(&updated);
+            if updated.status == CommandStatus::Failed {
+                self.emit_command_event(&updated);
+            }
         }
     }
 
@@ -358,14 +621,23 @@ impl CommandService {
             if command.status == CommandStatus::Dispatched {
                 if let Ok(Some(updated)) = service
                     .repository
-                    .update_command_status(
+                    .update_command_outcome(
                         &command_id,
                         CommandStatus::Timeout,
                         Some("Device confirmation was not observed before the command timeout"),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
                     )
                     .await
                 {
-                    service.emit_command_event(&updated);
+                    if updated.status == CommandStatus::Timeout {
+                        service.emit_command_event(&updated);
+                    }
                 }
             }
         });

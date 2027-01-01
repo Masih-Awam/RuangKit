@@ -109,7 +109,7 @@ async fn publish_ha_state_for_snapshot(
         &snapshot.capabilities,
     );
     for entity in &entities {
-        if entity.component == "event" {
+        if matches!(entity.component.as_str(), "event" | "button") {
             continue;
         }
         if let Some(payload) = home_assistant::state_payload(entity, &snapshot.state.state) {
@@ -154,7 +154,8 @@ async fn sync_ha_discovery(
                     entity.config_topic.clone(),
                     (config_payload, key.clone(), snapshot.view.id.clone(), false),
                 );
-                if (entity.component != "event" && entity.command_topic.is_some())
+                if (matches!(entity.component.as_str(), "switch" | "light")
+                    && entity.command_topic.is_some())
                     || matches!(entity.component.as_str(), "sensor" | "binary_sensor")
                 {
                     desired.insert(

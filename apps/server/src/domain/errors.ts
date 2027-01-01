@@ -4,13 +4,17 @@ export class AppError extends Error {
   public readonly detail: string;
   public readonly slug: string;
   public readonly fieldErrors?: Record<string, string>;
+  public readonly errorCode?: string;
+  public readonly stage?: string;
+  public readonly retryable?: boolean;
 
   constructor(
     status: number,
     title: string,
     detail: string,
     slug: string = 'request-error',
-    fieldErrors?: Record<string, string>
+    fieldErrors?: Record<string, string>,
+    metadata?: { errorCode?: string; stage?: string; retryable?: boolean }
   ) {
     super(detail);
     this.name = 'AppError';
@@ -19,6 +23,9 @@ export class AppError extends Error {
     this.detail = detail;
     this.slug = slug;
     this.fieldErrors = fieldErrors;
+    this.errorCode = metadata?.errorCode;
+    this.stage = metadata?.stage;
+    this.retryable = metadata?.retryable;
   }
 }
 

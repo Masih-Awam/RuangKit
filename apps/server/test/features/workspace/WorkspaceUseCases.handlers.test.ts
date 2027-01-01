@@ -32,7 +32,7 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
 
   it('covers all event handler methods, cloud telemetry batches, and automation evaluation rules', async () => {
     const { uc, hub, registry, userRepo, db } = setupWorkspace();
-    uc.getOrCreateWorkspace('u1');
+    await uc.getOrCreateWorkspace('u1');
 
     uc.handleCoreStatusUpdate('core-1', {
       status: 'connected',
@@ -118,74 +118,91 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
     await uc.executeCommand('u1', 'device:provision', {
       name: 'Alarm Fan',
       commandTopic: 'gw/fan/set',
+      powerContract: 'state',
     });
-    const fanId = uc.getOrCreateWorkspace('u1').devices.find((d) => d.name === 'Alarm Fan')!.id;
+    const fanId = (await uc.getOrCreateWorkspace('u1')).devices.find((d) => d.name === 'Alarm Fan')!.id;
+    // Shelly observation creates the exact Core-scoped source and readable pins.
+    await uc.handleCoreSnapshot('core-1', {
+      version: '1.3.0', uptimeSec: 1, tuyaLocalOnline: 0, discoveredLan: [], tuyaDevices: [],
+      zigbeeOnline: true, zigbeePermitJoinSeconds: 0,
+      mqttPackets: [{
+        coreId: 'core-1', topic: 'gw/shelly/data',
+        payloadText: JSON.stringify({ Voltage_A: 220, total_act_power: 100 }),
+        receivedAtIso: '2026-01-01T00:00:00Z',
+      }],
+      zigbeeDevices: [], logs: [],
+    });
+    const mcuId = (await uc.getOrCreateWorkspace('u1')).microcontrollers.find((m) => m.id.includes('mcu-shelly'))!.id;
 
     await uc.executeCommand('u1', 'automation:add', {
       name: 'High Volt',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'V',
+        property: 'V',
         operator: '>',
         threshold: 200,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: true },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: true },
     });
     await uc.executeCommand('u1', 'automation:add', {
       name: 'Low Volt',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'V',
+        property: 'V',
         operator: '<',
         threshold: 250,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: false },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: false },
     });
     await uc.executeCommand('u1', 'automation:add', {
       name: 'Exact Watt',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'W',
+        property: 'W',
         operator: '==',
         threshold: 150,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: true },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: true },
     });
     await uc.executeCommand('u1', 'automation:add', {
       name: 'Disabled Rule',
       enabled: false,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'W',
+        property: 'W',
         operator: '>',
         threshold: 0,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: false },
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: false },
     });
-    await uc.executeCommand('u1', 'automation:add', {
+    await expect(uc.executeCommand('u1', 'automation:add', {
       name: 'Missing Pin Rule',
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'mcu-shelly',
+        sourceId: mcuId,
         sourceLabel: 'Shelly',
         pin: 'MISSING_PIN',
         operator: '>',
         threshold: 0,
       },
-      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', value: false },
-    });
+      action: { type: 'device', targetId: fanId, targetLabel: 'Fan', capabilityId: 'power', value: false },
+    })).rejects.toThrow(/source or property/);
 
     await uc.handleCloudTelemetryBatch('core_one', {
       coreKey: 'core_one',
@@ -303,7 +320,7 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
   it('applies Tuya LAN discovery telemetry for cloud-only cores', async () => {
     const core = makeMockCoreClient('core-cloud-only', 'key-cloud-only', false);
     const { uc, db } = setupWorkspace([core]);
-    uc.getOrCreateWorkspace('u1');
+    await uc.getOrCreateWorkspace('u1');
 
     await uc.handleCloudTelemetryBatch('key-cloud-only', {
       coreKey: 'key-cloud-only',
@@ -317,10 +334,39 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
       ],
     });
 
-    expect(uc.getOrCreateWorkspace('u1').tuyaStatus.discoveredLan).toEqual([
+    expect((await uc.getOrCreateWorkspace('u1')).tuyaStatus.discoveredLan).toEqual([
       { id: 'device-lan-1', ip: '192.168.1.44', version: '3.5' },
     ]);
     expect(core.markCloudMqttPresence).toHaveBeenCalledWith(true);
     db.close();
   });
+
+  it('applies Local connection changes only to the matching Local row and Core', async () => {
+    const { uc, wsRepo } = setupWorkspace([
+      makeMockCoreClient('core-1', 'key_one', true),
+      makeMockCoreClient('core-2', 'key_two', true),
+    ]);
+    const state = await uc.getOrCreateWorkspace('u1');
+    const make = (id: string, coreId: string, source: 'local' | 'cloud') => ({
+      id, name: id, roomId: '', category: 'switches' as const,
+      protocol: source === 'local' ? 'tuya_local' as const : 'tuya_cloud' as const,
+      isOn: false, isFavorite: false, online: true, wattage: 0, signalStrength: -40,
+      lastSeen: '2026', tuyaDeviceId: 'shared-native', tuyaMode: source, tuyaSource: source,
+      coreId, coreManaged: true,
+    });
+    await wsRepo.set('u1', {
+      ...state,
+      devices: [
+        make('local-core1', 'core-1', 'local'),
+        make('cloud-core1', 'core-1', 'cloud'),
+        make('local-core2', 'core-2', 'local'),
+      ],
+    });
+    await uc.handleTuyaLocalConnectionChange('core-1', 'shared-native', false);
+    const updated = (await uc.getOrCreateWorkspace('u1')).devices;
+    expect(updated.find((d) => d.id === 'local-core1')?.online).toBe(false);
+    expect(updated.find((d) => d.id === 'cloud-core1')?.online).toBe(true);
+    expect(updated.find((d) => d.id === 'local-core2')?.online).toBe(true);
+  });
+
 });

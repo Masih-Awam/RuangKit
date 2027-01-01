@@ -85,6 +85,8 @@ export class CloudMqttClient implements ICloudMqttBridge {
   };
 
   private readonly activeCoreKeys = new Map<string, boolean>();
+  private subscriptionsReady = false;
+  private connectGeneration = 0;
   private readonly statusListeners = new Set<(status: CloudMqttBrokerState) => void>();
   private readonly telemetryListeners = new Set<
     (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void
@@ -96,28 +98,33 @@ export class CloudMqttClient implements ICloudMqttBridge {
     (coreKey: string, ack: CloudCommandAckEnvelope) => void
   >();
 
+  private readonly envSeed?: CloudMqttBridgeOptions['envSeed'];
+
   constructor(options: CloudMqttBridgeOptions = {}) {
     this.repo = options.repo;
+    this.envSeed = options.envSeed;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
     this.resolvePublicHost = options.resolvePublicHost ?? validateResolvedPublicHost;
     this.resolvePublicAddresses = options.resolvePublicAddresses ?? resolvePublicAddresses;
+  }
 
-    let saved = this.repo?.get();
-    if (!saved && options.envSeed?.brokerUrl) {
+  async init(): Promise<void> {
+    let saved = await this.repo?.get();
+    if (!saved && this.envSeed?.brokerUrl) {
       saved = {
-        brokerUrl: options.envSeed.brokerUrl,
-        username: options.envSeed.username || '',
-        password: options.envSeed.password || '',
+        brokerUrl: this.envSeed.brokerUrl,
+        username: this.envSeed.username || '',
+        password: this.envSeed.password || '',
         clientGroup: 'ruangkit-cloud',
         useSharedSub: true,
         updatedAt: nowIso(),
       };
-      this.repo?.save(saved);
+      await this.repo?.save(saved);
     }
 
     if (saved?.brokerUrl) {
       this.persisted = saved;
-      void this.configure(
+      await this.configure(
         {
           brokerUrl: saved.brokerUrl,
           username: saved.username,
@@ -253,6 +260,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
     this.repo?.save(nextRecord);
 
     this.disconnectClientOnly();
+    this.subscriptionsReady = false;
 
     this.emitStatus({
       status: 'connecting',
@@ -263,12 +271,15 @@ export class CloudMqttClient implements ICloudMqttBridge {
       error: undefined,
     });
 
+    const parsedUrl = new URL(rawUrl);
+    const usesTls = parsedUrl.protocol === 'mqtts:' || parsedUrl.protocol === 'wss:';
     const client = mqtt.connect(rawUrl, {
       ...(pinnedAddress ? {
         hostname: pinnedAddress.address,
-        servername: new URL(rawUrl).hostname,
-        wsOptions: { servername: new URL(rawUrl).hostname } as never,
+        servername: parsedUrl.hostname,
+        wsOptions: { servername: parsedUrl.hostname } as never,
       } : {}),
+      ...(usesTls && !this.allowLoopbackForTest ? { rejectUnauthorized: true } : {}),
       clientId: `rk-cloud-${crypto.randomBytes(4).toString('hex')}`,
       protocolVersion: useSharedSub ? 5 : 4,
       clean: true,
@@ -282,43 +293,98 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
     const subs = buildCloudMqttSubscriptions(clientGroup, useSharedSub);
 
+    const subscriptionFailed = (err: Error | null | undefined, granted: unknown): boolean => {
+      if (err) return true;
+      if (!Array.isArray(granted)) return false;
+      return granted.some((grant) => {
+        const qos = typeof grant === 'number' ? grant : (grant as { qos?: unknown })?.qos;
+        return qos === 128 || (typeof qos === 'number' && qos >= 128);
+      });
+    };
+
+    let reconnectAttempts = 0;
+    const nextReconnectDelayMs = (): number => {
+      const base = Math.min(60_000, 1000 * 2 ** Math.min(reconnectAttempts, 6));
+      reconnectAttempts += 1;
+      const jitter = Math.floor(Math.random() * 1000);
+      return Math.min(60_000, base + jitter);
+    };
+
     client.on('connect', () => {
-      client.subscribe(subs, { qos: 1 }, (err) => {
-        if (err && useSharedSub) {
-          // Graceful fallback when external broker speaks MQTT 3.1.1 without $share
-          const plainSubs = buildCloudMqttSubscriptions(clientGroup, false);
-          client.subscribe(plainSubs, { qos: 1 });
-        }
-      });
-      this.emitStatus({
-        status: 'connected',
-        error: undefined,
-      });
+      if (this.client !== client) return;
+      reconnectAttempts = 0;
+      if (client.options) client.options.reconnectPeriod = 2000;
+      const generation = ++this.connectGeneration;
+      const attemptSubscribe = (topics: string[], allowFallback: boolean): void => {
+        client.subscribe(topics, { qos: 1 }, (err, granted) => {
+          if (this.client !== client || this.connectGeneration !== generation) return;
+          if (subscriptionFailed(err, granted)) {
+            if (allowFallback && useSharedSub) {
+              const plainSubs = buildCloudMqttSubscriptions(clientGroup, false);
+              attemptSubscribe(plainSubs, false);
+              return;
+            }
+            this.emitStatus({
+              status: 'error',
+              error: err?.message || 'Cloud MQTT subscription failed.',
+            });
+            return;
+          }
+          this.subscriptionsReady = true;
+          this.emitStatus({
+            status: 'connected',
+            error: undefined,
+          });
+        });
+      };
+      attemptSubscribe(subs, useSharedSub);
     });
 
     client.on('reconnect', () => {
+      if (this.client !== client) return;
+      if (client.options) client.options.reconnectPeriod = nextReconnectDelayMs();
+      this.subscriptionsReady = false;
       this.emitStatus({ status: 'connecting' });
     });
 
     client.on('offline', () => {
+      if (this.client !== client) return;
+      this.subscriptionsReady = false;
+      for (const key of this.activeCoreKeys.keys()) {
+        this.activeCoreKeys.set(key, false);
+      }
       this.emitStatus({ status: 'disconnected' });
     });
 
     client.on('error', (err) => {
+      if (this.client !== client) return;
+      this.subscriptionsReady = false;
       this.emitStatus({
         status: 'error',
-        error: err.message || 'Cloud MQTT Broker connection failed.',
+        error: err?.message || 'Cloud MQTT Broker connection failed.',
       });
     });
 
     client.on('message', (topic, payloadBuf) => {
+      if (this.client !== client) return;
       this.handleMessage(topic, payloadBuf);
+    });
+
+    client.on('close', () => {
+      if (this.client !== client) return;
+      this.connectGeneration += 1;
+      this.subscriptionsReady = false;
+      for (const key of this.activeCoreKeys.keys()) {
+        this.activeCoreKeys.set(key, false);
+      }
+      this.emitStatus({ status: 'disconnected', error: 'Cloud MQTT Broker connection closed.' });
     });
 
     return this.getStatus();
   }
 
   private handleMessage(topic: string, payloadBuf: Buffer): void {
+    if (payloadBuf.length > 512 * 1024) return;
     // Topic shape: ruangkit/v1/cores/<coreKey>/<channel>
     const match = /^ruangkit\/v1\/cores\/([a-zA-Z0-9_-]{3,48})\/(telemetry|state|ack)$/.exec(topic);
     if (!match) return;
@@ -356,21 +422,28 @@ export class CloudMqttClient implements ICloudMqttBridge {
     }
 
     if (channel === 'telemetry') {
+      const batch = parsed as CloudTelemetryBatchEnvelope;
+      if (batch.coreKey !== undefined && (typeof batch.coreKey !== 'string' || batch.coreKey !== coreKey)) {
+        return;
+      }
+      if (!Array.isArray(batch.packets)) {
+        return;
+      }
       const wasOnline = this.rememberActiveCore(coreKey, true);
       if (wasOnline !== true) {
         this.emitStatus({});
       }
-      const batch = parsed as CloudTelemetryBatchEnvelope;
-      if (Array.isArray(batch.packets)) {
-        const boundedBatch = batch.packets.length > MAX_CLOUD_TELEMETRY_PACKETS
+      const boundedBatch = batch.packets.length > MAX_CLOUD_TELEMETRY_PACKETS
           ? { ...batch, packets: batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS) }
           : batch;
         for (const l of this.telemetryListeners) l(coreKey, boundedBatch);
-      }
       return;
     }
 
     const ack = parsed as CloudCommandAckEnvelope;
+    if (ack.coreKey !== undefined && (typeof ack.coreKey !== 'string' || ack.coreKey !== coreKey)) {
+      return;
+    }
     for (const l of this.ackListeners) l(coreKey, ack);
   }
 
@@ -383,7 +456,10 @@ export class CloudMqttClient implements ICloudMqttBridge {
     if (!isValidCoreKey(coreKey)) {
       throw validationError('Invalid coreKey.', { coreKey: 'Invalid coreKey.' });
     }
-    if (!this.client || !this.client.connected) {
+    if (!action || action.length > 64 || /[\r\n\0]/.test(action)) {
+      throw validationError('Invalid command action.', { action: 'Invalid command action.' });
+    }
+    if (!this.client || !this.client.connected || !this.subscriptionsReady || this.status.status !== 'connected') {
       throw badGatewayError('Cloud MQTT Broker not connected.');
     }
     const signingKey = process.env.CLOUD_MQTT_COMMAND_KEY;
@@ -404,9 +480,13 @@ export class CloudMqttClient implements ICloudMqttBridge {
       sentAtIso,
       signature,
     };
+    const serialized = JSON.stringify(envelope);
+    if (Buffer.byteLength(serialized, 'utf8') > 64 * 1024) {
+      throw validationError('Command payload exceeds 64 KiB limit.');
+    }
 
     await new Promise<void>((resolve, reject) => {
-      this.client!.publish(topic, JSON.stringify(envelope), { qos: 1 }, (err) => {
+      this.client!.publish(topic, serialized, { qos: 1 }, (err) => {
         if (err) {
           reject(badGatewayError(`Cloud MQTT command publish failed: ${err.message}`));
           return;
@@ -417,6 +497,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
   }
 
   private disconnectClientOnly(): void {
+    this.subscriptionsReady = false;
     if (this.client) {
       try {
         this.client.removeAllListeners();
@@ -431,5 +512,7 @@ export class CloudMqttClient implements ICloudMqttBridge {
 
   close(): void {
     this.disconnectClientOnly();
+    this.activeCoreKeys.clear();
+    this.emitStatus({ status: 'disconnected', error: undefined });
   }
 }

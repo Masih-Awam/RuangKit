@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import type { WsClientAction } from '@ruangkit/contracts';
 
 export function useHardwareActions(
-  send: (action: WsClientAction, data?: Record<string, unknown>) => void
+  send: (action: WsClientAction, data?: Record<string, unknown>) => string | undefined
 ) {
   return {
     publishMqtt: useCallback(

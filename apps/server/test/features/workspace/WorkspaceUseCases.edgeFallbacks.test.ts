@@ -60,8 +60,8 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
 
     const s1 = setupWorkspace([bareClient], false);
     // Trigger userRepo.findById returning undefined for existing FK user 'u1'
-    const findUserSpy = vi.spyOn(s1.userRepo, 'findById').mockReturnValue(undefined);
-    const missingUserWs = s1.uc.getOrCreateWorkspace('u1');
+    const findUserSpy = vi.spyOn(s1.userRepo, 'findById').mockResolvedValue(undefined);
+    const missingUserWs = await s1.uc.getOrCreateWorkspace('u1');
     expect(missingUserWs.profile.name).toBe('User');
     expect(missingUserWs.profile.mqttBrokerHost).toBe('');
 
@@ -133,7 +133,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
       thermostat: { ...missingUserWs.thermostat, mcuId: 'mcu-zigbee-0xa4c13831da1c823c', virtualPin: 'TEMP' },
     };
     s1.wsRepo.set('u1', withoutCloudMqtt);
-    const keptSeed = s1.uc.getOrCreateWorkspace('u1');
+    const keptSeed = await s1.uc.getOrCreateWorkspace('u1');
     // room-living kept because widget references it; thermostat kept because mcu exists
     expect(keptSeed.thermostat.mcuId).toBe('mcu-zigbee-0xa4c13831da1c823c');
 
@@ -157,9 +157,9 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     vi.mocked(s2.bridge!.publishCoreCommand).mockRejectedValueOnce(new Error('sync-pub-fail'));
     vi.mocked(s2.registry.findClientByCoreKey).mockImplementation((k) => (k === 'key_http' ? cHttp : undefined));
 
-    s2.uc.getOrCreateWorkspace('u1');
+    await s2.uc.getOrCreateWorkspace('u1');
     // Pre-populate core-add with HTTP only (no persisted broker), plus persisted broker rejecting configureCloudMqtt
-    vi.mocked(s2.bridge!.getPersistedConfig).mockReturnValueOnce(undefined);
+    vi.mocked(s2.bridge!.getPersistedConfig).mockResolvedValueOnce(undefined);
     await s2.uc.executeCommand('u1', 'core:add', {
       name: 'HTTP Plain',
       url: 'https://plain.example.com',
@@ -177,7 +177,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
 
     // core:configure with coreKey only, non-string fields omitted, and rejecting persisted configureCloudMqtt
     await s2.uc.executeCommand('u1', 'core:configure', { coreKey: 'key_only_cfg' });
-    vi.mocked(s2.bridge!.getPersistedConfig).mockReturnValueOnce(undefined);
+    vi.mocked(s2.bridge!.getPersistedConfig).mockResolvedValueOnce(undefined);
     await s2.uc.executeCommand('u1', 'core:configure', {
       url: 'https://onlyhttp.example.com',
       token: 't',
@@ -207,7 +207,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'cloud-mqtt:sync', {});
 
     // Trigger batch telemetry branches: non-mqtt/non-matching kinds, omitted receivedAtIso/sentAtIso, operator default, missing mcu, zigbee/tuya defaults, mismatched coreId tuya_conn
-    const curS2 = s2.uc.getOrCreateWorkspace('u1');
+    const curS2 = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...curS2,
       devices: [
@@ -258,7 +258,12 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           signalStrength: -40,
           lastSeen: '2026',
           mqttTopic: '',
-          commandTopic: '',
+          commandTopic: 'zigbee2mqtt/ZB Fallback/set',
+          ieeeAddress: '0xzbnoname',
+          capabilities: [
+            { id: 'power', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } },
+            { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, mapping: { property: 'brightness' } },
+          ],
           coreId: '',
         },
         {
@@ -403,37 +408,47 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'device:provision', {
       name: 'AutoErrDev',
       commandTopic: 'err/set',
+      powerContract: 'state',
     });
-    const autoErrId = s2.uc.getOrCreateWorkspace('u1').devices.find((d) => d.name === 'AutoErrDev')!.id;
+    const autoErrId = (await s2.uc.getOrCreateWorkspace('u1')).devices.find((d) => d.name === 'AutoErrDev')!.id;
     const errAutoRes = await s2.uc.executeCommand('u1', 'automation:add', {
       name: 'Trigger Dispatch Fail',
       enabled: true,
-      trigger: { type: 'virtualPin', sourceId: 'm', sourceLabel: 'm', pin: 'P', operator: '>', threshold: 1 },
-      action: { type: 'device', targetId: autoErrId, targetLabel: 'AutoErrDev', value: true },
+      trigger: {
+        type: 'virtualPin', sourceId: 'mcu-nopins', sourceLabel: 'Empty MCU',
+        pin: 'OTHER', property: 'OTHER', operator: '>', threshold: 0,
+      },
+      action: { type: 'device', targetId: autoErrId, targetLabel: 'AutoErrDev', capabilityId: 'power', value: true },
     });
     await s2.uc.executeCommand('u1', 'automation:test', {
       ruleId: errAutoRes.automations[errAutoRes.automations.length - 1].id,
     });
-    await s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'missing-rule' });
+    await expect(s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'missing-rule' })).rejects.toThrow(/not found/i);
+    await expect(s2.uc.executeCommand('u1', 'automation:add', {
+      name: 'Missing Source',
+      enabled: true,
+      trigger: { type: 'virtualPin', sourceId: 'm', sourceLabel: 'm', pin: 'P', operator: '>', threshold: 1 },
+      action: { type: 'device', targetId: autoErrId, targetLabel: 'AutoErrDev', capabilityId: 'power', value: true },
+    })).rejects.toThrow(/source or property/);
     await s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'a-non-dev' });
     await s2.uc.executeCommand('u1', 'automation:test', { ruleId: 'a-no-core' });
 
     // Trigger toggle & level & pin defaults on bare devices + failed disconnectTuyaLocal
     await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-zb-noname' });
-    await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-mqtt-bare' });
-    await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tc-nodefault' });
-    await s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tl-nodefault' });
+    await expect(s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-mqtt-bare' })).rejects.toThrow(/does not support remote switching/);
+    await expect(s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tc-nodefault' })).rejects.toThrow(/Tuya (Local |Cloud )?control requires|Ambiguous Tuya/);
+    await expect(s2.uc.executeCommand('u1', 'device:toggle', { deviceId: 'dev-tl-nodefault' })).rejects.toThrow(/Tuya (Local |Cloud )?control requires|Ambiguous Tuya/);
     await s2.uc.executeCommand('u1', 'device:level', { deviceId: 'dev-zb-noname', level: 50 });
-    await s2.uc.executeCommand('u1', 'device:level', { deviceId: 'dev-mqtt-bare', level: 50 });
+    await expect(s2.uc.executeCommand('u1', 'device:level', { deviceId: 'dev-mqtt-bare', level: 50 })).rejects.toThrow(/does not support level control/);
     await s2.uc.executeCommand('u1', 'device:delete', { deviceId: 'dev-tl-nodefault' });
     await s2.uc.executeCommand('u1', 'device:delete', { deviceId: 'dev-missing' });
     await s2.uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'mcu-nopins', pinName: 'OTHER', value: 99 });
     // Link device to mcu-nopins OTHER pin & set non-boolean value
-    const curPinWs = s2.uc.getOrCreateWorkspace('u1');
+    const curPinWs = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...curPinWs,
       devices: curPinWs.devices.map((d) =>
-        d.id === 'dev-mqtt-bare' ? { ...d, mcuId: 'mcu-nopins', virtualPin: 'OTHER', commandTopic: 'c/t' } : d
+        d.id === 'dev-mqtt-bare' ? { ...d, mcuId: 'mcu-nopins', virtualPin: 'OTHER', commandTopic: 'c/t', commandMapping: { power: 'state' } } : d
       ),
     });
     await s2.uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'mcu-nopins', pinName: 'OTHER', value: 'warm' });
@@ -454,22 +469,21 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await expect(s2.uc.executeCommand('u1', 'mqtt:publish', { topic: 't', payload: '{invalid' })).rejects.toThrow();
     await s2.uc.executeCommand('u1', 'security:set', { mode: 'Armed Home' });
     await expect(s2.uc.executeCommand('u1', 'scene:run', {})).rejects.toThrow();
-    const sBareScene = await s2.uc.executeCommand('u1', 'scene:add', {
+    await expect(s2.uc.executeCommand('u1', 'scene:add', {
       name: 'InvalidStyleScene',
       accent: 'bad',
       icon: 'bad',
       actions: [null, { targetType: 'virtualPin', targetId: 'm1', value: {} }],
-    });
-    await s2.uc.executeCommand('u1', 'scene:run', { sceneId: sBareScene.scenes[sBareScene.scenes.length - 1].id });
-    await s2.uc.executeCommand('u1', 'scene:delete', {});
+    })).rejects.toThrow();
+    await expect(s2.uc.executeCommand('u1', 'scene:delete', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'scene:add', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'widget:add', {})).rejects.toThrow();
     await s2.uc.executeCommand('u1', 'widget:add', { title: 'DefaultWidget' });
     await s2.uc.executeCommand('u1', 'widget:delete', {});
-    await s2.uc.executeCommand('u1', 'automation:toggle', {});
-    await s2.uc.executeCommand('u1', 'automation:test', {});
+    await expect(s2.uc.executeCommand('u1', 'automation:toggle', {})).rejects.toThrow();
+    await expect(s2.uc.executeCommand('u1', 'automation:test', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'automation:add', {})).rejects.toThrow();
-    await s2.uc.executeCommand('u1', 'automation:delete', {});
+    await expect(s2.uc.executeCommand('u1', 'automation:delete', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'room:add', {})).rejects.toThrow();
     await s2.uc.executeCommand('u1', 'room:delete', {});
     await expect(s2.uc.executeCommand('u1', 'group:add', {})).rejects.toThrow();
@@ -485,10 +499,10 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'tuya:local:connect', { deviceId: 'tl-def' });
     await expect(s2.uc.executeCommand('u1', 'tuya:mode:switch', {})).rejects.toThrow();
     await expect(s2.uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'dev-mqtt-bare' })).rejects.toThrow();
-    await s2.uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'dev-tc-nodefault', mode: 'local' });
+    await expect(s2.uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'dev-tc-nodefault', mode: 'local' })).rejects.toThrow(/cannot be switched/i);
 
     // Remove remaining rooms so rooms=[] fallback branches trigger on provision, tuya:local:connect, security:set, member:add
-    const preEmptyRooms = s2.uc.getOrCreateWorkspace('u1');
+    const preEmptyRooms = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...preEmptyRooms,
       homes: [],
@@ -503,7 +517,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s2.uc.executeCommand('u1', 'member:add', { name: 'NoHomeMember' });
 
     // core:remove on non-active core when devices/groups/mcus/logs exist
-    const preCoreRem = s2.uc.getOrCreateWorkspace('u1');
+    const preCoreRem = await s2.uc.getOrCreateWorkspace('u1');
     s2.wsRepo.set('u1', {
       ...preCoreRem,
       activeCoreId: 'other-active',
@@ -540,7 +554,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
       deviceCount: 0,
     });
     const s3 = setupWorkspace([edgeClient], false);
-    const base3 = s3.uc.getOrCreateWorkspace('u1');
+    const base3 = await s3.uc.getOrCreateWorkspace('u1');
     s3.wsRepo.set('u1', {
       ...base3,
       homes: [],
@@ -591,7 +605,18 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           wattage: 0,
           signalStrength: -50,
           lastSeen: '2026',
+          commandTopic: 'nocore/set',
+          commandMapping: { power: 'state' },
           coreId: 'missing-core-id',
+        },
+      ],
+      microcontrollers: [
+        {
+          id: 'mcu-edge', name: 'Edge MCU', boardModel: 'ESP32-S3', roomId: 'rm-keep',
+          firmware: '1', ipAddress: '10.0.0.1', macAddress: 'aa', authToken: 't', online: true,
+          rssi: -50, uptime: '1h', freeHeapKb: 100, commandTopic: '', mapX: 1, mapY: 1,
+          coreId: 'core-edge',
+          pins: [{ pin: 'T', label: 'Temp', dataType: 'float', direction: 'input', value: 10, lastUpdated: '2026' }],
         },
       ],
       deviceGroups: [
@@ -627,14 +652,14 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
           name: 'Auto No Core',
           enabled: true,
           icon: 'sun',
-          trigger: { type: 'virtualPin', sourceId: 'm', sourceLabel: 'm', pin: 'P', operator: '>', threshold: 1 },
-          action: { type: 'device', targetId: 'dev-auto-nocore', targetLabel: 'AutoNoCore', value: true },
+          trigger: { type: 'virtualPin', sourceId: 'mcu-edge', sourceLabel: 'Edge MCU', pin: 'T', property: 'T', operator: '>', threshold: 1 },
+          action: { type: 'device', targetId: 'dev-auto-nocore', targetLabel: 'AutoNoCore', capabilityId: 'power', value: true },
         },
       ],
     });
     await s3.uc.executeCommand('u1', 'device:delete', { deviceId: 'dev-tl-del' });
     await s3.uc.executeCommand('u1', 'scene:run', { sceneId: 'sc-edge' });
-    await s3.uc.executeCommand('u1', 'scene:add', { name: 'NoActionsScene' });
+    await expect(s3.uc.executeCommand('u1', 'scene:add', { name: 'NoActionsScene' })).rejects.toThrow();
     await s3.uc.executeCommand('u1', 'room:delete', { roomId: 'rm-del' });
     await s3.uc.executeCommand('u1', 'group:toggle', { groupId: 'grp-keep' });
     await s3.uc.executeCommand('u1', 'member:add', { name: 'PlainHome' });
@@ -647,7 +672,7 @@ describe('server/application/WorkspaceUseCases - edgeFallbacks', () => {
     await s3.uc.executeCommand('u1', 'automation:test', { ruleId: 'auto-nocore-dev' });
 
     // Cover pin.commandKey truthy, security:set home name fallback, scene:run & group:toggle coreId fallback
-    const cur3 = s3.uc.getOrCreateWorkspace('u1');
+    const cur3 = await s3.uc.getOrCreateWorkspace('u1');
     s3.wsRepo.set('u1', {
       ...cur3,
       homes: [{ id: 'h-v', name: 'Villa', address: 'Addr' }],

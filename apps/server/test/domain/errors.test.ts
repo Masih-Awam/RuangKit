@@ -7,7 +7,7 @@ import {
 } from '../../src/domain/errors.ts';
 
 describe('server/domain/errors', () => {
-  it('constructs AppError and all domain error helper variants', () => {
+  it('constructs AppError and all domain error helper variants', async () => {
     const base = new AppError(418, 'Teapot', 'short');
     expect(base.name).toBe('AppError');
     expect(base.status).toBe(418);

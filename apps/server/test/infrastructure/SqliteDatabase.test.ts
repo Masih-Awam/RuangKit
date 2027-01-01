@@ -14,7 +14,7 @@ describe('server/infrastructure/SqliteDatabase', () => {
     dirs.length = 0;
   });
 
-  it('opens in-memory and file-backed SQLite databases with all required tables', () => {
+  it('opens in-memory and file-backed SQLite databases with all required tables', async () => {
     const mem = openSqliteDatabase(':memory:');
     const tables = mem
       .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
@@ -38,7 +38,7 @@ describe('server/infrastructure/SqliteDatabase', () => {
     disk.close();
   });
 
-  it('persists local data across restarts in WAL mode with private file permissions', () => {
+  it('persists local data across restarts in WAL mode with private file permissions', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sqlite-persist-'));
     dirs.push(dir);
     const dbFile = path.join(dir, 'nested', 'app.db');
@@ -71,7 +71,7 @@ describe('server/infrastructure/SqliteDatabase', () => {
     second.close();
   });
 
-  it('rejects symlinked SQLite database paths', () => {
+  it('rejects symlinked SQLite database paths', async () => {
     if (process.platform === 'win32') return;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sqlite-link-'));
     dirs.push(dir);

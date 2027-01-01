@@ -28,6 +28,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   private readonly coreRepo: ICoreRepository;
   private readonly cloudMqttBridge?: ICloudMqttBridge;
   private readonly clients = new Map<string, IRuangKitCoreClient>();
+  private readonly owners = new Map<string, string>();
   private readonly unsubs = new Map<string, Array<() => void>>();
   private readonly allowLoopbackForTest: boolean;
 
@@ -58,9 +59,14 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     this.coreRepo = options.coreRepo;
     this.cloudMqttBridge = options.cloudMqttBridge;
     this.allowLoopbackForTest = Boolean(options.allowLoopbackForTest);
+  }
 
-    const savedCores = this.coreRepo.list();
+  async init(): Promise<void> {
+    const savedCores = await this.coreRepo.list();
     for (const saved of savedCores) {
+      if (saved.ownerId) {
+        this.owners.set(saved.id, saved.ownerId);
+      }
       this.registerClient(
         new RuangKitCoreClient({
           id: saved.id,
@@ -81,25 +87,29 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     this.clients.set(coreId, client);
     const hooks = [
       client.onStatus((status) => {
-        const existing = this.coreRepo.findById(coreId);
-        if (existing) {
-          const latestKey = client.getCoreKey();
-          const latestMode = client.getTransportMode();
-          if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
-            this.coreRepo.upsert({
-              ...existing,
-              coreKey: latestKey,
-              transportMode: latestMode,
-              updatedAt: nowIso(),
-            });
+        void (async () => {
+          const existing = await this.coreRepo.findById(coreId);
+          if (existing) {
+            const latestKey = client.getCoreKey();
+            const latestMode = client.getTransportMode();
+            if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
+              await this.coreRepo.upsert({
+                ...existing,
+                coreKey: latestKey,
+                transportMode: latestMode,
+                updatedAt: nowIso(),
+              });
+            }
           }
-        }
+        })().catch(() => {});
         for (const l of this.statusListeners) l(coreId, status);
       }),
       client.onLog((entry) => {
-        if (this.coreRepo.findById(coreId)) {
-          this.coreRepo.appendLog(coreId, entry);
-        }
+        void (async () => {
+          if (await this.coreRepo.findById(coreId)) {
+            await this.coreRepo.appendLog(coreId, entry);
+          }
+        })().catch(() => {});
         for (const l of this.logListeners) l(coreId, entry);
       }),
       client.onMqttPacket((pkt) => {
@@ -118,22 +128,24 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         for (const l of this.zigbeeDataListeners) l(coreId, evt);
       }),
       client.onSnapshot((snap) => {
-        const existing = this.coreRepo.findById(coreId);
-        if (existing) {
-          for (const entry of Array.isArray(snap.logs) ? snap.logs : []) {
-            this.coreRepo.appendLog(coreId, entry);
+        void (async () => {
+          const existing = await this.coreRepo.findById(coreId);
+          if (existing) {
+            for (const entry of Array.isArray(snap.logs) ? snap.logs : []) {
+              await this.coreRepo.appendLog(coreId, entry);
+            }
+            const latestKey = client.getCoreKey();
+            const latestMode = client.getTransportMode();
+            if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
+              await this.coreRepo.upsert({
+                ...existing,
+                coreKey: latestKey,
+                transportMode: latestMode,
+                updatedAt: nowIso(),
+              });
+            }
           }
-          const latestKey = client.getCoreKey();
-          const latestMode = client.getTransportMode();
-          if (latestKey !== existing.coreKey || latestMode !== existing.transportMode) {
-            this.coreRepo.upsert({
-              ...existing,
-              coreKey: latestKey,
-              transportMode: latestMode,
-              updatedAt: nowIso(),
-            });
-          }
-        }
+        })().catch(() => {});
         for (const l of this.snapshotListeners) l(coreId, snap);
       }),
     ];
@@ -164,8 +176,9 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     );
   }
 
-  listNodesForOwner(ownerId: string, deviceCountByCore: ReadonlyMap<string, number> = new Map()): CoreNode[] {
-    return this.coreRepo.listByOwner(ownerId).flatMap((record) => {
+  async listNodesForOwner(ownerId: string, deviceCountByCore: ReadonlyMap<string, number> = new Map()): Promise<CoreNode[]> {
+    const records = await this.coreRepo.listByOwner(ownerId);
+    return records.flatMap((record) => {
       const client = this.clients.get(record.id);
       return client ? [client.getNodeSummary(deviceCountByCore.get(record.id) ?? 0)] : [];
     });
@@ -176,7 +189,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   }
 
   getOwnerId(coreId: string): string | undefined {
-    return this.coreRepo.findById(coreId)?.ownerId || undefined;
+    return this.owners.get(coreId);
   }
 
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined {
@@ -213,7 +226,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
       requestedId ||
       `core-${crypto.randomUUID()}`;
 
-    const existingRecord = this.coreRepo.findById(targetId);
+    const existingRecord = await this.coreRepo.findById(targetId);
     if (input.ownerId && existingRecord && existingRecord.ownerId !== input.ownerId) {
       throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
     }
@@ -246,7 +259,9 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
     const resolvedMode: 'http' | 'cloud-mqtt' | 'hybrid' =
       resolvedUrl && resolvedCoreKey
-        ? 'hybrid'
+        ? (input.transportMode === 'http' || input.transportMode === 'cloud-mqtt' || input.transportMode === 'hybrid'
+            ? input.transportMode
+            : 'hybrid')
         : resolvedUrl
           ? 'http'
           : input.transportMode === 'cloud-mqtt' || resolvedCoreKey
@@ -280,9 +295,10 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
 
       if (resolvedMode === 'cloud-mqtt') {
         const ts = nowIso();
-        this.coreRepo.upsert({
+        const ownerId = existingRecord?.ownerId || input.ownerId || '';
+        await this.coreRepo.upsert({
           id: targetId,
-          ownerId: existingRecord?.ownerId || input.ownerId || '',
+          ownerId,
           name: client.getName(),
           url: '',
           token: '',
@@ -291,6 +307,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
           createdAt: existingRecord?.createdAt ?? ts,
           updatedAt: ts,
         });
+        if (ownerId) this.owners.set(targetId, ownerId);
         return { client };
       }
 
@@ -298,9 +315,10 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
       if (!snapshot) throw new Error('Core configure completed without a state snapshot.');
 
       const ts = nowIso();
-      this.coreRepo.upsert({
+      const ownerId = existingRecord?.ownerId || input.ownerId || '';
+      await this.coreRepo.upsert({
         id: targetId,
-        ownerId: existingRecord?.ownerId || input.ownerId || '',
+        ownerId,
         name: client.getName(),
         url: resolvedUrl,
         token: resolvedToken,
@@ -309,6 +327,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         createdAt: existingRecord?.createdAt ?? ts,
         updatedAt: ts,
       });
+      if (ownerId) this.owners.set(targetId, ownerId);
       for (const entry of Array.isArray(snapshot.logs) ? snapshot.logs : []) {
         this.coreRepo.appendLog(targetId, entry);
       }
@@ -322,19 +341,20 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     }
   }
 
-  removeCore(coreId: string): boolean {
-    const existed = this.clients.has(coreId) || Boolean(this.coreRepo.findById(coreId));
+  async removeCore(coreId: string): Promise<boolean> {
+    const existed = this.clients.has(coreId) || Boolean(await this.coreRepo.findById(coreId));
     if (!existed) return false;
+    await this.coreRepo.delete(coreId);
     this.unregisterClient(coreId);
-    this.coreRepo.delete(coreId);
+    this.owners.delete(coreId);
     return true;
   }
 
-  getAllCachedLogs(): CoreLogEntry[] {
+  async getAllCachedLogs(): Promise<CoreLogEntry[]> {
     return this.coreRepo.listLogs(undefined, 160);
   }
 
-  clearAllCachedLogs(coreId?: string): void {
+  async clearAllCachedLogs(coreId?: string): Promise<void> {
     if (coreId) {
       this.clients.get(coreId)?.clearCachedLogs();
     } else {
@@ -342,7 +362,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         client.clearCachedLogs();
       }
     }
-    this.coreRepo.clearLogs(coreId);
+    await this.coreRepo.clearLogs(coreId);
   }
 
   onStatus(listener: (coreId: string, status: CoreConnectionState) => void): () => void {

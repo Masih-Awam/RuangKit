@@ -10,9 +10,11 @@ import {
 import { AuthUseCases } from './features/auth/AuthUseCases.ts';
 import { registerAuthRoutes } from './features/auth/authRoutes.ts';
 import { registerSystemRoutes } from './app/systemRoutes.ts';
-import { sendProblem, type TracedRequest } from './app/http.ts';
+import { hasUnsafeJsonShape, sendProblem, type TracedRequest } from './app/http.ts';
 import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
-import { registerCoreRoutes } from './features/core/coreRoutes.ts';
+import { registerCoreRoutes, registerTuyaCloudRoutes, registerTuyaIrRoutes } from './features/core/coreRoutes.ts';
+import { registerHistoryRoutes } from './features/history/historyRoutes.ts';
+import { PostgresHistoryRepository } from './infrastructure/PostgresHistoryRepository.ts';
 import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
 import { AppError } from './domain/errors.ts';
 import { CloudMqttClient } from './infrastructure/CloudMqttClient.ts';
@@ -21,21 +23,111 @@ import { loadServerEnv } from './infrastructure/envConfig.ts';
 import { GcsInstallerPublisher } from './features/installer/GcsInstallerPublisher.ts';
 import { JwksService } from './infrastructure/JwksService.ts';
 import { buildCloudOpenApiSpec } from './infrastructure/openApiSpec.ts';
+import { resolvePostgresConfig } from './infrastructure/PostgresConfig.ts';
+import { PostgresDatabase } from './infrastructure/PostgresDatabase.ts';
+import { ALL_MIGRATIONS } from './infrastructure/migrations/index.ts';
 import {
-  SqliteCloudMqttRepository,
-  SqliteCoreRepository,
-  SqliteSessionRepository,
-  SqliteUserRepository,
-  SqliteWorkspaceRepository,
-} from './infrastructure/repositories.ts';
+  PostgresCloudMqttRepository,
+  PostgresCoreRepository,
+  PostgresSessionRepository,
+  PostgresUserRepository,
+  PostgresWorkspaceRepository,
+} from './infrastructure/PostgresRepositories.ts';
+import { SecretStore } from './infrastructure/SecretStore.ts';
 import { RuangKitCoreRegistry } from './infrastructure/RuangKitCoreRegistry.ts';
-import { openSqliteDatabase } from './infrastructure/SqliteDatabase.ts';
 import { TraceErrorLogger } from './infrastructure/TraceErrorLogger.ts';
 import { WebSocketGateway } from './infrastructure/WebSocketGateway.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = path.resolve(__dirname, '../../..');
 const webRoot = path.resolve(workspaceRoot, 'apps/web');
+
+export function createShutdownHandler(deps: {
+  httpServer: Pick<http.Server, 'close' | 'closeAllConnections'>;
+  db: Pick<PostgresDatabase, 'close'>;
+  historyRepo?: Pick<PostgresHistoryRepository, 'shutdown' | 'flushCompletedHours'>;
+  workspaceUseCases?: Pick<WorkspaceUseCases, 'stopScheduler'>;
+  cloudMqttClient?: Pick<CloudMqttClient, 'close'>;
+  webSocketGateway?: Pick<WebSocketGateway, 'close'>;
+  coreRegistry?: Pick<RuangKitCoreRegistry, 'closeAll'>;
+  onShuttingDown?: () => void;
+  exit?: (code: number) => void;
+  deadlineMs?: number;
+  flushLimitMs?: number;
+}): () => void {
+  let started = false;
+  const deadlineMs = deps.deadlineMs ?? 4000;
+  const flushLimitMs = deps.flushLimitMs ?? 1500;
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+
+  return () => {
+    if (started) return;
+    started = true;
+    deps.onShuttingDown?.();
+    const deadlineAt = Date.now() + deadlineMs;
+    let exited = false;
+    const exitOnce = (code: number) => {
+      if (exited) return;
+      exited = true;
+      clearTimeout(deadlineTimer);
+      exit(code);
+    };
+    const deadlineTimer = setTimeout(() => {
+      console.error('Graceful shutdown deadline exceeded; forcing exit.');
+      exitOnce(1);
+    }, deadlineMs);
+    deadlineTimer.unref?.();
+
+    deps.historyRepo?.shutdown();
+    deps.workspaceUseCases?.stopScheduler();
+    deps.cloudMqttClient?.close();
+    deps.webSocketGateway?.close();
+    deps.coreRegistry?.closeAll();
+
+    let drainStarted = false;
+    const drainAndExit = async () => {
+      if (drainStarted) return;
+      drainStarted = true;
+      let clean = true;
+      const remaining = () => Math.max(1, deadlineAt - Date.now());
+      try {
+        if (deps.historyRepo) {
+          const flushLimit = Math.min(flushLimitMs, remaining());
+          let flushTimer: ReturnType<typeof setTimeout> | undefined;
+          const flushed = await Promise.race([
+            deps.historyRepo.flushCompletedHours().then(() => true).catch(() => false),
+            new Promise<boolean>((resolve) => {
+              flushTimer = setTimeout(() => resolve(false), flushLimit);
+              flushTimer.unref?.();
+            }),
+          ]);
+          if (flushTimer) clearTimeout(flushTimer);
+          if (!flushed) clean = false;
+        }
+        let dbTimer: ReturnType<typeof setTimeout> | undefined;
+        const dbClosed = await Promise.race([
+          deps.db.close().then(() => true).catch((err) => {
+            console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
+            return false;
+          }),
+          new Promise<boolean>((resolve) => {
+            dbTimer = setTimeout(() => resolve(false), remaining());
+            dbTimer.unref?.();
+          }),
+        ]);
+        if (dbTimer) clearTimeout(dbTimer);
+        if (!dbClosed) clean = false;
+      } finally {
+        exitOnce(clean ? 0 : 1);
+      }
+    };
+
+    deps.httpServer.close(() => {
+      void drainAndExit();
+    });
+    deps.httpServer.closeAllConnections?.();
+  };
+}
 
 export async function startServer() {
   const env = loadServerEnv();
@@ -48,7 +140,9 @@ export async function startServer() {
   }
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', env.trustedProxy);
   app.use(helmet({
+    referrerPolicy: { policy: 'no-referrer' },
     contentSecurityPolicy: { directives: {
       defaultSrc: ["'self'"], frameAncestors: ["'none'"], objectSrc: ["'none'"],
       scriptSrc: ["'self'", "'unsafe-inline'"], styleSrc: ["'self'", "'unsafe-inline'"],
@@ -62,18 +156,30 @@ export async function startServer() {
   });
   const httpServer = http.createServer(app);
 
-  // Composition Root (Local SQLite Persistence + Multi-Core Gateway)
-  // Database files must live on persistent local storage; run a single backend
-  // process per database file and take local backups before upgrades.
-  const db = openSqliteDatabase(env.dbPath);
-  const traceLogger = new TraceErrorLogger(db);
-  const userRepo = new SqliteUserRepository(db);
-  const sessionRepo = new SqliteSessionRepository(db);
-  const workspaceRepo = new SqliteWorkspaceRepository(db);
-  const coreRepo = new SqliteCoreRepository(db);
-  const cloudMqttRepo = new SqliteCloudMqttRepository(db);
+  // Composition Root (PostgreSQL + TimescaleDB Persistence + Multi-Core Gateway)
+  // Run a single backend process per deployment; scheduler and WS state are in-process.
+  const pgConfig = resolvePostgresConfig();
+  const db = new PostgresDatabase(pgConfig);
+  let cloudMqttClient: CloudMqttClient | undefined;
+  let coreRegistry: RuangKitCoreRegistry | undefined;
+  let webSocketGateway: WebSocketGateway | undefined;
+  let workspaceUseCases: WorkspaceUseCases | undefined;
+  let historyRepo: PostgresHistoryRepository | undefined;
+  let shuttingDown = false;
+  let signingReady = false;
 
-  const cloudMqttClient = new CloudMqttClient({
+  try {
+  await db.runMigrations(ALL_MIGRATIONS);
+
+  const secrets = new SecretStore();
+  const traceLogger = new TraceErrorLogger(db);
+  const userRepo = new PostgresUserRepository(db);
+  const sessionRepo = new PostgresSessionRepository(db);
+  const workspaceRepo = new PostgresWorkspaceRepository(db);
+  const coreRepo = new PostgresCoreRepository(db, secrets);
+  const cloudMqttRepo = new PostgresCloudMqttRepository(db, secrets);
+
+  cloudMqttClient = new CloudMqttClient({
     repo: cloudMqttRepo,
     envSeed: {
       brokerUrl: env.cloudMqttUrl,
@@ -81,14 +187,19 @@ export async function startServer() {
       password: env.cloudMqttPassword,
     },
   });
+  await cloudMqttClient.init();
 
-  const coreRegistry = new RuangKitCoreRegistry({
+  coreRegistry = new RuangKitCoreRegistry({
     coreRepo,
     cloudMqttBridge: cloudMqttClient,
   });
+  await coreRegistry.init();
 
-  const jwksService = new JwksService(process.env.AUTH_JWKS_PRIVATE_JWK, db);
-  const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService);
+  const jwksService = await JwksService.create(process.env.AUTH_JWKS_PRIVATE_JWK, db, secrets);
+  signingReady = true;
+  const authUseCases = new AuthUseCases(userRepo, sessionRepo, jwksService, {
+    allowPublicRegistration: env.allowPublicRegistration,
+  });
   if (env.bootstrapAdminEmail && env.bootstrapAdminPassword) {
     await authUseCases.bootstrapAdministrator({
       name: env.bootstrapAdminName,
@@ -96,15 +207,17 @@ export async function startServer() {
       password: env.bootstrapAdminPassword,
     });
   }
-  const workspaceUseCases = new WorkspaceUseCases(
+  historyRepo = new PostgresHistoryRepository(db);
+  workspaceUseCases = new WorkspaceUseCases(
     workspaceRepo,
     userRepo,
     coreRegistry,
-    cloudMqttClient
+    cloudMqttClient,
+    historyRepo
   );
   const wsAllowedOrigins = new Set(env.allowedOrigins);
   try { if (env.publicBaseUrl) wsAllowedOrigins.add(new URL(env.publicBaseUrl).origin); } catch { /* invalid URL is rejected by installer origin handling */ }
-  const webSocketGateway = new WebSocketGateway(
+  webSocketGateway = new WebSocketGateway(
     httpServer,
     authUseCases,
     workspaceUseCases,
@@ -112,45 +225,47 @@ export async function startServer() {
     [...wsAllowedOrigins]
   );
 
+  const guardIngress = (location: string, op: Promise<unknown>) => {
+    void op.catch((err) => {
+      traceLogger.record({ status: 500, traceparent: createTraceparent(), source: 'ws', location, error: err });
+    });
+  };
+
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
   cloudMqttClient.onStatus(() => {
-    workspaceUseCases.handleCloudMqttStatus();
+    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases!.handleCloudMqttStatus());
   });
   cloudMqttClient.onCoreState((coreKey, envelope) => {
-    workspaceUseCases.handleCloudCoreState(coreKey, envelope);
+    guardIngress('ingress:cloud_core_state', workspaceUseCases!.handleCloudCoreState(coreKey, envelope));
   });
   cloudMqttClient.onTelemetry((coreKey, batch) => {
-    void workspaceUseCases.handleCloudTelemetryBatch(coreKey, batch).catch(() => {
-      console.error('Cloud MQTT telemetry batch processing failed.');
-    });
+    guardIngress('ingress:cloud_telemetry', workspaceUseCases!.handleCloudTelemetryBatch(coreKey, batch));
   });
 
   // Bridge multi-Core HTTP/WS streams -> WorkspaceUseCases -> WebSocketGateway
   coreRegistry.onStatus((coreId, status) => {
-    workspaceUseCases.handleCoreStatusUpdate(coreId, status);
+    guardIngress('ingress:core_status', workspaceUseCases!.handleCoreStatusUpdate(coreId, status));
   });
   coreRegistry.onLog((coreId, entry) => {
-    workspaceUseCases.handleCoreLog(coreId, entry);
+    guardIngress('ingress:core_log', workspaceUseCases!.handleCoreLog(coreId, entry));
   });
   coreRegistry.onSnapshot((coreId, snap) => {
-    workspaceUseCases.handleCoreSnapshot(coreId, snap);
+    guardIngress('ingress:core_snapshot', workspaceUseCases!.handleCoreSnapshot(coreId, snap));
   });
   coreRegistry.onMqttPacket((coreId, packet) => {
-    void workspaceUseCases.handleIncomingMqttPacket(coreId, packet).catch(() => {
-      console.error('Core MQTT packet processing failed.');
-    });
+    guardIngress('ingress:mqtt_packet', workspaceUseCases!.handleIncomingMqttPacket(coreId, packet));
   });
   coreRegistry.onMqttStatus((coreId) => {
-    workspaceUseCases.handleMqttStatusUpdate(coreId);
+    guardIngress('ingress:mqtt_status', workspaceUseCases!.handleMqttStatusUpdate(coreId));
   });
   coreRegistry.onTuyaLocalData((coreId, evt) => {
-    workspaceUseCases.handleTuyaLocalData(coreId, evt);
+    guardIngress('ingress:tuya_local_data', workspaceUseCases!.handleTuyaLocalData(coreId, evt));
   });
   coreRegistry.onTuyaLocalConnection((coreId, deviceId, online) => {
-    workspaceUseCases.handleTuyaLocalConnectionChange(coreId, deviceId, online);
+    guardIngress('ingress:tuya_local_conn', workspaceUseCases!.handleTuyaLocalConnectionChange(coreId, deviceId, online));
   });
   coreRegistry.onZigbeeData((coreId, evt) => {
-    workspaceUseCases.handleCoreZigbeeData(coreId, evt);
+    guardIngress('ingress:zigbee_data', workspaceUseCases!.handleCoreZigbeeData(coreId, evt));
   });
 
   // W3C Trace Context middleware
@@ -189,6 +304,13 @@ export async function startServer() {
   });
 
   app.use(express.json({ limit: '512kb' }));
+  app.use((req: TracedRequest, res: Response, next: NextFunction) => {
+    if (req.body !== undefined && hasUnsafeJsonShape(req.body)) {
+      sendProblem(req, res, 400, 'Bad Request', 'Request payload contains disallowed keys or excessive nesting.', 'invalid-payload');
+      return;
+    }
+    next();
+  });
 
   // Malformed JSON (RFC 8259 -> HTTP 400)
   app.use((err: unknown, req: TracedRequest, res: Response, next: NextFunction) => {
@@ -219,16 +341,25 @@ export async function startServer() {
     workspace: workspaceUseCases,
     webSocketGateway,
     publicBaseUrl: env.publicBaseUrl,
+    allowedOrigins: env.allowedOrigins,
   });
-  registerSystemRoutes(app, openApiSpec);
+  registerSystemRoutes(app, openApiSpec, {
+    isShuttingDown: () => shuttingDown,
+    isSigningReady: () => signingReady,
+    checkDatabaseReady: () => db.healthCheck(),
+  });
   registerInstallerRoutes(app, {
     env,
     coreInstaller,
-    cloudMqttBrokerUrl: () => cloudMqttClient.getStatus().brokerUrl,
+    cloudMqttBrokerUrl: () => cloudMqttClient?.getStatus().brokerUrl ?? '',
   });
-  registerCoreRoutes(app, {
-    auth: authUseCases,
-    coreRegistry,
+  registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
+  registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
+  registerTuyaCloudRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
+  registerHistoryRoutes(app, {
+    authenticateBearer: (token) => authUseCases.authenticateBearer(token),
+    historyRepo,
+    workspaceRepo,
     traceLogger,
   });
 
@@ -236,7 +367,11 @@ export async function startServer() {
   app.use((err: unknown, req: TracedRequest, res: Response, _next: NextFunction) => {
     const tp = req.traceparent!;
     if (err instanceof AppError && err.status < 500) {
-      sendProblem(req, res, err.status, err.title, err.detail, err.slug, err.fieldErrors);
+      sendProblem(req, res, err.status, err.title, err.detail, err.slug, err.fieldErrors, {
+        ...(err.errorCode ? { errorCode: err.errorCode } : {}),
+        ...(err.stage ? { stage: err.stage } : {}),
+        ...(typeof err.retryable === 'boolean' ? { retryable: err.retryable } : {}),
+      });
       return;
     }
     const status = err instanceof AppError && err.status >= 500 ? err.status : 500;
@@ -263,39 +398,30 @@ export async function startServer() {
   } else {
     const distPath = path.resolve(webRoot, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   httpServer.listen(env.port, '0.0.0.0', () => {
-    console.log(`RuangKit gateway listening on http://0.0.0.0:${env.port} (WS /ws, DB ${env.dbPath})`);
+    console.log(`RuangKit gateway listening on http://0.0.0.0:${env.port} (WS /ws, DB PostgreSQL)`);
   });
 
-  const shutdown = () => {
-    cloudMqttClient.close();
-    webSocketGateway.close();
-    coreRegistry.closeAll();
-    let finished = false;
-    let safetyTimer: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      if (safetyTimer) clearTimeout(safetyTimer);
-      try {
-        db.close();
-      } catch {
-        // ignore
-      }
-      process.exit(0);
-    };
-    safetyTimer = setTimeout(finish, 4000);
-    safetyTimer.unref?.();
-    httpServer.close(() => {
-      finish();
-    });
-    httpServer.closeAllConnections?.();
-  };
+  workspaceUseCases.startScheduler();
+  historyRepo.startFlushTimer(60_000);
+
+  const shutdown = createShutdownHandler({
+    httpServer,
+    db,
+    historyRepo,
+    workspaceUseCases,
+    cloudMqttClient,
+    webSocketGateway,
+    coreRegistry,
+    onShuttingDown: () => {
+      shuttingDown = true;
+    },
+  });
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 
@@ -310,8 +436,22 @@ export async function startServer() {
     traceLogger,
     shutdown,
   };
+  } catch (err) {
+    shuttingDown = true;
+    historyRepo?.shutdown();
+    workspaceUseCases?.stopScheduler();
+    webSocketGateway?.close();
+    coreRegistry?.closeAll();
+    cloudMqttClient?.close();
+    httpServer.close();
+    await db.close().catch(() => {});
+    throw err;
+  }
 }
 
 if (!process.env.VITEST) {
-  void startServer();
+  void startServer().catch((err) => {
+    console.error('Server startup failed:', err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
 }

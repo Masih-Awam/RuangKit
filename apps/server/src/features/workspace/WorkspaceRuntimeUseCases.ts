@@ -28,11 +28,20 @@ import type {
   IncomingMqttPacket,
   IRealtimeHub,
   IRuangKitCoreClient,
+  IHistoryRepository,
   IUserRepository,
   IWorkspaceRepository,
   TuyaLocalDataEvent,
 } from '../../domain/ports.ts';
 import { isValidCoreKey } from '../../infrastructure/envConfig.ts';
+import {
+  publishPowerCommand,
+  requireCommandCore,
+  resolvePowerCommand,
+} from '../../domain/deviceCommandValidation.ts';
+import type { ActionOutcome, AutomationExecutionContext } from '../../domain/automationExecutor.ts';
+import { AutomationRuntimeBridge } from './workspaceRuntime/AutomationRuntimeBridge.ts';
+import type { ObservedSourceScope } from '../automations/AutomationEvaluator.ts';
 import type {
   ActivityBadgeTone,
   ActivityLog,
@@ -49,8 +58,19 @@ import type {
 } from '@ruangkit/contracts';
 
 import {
-  makeLog,
-  getRoomName,
+  applyTuyaCommandSubmission,
+  isTuyaControlDevice,
+  sendTuyaSwitchControl,
+  type TuyaControlOutcome,
+} from '../../domain/tuyaCanonicalControl.ts';
+import {
+  applyTuyaJournalUpdates,
+  listPendingTuyaCommands,
+  readTuyaJournalUpdates,
+} from '../devices/TuyaCommandReconciler.ts';
+import { applyCommandFeedback } from '../../domain/commandFeedback.ts';
+import { extractObservedHistorySamples, recordTopActivityIfNew } from '../../domain/historyObservationExtractor.ts';
+import {
   MAX_CLOUD_TELEMETRY_PACKETS,
   capWorkspaceCollections,
   isSafeAutomationRule,
@@ -66,22 +86,30 @@ export class WorkspaceRuntimeUseCases {
   readonly userMutationQueues = new Map<string, Promise<void>>();
   readonly userMutationQueueDepth = new Map<string, number>();
   readonly automationCooldowns = new Map<string, number>();
+  readonly automation: AutomationRuntimeBridge;
+  private readonly tuyaReconcileKeys = new Set<string>();
+  private stopped = false;
 
   constructor(
-    workspaceRepo: IWorkspaceRepository,
-    userRepo: IUserRepository,
-    coreRegistry: ICoreRegistry,
-    cloudMqttBridge?: ICloudMqttBridge
+    workspaceRepo: IWorkspaceRepository, userRepo: IUserRepository,
+    coreRegistry: ICoreRegistry, cloudMqttBridge?: ICloudMqttBridge, readonly historyRepo?: IHistoryRepository
   ) {
     this.workspaceRepo = {
       get: (userId) => workspaceRepo.get(userId),
-      set: (userId, state) => workspaceRepo.set(userId, capWorkspaceCollections(state)),
+      set: async (userId, state) => {
+        const capped = capWorkspaceCollections(state);
+        await workspaceRepo.set(userId, capped);
+      },
       entries: () => workspaceRepo.entries(),
     };
     this.userRepo = userRepo;
     this.coreRegistry = coreRegistry;
     this.cloudMqttBridge = cloudMqttBridge;
+    this.automation = new AutomationRuntimeBridge(this);
   }
+
+  get scheduler() { return this.automation.scheduler; }
+  get automationContext(): AutomationExecutionContext { return this.automation.context; }
 
   attachRealtimeHub(hub: IRealtimeHub): void {
     this.hub = hub;
@@ -93,11 +121,11 @@ export class WorkspaceRuntimeUseCases {
       throw new AppError(429, 'Too Many Requests', 'Workspace is busy; retry this update shortly.', 'workspace-busy');
     }
     this.userMutationQueueDepth.set(userId, depth + 1);
-    const previous = this.userMutationQueues.get(userId) ?? Promise.resolve();
+    const previous = this.userMutationQueues.get(userId);
     let release!: () => void;
     const current = new Promise<void>((resolve) => { release = resolve; });
     this.userMutationQueues.set(userId, current);
-    await previous;
+    if (previous) await previous;
     try {
       return await operation();
     } finally {
@@ -111,6 +139,29 @@ export class WorkspaceRuntimeUseCases {
         if (this.userMutationQueues.get(userId) === current) this.userMutationQueues.delete(userId);
       }
     }
+  }
+
+  clearAutomationRuntime(userId: string, ruleId?: string): void {
+    if (!ruleId) {
+      for (const key of this.automationCooldowns.keys()) {
+        if (key.startsWith(`${userId}:`)) this.automationCooldowns.delete(key);
+      }
+      return;
+    }
+    this.automationCooldowns.delete(`${userId}:${ruleId}`);
+  }
+
+  private readonly pendingTuyaTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  shutdownAutomationRuntime(): void {
+    this.stopped = true;
+    this.scheduler.stop();
+    this.automationCooldowns.clear();
+    for (const timer of this.pendingTuyaTimers) {
+      clearTimeout(timer);
+    }
+    this.pendingTuyaTimers.clear();
+    this.tuyaReconcileKeys.clear();
   }
 
   allowAutomationRun(userId: string, ruleId: string): boolean {
@@ -134,32 +185,72 @@ export class WorkspaceRuntimeUseCases {
 
   updateWorkspaceNowOrQueue(
     userId: string,
-    update: (state: AppState) => AppState,
+    update: (state: AppState) => AppState | Promise<AppState>,
     afterUpdate?: (state: AppState) => void
   ): Promise<void> {
-    const apply = () => {
-      const state = this.workspaceRepo.get(userId);
+    return this.withUserMutation(userId, async () => {
+      const state = await this.workspaceRepo.get(userId);
       if (!state) return;
-      const next = update(state);
-      this.workspaceRepo.set(userId, next);
+      const next = await update(state);
+      await this.workspaceRepo.set(userId, next);
       afterUpdate?.(next);
-    };
-    if (!this.userMutationQueues.has(userId)) {
-      apply();
-      return Promise.resolve();
-    }
-    return this.withUserMutation(userId, async () => apply()).catch(() => {
-      console.error('Queued workspace update failed.');
+    }).catch((err) => {
+      console.error('Queued workspace update failed:', err instanceof Error ? err.message : String(err));
     });
   }
 
-  isWorkspaceAdmin(userId: string): boolean {
-    return this.userRepo.findById(userId)?.role === 'Administrator';
+  verifyIrSavedCode(
+    core: IRuangKitCoreClient,
+    device: Device,
+    remoteId: string,
+    codeId: string,
+    traceparent: string
+  ) {
+    return this.automation.verifyIrSavedCode(core, device, remoteId, codeId, traceparent);
+  }
+
+  async evaluateObservations(
+    userId: string, before: AppState, after: AppState, traceparent: string,
+    observedAtIso?: string, coreId?: string, scope?: ObservedSourceScope
+  ): Promise<AppState> {
+    if (this.historyRepo?.recordObservedSamples) {
+      const samples = extractObservedHistorySamples(after, observedAtIso ?? '', coreId, scope);
+      if (samples.length > 0) {
+        await this.historyRepo.recordObservedSamples(userId, samples).catch((err) => {
+          console.error('History observation recording failed:', err instanceof Error ? err.message : String(err));
+        });
+      }
+    }
+    const next = await this.automation.evaluateObservations(userId, before, after, traceparent, observedAtIso, coreId, scope);
+    recordTopActivityIfNew(this.historyRepo, userId, after.activityLogs[0]?.id, next.activityLogs);
+    return next;
+  }
+
+  async runAutomationActions(
+    state: AppState,
+    userId: string,
+    actions: Parameters<typeof this.automation.runActions>[2],
+    traceparent: string,
+    context: AutomationExecutionContext = this.automationContext
+  ): Promise<ActionOutcome> {
+    return this.automation.runActions(state, userId, actions, traceparent, context);
+  }
+
+  async isWorkspaceAdmin(userId: string): Promise<boolean> {
+    return (await this.userRepo.findById(userId))?.role === 'Administrator';
   }
 
   ownsCore(userId: string, coreId: string): boolean {
     const ownerId = this.coreRegistry.getOwnerId?.(coreId);
-    return ownerId !== undefined ? ownerId === userId : !this.coreRegistry.getOwnerId && this.isWorkspaceAdmin(userId);
+    return ownerId !== undefined && ownerId === userId;
+  }
+
+  private async targetUserIdsForCore(coreId: string): Promise<string[]> {
+    const ownerId = this.coreRegistry.getOwnerId?.(coreId);
+    if (ownerId) return [ownerId];
+    if (this.coreRegistry.getOwnerId) return [];
+    const entries = await this.workspaceRepo.entries();
+    return entries.map((entry) => entry.userId).filter((uid) => this.ownsCore(uid, coreId));
   }
 
   getOwnedCoreClient(userId: string, coreId: string): IRuangKitCoreClient | undefined {
@@ -167,13 +258,13 @@ export class WorkspaceRuntimeUseCases {
     return this.coreRegistry.getClient(coreId);
   }
 
-  syncCoreMirrors(state: AppState, userId: string): AppState {
+  async syncCoreMirrors(state: AppState, userId: string): Promise<AppState> {
     const counts = countDevicesByCore(state.devices);
-    const persistedUser = this.userRepo.findById(userId);
+    const persistedUser = await this.userRepo.findById(userId);
     const isAdmin = persistedUser?.role === 'Administrator';
     const ownerId = persistedUser?.id;
     const cores = isAdmin
-      ? this.coreRegistry.listNodesForOwner?.(ownerId || '', counts) ?? this.coreRegistry.listNodes(counts)
+      ? (await this.coreRegistry.listNodesForOwner?.(ownerId || '', counts)) ?? this.coreRegistry.listNodes(counts)
       : [];
     const ownedCoreIds = new Set(cores.map((core) => core.id));
     const scopedDevices = state.devices.filter((device) => !device.coreId || ownedCoreIds.has(device.coreId));
@@ -243,8 +334,8 @@ export class WorkspaceRuntimeUseCases {
       (coreId ? this.getOwnedCoreClient(userId, coreId) : undefined) ??
       this.getOwnedCoreClient(
         userId,
-        this.coreRegistry.listNodesForOwner?.(userId)[0]?.id ??
-          (this.coreRegistry.listNodesForOwner ? '' : this.coreRegistry.getDefaultCoreId())
+        (this.coreRegistry.listNodes(new Map()).find((n) => this.ownsCore(userId, n.id))?.id ??
+          (this.coreRegistry.listNodesForOwner ? '' : this.coreRegistry.getDefaultCoreId()))
       );
     if (!client) {
       throw new AppError(400, 'Core Unavailable', 'Add a RuangKitCore node first.', 'core-missing');
@@ -252,13 +343,13 @@ export class WorkspaceRuntimeUseCases {
     return client;
   }
 
-  getOrCreateWorkspace(userId: string): AppState {
-    let state = this.workspaceRepo.get(userId);
+  async getOrCreateWorkspace(userId: string): Promise<AppState> {
+    let state = await this.workspaceRepo.get(userId);
     if (!state) {
-      const user = this.userRepo.findById(userId);
+      const user = await this.userRepo.findById(userId);
       const isAdmin = user?.role === 'Administrator';
       const cores = isAdmin
-        ? this.coreRegistry.listNodesForOwner?.(userId) ?? this.coreRegistry.listNodes(new Map())
+        ? (await this.coreRegistry.listNodesForOwner?.(userId)) ?? this.coreRegistry.listNodes(new Map())
         : [];
       const defaultCoreId = cores[0]?.id ?? '';
       state = createInitialAppState(
@@ -269,34 +360,34 @@ export class WorkspaceRuntimeUseCases {
         cores,
         defaultCoreId
       );
+      const allLogs = isAdmin ? await this.coreRegistry.getAllCachedLogs() : [];
       state = {
         ...state,
         coreLogs: isAdmin
-          ? this.coreRegistry.getAllCachedLogs().filter((entry) => cores.some((core) => core.id === entry.coreId))
+          ? allLogs.filter((entry) => cores.some((core) => core.id === entry.coreId))
           : [],
       };
-      state = this.syncCoreMirrors(state, userId);
-      this.workspaceRepo.set(userId, state);
+      state = await this.syncCoreMirrors(state, userId);
+      await this.workspaceRepo.set(userId, state);
       return state;
     }
 
     const pruned = pruneLegacyFactorySeeds(state);
     if (pruned.changed) {
-      const synced = capWorkspaceCollections(this.syncCoreMirrors(pruned.nextState, userId));
-      this.workspaceRepo.set(userId, synced);
+      const synced = capWorkspaceCollections(await this.syncCoreMirrors(pruned.nextState, userId));
+      await this.workspaceRepo.set(userId, synced);
       return synced;
     }
-    const synced = capWorkspaceCollections(this.syncCoreMirrors(state, userId));
-    if (JSON.stringify(synced) !== JSON.stringify(state)) this.workspaceRepo.set(userId, synced);
+    const synced = capWorkspaceCollections(await this.syncCoreMirrors(state, userId));
+    if (JSON.stringify(synced) !== JSON.stringify(state)) await this.workspaceRepo.set(userId, synced);
     return synced;
   }
 
-  handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): void {
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(
+  async handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): Promise<void> {
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
+      await this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => this.syncCoreMirrors(state, userId),
+        async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
       );
     }
@@ -304,11 +395,10 @@ export class WorkspaceRuntimeUseCases {
 
   async handleCoreLog(coreId: string, entry: CoreLogEntry): Promise<void> {
     const tagged = { ...entry, coreId };
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => this.syncCoreMirrors({
+        async (state) => await this.syncCoreMirrors({
           ...state,
           coreLogs: [tagged, ...state.coreLogs].slice(0, 160),
         }, userId),
@@ -317,59 +407,78 @@ export class WorkspaceRuntimeUseCases {
     }
   }
 
-  handleCoreSnapshot(coreId: string, snapshot: CoreStateSnapshot): void {
+  async handleCoreSnapshot(coreId: string, snapshot: CoreStateSnapshot): Promise<void> {
     const traceparent = createTraceparent();
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(
-        userId,
-        (state) => this.syncCoreMirrors(
-          applyCoreSnapshotToState(state, snapshot, traceparent, coreId), userId
-        ),
-        (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
-      );
-    }
-  }
-
-  handleCoreZigbeeData(coreId: string, event: CoreZigbeeDeviceEvent): void {
-    const traceparent = createTraceparent();
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(userId, (state) => {
-        const { nextState, eventLog } = applyCoreZigbeeDataToState(
-          state, { ...event, coreId }, traceparent
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
+      await this.withUserMutation(userId, async () => {
+        const before = await this.workspaceRepo.get(userId);
+        if (!before) return;
+        const mappedAfter = await this.syncCoreMirrors(
+          applyCoreSnapshotToState(before, snapshot, traceparent, coreId), userId
         );
-        const next = this.syncCoreMirrors(nextState, userId);
-        this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
-        return next;
-      });
+        await this.workspaceRepo.set(userId, mappedAfter);
+        const scope = this.automation.snapshotObservationScope(mappedAfter, snapshot, coreId);
+        const nextState = scope.targetIds.size > 0
+          ? await this.evaluateObservations(userId, before, mappedAfter, traceparent, '', coreId, scope)
+          : mappedAfter;
+        await this.workspaceRepo.set(userId, nextState);
+        this.hub?.broadcastWorkspaceState(userId, nextState, traceparent);
+      }).catch(() => undefined);
     }
   }
 
-  handleTuyaLocalData(coreId: string, event: TuyaLocalDataEvent): void {
+  async handleCoreZigbeeData(coreId: string, event: CoreZigbeeDeviceEvent): Promise<void> {
     const traceparent = createTraceparent();
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(userId, (state) => {
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
+      await this.withUserMutation(userId, async () => {
+        const before = await this.workspaceRepo.get(userId);
+        if (!before) return;
+        const { nextState, eventLog } = applyCoreZigbeeDataToState(before, { ...event, coreId }, traceparent);
+        const mappedAfter = await this.syncCoreMirrors(nextState, userId);
+        await this.workspaceRepo.set(userId, mappedAfter);
+        const finalized = await this.evaluateObservations(userId, before, mappedAfter, traceparent, event.receivedAtIso, coreId, {
+          coreId, targetIds: new Set([eventLog.deviceId]), observedKeys: new Set(Object.keys(eventLog.metrics)),
+        });
+        await this.workspaceRepo.set(userId, finalized);
+        this.hub?.broadcastTelemetryDelta(userId, eventLog, finalized);
+      }).catch(() => undefined);
+    }
+  }
+
+  async handleTuyaLocalData(coreId: string, event: TuyaLocalDataEvent): Promise<void> {
+    const traceparent = createTraceparent();
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
+      await this.withUserMutation(userId, async () => {
+        const before = await this.workspaceRepo.get(userId);
+        if (!before) return;
         const { nextState, eventLog } = applyTuyaLocalDataToState(
-          state, { ...event, coreId }, undefined, traceparent
+          before, { ...event, coreId }, undefined, traceparent
         );
-        const next = this.syncCoreMirrors(nextState, userId);
-        this.hub?.broadcastTelemetryDelta(userId, eventLog, next);
-        return next;
-      });
+        const mappedAfter = await this.syncCoreMirrors(nextState, userId);
+        await this.workspaceRepo.set(userId, mappedAfter);
+        const matched = mappedAfter.devices.find((d) =>
+          d.coreId === coreId && d.tuyaDeviceId === event.deviceId && (d.tuyaSource ?? d.tuyaMode) === 'local'
+        );
+        const finalized = await this.evaluateObservations(userId, before, mappedAfter, traceparent, event.receivedAtIso, coreId, {
+          coreId, targetIds: new Set(matched ? [matched.id] : []), observedKeys: new Set(Object.keys(eventLog.metrics)),
+        });
+        await this.workspaceRepo.set(userId, finalized);
+        this.hub?.broadcastTelemetryDelta(userId, eventLog, finalized);
+      }).catch(() => undefined);
     }
   }
 
-  handleTuyaLocalConnectionChange(coreId: string, deviceId: string, online: boolean): void {
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(
+  async handleTuyaLocalConnectionChange(coreId: string, deviceId: string, online: boolean): Promise<void> {
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
+      await this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => this.syncCoreMirrors({
+        async (state) => await this.syncCoreMirrors({
           ...state,
           devices: state.devices.map((d) =>
-            d.tuyaDeviceId === deviceId && (!d.coreId || d.coreId === coreId)
+            d.tuyaDeviceId === deviceId &&
+            d.coreId === coreId &&
+            (d.tuyaSource ?? d.tuyaMode) === 'local' &&
+            d.protocol === 'tuya_local'
               ? { ...d, online }
               : d
           ),
@@ -379,46 +488,48 @@ export class WorkspaceRuntimeUseCases {
     }
   }
 
-  handleMqttStatusUpdate(coreId: string): void {
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
-      this.updateWorkspaceNowOrQueue(
+  async handleMqttStatusUpdate(coreId: string): Promise<void> {
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
+      await this.updateWorkspaceNowOrQueue(
         userId,
-        (state) => this.syncCoreMirrors(state, userId),
+        async (state) => await this.syncCoreMirrors(state, userId),
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
       );
     }
   }
 
-  handleCloudMqttStatus(): void {
+  async handleCloudMqttStatus(): Promise<void> {
     const ownerId = this.cloudMqttBridge?.getPersistedConfig()?.ownerId;
     if (!ownerId) return;
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (userId !== ownerId) continue;
-      this.updateWorkspaceNowOrQueue(
-        userId,
-        (state) => this.syncCoreMirrors(state, userId),
-        (next) => this.hub?.broadcastWorkspaceState(userId, next)
-      );
-    }
+    await this.updateWorkspaceNowOrQueue(
+      ownerId,
+      async (state) => await this.syncCoreMirrors(state, ownerId),
+      (next) => this.hub?.broadcastWorkspaceState(ownerId, next)
+    );
   }
 
-  handleCloudCoreState(coreKey: string, envelope: CloudCoreStateEnvelope): void {
+  async handleCloudCoreState(coreKey: string, envelope: CloudCoreStateEnvelope): Promise<void> {
     const client = this.coreRegistry.findClientByCoreKey(coreKey);
     const traceparent = createTraceparent();
     const snapshot = client?.ingestCloudMqttState(envelope, coreKey);
     if (!client) return;
 
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, client.id)) continue;
-      this.updateWorkspaceNowOrQueue(
-        userId,
-        (state) => this.syncCoreMirrors(
-          snapshot ? applyCoreSnapshotToState(state, snapshot, traceparent, client.id) : state,
+    for (const userId of await this.targetUserIdsForCore(client.id)) {
+      await this.withUserMutation(userId, async () => {
+        const before = await this.workspaceRepo.get(userId);
+        if (!before) return;
+        const mappedAfter = await this.syncCoreMirrors(
+          snapshot ? applyCoreSnapshotToState(before, snapshot, traceparent, client.id) : before,
           userId
-        ),
-        (next) => this.hub?.broadcastWorkspaceState(userId, next, traceparent)
-      );
+        );
+        await this.workspaceRepo.set(userId, mappedAfter);
+        const scope = this.automation.snapshotObservationScope(mappedAfter, snapshot ?? undefined, client.id);
+        const nextState = scope.targetIds.size > 0
+          ? await this.evaluateObservations(userId, before, mappedAfter, traceparent, '', client.id, scope)
+          : mappedAfter;
+        await this.workspaceRepo.set(userId, nextState);
+        this.hub?.broadcastWorkspaceState(userId, nextState, traceparent);
+      }).catch(() => undefined);
     }
   }
 
@@ -430,13 +541,12 @@ export class WorkspaceRuntimeUseCases {
     if (!client || !Array.isArray(batch?.packets) || batch.packets.length === 0) return;
 
     client.markCloudMqttPresence(true);
-    const entries = this.workspaceRepo.entries();
-    if (entries.length === 0) return;
+    const targets = await this.targetUserIdsForCore(client.id);
+    if (targets.length === 0) return;
 
-    for (const { userId } of entries) {
-      if (!this.ownsCore(userId, client.id)) continue;
+    for (const userId of targets) {
       await this.withUserMutation(userId, async () => {
-      const initialState = this.workspaceRepo.get(userId);
+      const initialState = await this.workspaceRepo.get(userId);
       if (!initialState) return;
       let currentState = initialState;
       let lastDeltaLog: MqttPacketLog | null = null;
@@ -445,43 +555,31 @@ export class WorkspaceRuntimeUseCases {
       for (const pkt of batch.packets.slice(0, MAX_CLOUD_TELEMETRY_PACKETS)) {
         const receivedAtIso = pkt.receivedAtIso || batch.sentAtIso || nowIso();
         if (pkt.kind === 'mqtt' && pkt.topic && pkt.payloadText !== undefined) {
-          const priorMcuTopics = new Map(currentState.microcontrollers.map((mcu) => [mcu.id, mcu.mqttTopic]));
-          const result = ingestMqttPacketIntoState(currentState, {
+          const prior = currentState;
+          const result = ingestMqttPacketIntoState(prior, {
             coreId: client.id,
             topic: pkt.topic,
             payloadText: pkt.payloadText,
             receivedAtIso,
           });
           if (!result) continue;
-          currentState = result.nextState;
+          const mapped = await this.syncCoreMirrors(result.nextState, userId);
+          const mcuIds = mapped.microcontrollers
+            .filter((m) => m.coreId === client.id && m.mqttTopic === pkt.topic)
+            .map((m) => m.id);
+          const payloadKeys = Object.keys(JSON.parse(pkt.payloadText) as Record<string, unknown>);
+          currentState = await this.evaluateObservations(userId, prior, mapped, result.traceparent, receivedAtIso, client.id, {
+            coreId: client.id,
+            targetIds: new Set([result.packetLog.deviceId, `${client.id}-${result.packetLog.deviceId}`, ...mcuIds]),
+            observedKeys: new Set(payloadKeys),
+          });
           lastDeltaLog = result.packetLog;
           mutated = true;
-
-          for (const rule of currentState.automations) {
-            if (!isSafeAutomationRule(rule)) continue;
-            if (!rule.enabled || rule.trigger.type !== 'virtualPin' || !rule.trigger.pin) continue;
-            const mcu = currentState.microcontrollers.find(
-              (candidate) => candidate.id === rule.trigger.sourceId || candidate.id === `${client.id}-${rule.trigger.sourceId}`
-            );
-            const pin = mcu?.pins.find((p) => p.pin === rule.trigger.pin);
-            if (!pin || typeof pin.value !== 'number' || typeof rule.trigger.threshold !== 'number') {
-              continue;
-            }
-            const op = rule.trigger.operator ?? '>';
-            const triggered =
-              (op === '>' && pin.value > rule.trigger.threshold) ||
-              (op === '<' && pin.value < rule.trigger.threshold) ||
-              (op === '==' && pin.value === rule.trigger.threshold);
-            if (
-              triggered && mcu?.coreId === client.id && priorMcuTopics.get(mcu.id) === pkt.topic &&
-              this.allowAutomationRun(userId, rule.id)
-            ) {
-              currentState = await this.executeAutomationRule(userId, currentState, rule, result.traceparent);
-            }
-          }
         } else if (pkt.kind === 'zigbee' && pkt.ieeeAddress) {
+          const prior = currentState;
+          const trace = createTraceparent();
           const res = applyCoreZigbeeDataToState(
-            currentState,
+            prior,
             {
               coreId: client.id,
               ieeeAddress: pkt.ieeeAddress,
@@ -491,14 +589,19 @@ export class WorkspaceRuntimeUseCases {
               model: pkt.model,
               receivedAtIso,
             },
-            createTraceparent()
+            trace
           );
-          currentState = res.nextState;
+          const mapped = await this.syncCoreMirrors(res.nextState, userId);
+          currentState = await this.evaluateObservations(userId, prior, mapped, trace, receivedAtIso, client.id, {
+            coreId: client.id, targetIds: new Set([res.eventLog.deviceId]), observedKeys: new Set(Object.keys(res.eventLog.metrics)),
+          });
           lastDeltaLog = res.eventLog;
           mutated = true;
         } else if (pkt.kind === 'tuya_local' && pkt.deviceId) {
+          const prior = currentState;
+          const trace = createTraceparent();
           const res = applyTuyaLocalDataToState(
-            currentState,
+            prior,
             {
               coreId: client.id,
               deviceId: pkt.deviceId,
@@ -507,9 +610,18 @@ export class WorkspaceRuntimeUseCases {
               receivedAtIso,
             },
             undefined,
-            createTraceparent()
+            trace
           );
-          currentState = res.nextState;
+          const mapped = await this.syncCoreMirrors(res.nextState, userId);
+          const matched = mapped.devices.find((d) =>
+            d.coreId === client.id && d.tuyaDeviceId === pkt.deviceId && (d.tuyaSource ?? d.tuyaMode) === 'local'
+          );
+          const scope: ObservedSourceScope = {
+            coreId: client.id,
+            targetIds: new Set(matched ? [matched.id] : []),
+            observedKeys: new Set(Object.keys(res.eventLog.metrics)),
+          };
+          currentState = await this.evaluateObservations(userId, prior, mapped, trace, receivedAtIso, client.id, scope);
           lastDeltaLog = res.eventLog;
           mutated = true;
         } else if (pkt.kind === 'tuya_conn' && pkt.deviceId) {
@@ -517,7 +629,10 @@ export class WorkspaceRuntimeUseCases {
           currentState = {
             ...currentState,
             devices: currentState.devices.map((d) =>
-              d.tuyaDeviceId === pkt.deviceId && (!d.coreId || d.coreId === client.id)
+              d.tuyaDeviceId === pkt.deviceId &&
+              d.coreId === client.id &&
+              (d.tuyaSource ?? d.tuyaMode) === 'cloud' &&
+              d.protocol === 'tuya_cloud'
                 ? { ...d, online }
                 : d
             ),
@@ -555,155 +670,123 @@ export class WorkspaceRuntimeUseCases {
       }
 
       if (!mutated) return;
-      const finalized = this.syncCoreMirrors(currentState, userId);
-      this.workspaceRepo.set(userId, finalized);
+      const finalized = currentState;
+      await this.workspaceRepo.set(userId, finalized);
       if (lastDeltaLog) {
         this.hub?.broadcastTelemetryDelta(userId, lastDeltaLog, finalized);
       } else {
         this.hub?.broadcastWorkspaceState(userId, finalized);
       }
+      this.schedulePendingTuyaReconciliation(userId);
       });
     }
   }
 
   async handleIncomingMqttPacket(coreId: string, packet: IncomingMqttPacket): Promise<void> {
-    for (const { userId } of this.workspaceRepo.entries()) {
-      if (!this.ownsCore(userId, coreId)) continue;
+    for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.withUserMutation(userId, async () => {
-      const state = this.workspaceRepo.get(userId);
+      const state = await this.workspaceRepo.get(userId);
       if (!state) return;
-      const priorMcuTopics = new Map(state.microcontrollers.map((mcu) => [mcu.id, mcu.mqttTopic]));
       const result = ingestMqttPacketIntoState(state, { ...packet, coreId });
       if (!result) return;
+      const observed = await this.syncCoreMirrors(result.nextState, userId);
+      const mcuIds = observed.microcontrollers
+        .filter((m) => m.coreId === coreId && m.mqttTopic === packet.topic)
+        .map((m) => m.id);
+      const payloadKeys = Object.keys(JSON.parse(packet.payloadText) as Record<string, unknown>);
+      const scope: ObservedSourceScope = {
+        coreId, observedKeys: new Set(payloadKeys),
+        targetIds: new Set([result.packetLog.deviceId, `${coreId}-${result.packetLog.deviceId}`, ...mcuIds]),
+      };
+      const nextState = await this.evaluateObservations(userId, state, observed, result.traceparent, packet.receivedAtIso || nowIso(), coreId, scope);
 
-      let nextState = this.syncCoreMirrors(result.nextState, userId);
-
-      for (const rule of nextState.automations) {
-        if (!isSafeAutomationRule(rule)) continue;
-        if (!rule.enabled || rule.trigger.type !== 'virtualPin' || !rule.trigger.pin) continue;
-        const mcu = nextState.microcontrollers.find(
-          (candidate) => candidate.id === rule.trigger.sourceId || candidate.id === `${coreId}-${rule.trigger.sourceId}`
-        );
-        const pin = mcu?.pins.find((p) => p.pin === rule.trigger.pin);
-        if (!pin || typeof pin.value !== 'number' || typeof rule.trigger.threshold !== 'number') {
-          continue;
-        }
-        const op = rule.trigger.operator ?? '>';
-        const triggered =
-          (op === '>' && pin.value > rule.trigger.threshold) ||
-          (op === '<' && pin.value < rule.trigger.threshold) ||
-          (op === '==' && pin.value === rule.trigger.threshold);
-        if (
-          triggered && mcu?.coreId === coreId && priorMcuTopics.get(mcu.id) === packet.topic &&
-          this.allowAutomationRun(userId, rule.id)
-        ) {
-          nextState = await this.executeAutomationRule(userId, nextState, rule, result.traceparent);
-        }
-      }
-
-      this.workspaceRepo.set(userId, nextState);
+      await this.workspaceRepo.set(userId, nextState);
       this.hub?.broadcastTelemetryDelta(userId, result.packetLog, nextState);
       });
     }
   }
 
-  async dispatchDeviceSwitch(
-    core: IRuangKitCoreClient,
-    dev: Device,
-    nextOn: boolean,
-    traceparent: string
-  ): Promise<void> {
-    if ((dev.protocol === 'tuya_local' || dev.tuyaMode === 'local') && dev.tuyaDeviceId) {
-      await core.setTuyaLocalDps(
-        dev.tuyaDeviceId,
-        dev.tuyaLocalDpIndex ?? 1,
-        nextOn,
-        traceparent
-      );
-      return;
-    }
-    if ((dev.protocol === 'tuya_cloud' || dev.tuyaDeviceId) && dev.tuyaDeviceId) {
-      await core.sendTuyaCloudCommands(
-        dev.tuyaDeviceId,
-        [{ code: dev.tuyaDpCode || 'switch_1', value: nextOn }],
-        traceparent
-      );
-      return;
-    }
-    if (dev.protocol === 'zigbee2mqtt') {
-      await core.sendZigbeeCommand(
-        dev.ieeeAddress || dev.name,
-        { state: nextOn ? 'ON' : 'OFF' },
-        traceparent
-      );
-      return;
-    }
-    if (dev.commandTopic) {
-      const payload = dev.commandKey ? { [dev.commandKey]: nextOn } : { state: nextOn };
-      await core.publishMqtt(dev.commandTopic, payload, traceparent);
+  async dispatchDeviceSwitch(core: IRuangKitCoreClient, dev: Device, nextOn: boolean, traceparent: string): Promise<TuyaControlOutcome | null> {
+    const command = resolvePowerCommand(dev);
+    requireCommandCore(dev, core);
+    if (command.kind === 'tuya') return sendTuyaSwitchControl(core, dev, nextOn, traceparent);
+    await publishPowerCommand(core, command, nextOn, traceparent);
+    return null;
+  }
+
+  /** Broker PubAck is transport acceptance, not device execution; reported state stays authoritative. */
+  applyDevicePower(state: AppState, _dev: Device, _isOn: boolean, _source: string, _traceparent: string): AppState {
+    return state;
+  }
+
+  async schedulePendingTuyaReconciliation(userId: string): Promise<void> {
+    if (this.stopped) return;
+    const state = await this.workspaceRepo.get(userId);
+    if (!state || this.stopped) return;
+    const delays = [750, 2_500, 6_000, 15_000, 30_000];
+    for (const pending of listPendingTuyaCommands(state)) {
+      const key = `${userId}:${pending.coreId}:${pending.commandId}`;
+      if (this.tuyaReconcileKeys.has(key)) continue;
+      this.tuyaReconcileKeys.add(key);
+      const schedule = (index: number) => {
+        if (this.stopped) { this.tuyaReconcileKeys.delete(key); return; }
+        const timer = setTimeout(async () => {
+          this.pendingTuyaTimers.delete(timer);
+          if (this.stopped) { this.tuyaReconcileKeys.delete(key); return; }
+          try {
+            const current = await this.workspaceRepo.get(userId);
+            if (this.stopped) { this.tuyaReconcileKeys.delete(key); return; }
+            const stillPending = Boolean(current && listPendingTuyaCommands(current, pending.coreId)
+              .some((entry) => entry.commandId === pending.commandId));
+            if (!stillPending) { this.tuyaReconcileKeys.delete(key); return; }
+            await this.reconcilePendingTuyaCommands(userId, pending.coreId);
+          } catch {
+            // Bounded best-effort reconciliation; never emit unhandled rejection.
+          }
+          if (!this.stopped && index + 1 < delays.length) schedule(index + 1);
+          else this.tuyaReconcileKeys.delete(key);
+        }, delays[index]);
+        this.pendingTuyaTimers.add(timer);
+        timer.unref?.();
+      };
+      schedule(0);
     }
   }
 
-  applyDevicePower(
-    state: AppState,
-    dev: Device,
-    isOn: boolean,
-    source: string,
-    traceparent: string
-  ): AppState {
-    const ts = nowIso();
-    return {
-      ...state,
-      devices: state.devices.map((d) =>
-        d.id === dev.id ? { ...d, isOn, lastSeen: ts, traceparent } : d
-      ),
-      microcontrollers: state.microcontrollers.map((m) =>
-        m.id !== dev.mcuId
-          ? m
-          : {
-              ...m,
-              pins: m.pins.map((p) =>
-                p.pin === dev.virtualPin ? { ...p, value: isOn, lastUpdated: ts } : p
-              ),
-            }
-      ),
-      activityLogs: [
-        makeLog({
-          deviceOrPlace: dev.name,
-          roomName: getRoomName(state, dev.roomId),
-          source,
-          sourceDetail: dev.commandTopic || dev.mqttTopic || dev.protocol.toUpperCase(),
-          statusLabel: isOn ? 'On' : 'Off',
-          badgeTone: isOn ? 'green' : 'neutral',
-          traceparent,
-        }),
-        ...state.activityLogs,
-      ].slice(0, 60),
-    };
-  }
-
-  async executeAutomationRule(
+  async reconcilePendingTuyaCommands(
     userId: string,
-    state: AppState,
-    rule: AutomationRule,
-    traceparent: string
-  ): Promise<AppState> {
-    if (!isSafeAutomationRule(rule)) return state;
-    if (rule.action.type === 'device') {
-      const dev = state.devices.find((d) => d.id === rule.action.targetId);
-      if (dev && typeof rule.action.value === 'boolean' && dev.isOn !== rule.action.value) {
-        const core = this.getOwnedCoreClient(userId, dev.coreId || state.activeCoreId);
-        if (core) {
-          await this.dispatchDeviceSwitch(core, dev, rule.action.value, traceparent).catch(() => {});
-        }
-        state = this.applyDevicePower(state, dev, rule.action.value, 'Rule', traceparent);
+    coreId?: string,
+    traceparent = createTraceparent()
+  ): Promise<AppState | null> {
+    const initial = await this.workspaceRepo.get(userId);
+    if (!initial) return null;
+    const pending = listPendingTuyaCommands(initial, coreId);
+    if (pending.length === 0) return initial;
+    const updates = await readTuyaJournalUpdates(
+      pending,
+      (ownedCoreId) => this.getOwnedCoreClient(userId, ownedCoreId),
+      traceparent
+    );
+    if (updates.length === 0) return await this.workspaceRepo.get(userId) ?? initial;
+    let changed = false;
+    await this.updateWorkspaceNowOrQueue(
+      userId,
+      (state) => {
+        const next = applyTuyaJournalUpdates(state, updates);
+        changed = next !== state;
+        return next;
+      },
+      (next) => {
+        if (changed) this.hub?.broadcastWorkspaceState(userId, next, traceparent);
       }
-    }
-    return {
-      ...state,
-      automations: state.automations.map((a) =>
-        a.id === rule.id ? { ...a, lastRun: nowIso() } : a
-      ),
-    };
+    );
+    return await this.workspaceRepo.get(userId) ?? initial;
+  }
+
+  executeAutomationRule(
+    userId: string, state: AppState, rule: AutomationRule, traceparent: string,
+    manual = true, context: AutomationExecutionContext = this.automationContext
+  ): Promise<{ state: AppState; outcome: ActionOutcome }> {
+    return this.automation.executeRule(userId, state, rule, traceparent, manual, context);
   }
 }

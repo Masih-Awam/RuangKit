@@ -21,7 +21,14 @@ describe('src/components/ui/ToastContainer', () => {
       />
     );
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Error');
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('Error');
+    expect(alert.className).toContain('border-error-border');
+    expect(alert.className).toContain('bg-error-bg');
+    expect(alert.className).toContain('text-error');
+    expect(screen.getByText('Saved').closest('[role="status"]')?.className).toContain('bg-success-bg');
+    expect(screen.getByText('Warn').closest('[role="status"]')?.className).toContain('bg-warning-bg');
+    expect(screen.getByText('Info').closest('[role="status"]')?.className).toContain('bg-info-bg');
     expect(screen.getByText('Trace: tr-1')).toBeInTheDocument();
     expect(screen.getAllByRole('status')).toHaveLength(3);
 

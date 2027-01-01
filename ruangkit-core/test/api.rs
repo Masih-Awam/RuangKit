@@ -10,9 +10,15 @@ use std::path::Path;
 use std::sync::Arc;
 use tower::ServiceExt;
 
+static CLOUD_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn test_state() -> AppState {
-    let secrets = Arc::new(SecretStore::from_environment(true).unwrap());
-    let db = crate::persistence::open_with_secrets(Path::new(":memory:"), &secrets).unwrap();
+    test_state_at(Path::new(":memory:"))
+}
+
+fn test_state_at(path: &Path) -> AppState {
+    let secrets = Arc::new(SecretStore::from_environment(path == Path::new(":memory:")).unwrap());
+    let db = crate::persistence::open_with_secrets(path, &secrets).unwrap();
     let core_id = crate::registry::ensure_core_id(&db).unwrap();
     let (events, _) = tokio::sync::broadcast::channel(64);
     AppState {
@@ -21,7 +27,7 @@ fn test_state() -> AppState {
             port: 0,
             token: secrecy::SecretString::new("admin-token-0123456789abcdef".into()),
             name: "http-test".into(),
-            db_path: std::path::PathBuf::from(":memory:"),
+            db_path: path.to_path_buf(),
             cloud_mqtt_url: None,
             cloud_mqtt_username: None,
             cloud_mqtt_password: None,
@@ -41,12 +47,16 @@ fn test_state() -> AppState {
         telemetry: Arc::new(tokio::sync::Mutex::new(None)),
         local_mqtt_stop: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         tuya_sessions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        tuya_ir_cancels: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        tuya_bridges: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         local_status: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         secrets,
         core_id,
         events,
         command_locks: Arc::new(crate::command::CommandLocks::default()),
+        device_arbiter: Arc::new(crate::runtime::operations::DeviceArbiter::default()),
         northbound: Arc::new(tokio::sync::Mutex::new(None)),
+        cloud_policy: Arc::new(crate::runtime::tuya_cloud_policy::CloudPolicy::default()),
         shutdown: tokio_util::sync::CancellationToken::new(),
     }
 }
@@ -499,5 +509,263 @@ async fn integrations_and_scoped_token_management_redact_secrets() {
         .to_str()
         .unwrap()
         .starts_with("application/problem+json"));
+    state.shutdown_workers().await;
+}
+
+#[tokio::test]
+async fn appstate_command_repository_persists_typed_outcome_metadata() {
+    use rk_application::{CommandRepository, DispatchReceipt};
+    let state = test_state();
+    let device_id = register_generic(&state).await;
+    let command = {
+        let db = state.db.lock().await;
+        crate::registry::insert_command(
+            &db,
+            &device_id,
+            "tester",
+            "typed-outcome-req",
+            "power",
+            "",
+            &json!(true),
+            3600,
+            None,
+        )
+        .unwrap()
+    };
+    let dispatched = CommandRepository::update_command_outcome(
+        &state,
+        &command.id,
+        crate::domain::CommandStatus::Dispatched,
+        None,
+        None,
+        None,
+        None,
+        Some(DispatchReceipt::default().generation.unwrap_or(77)),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(dispatched.status, crate::domain::CommandStatus::Dispatched);
+    let unknown = CommandRepository::update_command_outcome(
+        &state,
+        &command.id,
+        crate::domain::CommandStatus::Unknown,
+        Some("TUYA_UNKNOWN_OUTCOME at write_ack: write may have been sent"),
+        Some("TUYA_UNKNOWN_OUTCOME"),
+        Some("write_ack"),
+        Some("unknown_outcome"),
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(unknown.status, crate::domain::CommandStatus::Unknown);
+    assert_eq!(unknown.error_code.as_deref(), Some("TUYA_UNKNOWN_OUTCOME"));
+    assert_eq!(unknown.error_stage.as_deref(), Some("write_ack"));
+    assert_eq!(unknown.error_kind.as_deref(), Some("unknown_outcome"));
+    let persisted = CommandRepository::get_command(&state, &command.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        persisted.error_code.as_deref(),
+        Some("TUYA_UNKNOWN_OUTCOME")
+    );
+    assert_eq!(persisted.error_kind.as_deref(), Some("unknown_outcome"));
+    state.shutdown_workers().await;
+}
+
+#[tokio::test]
+async fn collect_state_projects_verified_zigbee_capabilities_from_exposes() {
+    let state = test_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO zigbee_devices(ieee_address,friendly_name,online,metrics_json,model,exposes_json,updated_at) VALUES('0x00124b0000000001','Lamp',1,'{\"state\":\"ON\",\"brightness\":100}','LampModel','[{\"type\":\"light\",\"features\":[{\"type\":\"binary\",\"name\":\"state\",\"property\":\"state\",\"access\":3},{\"type\":\"numeric\",\"name\":\"brightness\",\"property\":\"brightness\",\"access\":3,\"value_min\":0,\"value_max\":254}]}]','2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let snapshot = super::state::collect_state(&state).await;
+    let devices = snapshot["zigbeeDevices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1);
+    let caps = devices[0]["capabilities"].as_array().unwrap();
+    let power = caps
+        .iter()
+        .find(|c| c["id"] == "power" && c["access"] == "read_write")
+        .unwrap();
+    assert_eq!(power["mapping"]["property"], "state");
+    let brightness = caps
+        .iter()
+        .find(|c| c["id"] == "brightness" && c["access"] == "read_write")
+        .unwrap();
+    assert_eq!(brightness["max"], 100.0);
+    assert_eq!(brightness["mapping"]["conversion"], "percent");
+    assert_eq!(brightness["mapping"]["deviceMin"], 0.0);
+    assert_eq!(brightness["mapping"]["deviceMax"], 254.0);
+}
+
+#[path = "api/tuya_ir_http.rs"]
+mod tuya_ir_http;
+
+#[path = "api/mqtt_dispatch.rs"]
+mod mqtt_dispatch;
+
+#[path = "api/cloud_http_race.rs"]
+mod cloud_http_race;
+
+#[path = "api/surface_sentinel.rs"]
+mod surface_sentinel;
+
+#[path = "api/cloud_manual.rs"]
+mod cloud_manual;
+
+#[path = "api/tuya_ir_transfer.rs"]
+mod tuya_ir_transfer;
+
+#[tokio::test]
+async fn cloud_account_change_invalidates_inventory_specs_and_stale_dispatch() {
+    let state = test_state();
+    let (status, _, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/cloud/configure",
+        Some(ADMIN),
+        Some(json!({
+            "region": "sg", "clientId": "client-a", "clientSecret": "secret-a", "uid": "uid-a", "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let db = state.db.lock().await;
+        let revision = crate::registry::cloud_config_revision(&db)
+            .unwrap()
+            .unwrap();
+        db.execute(
+            "INSERT INTO tuya_cloud_devices(id,name,category,product_name,online,status_json,local_key,account_revision,updated_at) VALUES('cloud-dev-1','Plug','cz','p','1','[{\"code\":\"switch_1\",\"value\":true}]','enc',?1,'2026-01-01T00:00:00Z')",
+            [revision],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tuya_cloud_specifications(device_id,specification_json,provenance,fetched_at,stale) VALUES('cloud-dev-1','{\"category\":\"cz\",\"functions\":[],\"status\":[]}','test','2026-01-01T00:00:00Z',0)",
+            [],
+        )
+        .unwrap();
+        let (device_id, _) = crate::registry::ensure_binding(
+            &db,
+            crate::registry::ADAPTER_TUYA_CLOUD,
+            "cloud-dev-1",
+            "",
+            10,
+            "Plug",
+            "",
+            "",
+            "",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO device_capabilities(device_id,endpoint,capability_id,kind,access,value_type) VALUES(?1,'','power','property','read_write','boolean')",
+            [&device_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO capability_mappings(device_id,endpoint,capability_id,adapter,mapping_json) VALUES(?1,'','power','tuya_cloud','{\"code\":\"switch_1\"}')",
+            [&device_id],
+        )
+        .unwrap();
+    }
+    let (status, _, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/cloud/configure",
+        Some(ADMIN),
+        Some(json!({
+            "region": "sg", "clientId": "client-b", "clientSecret": "secret-b", "uid": "uid-b", "enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let db = state.db.lock().await;
+        let revision = crate::registry::cloud_config_revision(&db)
+            .unwrap()
+            .unwrap();
+        assert!(revision >= 2);
+        let (online, status_json): (i64, String) = db
+            .query_row(
+                "SELECT online,status_json FROM tuya_cloud_devices WHERE id='cloud-dev-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(online, 0);
+        assert_eq!(status_json, "[]");
+        let stale: i64 = db
+            .query_row(
+                "SELECT stale FROM tuya_cloud_specifications WHERE device_id='cloud-dev-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, 1);
+        let sync_status: String = db
+            .query_row(
+                "SELECT last_sync_status FROM tuya_cloud_config WHERE id='default'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sync_status, "configured");
+    }
+    let (status, body, _) = call(
+        &state,
+        Method::POST,
+        "/api/v1/tuya/cloud/command",
+        Some(ADMIN),
+        Some(json!({"deviceId": "cloud-dev-1", "commands": [{"code": "switch_1", "value": true}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["errorCode"], "TUYA_CLOUD_INVENTORY_STALE");
+    state.shutdown_workers().await;
+}
+
+#[tokio::test]
+async fn runtime_dispatch_rejects_explicit_expired_deadline_before_any_adapter_send() {
+    use rk_application::{CommandDispatcher, DispatchFailureKind};
+    let state = test_state();
+    let device_id = register_generic(&state).await;
+    let capability = crate::domain::Capability::simple(
+        "power",
+        crate::domain::CapabilityKind::Property,
+        crate::domain::CapabilityAccess::ReadWrite,
+        crate::domain::ValueType::Boolean,
+    );
+    for adapter in ["tuya_local", "tuya_cloud", "zigbee", "generic_mqtt"] {
+        let binding = rk_application::DispatchBinding {
+            adapter: adapter.into(),
+            native_id: "native-missing".into(),
+            mapping: json!({"dp": 1, "code": "switch_1", "property": "state", "commandTopic": "test/set"}),
+        };
+        let failure = CommandDispatcher::dispatch(
+            &state,
+            &binding,
+            &device_id,
+            &capability,
+            &json!(true),
+            "2000-01-01T00:00:00.000Z",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.kind, DispatchFailureKind::NotSent, "{adapter}");
+        assert_eq!(failure.code, "TUYA_COMMAND_EXPIRED", "{adapter}");
+    }
     state.shutdown_workers().await;
 }

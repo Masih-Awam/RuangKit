@@ -8,7 +8,11 @@ import { AppError } from '../src/domain/errors.ts';
 import { createTraceparent } from '@ruangkit/contracts';
 import { GcsInstallerPublisher } from '../src/features/installer/GcsInstallerPublisher.ts';
 import { CoreInstallerService } from '../src/features/installer/CoreInstallerService.ts';
+import { PostgresDatabase } from '../src/infrastructure/PostgresDatabase.ts';
+import { resolvePostgresConfig } from '../src/infrastructure/PostgresConfig.ts';
 import { startServer } from '../src/server.ts';
+
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
 
 async function allocateFreePort(): Promise<number> {
   const probe = net.createServer();
@@ -21,16 +25,33 @@ async function allocateFreePort(): Promise<number> {
   return address.port;
 }
 
-describe('server.ts', () => {
+describe.skipIf(!TEST_DATABASE_URL)('server.ts', () => {
   const origEnv = { ...process.env };
   const cleanups: Array<() => Promise<void>> = [];
 
+  async function resetTestDatabase() {
+    if (!TEST_DATABASE_URL) return;
+    const db = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: TEST_DATABASE_URL }));
+    try {
+      await db.query(
+        `DO $$ DECLARE r RECORD; BEGIN
+           FOR r IN (SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('users','sessions','refresh_tokens','workspaces','core_nodes','cloud_mqtt_config','core_logs','trace_errors','jwks_keys','dashboard_history_sources','activity_history','energy_history','sensor_history_hourly')) LOOP
+             EXECUTE 'TRUNCATE TABLE ' || quote_ident(r.tablename) || ' CASCADE';
+           END LOOP;
+         END $$;`
+      );
+    } finally {
+      await db.close();
+    }
+  }
+
   async function bootTestServer(nodeEnv: 'production' | 'development') {
+    await resetTestDatabase();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-srv-'));
     const port = await allocateFreePort();
     process.env.NODE_ENV = nodeEnv;
     process.env.PORT = String(port);
-    process.env.RUANGKIT_DB_PATH = ':memory:';
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
     process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 7).toString('base64');
     process.env.GCS_USE_ADC = 'false';
     if (nodeEnv === 'production') {
@@ -64,12 +85,8 @@ describe('server.ts', () => {
 
     cleanups.push(async () => {
       srv.shutdown();
-      await new Promise((r) => setTimeout(r, 60));
-      try {
-        srv.db.close();
-      } catch {
-        // already closed
-      }
+      await new Promise((r) => setTimeout(r, 80));
+      await srv.db.close().catch(() => {});
       fs.rmSync(tmpDir, { recursive: true, force: true });
       exitSpy.mockRestore();
     });
@@ -104,8 +121,8 @@ describe('server.ts', () => {
     expect(securityHealth.headers.get('cache-control')).toBe('no-store');
 
     // Trigger all bridged event listeners so every callback in server.ts is exercised
-    const statusSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudMqttStatus').mockImplementation(() => {});
-    const stateSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudCoreState').mockImplementation(() => {});
+    const statusSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudMqttStatus').mockResolvedValue();
+    const stateSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudCoreState').mockResolvedValue();
     const telSpy = vi.spyOn(srv.workspaceUseCases, 'handleCloudTelemetryBatch').mockResolvedValue();
     (srv.cloudMqttClient as unknown as { statusListeners: Set<(s: unknown) => void> }).statusListeners.forEach((fn) =>
       fn(srv.cloudMqttClient.getStatus())
@@ -130,14 +147,14 @@ describe('server.ts', () => {
       tuyaConnListeners: Set<(id: string, dev: string, on: boolean) => void>;
       zigbeeDataListeners: Set<(id: string, e: unknown) => void>;
     };
-    vi.spyOn(srv.workspaceUseCases, 'handleCoreStatusUpdate').mockImplementation(() => {});
+    vi.spyOn(srv.workspaceUseCases, 'handleCoreStatusUpdate').mockResolvedValue();
     vi.spyOn(srv.workspaceUseCases, 'handleCoreLog').mockResolvedValue();
-    vi.spyOn(srv.workspaceUseCases, 'handleCoreSnapshot').mockImplementation(() => {});
+    vi.spyOn(srv.workspaceUseCases, 'handleCoreSnapshot').mockResolvedValue();
     vi.spyOn(srv.workspaceUseCases, 'handleIncomingMqttPacket').mockResolvedValue();
-    vi.spyOn(srv.workspaceUseCases, 'handleMqttStatusUpdate').mockImplementation(() => {});
-    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalData').mockImplementation(() => {});
-    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalConnectionChange').mockImplementation(() => {});
-    vi.spyOn(srv.workspaceUseCases, 'handleCoreZigbeeData').mockImplementation(() => {});
+    vi.spyOn(srv.workspaceUseCases, 'handleMqttStatusUpdate').mockResolvedValue();
+    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalData').mockResolvedValue();
+    vi.spyOn(srv.workspaceUseCases, 'handleTuyaLocalConnectionChange').mockResolvedValue();
+    vi.spyOn(srv.workspaceUseCases, 'handleCoreZigbeeData').mockResolvedValue();
 
     reg.statusListeners.forEach((fn) => fn('c1', {}));
     reg.logListeners.forEach((fn) => fn('c1', {}));
@@ -376,12 +393,14 @@ describe('server.ts', () => {
       ).status
     ).toBe(403);
 
-    const memberRow = srv.db.prepare("SELECT id FROM users WHERE email = 'alice@ruangkit.io'").get() as { id: string };
-    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(memberRow.id);
-    srv.db.prepare(
+    const memberRes = await srv.db.query<{ id: string }>("SELECT id FROM users WHERE email = 'alice@ruangkit.io'");
+    const memberRow = memberRes.rows[0]!;
+    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [memberRow.id]);
+    await srv.db.query(
       `INSERT INTO core_nodes (id, owner_id, name, url, token, core_key, transport_mode, created_at, updated_at)
-       VALUES ('c1', ?, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026', '2026')`
-    ).run(memberRow.id);
+       VALUES ('c1', $1, 'Core One', 'https://core.example.com', 'tok', 'core_one', 'http', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+      [memberRow.id]
+    );
     expect(
       (await fetch(`${baseUrl}/api/admin/traces/${recordedTrace.traceId}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -389,7 +408,7 @@ describe('server.ts', () => {
     ).toBe(200);
 
     // Non-admin cannot inspect or control Core infrastructure.
-    srv.db.prepare("UPDATE users SET role = 'Member' WHERE id = ?").run(memberRow.id);
+    await srv.db.query("UPDATE users SET role = 'Member' WHERE id = $1", [memberRow.id]);
     expect(
       (
         await fetch(`${baseUrl}/api/admin/traces/${recordedTrace.traceId}`, {
@@ -404,7 +423,7 @@ describe('server.ts', () => {
       (await fetch(`${baseUrl}/api/cores/missing/db`, { headers: { Authorization: `Bearer ${token}` } })).status
     ).toBe(403);
 
-    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(memberRow.id);
+    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [memberRow.id]);
 
     const otherRegistration = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
@@ -412,7 +431,7 @@ describe('server.ts', () => {
       body: JSON.stringify({ name: 'Bob', email: 'bob@ruangkit.io', password: 'password1234' }),
     });
     const otherAuth = (await otherRegistration.json()) as { token: string; user: { id: string } };
-    srv.db.prepare("UPDATE users SET role = 'Administrator' WHERE id = ?").run(otherAuth.user.id);
+    await srv.db.query("UPDATE users SET role = 'Administrator' WHERE id = $1", [otherAuth.user.id]);
     expect(
       (await fetch(`${baseUrl}/api/cores/c1/db`, {
         headers: { Authorization: `Bearer ${otherAuth.token}` },
@@ -422,15 +441,18 @@ describe('server.ts', () => {
     const mockCoreClient = {
       inspectDatabase: vi.fn(async () => ({ table: 'core_logs', rows: [] })),
       runConsoleCommand: vi.fn(async () => ({ ok: true, output: 'pong' })),
+      sendDeviceCommand: vi.fn(async () => ({ status: 'accepted', requestId: 'devcmd_mock' })),
+      refreshTuyaCloudDevice: vi.fn(async () => ({ ok: true })),
+      verifyTuyaCloud: vi.fn(async () => ({ ok: true })),
+      tuyaCloudRequest: vi.fn(async () => ({ status: 200, data: {} })),
+      tuyaIrRequest: vi.fn(async (method: string, path: string, body: unknown) => ({
+        status: method === 'POST' && (path.endsWith('/learn') || path.endsWith('/send')) ? 202 : 200,
+        data: { method, path, body },
+      })),
     };
     vi.spyOn(srv.coreRegistry, 'getClient').mockReturnValue(mockCoreClient as never);
-    expect(
-      (
-        await fetch(`${baseUrl}/api/cores/c1/db?table=users&limit=10`, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
-      ).status
-    ).toBe(200);
+    vi.spyOn(srv.coreRegistry, 'getOwnerId').mockImplementation((coreId) => (coreId === 'c1' ? memberRow.id : undefined));
+    expect((await fetch(`${baseUrl}/api/cores/c1/db?table=users&limit=10`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
     mockCoreClient.inspectDatabase.mockRejectedValueOnce(new AppError(400, 'Bad', 'bad table', 'bad-table'));
     expect(
       (await fetch(`${baseUrl}/api/cores/c1/db`, { headers: { Authorization: `Bearer ${token}` } })).status
@@ -439,6 +461,77 @@ describe('server.ts', () => {
     expect(
       (await fetch(`${baseUrl}/api/cores/c1/db`, { headers: { Authorization: `Bearer ${token}` } })).status
     ).toBe(503);
+
+    // Tuya Local IR proxy: authenticated owner routes forward exact Core paths/bodies.
+    expect(
+      (await fetch(`${baseUrl}/api/cores/c1/tuya/ir/remotes?deviceId=dev%201`)).status
+    ).toBe(401);
+    const remotesRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/remotes?deviceId=dev%201`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(remotesRes.status).toBe(200);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'GET',
+      '/api/v1/tuya/local/ir/remotes?deviceId=dev%201',
+      undefined,
+      expect.any(String)
+    );
+    const learnRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/learn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ deviceId: 'dev-1', remote: 'AC', command: 'Power' }),
+    });
+    expect(learnRes.status).toBe(202);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/v1/tuya/local/ir/learn',
+      { deviceId: 'dev-1', remote: 'AC', command: 'Power' },
+      expect.any(String)
+    );
+    const sendRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/codes/c%2F1/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ value: 'press', requestId: 'req-1' }),
+    });
+    expect(sendRes.status).toBe(202);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/v1/tuya/local/ir/codes/c%2F1/send',
+      { value: 'press', requestId: 'req-1' },
+      expect.any(String)
+    );
+    const commandRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/commands/cmd%2F1`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(commandRes.status).toBe(200);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'GET',
+      '/api/v1/commands/cmd%2F1',
+      undefined,
+      expect.any(String)
+    );
+    const remediateRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/operations/op-1/remediate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    });
+    expect(remediateRes.status).toBe(200);
+    expect(mockCoreClient.tuyaIrRequest).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/v1/tuya/local/ir/operations/op-1/remediate',
+      {},
+      expect.any(String)
+    );
+    mockCoreClient.tuyaIrRequest.mockRejectedValueOnce(new AppError(409, 'Busy', 'TUYA_IR_SESSION_BUSY', 'core-tuya-ir-session-busy', undefined, { errorCode: 'TUYA_IR_SESSION_BUSY', stage: 'arbiter', retryable: true }));
+    const busyRes = await fetch(`${baseUrl}/api/cores/c1/tuya/ir/learn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ deviceId: 'dev-1', remote: 'AC', command: 'Power' }),
+    });
+    expect(busyRes.status).toBe(409);
+    const busyBody = await busyRes.json() as Record<string, unknown>;
+    expect(busyBody.errorCode).toBe('TUYA_IR_SESSION_BUSY');
+    expect(busyBody.stage).toBe('arbiter');
+    expect(busyBody.retryable).toBe(true);
 
     expect(
       (
@@ -539,8 +632,7 @@ describe('server.ts', () => {
     await fetch(`${baseUrl}/some-spa-route`);
 
     srv.shutdown();
-    await new Promise((r) => setTimeout(r, 40));
-    expect(exitSpy).toHaveBeenCalledWith(0);
+    await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(0), { timeout: 2_000 });
     expect(gatewayCloseSpy).toHaveBeenCalledTimes(1);
     expect(registryCloseSpy).toHaveBeenCalledTimes(1);
   });
@@ -566,20 +658,17 @@ describe('server.ts', () => {
     expect(lastStatus).toBe(429);
   });
 
-  it('persists and recovers local SQLite data across server restarts without GCS database configuration', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-local-persist-'));
-    const originalCwd = process.cwd();
+  it('persists and recovers PostgreSQL data across server restarts', async () => {
+    await resetTestDatabase();
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never);
     vi.spyOn(console, 'log').mockImplementation(() => {});
 
     process.env.NODE_ENV = 'production';
-    process.env.RUANGKIT_DB_PATH = 'data/local.db';
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
     process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 9).toString('base64');
     process.env.PUBLIC_BASE_URL = 'https://ruangkit.test';
     process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
     process.env.GCS_USE_ADC = 'false';
-    delete process.env.GCS_SQLITE_BUCKET;
-    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
     delete process.env.CLOUD_MQTT_URL;
 
     const waitListening = (server: http.Server) =>
@@ -590,7 +679,6 @@ describe('server.ts', () => {
       });
     let srv: Awaited<ReturnType<typeof startServer>> | undefined;
     try {
-      process.chdir(tmpDir);
       process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
       await waitListening(srv.httpServer);
@@ -602,14 +690,9 @@ describe('server.ts', () => {
       });
       expect(registration.status).toBe(201);
       srv.shutdown();
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await srv.db.close().catch(() => {});
       srv = undefined;
-
-      const dbFile = path.join(tmpDir, 'data', 'local.db');
-      expect(fs.existsSync(dbFile)).toBe(true);
-      if (process.platform !== 'win32') {
-        expect(fs.statSync(dbFile).mode & 0o777).toBe(0o600);
-      }
 
       process.env.PORT = String(await allocateFreePort());
       srv = await startServer();
@@ -625,7 +708,8 @@ describe('server.ts', () => {
       expect(loginBody.user.email).toBe('local@ruangkit.test');
       expect(loginBody.state.profile.email).toBe('local@ruangkit.test');
       srv.shutdown();
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await srv.db.close().catch(() => {});
       expect(exitSpy).toHaveBeenCalled();
       srv = undefined;
     } finally {
@@ -636,14 +720,8 @@ describe('server.ts', () => {
         } catch {
           // ignore cleanup shutdown failure
         }
-        try {
-          srv.db.close();
-        } catch {
-          // already closed
-        }
+        await srv.db.close().catch(() => {});
       }
-      process.chdir(originalCwd);
-      fs.rmSync(tmpDir, { recursive: true, force: true });
       exitSpy.mockRestore();
     }
   }, 25_000);
@@ -655,18 +733,20 @@ describe('server.ts', () => {
   });
 
   it('auto-starts when imported outside Vitest environment', async () => {
+    await resetTestDatabase();
     const origVitest = process.env.VITEST;
     const origPublicBaseUrl = process.env.PUBLIC_BASE_URL;
     const origAllowedOrigins = process.env.ALLOWED_ORIGINS;
     const origSecretKey = process.env.RUANGKIT_SECRET_KEY;
     const origGcsUseAdc = process.env.GCS_USE_ADC;
+    const origDatabaseUrl = process.env.DATABASE_URL;
     process.env.NODE_ENV = 'production';
     process.env.PUBLIC_BASE_URL = 'https://ruangkit.test';
     process.env.ALLOWED_ORIGINS = 'https://ruangkit.test';
     process.env.RUANGKIT_SECRET_KEY = Buffer.alloc(32, 7).toString('base64');
     process.env.GCS_USE_ADC = 'false';
     process.env.PORT = String(await allocateFreePort());
-    process.env.RUANGKIT_DB_PATH = ':memory:';
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
     delete process.env.CLOUD_MQTT_URL;
 
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -695,17 +775,14 @@ describe('server.ts', () => {
       });
       expect(autoServer?.listening).toBe(true);
     } finally {
-      if (origVitest !== undefined) {
-        process.env.VITEST = origVitest;
-      }
-      if (origPublicBaseUrl === undefined) delete process.env.PUBLIC_BASE_URL;
-      else process.env.PUBLIC_BASE_URL = origPublicBaseUrl;
-      if (origAllowedOrigins === undefined) delete process.env.ALLOWED_ORIGINS;
-      else process.env.ALLOWED_ORIGINS = origAllowedOrigins;
-      if (origSecretKey === undefined) delete process.env.RUANGKIT_SECRET_KEY;
-      else process.env.RUANGKIT_SECRET_KEY = origSecretKey;
-      if (origGcsUseAdc === undefined) delete process.env.GCS_USE_ADC;
-      else process.env.GCS_USE_ADC = origGcsUseAdc;
+      const restore = (k: string, v: string | undefined) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; };
+      restore('VITEST', origVitest);
+      restore('PUBLIC_BASE_URL', origPublicBaseUrl);
+      restore('ALLOWED_ORIGINS', origAllowedOrigins);
+      restore('SECRET_KEY', origSecretKey);
+      restore('RUANGKIT_SECRET_KEY', origSecretKey);
+      restore('GCS_USE_ADC', origGcsUseAdc);
+      restore('DATABASE_URL', origDatabaseUrl);
       createServerSpy.mockRestore();
       autoServer?.closeAllConnections?.();
       await new Promise<void>((resolve) => {

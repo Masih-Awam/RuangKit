@@ -14,7 +14,7 @@ describe('GcsServiceAccountAuth', () => {
     files.length = 0;
   });
 
-  it('loads only service-account credentials and tolerates a missing file', () => {
+  it('loads only service-account credentials and tolerates a missing file', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-gcs-auth-'));
     const file = path.join(dir, 'sa.json');
     files.push(dir);

@@ -39,13 +39,14 @@ pub fn sync_legacy_devices(db: &Connection, core_id: &str) -> Result<(), String>
             "",
             "",
         )?;
-        if removed {
+        if removed || binding_conflict(db, &canonical)?.is_some() {
             continue;
         }
         update_device_metadata(db, &canonical, &display, "", "", "")?;
         if !apply_stored_profile(db, &canonical)? {
             // No profile: capabilities remain empty until explicitly mapped.
         }
+        project_all_ir_actions(db, &canonical)?;
         device_ids.insert(canonical);
     }
 
@@ -81,7 +82,7 @@ pub fn sync_legacy_devices(db: &Connection, core_id: &str) -> Result<(), String>
             "",
             &product_name,
         )?;
-        if removed {
+        if removed || binding_conflict(db, &canonical)?.is_some() {
             continue;
         }
         update_device_metadata(db, &canonical, &name, &category, "", &product_name)?;
@@ -120,7 +121,7 @@ pub fn sync_legacy_devices(db: &Connection, core_id: &str) -> Result<(), String>
             "",
             &model,
         )?;
-        if removed {
+        if removed || binding_conflict(db, &canonical)?.is_some() {
             continue;
         }
         update_device_metadata(db, &canonical, &friendly, "", "", &model)?;
@@ -262,7 +263,7 @@ pub fn handle_generic_mqtt_state(
 ) -> Result<Vec<CanonicalEvent>, String> {
     let mut statement = db
         .prepare(
-            "SELECT m.device_id,m.endpoint,m.capability_id,m.mapping_json,d.kind,d.access,d.value_type,d.unit,d.min,d.max,d.step,d.enum_json,d.device_class,d.fields_json FROM capability_mappings m JOIN device_capabilities d ON d.device_id=m.device_id AND d.endpoint=m.endpoint AND d.capability_id=m.capability_id WHERE m.adapter=?1",
+            "SELECT m.device_id,m.endpoint,m.capability_id,m.mapping_json,d.kind,d.access,d.value_type,d.unit,d.min,d.max,d.step,d.enum_json,d.device_class,d.display_name,d.fields_json FROM capability_mappings m JOIN device_capabilities d ON d.device_id=m.device_id AND d.endpoint=m.endpoint AND d.capability_id=m.capability_id WHERE m.adapter=?1",
         )
         .map_err(|error| error.to_string())?;
     let rows = statement
@@ -282,6 +283,7 @@ pub fn handle_generic_mqtt_state(
                 row.get::<_, Option<String>>(11)?,
                 row.get::<_, Option<String>>(12)?,
                 row.get::<_, Option<String>>(13)?,
+                row.get::<_, Option<String>>(14)?,
             ))
         })
         .map_err(|error| error.to_string())?;
@@ -305,6 +307,7 @@ pub fn handle_generic_mqtt_state(
         step,
         enum_json,
         device_class,
+        display_name,
         fields_json,
     ) in entries
     {
@@ -328,6 +331,7 @@ pub fn handle_generic_mqtt_state(
             step,
             enum_values: enum_json.and_then(|text| serde_json::from_str(&text).ok()),
             device_class,
+            display_name,
             fields: fields_json.and_then(|text| serde_json::from_str(&text).ok()),
         };
         let raw = if let Some(path) = mapping.get("valuePath").and_then(Value::as_str) {

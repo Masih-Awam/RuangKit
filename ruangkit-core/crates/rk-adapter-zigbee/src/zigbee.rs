@@ -99,6 +99,7 @@ pub(crate) fn parse_expose_entries(
             step: None,
             enum_values: (!values.is_empty()).then_some(values),
             device_class: Some("event".into()),
+            display_name: None,
             fields: None,
         }
     } else if expose_type == "binary" {
@@ -129,6 +130,7 @@ pub(crate) fn parse_expose_entries(
                 "contact" | "occupancy" => Some("binary_sensor".into()),
                 _ => None,
             },
+            display_name: None,
             fields: None,
         }
     } else if expose_type == "enum" {
@@ -148,6 +150,7 @@ pub(crate) fn parse_expose_entries(
             step: None,
             enum_values: (!values.is_empty()).then_some(values),
             device_class: None,
+            display_name: None,
             fields: None,
         }
     } else {
@@ -170,6 +173,7 @@ pub(crate) fn parse_expose_entries(
                 step: Some(1.0),
                 enum_values: None,
                 device_class: Some("light".into()),
+                display_name: None,
                 fields: None,
             }
         } else if capability_id == "color_temperature" {
@@ -193,6 +197,7 @@ pub(crate) fn parse_expose_entries(
                 step: None,
                 enum_values: None,
                 device_class: Some("light".into()),
+                display_name: None,
                 fields: None,
             }
         } else {
@@ -222,6 +227,7 @@ pub(crate) fn parse_expose_entries(
                     }
                     _ => None,
                 },
+                display_name: None,
                 fields: None,
             }
         }

@@ -1,0 +1,148 @@
+name: Publish Candidate/Release App Image (ruangkit-server)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref or SemVer tag to build (e.g. dev or v1.2.3)
+        required: true
+        default: dev
+        type: string
+      version_tag:
+        description: Immutable App version tag (e.g. v1.2.3-rc.1 or v1.2.3)
+        required: true
+        type: string
+      publish_ghcr:
+        description: Push ruangkit-server image to GHCR (false = build & verify only)
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: publish-ruangkit-server
+  cancel-in-progress: false
+
+jobs:
+  verify-and-build:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Validate version_tag and resolve checked-out SHA
+        id: meta
+        env:
+          VERSION_TAG: ${{ inputs.version_tag }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$VERSION_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "version_tag must be Docker-valid v-prefixed SemVer (vX.Y.Z or vX.Y.Z-rc.N, no '+')" >&2
+            exit 1
+          fi
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          echo "sha=${ACTUAL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js & verify
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install & run Node checks
+        run: |
+          npm ci
+          npm run lint
+          npm run check:lines
+          npm run check:boundaries
+          npm test
+
+      - name: Set up QEMU and Buildx
+        uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: ${{ inputs.publish_ghcr }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify immutable tag does not already exist in GHCR (fail closed on auth/network errors)
+        if: ${{ inputs.publish_ghcr }}
+        env:
+          VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          TARGET_REF="ghcr.io/${OWNER}/ruangkit-server:${VERSION_TAG}"
+          set +e
+          INSPECT_OUT="$(docker buildx imagetools inspect "$TARGET_REF" 2>&1)"
+          INSPECT_RC=$?
+          set -e
+          if [ "$INSPECT_RC" -eq 0 ]; then
+            echo "Refusing to overwrite existing immutable tag ${TARGET_REF}" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$INSPECT_OUT" | grep -Eqi '(not found|manifest unknown)'; then
+            echo "Unable to verify GHCR tag absence for ${TARGET_REF} (failing closed): ${INSPECT_OUT}" >&2
+            exit 1
+          fi
+
+      - name: Build and optionally push ruangkit-server image
+        id: build-server
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ inputs.publish_ghcr }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/ruangkit-server:${{ steps.meta.outputs.version_tag }}
+            ghcr.io/${{ github.repository_owner }}/ruangkit-server:sha-${{ steps.meta.outputs.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version_tag }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Package App ops bundle with checksums and image digest
+        env:
+          VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
+          ACTUAL_SHA: ${{ steps.meta.outputs.sha }}
+          SERVER_DIGEST: ${{ steps.build-server.outputs.digest }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          mkdir -p ops-bundle
+          cp docker-compose.prod.yml .env.example docs/production-readiness-runbook.md ops-bundle/
+          node -e '
+            const fs = require("node:fs");
+            fs.writeFileSync("ops-bundle/release-manifest.json", JSON.stringify({
+              versionTag: process.env.VERSION_TAG,
+              commitSha: process.env.ACTUAL_SHA,
+              images: {
+                server: process.env.SERVER_DIGEST
+                  ? `ghcr.io/${process.env.GITHUB_REPOSITORY_OWNER || "farismnrr"}/ruangkit-server@${process.env.SERVER_DIGEST}`
+                  : null,
+              },
+            }, null, 2));
+          '
+          tar -czf "ruangkit-app-ops-${VERSION_TAG}.tar.gz" -C ops-bundle .
+          sha256sum "ruangkit-app-ops-${VERSION_TAG}.tar.gz" > "ruangkit-app-ops-${VERSION_TAG}.tar.gz.sha256"
+
+      - name: Upload App ops bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}
+          path: |
+            ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}.tar.gz
+            ruangkit-app-ops-${{ steps.meta.outputs.version_tag }}.tar.gz.sha256

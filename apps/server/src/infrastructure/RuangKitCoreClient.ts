@@ -5,6 +5,7 @@ import {
 } from '@ruangkit/contracts';
 import type {
   CoreCloudMqttStatus,
+  CoreCommandSubmission,
   CoreConnectionState,
   CoreLogEntry,
   CoreNode,
@@ -25,9 +26,18 @@ import type {
   IRuangKitCoreClient,
   TuyaCloudConfig,
   TuyaCloudDeviceSnapshot,
+  TuyaLocalConnectResult,
   TuyaLocalDataEvent,
   TuyaLocalDeviceConfig,
 } from '../domain/ports.ts';
+import {
+  getCoreCommandJournal,
+  refreshTuyaCloudDeviceRequest,
+  sendCanonicalDeviceCommand,
+  tuyaCloudHttpRequest,
+  tuyaIrHttpRequest,
+  verifyTuyaCloudRequest,
+} from './coreClient/tuyaRequests.ts';
 import { createPinnedPublicDispatcher, isValidCoreKey, validateCoreUrl, validateResolvedPublicHost, validateTuyaLocalIp } from './envConfig.ts';
 import { CoreClientBase } from './coreClient/base.ts';
 import {
@@ -36,20 +46,13 @@ import {
   CoreHttpTransportError,
   performCoreHttpRequest,
 } from './coreClient/http.ts';
-
-
 export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreClient {
-  private applySnapshotMetadata(data: CoreStateSnapshot, latencyMs?: number): void {
+  private applySnapshotMetadata(data: CoreStateSnapshot, latencyMs?: number, heartbeatIso?: string): void {
     if (data.coreKey?.trim() && isValidCoreKey(data.coreKey)) {
       this.coreKey = data.coreKey.trim();
     }
     if (data.cloudMqttStatus) {
       this.cloudMqttStatus = data.cloudMqttStatus;
-      if (this.httpBaseUrl && (data.cloudMqttStatus.status === 'connected' || this.coreKey)) {
-        this.transportMode = 'hybrid';
-      }
-    } else if (this.httpBaseUrl && this.coreKey && this.cloudMqtt?.getStatus().status === 'connected') {
-      this.transportMode = 'hybrid';
     }
     const logs = Array.isArray(data.logs)
       ? data.logs.filter(Boolean).map((l) => ({ ...l, coreId: this.id })).slice(0, 120)
@@ -81,15 +84,15 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       tuyaLocalOnline: data.tuyaLocalOnline ?? 0,
       zigbeeOnline: Boolean(data.zigbeeOnline),
       ...(latencyMs !== undefined ? { latencyMs } : {}),
-      lastHeartbeatIso: nowIso(),
+      lastHeartbeatIso: heartbeatIso || nowIso(),
       error: undefined,
     });
   }
-
   ingestCloudMqttState(
     envelope: CloudCoreStateEnvelope,
     topicCoreKey = envelope.coreKey
   ): CoreStateSnapshot | undefined {
+    if (this.transportMode === 'http') return undefined;
     if (
       !isValidCoreKey(topicCoreKey) ||
       topicCoreKey !== this.coreKey ||
@@ -106,12 +109,10 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       });
       return undefined;
     }
-
     if (envelope.snapshot) {
-      this.applySnapshotMetadata(envelope.snapshot);
+      this.applySnapshotMetadata(envelope.snapshot, undefined, envelope.timestamp || nowIso());
       return envelope.snapshot;
     }
-
     this.emitStatus({
       status: 'connected',
       lastHeartbeatIso: envelope.timestamp || nowIso(),
@@ -119,8 +120,8 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
     return undefined;
   }
-
   markCloudMqttPresence(online: boolean): void {
+    if (this.transportMode === 'http') return;
     const nextStatus: CoreConnectionState['status'] = online ? 'connected' : 'disconnected';
     const nextError = online ? undefined : 'Core offline on Cloud MQTT Broker.';
     const now = nowIso();
@@ -137,7 +138,6 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       error: nextError,
     });
   }
-
   async configure(
     config: CoreConfigureInput,
     traceparent = createTraceparent()
@@ -161,8 +161,14 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       this.name = previous.name;
       this.coreKey = previous.coreKey;
       this.transportMode = previous.transportMode;
-      this.httpBaseUrl = previous.httpBaseUrl;
-      this.token = previous.token;
+      const startupRecovery = previous.status.status === 'unconfigured';
+      if (startupRecovery) {
+        this.httpBaseUrl = this.httpBaseUrl ?? previous.httpBaseUrl;
+        this.token = this.token ?? previous.token;
+      } else {
+        this.httpBaseUrl = previous.httpBaseUrl;
+        this.token = previous.token;
+      }
       const failureStatus = this.status;
       this.status = previous.status.status === 'unconfigured' && failureStatus.status === 'error'
         ? failureStatus
@@ -176,7 +182,6 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       throw error;
     }
   }
-
   private async configureCandidate(
     config: CoreConfigureInput,
     traceparent: string
@@ -184,20 +189,20 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     if (config.name?.trim()) {
       this.name = config.name.trim();
     }
-
     const hasUrl = Boolean(config.url?.trim());
     const mode: 'http' | 'cloud-mqtt' | 'hybrid' =
-      config.transportMode === 'cloud-mqtt' && !hasUrl
-        ? 'cloud-mqtt'
-        : hasUrl && (config.coreKey?.trim() || this.coreKey)
-          ? 'hybrid'
-          : hasUrl
-            ? 'http'
-            : this.coreKey || config.coreKey?.trim()
-              ? 'cloud-mqtt'
-              : 'http';
+      config.transportMode === 'http' || config.transportMode === 'cloud-mqtt' || config.transportMode === 'hybrid'
+        ? config.transportMode
+        : config.transportMode === 'cloud-mqtt' && !hasUrl
+          ? 'cloud-mqtt'
+          : hasUrl && (config.coreKey?.trim() || this.coreKey)
+            ? 'hybrid'
+            : hasUrl
+              ? 'http'
+              : this.coreKey || config.coreKey?.trim()
+                ? 'cloud-mqtt'
+                : 'http';
     this.transportMode = mode;
-
     if (config.coreKey?.trim()) {
       const cleanKey = config.coreKey.trim();
       if (!isValidCoreKey(cleanKey)) {
@@ -206,7 +211,6 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       }
       this.coreKey = cleanKey;
     }
-
     if (mode === 'cloud-mqtt') {
       if (!this.coreKey) {
         const reason = 'Core Key required for Cloud MQTT mode.';
@@ -214,12 +218,10 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       }
       this.httpBaseUrl = null;
       this.token = null;
-
       const brokerOnline = this.cloudMqtt?.getStatus().status === 'connected';
       const coreOnline = Boolean(
         this.cloudMqtt?.getStatus().connectedCoreKeys.includes(this.coreKey)
       );
-
       this.emitStatus({
         status: coreOnline ? 'connected' : brokerOnline ? 'connecting' : 'disconnected',
         transportMode: 'cloud-mqtt',
@@ -230,13 +232,11 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
         lastHeartbeatIso: coreOnline ? nowIso() : undefined,
         error: brokerOnline ? undefined : 'Connect Cloud MQTT Broker to communicate with this Core.',
       });
-
       if (brokerOnline) {
         await this.cloudMqtt?.publishCoreCommand(this.coreKey, 'state:sync', {}, traceparent).catch(() => {});
       }
       return undefined;
     }
-
     const check = validateCoreUrl(config.url || '', {
       allowLoopbackForTest: this.allowLoopbackForTest,
     });
@@ -255,7 +255,6 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
         throw validationError(reason, { url: reason });
       }
     }
-
     const token = config.token?.trim() || this.token || '';
     if (!token) {
       const msg = 'RuangKitCore Bearer token required.';
@@ -268,10 +267,8 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       });
       throw validationError(msg, { token: msg });
     }
-
     this.httpBaseUrl = check.httpUrl;
     this.token = token;
-
     this.emitStatus({
       status: 'connecting',
       urlSet: true,
@@ -316,7 +313,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     traceparent: string,
     body?: unknown,
     timeoutMs = 10_000
-  ): Promise<{ data: T; latencyMs: number }> {
+  ): Promise<{ data: T; latencyMs: number; status: number }> {
     if (!this.httpBaseUrl || !this.token) {
       throw new AppError(
         400,
@@ -348,6 +345,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     cloudAction: string;
     cloudPayload: Record<string, unknown>;
     fallbackData: T;
+    allowCloudFallback?: boolean;
   }): Promise<{ data: T; latencyMs: number; viaFallback: boolean }> {
     try {
       const res = await this.request<T>(
@@ -359,7 +357,11 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       );
       return { ...res, viaFallback: false };
     } catch (err) {
-      if (err instanceof CoreHttpTransportError && this.canFallbackViaCloudMqtt()) {
+      if (
+        opts.allowCloudFallback !== false &&
+        err instanceof CoreHttpTransportError &&
+        this.canFallbackViaCloudMqtt()
+      ) {
         await this.dispatchCloudCommand(
           opts.cloudAction,
           opts.cloudPayload,
@@ -516,6 +518,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     await this.requestWithCloudFallback<{ ok: boolean }>({
       method: 'POST',
       path: '/api/v1/mqtt/publish',
+      allowCloudFallback: false,
       traceparent,
       body,
       cloudAction: 'mqtt:publish',
@@ -539,6 +542,9 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       clientId: config.clientId.trim(),
       clientSecret: config.clientSecret.trim(),
       uid: config.uid?.trim() || undefined,
+      ...(config.enabled !== undefined ? { enabled: config.enabled } : {}),
+      ...(config.localDailyBudget !== undefined ? { localDailyBudget: config.localDailyBudget } : {}),
+      ...(config.refreshCooldownSeconds !== undefined ? { refreshCooldownSeconds: config.refreshCooldownSeconds } : {}),
     };
     if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:cloud:configure', body, traceparent);
@@ -591,11 +597,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     return Array.isArray(data.devices) ? data.devices : [];
   }
 
-  async sendTuyaCloudCommands(
-    deviceId: string,
-    commands: Array<{ code: string; value: unknown }>,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async sendTuyaCloudCommands(deviceId: string, commands: Array<{ code: string; value: unknown }>, traceparent = createTraceparent()): Promise<void> {
     const body = { deviceId, commands };
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:cloud:command', body, traceparent);
@@ -635,7 +637,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
   async connectTuyaLocal(
     config: TuyaLocalDeviceConfig,
     traceparent = createTraceparent()
-  ): Promise<Record<string, unknown>> {
+  ): Promise<TuyaLocalConnectResult> {
     if (!config.deviceId.trim()) {
       throw validationError('Tuya Device ID required.', { deviceId: 'Device ID required.' });
     }
@@ -651,30 +653,50 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       ip: config.ip?.trim() || undefined,
       version: config.version,
       name: config.name,
-      dpIndex: config.dpIndex ?? 1,
-      dpCode: config.dpCode ?? 'switch_1',
+      dpIndex: config.dpIndex,
+      dpCode: config.dpCode,
+      ...(config.importCloudKey ? { importCloudKey: true } : {}),
+      ...(config.irProfile ? { irProfile: config.irProfile } : {}),
+      ...(config.productKey ? { productKey: config.productKey } : {}),
+      ...(config.productId ? { productId: config.productId } : {}),
+      ...(config.firmware ? { firmware: config.firmware } : {}),
+      ...(config.profileId ? { profileId: config.profileId } : {}),
     };
     if (!this.httpBaseUrl && this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:local:connect', body, traceparent);
-      return {};
+      return { deviceId: config.deviceId.trim(), dps: {} };
     }
-    const { data } = await this.requestWithCloudFallback<{ dps?: Record<string, unknown> }>({
+    const { data } = await this.requestWithCloudFallback<{
+      dps?: Record<string, unknown>;
+      deviceId?: string;
+      canonicalDeviceId?: string;
+      capabilities?: TuyaLocalConnectResult['capabilities'];
+      version?: string;
+      connectionState?: string;
+    }>({
       method: 'POST',
       path: '/api/v1/tuya/connect',
       traceparent,
       body,
       timeoutMs: 25_000,
+      allowCloudFallback: false,
       cloudAction: 'tuya:local:connect',
       cloudPayload: body,
       fallbackData: { dps: {} },
     });
-    return data.dps && typeof data.dps === 'object' && !Array.isArray(data.dps) ? data.dps : {};
+    return {
+      deviceId: typeof data.deviceId === 'string' && data.deviceId ? data.deviceId : config.deviceId.trim(),
+      ...(typeof data.canonicalDeviceId === 'string' && data.canonicalDeviceId
+        ? { canonicalDeviceId: data.canonicalDeviceId }
+        : {}),
+      ...(Array.isArray(data.capabilities) ? { capabilities: data.capabilities } : {}),
+      dps: data.dps && typeof data.dps === 'object' && !Array.isArray(data.dps) ? data.dps : {},
+      ...(typeof data.version === 'string' ? { version: data.version } : {}),
+      ...(typeof data.connectionState === 'string' ? { connectionState: data.connectionState } : {}),
+    };
   }
 
-  async disconnectTuyaLocal(
-    deviceId: string,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async disconnectTuyaLocal(deviceId: string, traceparent = createTraceparent()): Promise<void> {
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:local:disconnect', { deviceId }, traceparent);
       return;
@@ -682,6 +704,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     await this.requestWithCloudFallback<{ ok: boolean }>({
       method: 'DELETE',
       path: `/api/v1/tuya/devices/${encodeURIComponent(deviceId)}`,
+      allowCloudFallback: false,
       traceparent,
       cloudAction: 'tuya:local:disconnect',
       cloudPayload: { deviceId },
@@ -689,12 +712,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
-  async setTuyaLocalDps(
-    deviceId: string,
-    dpIndex: number,
-    value: unknown,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async setTuyaLocalDps(deviceId: string, dpIndex: number, value: unknown, traceparent = createTraceparent()): Promise<void> {
     const body = { deviceId, dpIndex, value };
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('tuya:dps', body, traceparent);
@@ -703,6 +721,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     await this.requestWithCloudFallback<{ ok: boolean }>({
       method: 'POST',
       path: '/api/v1/tuya/dps',
+      allowCloudFallback: false,
       traceparent,
       body,
       cloudAction: 'tuya:dps',
@@ -711,10 +730,31 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     });
   }
 
-  async permitZigbeeJoin(
-    seconds: number,
-    traceparent = createTraceparent()
-  ): Promise<void> {
+  async sendDeviceCommand(canonicalDeviceId: string, capabilityId: string, value: unknown, traceparent = createTraceparent(), endpoint?: string): Promise<CoreCommandSubmission> {
+    return sendCanonicalDeviceCommand((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), canonicalDeviceId, capabilityId, value, traceparent, endpoint);
+  }
+
+  async getCommandStatus(commandId: string, traceparent = createTraceparent()): Promise<CoreCommandSubmission> {
+    return getCoreCommandJournal((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), commandId, traceparent);
+  }
+
+  async tuyaIrRequest<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body: unknown, traceparent = createTraceparent()): Promise<{ status: number; data: T; latencyMs: number }> {
+    return tuyaIrHttpRequest<T>((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), method, path, body, traceparent);
+  }
+
+  async tuyaCloudRequest<T>(method: 'GET' | 'POST', path: string, body: unknown, traceparent = createTraceparent()): Promise<{ status: number; data: T }> {
+    return tuyaCloudHttpRequest<T>((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), method, path, body, traceparent);
+  }
+
+  async refreshTuyaCloudDevice(canonicalDeviceId: string, options: { force?: boolean }, traceparent = createTraceparent()): Promise<unknown> {
+    return refreshTuyaCloudDeviceRequest((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), canonicalDeviceId, options, traceparent);
+  }
+
+  async verifyTuyaCloud(options: { force?: boolean }, traceparent = createTraceparent()): Promise<unknown> {
+    return verifyTuyaCloudRequest((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), options, traceparent);
+  }
+
+  async permitZigbeeJoin(seconds: number, traceparent = createTraceparent()): Promise<void> {
     if (this.canDispatchViaCloudMqtt()) {
       await this.dispatchCloudCommand('zigbee:permit-join', { seconds }, traceparent);
       this.zigbeePermitJoinSeconds = seconds;
@@ -723,6 +763,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     await this.requestWithCloudFallback<{ ok: boolean }>({
       method: 'POST',
       path: '/api/v1/zigbee/permit-join',
+      allowCloudFallback: false,
       traceparent,
       body: { seconds },
       cloudAction: 'zigbee:permit-join',
@@ -745,6 +786,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     await this.requestWithCloudFallback<{ ok: boolean }>({
       method: 'POST',
       path: '/api/v1/zigbee/command',
+      allowCloudFallback: false,
       traceparent,
       body,
       cloudAction: 'zigbee:command',

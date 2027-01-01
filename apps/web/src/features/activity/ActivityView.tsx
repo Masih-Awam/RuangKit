@@ -1,36 +1,92 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Filter, Search } from 'lucide-react';
-import { extractTraceId, formatIsoDate, formatIsoTime } from '@ruangkit/contracts';
+import { Download, Filter, Search } from 'lucide-react';
+import { createTraceparent, extractTraceId, formatIsoDate, formatIsoTime, type HistoryActivityResponse } from '@ruangkit/contracts';
 import { ActivityBadgeTone, AppState } from '@ruangkit/contracts';
 import { filterActivityLogs, formatCsvLogs } from '../../shared/utils/iotHelpers.ts';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 
 interface ActivityViewProps {
   state: AppState;
+  token?: string;
 }
 
+const ACTIVITY_PAGE_SIZES = [8, 15] as const;
+
 const BADGE_CLASSES: Record<ActivityBadgeTone, string> = {
-  yellow: 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#3A2D12] dark:text-[#FCD34D]',
-  green: 'bg-[#A3E635] text-[#14260D]',
-  neutral: 'bg-[#EFF4F0] text-[#435246] dark:bg-[#232F28] dark:text-[#C5D1C8]',
-  red: 'bg-[#D9482B] text-white',
-  blue: 'bg-[#E5F4DE] text-[#457A20] dark:bg-[#1E3317] dark:text-[#8CE63C]',
+  yellow: 'border border-warning-border bg-warning-bg text-warning',
+  green: 'border border-success-border bg-success-bg text-success',
+  neutral: 'border border-border bg-secondary text-ink-muted',
+  red: 'border border-error-border bg-error-bg text-error',
+  blue: 'border border-info-border bg-info-bg text-info',
 };
 
-export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
+export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
-  const [pageSize, setPageSize] = useState(8);
-  const [page, setPage] = useState(1);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [persistedPage, setPersistedPage] = useState<HistoryActivityResponse | null>(null);
+  const [serverPage, setServerPage] = useState(1);
+  const [serverPageSize, setServerPageSize] = useState<number>(8);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const seqRef = useRef(0);
+
+  const buildActivityParams = (page: number, pageSize: number) => {
+    const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+    if (fromDate) params.set('from', new Date(`${fromDate}T00:00:00`).toISOString());
+    if (toDate) params.set('to', new Date(`${toDate}T23:59:59.999`).toISOString());
+    if (sourceFilter !== 'all') params.set('source', sourceFilter);
+    if (query.trim()) params.set('search', query.trim());
+    return params;
+  };
+
+  useEffect(() => {
+    if (!token) {
+      setPersistedPage(null);
+      setLoading(false);
+      return;
+    }
+    const seq = ++seqRef.current;
+    const controller = new AbortController();
+    const params = buildActivityParams(serverPage, serverPageSize);
+    setLoading(true);
+    setError(null);
+    fetch(`/api/v1/history/activity?${params.toString()}`, {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as HistoryActivityResponse;
+      })
+      .then((data) => {
+        if (seqRef.current === seq) {
+          setPersistedPage(data);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || seqRef.current !== seq) return;
+        setPersistedPage(null);
+        setError(err instanceof Error ? err.message : 'Failed to load activity history');
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [fromDate, toDate, sourceFilter, query, token, serverPage, serverPageSize, retryNonce]);
 
   const filteredLogs = useMemo(
-    () => filterActivityLogs(state.activityLogs, query, sourceFilter),
-    [state.activityLogs, query, sourceFilter]
+    () => (token ? (persistedPage?.items ?? []) : filterActivityLogs(state.activityLogs, query, sourceFilter)),
+    [token, persistedPage, state.activityLogs, query, sourceFilter]
   );
-
-  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pageLogs = filteredLogs.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const pagination = usePagination({
+    totalItems: token ? (persistedPage?.total ?? 0) : filteredLogs.length,
+    initialPageSize: 8,
+    pageSizeOptions: ACTIVITY_PAGE_SIZES,
+  });
+  const pageLogs = token ? filteredLogs : pagination.slicePage(filteredLogs);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -40,8 +96,26 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
     revokeTimersRef.current.clear();
   }, []);
 
-  const handleDownloadCsv = () => {
-    const csv = formatCsvLogs(filteredLogs);
+  const handleDownloadCsv = async () => {
+    let exportItems = filteredLogs;
+    if (token) {
+      const collected: AppState['activityLogs'] = [];
+      let page = 1;
+      const pageSize = 1000;
+      while (page <= 10) {
+        const params = buildActivityParams(page, pageSize);
+        const res = await fetch(`/api/v1/history/activity?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+        });
+        if (!res.ok) break;
+        const data = (await res.json()) as HistoryActivityResponse;
+        collected.push(...data.items);
+        if (collected.length >= data.total || data.items.length < pageSize) break;
+        page += 1;
+      }
+      exportItems = collected;
+    }
+    const csv = formatCsvLogs(exportItems);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -57,37 +131,39 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
 
   return (
     <div className="space-y-5 pb-24 md:pb-6 rk-animate-in">
-      <h1 className="text-[22px] font-semibold text-[#142217] dark:text-[#EEF4EF] tracking-[-0.015em]">
+      <h1 className="text-[22px] font-semibold text-ink tracking-[-0.015em]">
         Activity
       </h1>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[160px] w-full sm:w-auto max-w-md">
-          <Search className="w-4 h-4 text-[#6C796F] dark:text-[#98A69B] absolute left-4 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-ink-muted absolute left-4 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setPage(1);
+              setServerPage(1);
+              pagination.resetPage();
             }}
             placeholder="Search..."
             aria-label="Search activity"
-            className="w-full pl-11 pr-4 py-2.5 rounded-full bg-white dark:bg-[#161E1A] text-sm text-[#142217] dark:text-[#EEF4EF] placeholder-[#9AA79D] dark:placeholder-[#66756A] rk-pill-shadow outline-none"
+            className="w-full pl-11 pr-4 py-2.5 rounded-full bg-surface text-sm text-ink placeholder:text-ink-subtle rk-pill-shadow"
           />
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 bg-white dark:bg-[#161E1A] px-3.5 py-2 rounded-full rk-pill-shadow">
-            <Filter className="w-3.5 h-3.5 text-[#6C796F] dark:text-[#98A69B]" />
+          <div className="inline-flex items-center gap-1.5 bg-surface px-3.5 py-2 rounded-full rk-pill-shadow">
+            <Filter className="w-3.5 h-3.5 text-ink-muted" />
             <select
               aria-label="Filter source"
               value={sourceFilter}
               onChange={(e) => {
                 setSourceFilter(e.target.value);
-                setPage(1);
+                setServerPage(1);
+                pagination.resetPage();
               }}
-              className="text-xs font-medium text-[#142217] dark:text-[#EEF4EF] bg-transparent outline-none"
+              className="text-xs font-medium text-ink bg-transparent"
             >
               <option value="all">All</option>
               <option value="MQTT">MQTT</option>
@@ -97,11 +173,33 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
             </select>
           </div>
 
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              setServerPage(1);
+              pagination.resetPage();
+            }}
+            aria-label="From date"
+            className="px-3 py-2 rounded-full bg-surface text-xs text-ink rk-pill-shadow"
+          />
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              setServerPage(1);
+              pagination.resetPage();
+            }}
+            aria-label="To date"
+            className="px-3 py-2 rounded-full bg-surface text-xs text-ink rk-pill-shadow"
+          />
           <button
             type="button"
             onClick={handleDownloadCsv}
             aria-label="Export CSV"
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#161E1A] hover:bg-[#559129] text-[#142217] dark:text-[#EEF4EF] hover:text-white rk-pill-shadow flex items-center justify-center transition-colors"
+            className="w-10 h-10 rounded-full bg-surface hover:bg-secondary-hover text-ink border border-border rk-pill-shadow flex items-center justify-center transition-colors"
           >
             <Download className="w-4 h-4" />
           </button>
@@ -109,9 +207,18 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
       </div>
 
       <div className="rk-card overflow-hidden">
-        <div className="md:hidden divide-y divide-[#E3EAE4] dark:divide-[#2A362F]">
+        {loading && <div className="px-5 pt-3 text-xs text-ink-muted">Loading…</div>}
+        {error && (
+          <div className="px-5 pt-3 text-xs text-error flex items-center gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => setRetryNonce((n) => n + 1)} className="underline font-semibold">
+              Retry
+            </button>
+          </div>
+        )}
+        <div className="md:hidden divide-y divide-border">
           {pageLogs.length === 0 ? (
-            <div className="py-10 px-4 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
+            <div className="py-10 px-4 text-center text-xs text-ink-muted">
               No events.
             </div>
           ) : (
@@ -119,10 +226,10 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
               <div key={log.id} className="p-4 space-y-1.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF] truncate">
+                    <div className="text-sm font-semibold text-ink truncate">
                       {log.deviceOrPlace}
                     </div>
-                    <div className="text-xs text-[#6C796F] dark:text-[#98A69B] truncate">
+                    <div className="text-xs text-ink-muted truncate">
                       {log.source} · {log.sourceDetail}
                     </div>
                   </div>
@@ -132,7 +239,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
                     {log.statusLabel}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[11px] text-[#6C796F] dark:text-[#98A69B] font-mono">
+                <div className="flex items-center justify-between text-[11px] text-ink-muted font-mono">
                   <span>{log.traceparent ? `trace:${extractTraceId(log.traceparent)}` : ''}</span>
                   <span>
                     {formatIsoDate(log.timestamp)} {formatIsoTime(log.timestamp)}
@@ -146,17 +253,17 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#E3EAE4] dark:border-[#2A362F] text-[12px] font-medium text-[#6C796F] dark:text-[#98A69B]">
+              <tr className="border-b border-border text-[12px] font-medium text-ink-muted">
                 <th className="py-3.5 px-5 font-medium">ISO Time</th>
                 <th className="py-3.5 px-5 font-medium">Device</th>
                 <th className="py-3.5 px-5 font-medium">Source</th>
                 <th className="py-3.5 px-5 font-medium text-right">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#EEF3EE] dark:divide-[#232F28]">
+            <tbody className="divide-y divide-border">
               {pageLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-10 text-center text-xs text-[#6C796F] dark:text-[#98A69B]">
+                  <td colSpan={4} className="py-10 text-center text-xs text-ink-muted">
                     No events.
                   </td>
                 </tr>
@@ -164,27 +271,27 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
                 pageLogs.map((log) => (
                   <tr
                     key={log.id}
-                    className="hover:bg-[#F4F7F4] dark:hover:bg-[#1E2822] transition-colors"
+                    className="hover:bg-surface-subtle transition-colors"
                   >
                     <td className="py-3 px-5 align-top whitespace-nowrap font-mono">
-                      <div className="text-xs font-medium text-[#142217] dark:text-[#EEF4EF]">
+                      <div className="text-xs font-medium text-ink">
                         {formatIsoDate(log.timestamp)}
                       </div>
-                      <div className="text-[11px] text-[#6C796F] dark:text-[#98A69B]">
+                      <div className="text-[11px] text-ink-muted">
                         {formatIsoTime(log.timestamp)}
                       </div>
                     </td>
                     <td className="py-3 px-5 align-top">
-                      <div className="text-sm font-semibold text-[#142217] dark:text-[#EEF4EF]">
+                      <div className="text-sm font-semibold text-ink">
                         {log.deviceOrPlace}
                       </div>
-                      <div className="text-xs text-[#6C796F] dark:text-[#98A69B]">{log.roomName}</div>
+                      <div className="text-xs text-ink-muted">{log.roomName}</div>
                     </td>
                     <td className="py-3 px-5 align-top">
-                      <div className="text-sm font-medium text-[#142217] dark:text-[#EEF4EF]">
+                      <div className="text-sm font-medium text-ink">
                         {log.source}
                       </div>
-                      <div className="text-xs text-[#6C796F] dark:text-[#98A69B] font-mono">
+                      <div className="text-xs text-ink-muted font-mono">
                         {log.sourceDetail}
                         {log.traceparent ? ` · ${extractTraceId(log.traceparent)}` : ''}
                       </div>
@@ -203,46 +310,32 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state }) => {
           </table>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-[#E3EAE4] dark:border-[#2A362F] text-xs text-[#6C796F] dark:text-[#98A69B]">
-          <div className="flex items-center gap-2">
-            <select
-              aria-label="Rows per page"
-              value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
-                setPage(1);
-              }}
-              className="bg-[#EFF4F0] dark:bg-[#232F28] rounded-lg px-2 py-1 font-semibold text-[#142217] dark:text-[#EEF4EF]"
-            >
-              <option value={8}>8</option>
-              <option value={15}>15</option>
-            </select>
-            <span className="tabular-nums">{filteredLogs.length} total</span>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              aria-label="Previous"
-              className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] disabled:opacity-40 flex items-center justify-center"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="px-2 tabular-nums">
-              {safePage}/{totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              aria-label="Next"
-              className="w-8 h-8 rounded-full bg-[#EFF4F0] dark:bg-[#232F28] disabled:opacity-40 flex items-center justify-center"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+        <div className="border-t border-border px-5 py-3 space-y-1.5 text-xs text-ink-muted">
+          <Pagination
+            page={token ? serverPage : pagination.page}
+            pageCount={token ? Math.max(1, Math.ceil((persistedPage?.total ?? 0) / serverPageSize)) : pagination.pageCount}
+            pageSize={token ? serverPageSize : pagination.pageSize}
+            totalItems={token ? (persistedPage?.total ?? 0) : filteredLogs.length}
+            pageSizeOptions={ACTIVITY_PAGE_SIZES}
+            onPageChange={(p) => {
+              if (token) setServerPage(p);
+              else pagination.setPage(p);
+            }}
+            onPageSizeChange={(s) => {
+              if (token) {
+                setServerPageSize(s);
+                setServerPage(1);
+              } else {
+                pagination.setPageSize(s);
+              }
+            }}
+            hideWhenSinglePage={false}
+          />
+          <p className="text-[10px] text-ink-muted">
+            {token
+              ? 'Persisted server history. CSV export fetches all matching filtered records.'
+              : 'Retained workspace cache (latest events, not full history). CSV export includes all filtered cached records, not only this page.'}
+          </p>
         </div>
       </div>
     </div>

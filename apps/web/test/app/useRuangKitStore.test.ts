@@ -68,6 +68,7 @@ describe('src/store/useRuangKitStore', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(mockState.refreshRequestSpy).toHaveBeenCalledTimes(1);
     expect(result.current.user?.id).toBe('u1');
+    expect(result.current.sessionLoading).toBe(false);
   });
 
   it('handles login, register, logout, toast lifecycle, WS callbacks, core inspection, and all actions', async () => {
@@ -174,6 +175,24 @@ describe('src/store/useRuangKitStore', () => {
     });
     expect(result.current.wsStatus).toBe('open');
     expect(result.current.lastProblem).toBeNull();
+    expect(result.current.commandResult).toMatchObject({
+      action: 'device:toggle',
+      traceparent: 'tp',
+      ok: true,
+    });
+    act(() => {
+      mockState.wsCallbacks!.onProblem(
+        { type: 't', title: 'Rejected', status: 422, detail: 'bad widget', traceId: 't5' },
+        'tp-rejected',
+        'widget:update'
+      );
+    });
+    expect(result.current.commandResult).toMatchObject({
+      action: 'widget:update',
+      traceparent: 'tp-rejected',
+      ok: false,
+      problem: { detail: 'bad widget' },
+    });
 
     // Authenticated inspectCoreDb & runCoreConsole (success, ApiProblemError 4xx/5xx, generic error)
     mockState.inspectCoreDbSpy.mockResolvedValueOnce({ dbPath: '', sizeBytes: 0, tables: [], activeTable: 'core_logs', rows: [] });
@@ -227,6 +246,20 @@ describe('src/store/useRuangKitStore', () => {
         category: 'lighting',
         protocol: 'mqtt',
       });
+      result.current.actions.discoverTuyaLocal('c1');
+      result.current.actions.connectTuyaLocal({
+        coreId: 'c1',
+        deviceId: 'd1',
+        localKey: 'k',
+        version: '3.4',
+      });
+      result.current.actions.configureTuyaCloud({
+        coreId: 'c1',
+        region: 'sg',
+        clientId: 'id',
+        clientSecret: 'sec',
+      });
+      result.current.actions.syncCloud('c1');
       result.current.actions.toggleGroup('g1');
       result.current.actions.addDeviceGroup({ name: 'G', roomId: 'r1', deviceIds: [], icon: 'cpu' });
       result.current.actions.deleteDeviceGroup('g1');
@@ -261,7 +294,6 @@ describe('src/store/useRuangKitStore', () => {
       });
       result.current.actions.deleteAutomation('a1');
       result.current.actions.startZigbeePermitJoin('c1');
-      result.current.actions.switchTuyaMode('d1', 'local');
       result.current.actions.addRoom({ name: 'Study', floor: 'F1', targetTemp: 23, icon: 'cpu' });
       result.current.actions.deleteRoom('r1');
       result.current.actions.addMember({

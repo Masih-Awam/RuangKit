@@ -1,7 +1,5 @@
-import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
-  resolveSafeDbPath,
   loadServerEnv,
   isValidCoreKey,
   validateBrokerUrl,
@@ -18,18 +16,8 @@ describe('server/infrastructure/envConfig', () => {
     vi.unstubAllGlobals();
   });
 
-  it('resolves safe database paths and loads environment configuration', () => {
-    expect(resolveSafeDbPath(':memory:')).toBe(':memory:');
-    expect(resolveSafeDbPath('data/custom.db')).toBe(path.resolve(process.cwd(), 'data/custom.db'));
-    expect(resolveSafeDbPath('../../etc/passwd')).toBe(
-      path.resolve(process.cwd(), 'data', 'ruangkit.db')
-    );
-    expect(resolveSafeDbPath('settings.json')).toBe(path.resolve(process.cwd(), 'data', 'ruangkit.db'));
-    expect(resolveSafeDbPath('data/nested/elsewhere.db')).toBe(path.resolve(process.cwd(), 'data', 'ruangkit.db'));
-    expect(resolveSafeDbPath()).toBe(path.resolve(process.cwd(), 'data', 'ruangkit.db'));
-
+  it('loads environment configuration', async () => {
     vi.stubEnv('PORT', '4567');
-    vi.stubEnv('RUANGKIT_DB_PATH', ':memory:');
     vi.stubEnv('CLOUD_MQTT_URL', ' mqtt://broker.hivemq.com:1883 ');
     vi.stubEnv('CLOUD_MQTT_USER', ' user1 ');
     vi.stubEnv('CLOUD_MQTT_PASS', 'pass1');
@@ -38,7 +26,6 @@ describe('server/infrastructure/envConfig', () => {
     vi.stubEnv('BOOTSTRAP_ADMIN_PASSWORD', 'bootstrap-secret');
     expect(loadServerEnv()).toEqual({
       port: 4567,
-      dbPath: ':memory:',
       cloudMqttUrl: 'mqtt://broker.hivemq.com:1883',
       cloudMqttUsername: 'user1',
       cloudMqttPassword: 'pass1',
@@ -47,6 +34,8 @@ describe('server/infrastructure/envConfig', () => {
       bootstrapAdminPassword: 'bootstrap-secret',
       publicBaseUrl: '',
       allowedOrigins: [],
+      allowPublicRegistration: true,
+      trustedProxy: false,
     });
 
     vi.stubEnv('PORT', 'invalid');

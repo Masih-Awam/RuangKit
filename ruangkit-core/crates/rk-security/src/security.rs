@@ -1,4 +1,4 @@
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 
 pub fn random_core_key() -> Result<String, std::io::Error> {
     let mut bytes = [0u8; 16];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(std::io::Error::other)?;
     Ok(format!("core-{}", hex(&bytes)))
@@ -21,7 +21,7 @@ pub fn token_matches(candidate: &str, expected: &SecretString) -> bool {
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex(&Sha256::digest(bytes))
 }
 
 pub fn verify_sha256(bytes: &[u8], expected: &str) -> bool {

@@ -33,8 +33,11 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
   it('requires the automation source topic and observes the cooldown', async () => {
     const core = makeMockCoreClient();
     const { uc, wsRepo, db } = setupWorkspace([core]);
-    const state = uc.getOrCreateWorkspace('u1');
-    const target = { ...state.devices[0]!, id: 'target-device', coreId: 'core-1', protocol: 'mqtt' as const, isOn: false };
+    const state = await uc.getOrCreateWorkspace('u1');
+    const target = {
+      ...state.devices[0]!, id: 'target-device', coreId: 'core-1', protocol: 'mqtt' as const,
+      isOn: false, commandTopic: 'target/set', commandMapping: { power: 'state' },
+    };
     const mcu = {
       id: 'core-1-mcu-shelly', name: 'Source', boardModel: 'Gateway MQTT', roomId: 'all',
       firmware: '1', ipAddress: 'mqtt', macAddress: 'source', authToken: 'tls', online: true,
@@ -45,29 +48,36 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
     } as AppState['microcontrollers'][number];
     const rule = {
       id: 'source-rule', name: 'Source only', enabled: true,
-      trigger: { type: 'virtualPin', sourceId: 'mcu-shelly', sourceLabel: mcu.name, pin: 'W', operator: '>', threshold: 1 },
-      action: { type: 'device', targetId: target.id, targetLabel: target.name, value: true },
+      trigger: { type: 'virtualPin', sourceId: mcu.id, sourceLabel: mcu.name, pin: 'W', property: 'W', operator: '>', threshold: 1 },
+      action: { type: 'device', targetId: target.id, targetLabel: target.name, capabilityId: 'power', value: true },
     } as AppState['automations'][number];
-    wsRepo.set('u1', { ...state, devices: [target], microcontrollers: [mcu], automations: [rule] });
+    await wsRepo.set('u1', { ...state, devices: [target], microcontrollers: [mcu], automations: [rule] });
 
     await uc.handleIncomingMqttPacket('core-1', {
       coreId: 'core-1', topic: 'gw/unrelated/shelly/data',
       payloadText: JSON.stringify({ total_act_power: 50 }), receivedAtIso: '2026-01-01T00:00:00Z',
     });
-    expect(wsRepo.get('u1')?.automations[0].lastRun).toBeUndefined();
+    expect((await wsRepo.get('u1'))?.automations[0].lastRun).toBeUndefined();
 
-    wsRepo.set('u1', { ...wsRepo.get('u1')!, microcontrollers: [mcu], devices: [target] });
+    await wsRepo.set('u1', { ...(await wsRepo.get('u1'))!, microcontrollers: [mcu], devices: [target] });
+    // First fresh observation establishes baseline (0 <= 1) without actuation.
     await uc.handleIncomingMqttPacket('core-1', {
       coreId: 'core-1', topic: 'gw/expected/shelly/data',
-      payloadText: JSON.stringify({ total_act_power: 50 }), receivedAtIso: '2026-01-01T00:00:01Z',
+      payloadText: JSON.stringify({ total_act_power: 0 }), receivedAtIso: '2026-01-01T00:00:01Z',
     });
-    const firstRun = wsRepo.get('u1')?.automations[0].lastRun;
+    expect((await wsRepo.get('u1'))?.automations[0].lastRun).toBeUndefined();
+    // Crossing 0 -> 50 fires once; repeated true beyond cooldown must not re-fire.
+    await uc.handleIncomingMqttPacket('core-1', {
+      coreId: 'core-1', topic: 'gw/expected/shelly/data',
+      payloadText: JSON.stringify({ total_act_power: 50 }), receivedAtIso: '2026-01-01T00:00:02Z',
+    });
+    const firstRun = (await wsRepo.get('u1'))?.automations[0].lastRun;
     expect(firstRun).toBeTruthy();
     await uc.handleIncomingMqttPacket('core-1', {
       coreId: 'core-1', topic: 'gw/expected/shelly/data',
       payloadText: JSON.stringify({ total_act_power: 50 }), receivedAtIso: '2026-01-01T00:00:01Z',
     });
-    expect(wsRepo.get('u1')?.automations[0].lastRun).toBe(firstRun);
+    expect((await wsRepo.get('u1'))?.automations[0].lastRun).toBe(firstRun);
     db.close();
   });
 
@@ -90,31 +100,31 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
 
   it('bounds persisted activity logs and workspace entity collections', async () => {
     const { uc, wsRepo, db } = setupWorkspace();
-    const state = uc.getOrCreateWorkspace('u1');
+    const state = await uc.getOrCreateWorkspace('u1');
     const room = state.rooms[0];
     const device = state.devices[0];
     const log = {
       id: 'old', timestamp: '2026-01-01T00:00:00Z', deviceOrPlace: 'x', roomName: 'x',
       source: 'test', sourceDetail: 'test', statusLabel: 'test', badgeTone: 'blue' as const,
     };
-    wsRepo.set('u1', {
+    await wsRepo.set('u1', {
       ...state,
       rooms: Array.from({ length: 501 }, (_, index) => ({ ...room, id: `room-${index}` })),
       devices: Array.from({ length: 5001 }, (_, index) => ({ ...device, id: `device-${index}` })),
       activityLogs: Array.from({ length: 61 }, (_, index) => ({ ...log, id: `log-${index}` })),
     });
     await uc.executeCommand('u1', 'unknown:action' as never, {});
-    const bounded = wsRepo.get('u1')!;
+    const bounded = (await wsRepo.get('u1'))!;
     expect(bounded.rooms).toHaveLength(500);
     expect(bounded.devices).toHaveLength(5000);
     expect(bounded.activityLogs).toHaveLength(60);
     db.close();
   });
 
-  it('prunes legacy seeds on existing workspace and returns clean existing workspace unchanged', () => {
+  it('prunes legacy seeds on existing workspace and returns clean existing workspace unchanged', async () => {
     const { uc, wsRepo, db } = setupWorkspace();
-    const initial = uc.getOrCreateWorkspace('u1');
-    expect(uc.getOrCreateWorkspace('u1')).toEqual(initial);
+    const initial = await uc.getOrCreateWorkspace('u1');
+    expect(await uc.getOrCreateWorkspace('u1')).toEqual(initial);
 
     const legacy: AppState = {
       ...initial,
@@ -187,8 +197,8 @@ describe('server/application/WorkspaceUseCases - telemetry', () => {
         virtualPin: 'TEMP',
       },
     };
-    wsRepo.set('u1', legacy);
-    const pruned = uc.getOrCreateWorkspace('u1');
+    await wsRepo.set('u1', legacy);
+    const pruned = await uc.getOrCreateWorkspace('u1');
     expect(pruned.rooms.map((r) => r.id)).toEqual(['room-custom']);
     expect(pruned.widgets).toHaveLength(0);
     expect(pruned.scenes).toHaveLength(0);

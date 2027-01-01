@@ -133,9 +133,10 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     expect(await client.syncTuyaCloud()).toEqual([]);
     await client.sendTuyaCloudCommands('d1', []);
     expect(await client.discoverTuyaLan()).toEqual([]);
-    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'k1', version: '3.3' })).toEqual(
-      {}
-    );
+    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'k1', version: '3.3' })).toEqual({
+      deviceId: 'd1',
+      dps: {},
+    });
     await client.disconnectTuyaLocal('d1');
     await client.setTuyaLocalDps('d1', 1, true);
     await client.permitZigbeeJoin(60);
@@ -315,7 +316,7 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
         headers: { 'content-type': 'text/html' },
       })
     );
-    await client.publishMqtt('t/fallback', { ok: true });
+    await client.syncTuyaCloud();
 
     // HTML 503 without <title> when Cloud MQTT bridge is disconnected
     vi.mocked(bridge.getStatus).mockReturnValue({
@@ -537,12 +538,241 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     ).toEqual([]);
     expect(await client.syncTuyaCloud()).toEqual([]);
     expect(await client.discoverTuyaLan()).toEqual([]);
-    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'lk', version: '3.3' })).toEqual(
-      {}
-    );
+    expect(await client.connectTuyaLocal({ deviceId: 'd1', localKey: 'lk', version: '3.3' })).toEqual({
+      deviceId: 'd1',
+      dps: {},
+    });
 
     client.clearCachedLogs();
     client.disconnect();
     expect(client.getStatus().status).toBe('unconfigured');
   });
 });
+
+describe('RuangKitCoreClient Tuya IR proxy transport', () => {
+  it('preserves Core 202 status and typed error code/stage/retryable from real HTTP responses', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+        zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    );
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 'op-1', state: 'waiting' }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    expect(await client.tuyaIrRequest('POST', '/api/v1/tuya/local/ir/learn', {}, 'tp')).toEqual({
+      status: 202,
+      data: { id: 'op-1', state: 'waiting' },
+      latencyMs: expect.any(Number),
+    });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        type: 'https://ruangkit.io/problems/ir-operation-conflict',
+        title: 'IR operation conflict',
+        status: 409,
+        detail: 'TUYA_IR_SESSION_BUSY',
+        errorCode: 'TUYA_IR_SESSION_BUSY',
+        stage: 'arbiter',
+        retryable: true,
+        traceId: 'abcd1234',
+      }), { status: 409, headers: { 'content-type': 'application/problem+json' } })
+    );
+    let thrown: unknown;
+    try {
+      await client.tuyaIrRequest('POST', '/api/v1/tuya/local/ir/learn', {});
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toMatchObject({
+      status: 409,
+      title: 'IR operation conflict',
+      detail: 'TUYA_IR_SESSION_BUSY',
+      slug: 'core-tuya-ir-session-busy',
+      errorCode: 'TUYA_IR_SESSION_BUSY',
+      stage: 'arbiter',
+      retryable: true,
+    });
+  });
+});
+
+describe('RuangKitCoreClient canonical device commands', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('posts capability/value commands with a generated request id to the canonical endpoint', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+      zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'cmd_0123456789abcdef0123456789abcdef',
+      status: 'accepted',
+    }), { status: 202, headers: { 'content-type': 'application/json' } }));
+    const submitted = await client.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true, 'tp');
+    expect(submitted).toMatchObject({ id: 'cmd_0123456789abcdef0123456789abcdef', status: 'accepted' });
+    expect(submitted.requestId).toMatch(/^devcmd_[0-9a-f]{32}$/);
+    const [url, init] = fetchSpy.mock.calls.at(-1)!;
+    expect(String(url)).toContain('/api/v1/devices/d_0123456789abcdef01234567/command');
+    expect(init?.method).toBe('POST');
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body.capability).toBe('power');
+    expect(body.value).toBe(true);
+    expect(body.requestId).toMatch(/^devcmd_[0-9a-f]{32}$/);
+    const unconfigured = new RuangKitCoreClient();
+    await expect(unconfigured.sendDeviceCommand('d_0123456789abcdef01234567', 'power', true)).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+    await expect(unconfigured.getCommandStatus('cmd_0123456789abcdef0123456789abcdef')).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+  });
+
+  it('reads known command journal status through the local Core command endpoint without vendor transport', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+      zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'cmd_0123456789abcdef0123456789abcdef',
+      status: 'unknown',
+      errorCode: 'TUYA_UNKNOWN_OUTCOME',
+      errorKind: 'unknown_outcome',
+      updatedAt: '2026-01-01T00:00:10.000Z',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const journal = await client.getCommandStatus('cmd_0123456789abcdef0123456789abcdef', 'tp');
+    expect(journal).toMatchObject({
+      id: 'cmd_0123456789abcdef0123456789abcdef',
+      status: 'unknown',
+      errorCode: 'TUYA_UNKNOWN_OUTCOME',
+    });
+    const [url, init] = fetchSpy.mock.calls.at(-1)!;
+    expect(String(url)).toContain('/api/v1/commands/cmd_0123456789abcdef0123456789abcdef');
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeUndefined();
+    await expect(client.getCommandStatus('../status', 'tp')).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+});
+
+describe('RuangKitCoreClient manual Cloud endpoints and configuration fields', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('calls explicit refresh/verify/usage endpoints and forwards quota policy fields without hidden calls', async () => {
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const json = (body: unknown) => new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    fetchSpy.mockResolvedValueOnce(json({
+      version: '1.3.0', coreName: 'Core', uptimeSec: 1, tuyaLocalOnline: 0,
+      zigbeeOnline: false, zigbeePermitJoinSeconds: 0, logs: [],
+    }));
+    await client.configure({ url: 'http://127.0.0.1:4321', token: 'tok' });
+    fetchSpy.mockResolvedValueOnce(json({ ok: true, devices: [], tuyaCloudStatus: { cloudStatus: 'configured' } }));
+    await client.configureTuyaCloud({
+      region: 'sg', clientId: 'id', clientSecret: 'secret', uid: 'u',
+      enabled: true, localDailyBudget: 25, refreshCooldownSeconds: 8,
+    });
+    const configCall = fetchSpy.mock.calls.at(-1)!;
+    expect(JSON.parse(String(configCall[1]?.body))).toMatchObject({
+      region: 'sg', clientId: 'id', clientSecret: 'secret', uid: 'u',
+      enabled: true, localDailyBudget: 25, refreshCooldownSeconds: 8,
+    });
+    const before = fetchSpy.mock.calls.length;
+    fetchSpy.mockResolvedValueOnce(json({ ok: true, observedAt: '2026-12-31T00:00:00.000Z' }));
+    expect(await client.refreshTuyaCloudDevice('d_0123456789abcdef01234567', { force: true }, 'tp-refresh')).toEqual({
+      ok: true, observedAt: '2026-12-31T00:00:00.000Z',
+    });
+    const refreshCall = fetchSpy.mock.calls.at(-1)!;
+    expect(String(refreshCall[0])).toContain('/api/v1/tuya/cloud/devices/d_0123456789abcdef01234567/refresh');
+    expect(JSON.parse(String(refreshCall[1]?.body))).toEqual({ force: true });
+    fetchSpy.mockResolvedValueOnce(json({ ok: true, verifiedAt: '2026-12-31T00:00:01.000Z' }));
+    await client.verifyTuyaCloud({ force: false }, 'tp-verify');
+    const verifyCall = fetchSpy.mock.calls.at(-1)!;
+    expect(String(verifyCall[0])).toContain('/api/v1/tuya/cloud/verify');
+    expect(JSON.parse(String(verifyCall[1]?.body))).toEqual({ force: false });
+    fetchSpy.mockResolvedValueOnce(json({ manualOnly: true, today: { attempts: 2 } }));
+    const usage = await client.tuyaCloudRequest<{ manualOnly: boolean }>(
+      'GET', '/api/v1/tuya/cloud/usage', undefined, 'tp-usage'
+    );
+    expect(usage).toEqual({ status: 200, data: { manualOnly: true, today: { attempts: 2 } } });
+    expect(fetchSpy.mock.calls.length - before).toBe(3);
+    const unconfigured = new RuangKitCoreClient();
+    await expect(unconfigured.refreshTuyaCloudDevice('d_0123456789abcdef01234567', {})).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+    await expect(unconfigured.verifyTuyaCloud({})).rejects.toMatchObject({ slug: 'core-unconfigured' });
+    await expect(unconfigured.tuyaCloudRequest('GET', '/api/v1/tuya/cloud/usage', undefined)).rejects.toMatchObject({
+      slug: 'core-unconfigured',
+    });
+  });
+  it('preserves previous HTTP config when a reconfigure fails', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const okBody = {
+      version: '1.0',
+      coreName: 'C',
+      uptimeSec: 1,
+      tuyaLocalOnline: 0,
+      discoveredLan: [],
+      tuyaDevices: [],
+      zigbeeOnline: false,
+      zigbeePermitJoinSeconds: 0,
+      zigbeeDevices: [],
+      logs: [],
+    };
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    fetchSpy.mockResolvedValueOnce(json(okBody));
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    await client.configure({ url: 'http://127.0.0.1:8080', token: 'tok', transportMode: 'http' });
+
+    fetchSpy.mockRejectedValueOnce(new Error('network down'));
+    await expect(
+      client.configure({ url: 'http://127.0.0.1:9999', token: 'newtok', transportMode: 'http' })
+    ).rejects.toThrow();
+
+    fetchSpy.mockResolvedValueOnce(json({ ...okBody, uptimeSec: 2 }));
+    await client.syncState();
+    expect(String(fetchSpy.mock.calls.at(-1)?.[0])).toContain('127.0.0.1:8080');
+  });
+
+  it('keeps persisted startup config after a transient configure failure', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const okBody = {
+      version: '1.0',
+      coreName: 'C',
+      uptimeSec: 1,
+      tuyaLocalOnline: 0,
+      discoveredLan: [],
+      tuyaDevices: [],
+      zigbeeOnline: false,
+      zigbeePermitJoinSeconds: 0,
+      zigbeeDevices: [],
+      logs: [],
+    };
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    fetchSpy.mockRejectedValueOnce(new Error('boom'));
+    const client = new RuangKitCoreClient({ allowLoopbackForTest: true });
+    await expect(
+      client.configure({ url: 'http://127.0.0.1:8080', token: 'tok', transportMode: 'http' })
+    ).rejects.toThrow();
+
+    fetchSpy.mockResolvedValueOnce(json(okBody));
+    await client.syncState();
+    expect(String(fetchSpy.mock.calls.at(-1)?.[0])).toContain('127.0.0.1:8080');
+  });
+
+});
+

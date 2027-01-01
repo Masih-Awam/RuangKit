@@ -5,7 +5,7 @@ export function calculateActiveWatts(devices: Device[]): number {
   const meters = devices.filter((d) => d.category === 'meters');
   const meterSum = meters.reduce((sum, d) => sum + (d.wattage || 0), 0);
   if (meterSum > 0) return Math.round(meterSum);
-  return Math.round(devices.reduce((sum, d) => (d.online && d.isOn ? sum + d.wattage : sum), 0));
+  return Math.round(devices.reduce((sum, d) => (d.online && d.isOn ? sum + (d.wattage ?? 0) : sum), 0));
 }
 
 export function calculateEnergySummary(points: EnergyPoint[]): {

@@ -35,6 +35,12 @@ async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
         tuya_sessions: std::sync::Arc::new(tokio::sync::Mutex::new(
             std::collections::HashMap::new(),
         )),
+        tuya_ir_cancels: std::sync::Arc::new(tokio::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )),
+        tuya_bridges: std::sync::Arc::new(
+            tokio::sync::Mutex::new(std::collections::HashMap::new()),
+        ),
         local_status: std::sync::Arc::new(
             tokio::sync::Mutex::new(std::collections::HashMap::new()),
         ),
@@ -42,7 +48,9 @@ async fn saved_session_restore_fails_closed_on_corrupt_tuya_secret() {
         core_id: "c_0123456789abcdef01234567".into(),
         events: tokio::sync::broadcast::channel(16).0,
         command_locks: std::sync::Arc::new(crate::command::CommandLocks::default()),
+        device_arbiter: std::sync::Arc::new(crate::runtime::operations::DeviceArbiter::default()),
         northbound: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+        cloud_policy: std::sync::Arc::new(crate::runtime::tuya_cloud_policy::CloudPolicy::default()),
         shutdown: tokio_util::sync::CancellationToken::new(),
     };
     let error = super::restore_saved_sessions(&state, |_, _| async { Ok(()) })

@@ -15,7 +15,8 @@ class MockWebSocket {
   url: string;
   onopen: (() => void) | null = null;
   onmessage: ((ev: { data: string }) => void) | null = null;
-  onclose: ((ev: { code: number }) => void) | null = null;
+  onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
   closeCalls: Array<{ code?: number; reason?: string }> = [];
 
   constructor(url: string) {
@@ -24,6 +25,7 @@ class MockWebSocket {
   }
 
   send(data: string) {
+    if (this.readyState !== MockWebSocket.OPEN) throw new Error('socket not open');
     this.sent.push(data);
   }
 
@@ -41,10 +43,20 @@ class MockWebSocket {
     this.onmessage?.({ data: typeof data === 'string' ? data : JSON.stringify(data) });
   }
 
-  triggerClose(code = 1006) {
+  triggerClose(code = 1006, reason = '') {
     this.readyState = MockWebSocket.CLOSED;
-    this.onclose?.({ code });
+    this.onclose?.({ code, reason });
   }
+}
+
+function makeClient() {
+  const onStatus = vi.fn();
+  const onState = vi.fn();
+  const onProblem = vi.fn();
+  const onCommandOk = vi.fn();
+  const onUnauthorized = vi.fn();
+  const client = new RuangKitWsClient({ onStatus, onState, onProblem, onCommandOk, onUnauthorized });
+  return { client, onStatus, onState, onProblem, onCommandOk, onUnauthorized };
 }
 
 describe('src/infrastructure/wsClient', () => {
@@ -55,10 +67,216 @@ describe('src/infrastructure/wsClient', () => {
     vi.unstubAllGlobals();
   });
 
+  it('rejects commands when not connected (no stale offline queue replay)', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client, onProblem, onCommandOk } = makeClient();
+
+    const trace = client.sendCommand('device:toggle', { deviceId: 'd1' });
+    expect(trace).toMatch(/^00-/);
+    expect(onProblem).toHaveBeenCalledTimes(1);
+    expect(onProblem.mock.calls[0][0]).toMatchObject({ status: 401, errorCode: 'ws-not-authenticated' });
+    expect(onProblem.mock.calls[0][1]).toBe(trace);
+    expect(onProblem.mock.calls[0][2]).toBe('device:toggle');
+    expect(onCommandOk).not.toHaveBeenCalled();
+
+    client.connect('jwt-1');
+    const ws = MockWebSocket.instances[0];
+    ws.triggerOpen();
+    ws.triggerMessage({ type: 'auth:ok', timestamp: '2026', traceparent: 'tp', payload: {} });
+    // No queued replay happened.
+    expect(ws.sent.filter((s) => s.includes('device:toggle'))).toHaveLength(0);
+    client.disconnect();
+  });
+
+  it('tracks commands by traceparent and ignores unknown/duplicate acks', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client, onCommandOk, onProblem } = makeClient();
+    client.connect('jwt');
+    const ws = MockWebSocket.instances[0];
+    ws.triggerOpen();
+    ws.triggerMessage({ type: 'auth:ok', payload: {} });
+
+    const trace = client.sendCommand('device:toggle', { deviceId: 'd1' });
+    ws.triggerMessage({ type: 'command:ok', traceparent: 'unknown', payload: { action: 'core:add' } });
+    expect(onCommandOk).not.toHaveBeenCalled();
+    expect(onProblem).not.toHaveBeenCalled();
+
+    ws.triggerMessage({ type: 'command:ok', traceparent: trace, payload: { action: 'core:add' } });
+    expect(onCommandOk).toHaveBeenCalledTimes(1);
+    expect(onCommandOk).toHaveBeenCalledWith('device:toggle', trace); // uses pending action, not server payload
+
+    ws.triggerMessage({ type: 'command:ok', traceparent: trace, payload: { action: 'device:toggle' } });
+    expect(onCommandOk).toHaveBeenCalledTimes(1); // duplicate ignored
+    client.disconnect();
+  });
+
+  it('times out pending commands and rejects pending on disconnect', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client, onProblem } = makeClient();
+    client.connect('jwt');
+    const ws = MockWebSocket.instances[0];
+    ws.triggerOpen();
+    ws.triggerMessage({ type: 'auth:ok', payload: {} });
+
+    const trace = client.sendCommand('device:toggle', { deviceId: 'd1' });
+    vi.advanceTimersByTime(30_000);
+    expect(onProblem).toHaveBeenCalledWith(
+      expect.objectContaining({ errorCode: 'ws-command-timeout', status: 504 }),
+      trace,
+      'device:toggle'
+    );
+
+    const trace2 = client.sendCommand('device:level', { deviceId: 'd1', level: 2 });
+    client.disconnect();
+    expect(onProblem).toHaveBeenCalledWith(
+      expect.objectContaining({ errorCode: 'ws-disconnected' }),
+      trace2,
+      'device:level'
+    );
+  });
+
+  it('does not reconnect on revoked session close but reconnects after rate-limit close', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+
+    const a = makeClient();
+    a.client.connect('jwt-a');
+    const wsA = MockWebSocket.instances[0];
+    wsA.triggerOpen();
+    wsA.triggerMessage({ type: 'auth:ok', payload: {} });
+    wsA.triggerClose(1008, 'Session revoked');
+    expect(a.onUnauthorized).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(5000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+
+    const b = makeClient();
+    b.client.connect('jwt-b');
+    const wsB = MockWebSocket.instances[1];
+    wsB.triggerOpen();
+    wsB.triggerMessage({ type: 'auth:ok', payload: {} });
+    wsB.triggerClose(1008, 'Message rate exceeded');
+    expect(b.onUnauthorized).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    b.client.disconnect();
+  });
+
+  it('treats 401 problem as unauthorized and stops reconnecting', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client, onUnauthorized, onProblem } = makeClient();
+    client.connect('jwt');
+    const ws = MockWebSocket.instances[0];
+    ws.triggerOpen();
+    ws.triggerMessage({ type: 'auth:ok', payload: {} });
+    const trace = client.sendCommand('device:toggle', { deviceId: 'd1' });
+    ws.triggerMessage({ type: 'problem', traceparent: trace, payload: { status: 401, title: 'Unauthorized', detail: 'expired' } });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    // pending command should not also be surfaced as a normal command problem after unauthorized handling
+    expect(onProblem).not.toHaveBeenCalled();
+  });
+
+  it('resets backoff after auth:ok and resyncs state on reconnect', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { client, onState } = makeClient();
+    Object.defineProperty(window, 'location', { configurable: true, value: { protocol: 'https:', host: 'app.ruangkit.io' } });
+
+    client.connect('jwt');
+    const ws1 = MockWebSocket.instances[0];
+    ws1.triggerOpen();
+    // close before auth:ok should increase backoff attempt
+    ws1.triggerClose(1006);
+    vi.advanceTimersByTime(999);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(2);
+    expect(MockWebSocket.instances).toHaveLength(2);
+
+    const ws2 = MockWebSocket.instances[1];
+    ws2.triggerOpen();
+    ws2.triggerMessage({ type: 'auth:ok', payload: { state: { activeCoreId: 'c1' } as AppState } });
+    expect(onState).toHaveBeenCalled();
+    // auth:ok should request state sync
+    expect(ws2.sent.some((s) => s.includes('"type":"state:sync"'))).toBe(true);
+
+    // next disconnect after successful auth should reconnect from base delay again
+    ws2.triggerClose(1006);
+    vi.advanceTimersByTime(1000);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    client.disconnect();
+  });
+
+  it('ignores stale socket messages and snapshots before auth', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client, onState, onCommandOk } = makeClient();
+    client.connect('jwt-1');
+    const ws1 = MockWebSocket.instances[0];
+    ws1.triggerOpen();
+
+    // snapshot before auth must be ignored
+    ws1.triggerMessage({ type: 'state:snapshot', payload: { state: { activeCoreId: 'stale' } as AppState } });
+    expect(onState).not.toHaveBeenCalled();
+
+    // reconnect with a new socket
+    client.connect('jwt-2');
+    const ws2 = MockWebSocket.instances[1];
+    ws2.triggerOpen();
+    ws2.triggerMessage({ type: 'auth:ok', payload: { state: { activeCoreId: 'current' } as AppState } });
+    const trace = client.sendCommand('core:sync', {});
+    // stale old socket message must not confirm command
+    ws1.triggerMessage({ type: 'command:ok', traceparent: trace, payload: { action: 'core:sync' } });
+    expect(onCommandOk).not.toHaveBeenCalled();
+    ws2.triggerMessage({ type: 'command:ok', traceparent: trace, payload: { action: 'core:sync' } });
+    expect(onCommandOk).toHaveBeenCalledTimes(1);
+    client.disconnect();
+  });
+
+  it('bounds pending commands and rejects overflow', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client, onProblem } = makeClient();
+    client.connect('jwt');
+    const ws = MockWebSocket.instances[0];
+    ws.triggerOpen();
+    ws.triggerMessage({ type: 'auth:ok', payload: {} });
+    for (let i = 0; i < 100; i += 1) client.sendCommand('room:add', { name: `r${i}` });
+    expect(onProblem).not.toHaveBeenCalled();
+    client.sendCommand('room:add', { name: 'overflow' });
+    expect(onProblem).toHaveBeenCalledWith(
+      expect.objectContaining({ errorCode: 'ws-command-overflow', status: 429 }),
+      expect.any(String),
+      'room:add'
+    );
+    client.disconnect();
+  });
+
+  it('closes the previous socket when connect is called again', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const { client } = makeClient();
+    client.connect('jwt-1');
+    const first = MockWebSocket.instances[0];
+    first.triggerOpen();
+    first.triggerMessage({ type: 'auth:ok', payload: {} });
+
+    client.connect('jwt-2');
+    expect(first.closeCalls).toContainEqual({ code: 1000, reason: 'Reconnecting' });
+    const second = MockWebSocket.instances[1];
+    expect(second).toBeTruthy();
+    expect(second.url).toBe(first.url);
+    client.disconnect();
+  });
+
   it('closes authenticated sockets that miss the application pong deadline', () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', MockWebSocket);
-    const client = new RuangKitWsClient({ onStatus: vi.fn(), onState: vi.fn(), onProblem: vi.fn(), onUnauthorized: vi.fn() });
+    const { client } = makeClient();
     client.connect('token');
     const socket = MockWebSocket.instances[0];
     socket.triggerOpen();
@@ -67,134 +285,5 @@ describe('src/infrastructure/wsClient', () => {
     vi.advanceTimersByTime(10_000);
     expect(socket.closeCalls).toContainEqual({ code: 4000, reason: 'Pong timeout' });
     client.disconnect();
-  });
-
-  it('covers connect, auth, queued commands, heartbeat ping, frames, reconnect, unauthorized, and disconnect', () => {
-    vi.useFakeTimers();
-    vi.stubGlobal('WebSocket', MockWebSocket);
-
-    const onStatus = vi.fn();
-    const onState = vi.fn();
-    const onProblem = vi.fn();
-    const onCommandOk = vi.fn();
-    const onUnauthorized = vi.fn();
-
-    const client = new RuangKitWsClient({
-      onStatus,
-      onState,
-      onProblem,
-      onCommandOk,
-      onUnauthorized,
-    });
-
-    // Disconnect before connecting is a safe no-op
-    client.disconnect();
-    expect(onStatus).toHaveBeenCalledWith('closed');
-
-    // Queue command before socket is open
-    client.sendCommand('device:toggle', { deviceId: 'd1' });
-
-    // Connect under https -> wss
-    Object.defineProperty(window, 'location', {
-      configurable: true,
-      value: { protocol: 'https:', host: 'app.ruangkit.io' },
-    });
-    client.connect('jwt-1');
-    expect(MockWebSocket.instances).toHaveLength(1);
-    const ws1 = MockWebSocket.instances[0];
-    expect(ws1.url).toBe('wss://app.ruangkit.io/ws');
-
-    ws1.triggerOpen();
-    expect(JSON.parse(ws1.sent[0])).toMatchObject({ type: 'auth', payload: { token: 'jwt-1' } });
-
-    // Trigger auth:ok without state first, flushing queued command
-    ws1.triggerMessage({ type: 'auth:ok', timestamp: '2026', traceparent: 'tp', payload: {} });
-    expect(onStatus).toHaveBeenCalledWith('open');
-    expect(ws1.sent.some((s) => s.includes('device:toggle'))).toBe(true);
-
-    // Send command while open (with default data = {})
-    client.sendCommand('thermostat:toggle');
-    expect(ws1.sent.some((s) => s.includes('thermostat:toggle'))).toBe(true);
-
-    // Trigger ping interval while OPEN, and when not OPEN
-    vi.advanceTimersByTime(25000);
-    expect(ws1.sent.some((s) => s.includes('"ping"'))).toBe(true);
-    ws1.triggerMessage({ type: 'pong', payload: {} });
-    const pingCountBefore = ws1.sent.length;
-    ws1.readyState = MockWebSocket.CONNECTING;
-    vi.advanceTimersByTime(25000);
-    expect(ws1.sent.length).toBe(pingCountBefore);
-
-    // auth:ok while ws.readyState !== OPEN skips queue flush, with state updates state
-    const fakeState = { activeCoreId: 'c1' } as AppState;
-    client.sendCommand('room:add', { name: 'R' });
-    ws1.triggerMessage({ type: 'auth:ok', timestamp: '2026', traceparent: 'tp', payload: { state: fakeState } });
-    expect(onState).toHaveBeenCalledWith(fakeState);
-
-    // state:snapshot & telemetry:delta (with & without state)
-    ws1.triggerMessage({ type: 'state:snapshot', payload: { state: fakeState } });
-    ws1.triggerMessage({ type: 'telemetry:delta', payload: {} });
-    expect(onState).toHaveBeenCalledTimes(2);
-
-    // command:ok with & without action, plus client without onCommandOk callback
-    ws1.triggerMessage({ type: 'command:ok', traceparent: 'tp-1', payload: { action: 'room:add' } });
-    ws1.triggerMessage({ type: 'command:ok', traceparent: 'tp-2', payload: {} });
-    expect(onCommandOk).toHaveBeenCalledWith('room:add', 'tp-1');
-
-    // problem 401 vs 422, unknown type, malformed JSON
-    ws1.triggerMessage({ type: 'problem', payload: { status: 401, title: 'U', detail: 'no' } });
-    expect(onUnauthorized).toHaveBeenCalledTimes(1);
-    ws1.triggerMessage({ type: 'problem', payload: { status: 422, title: 'V', detail: 'bad' } });
-    expect(onProblem).toHaveBeenCalledWith({ status: 422, title: 'V', detail: 'bad' });
-    ws1.triggerMessage({ type: 'pong', payload: {} });
-    ws1.triggerMessage('{not-json');
-
-    // Unexpected close triggers reconnect backoff
-    Object.defineProperty(window, 'location', {
-      configurable: true,
-      value: { protocol: 'http:', host: 'localhost:3000' },
-    });
-    vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    ws1.triggerClose(1006);
-    vi.advanceTimersByTime(1000);
-    expect(MockWebSocket.instances).toHaveLength(1);
-    client.connect('jwt-retry');
-    expect(MockWebSocket.instances).toHaveLength(2);
-    const ws2 = MockWebSocket.instances[1];
-    expect(ws2.url).toBe('ws://localhost:3000/ws');
-
-    // Close 1008 triggers unauthorized and no reconnect
-    ws2.triggerClose(1008);
-    expect(onUnauthorized).toHaveBeenCalledTimes(2);
-    vi.advanceTimersByTime(5000);
-    expect(MockWebSocket.instances).toHaveLength(2);
-
-    // Explicit disconnect clears timers and skips reconnect on subsequent close
-    client.connect('jwt-2');
-    const ws3 = MockWebSocket.instances[2];
-    (client as unknown as { token: string | null }).token = null;
-    ws3.triggerOpen(); // covers this.token ?? undefined fallback
-    client.connect('jwt-3');
-    const ws4 = MockWebSocket.instances[3];
-    ws4.triggerClose(1006); // schedules reconnectTimer
-    client.disconnect(); // clears reconnectTimer and closes ws4
-    ws4.triggerClose(1006); // closedByClient === true -> no reconnect
-    expect(MockWebSocket.instances).toHaveLength(4);
-
-    // Minimal client without optional onCommandOk
-    const minClient = new RuangKitWsClient({
-      onStatus: vi.fn(),
-      onState: vi.fn(),
-      onProblem: vi.fn(),
-      onUnauthorized: vi.fn(),
-    });
-    minClient.connect('jwt-min');
-    const wsMin = MockWebSocket.instances[4];
-    wsMin.triggerOpen();
-    wsMin.triggerMessage({ type: 'command:ok', traceparent: 'tp', payload: { action: 'core:sync' } });
-    // Guard when openSocket called with no token
-    (minClient as unknown as { token: string | null }).token = null;
-    (minClient as unknown as { openSocket: () => void }).openSocket();
-    minClient.disconnect();
   });
 });

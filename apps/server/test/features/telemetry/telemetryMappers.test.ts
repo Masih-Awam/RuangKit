@@ -9,7 +9,7 @@ function makeBaseState(): AppState {
 }
 
 describe('server/domain/telemetryMappers', () => {
-  it('keeps identical MQTT device and MCU sources isolated by Core', () => {
+  it('keeps identical MQTT device and MCU sources isolated by Core', async () => {
     const base = makeBaseState();
     const coreA = ingestMqttPacketIntoState(base, {
       coreId: 'core-a', topic: 'gateway/shelly/data',
@@ -33,7 +33,7 @@ describe('server/domain/telemetryMappers', () => {
       ]));
   });
 
-  it('keeps only the 100 most recently seen MQTT topics', () => {
+  it('keeps only the 100 most recently seen MQTT topics', async () => {
     let state = makeBaseState();
     for (let index = 0; index < 105; index += 1) {
       const result = ingestMqttPacketIntoState(state, {

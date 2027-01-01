@@ -9,6 +9,15 @@ const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
 const REFRESH_TTL_MS = REFRESH_TTL_SECONDS * 1000;
 const DUMMY_PASSWORD_SALT = 'ruangkit-auth-dummy-salt-v1';
 const DUMMY_PASSWORD_HASH = `${DUMMY_PASSWORD_SALT}:${'00'.repeat(64)}`;
+const MAX_CONCURRENT_SCRYPT = 2;
+const MAX_PENDING_SCRYPT = 16;
+
+class ScryptOverloadError extends Error {
+  constructor() {
+    super('Authentication hashing capacity exceeded.');
+    this.name = 'ScryptOverloadError';
+  }
+}
 
 export type AuthOutcome =
   | {
@@ -29,19 +38,28 @@ export type AuthOutcome =
       fieldErrors?: Record<string, string>;
     };
 
+export interface AuthUseCasesOptions {
+  allowPublicRegistration?: boolean;
+}
+
 export class AuthUseCases {
   private readonly userRepo: IUserRepository;
   private readonly sessionRepo: ISessionRepository;
   private readonly jwks: JwksService;
+  private readonly allowPublicRegistration: boolean;
+  private activeScrypt = 0;
+  private readonly scryptWaiters: Array<() => void> = [];
 
   constructor(
     userRepo: IUserRepository,
     sessionRepo: ISessionRepository,
-    jwks: JwksService = new JwksService()
+    jwks: JwksService = new JwksService(),
+    options: AuthUseCasesOptions = {}
   ) {
     this.userRepo = userRepo;
     this.sessionRepo = sessionRepo;
     this.jwks = jwks;
+    this.allowPublicRegistration = options.allowPublicRegistration ?? true;
   }
 
   getJwks(): JwksDocument {
@@ -55,8 +73,8 @@ export class AuthUseCases {
     if (
       !cleanName || cleanName.length < 2 ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ||
-      password.length < 12 || password.length > 128 ||
-      this.userRepo.hasAdministrator() || this.userRepo.findByEmail(cleanEmail)
+      password.length < 8 || password.length > 128 ||
+      (await this.userRepo.hasAdministrator()) || (await this.userRepo.findByEmail(cleanEmail))
     ) {
       return false;
     }
@@ -70,6 +88,15 @@ export class AuthUseCases {
   }
 
   async register(input: { name: string; email: string; password: string }): Promise<AuthOutcome> {
+    if (!this.allowPublicRegistration) {
+      return {
+        ok: false,
+        status: 403,
+        title: 'Forbidden',
+        error: 'Public registration is disabled.',
+        slug: 'registration-disabled',
+      };
+    }
     const cleanName = input.name.trim();
     const cleanEmail = input.email.trim().toLowerCase();
     const password = input.password;
@@ -81,8 +108,8 @@ export class AuthUseCases {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       fieldErrors.email = 'Valid email required.';
     }
-    if (!password || password.length < 12 || password.length > 128) {
-      fieldErrors.password = 'Password must be 12-128 characters.';
+    if (!password || password.length < 8 || password.length > 128) {
+      fieldErrors.password = 'Password must be 8-128 characters.';
     }
     if (Object.keys(fieldErrors).length > 0) {
       return {
@@ -95,7 +122,7 @@ export class AuthUseCases {
       };
     }
 
-    if (this.userRepo.findByEmail(cleanEmail)) {
+    if (await this.userRepo.findByEmail(cleanEmail)) {
       return {
         ok: false,
         status: 409,
@@ -106,17 +133,49 @@ export class AuthUseCases {
       };
     }
 
+    let passwordHash: string;
+    try {
+      passwordHash = await this.hashPassword(password);
+    } catch (err) {
+      if (err instanceof ScryptOverloadError) {
+        return {
+          ok: false,
+          status: 503,
+          title: 'Service Unavailable',
+          error: 'Authentication service is busy; retry shortly.',
+          slug: 'auth-overloaded',
+        };
+      }
+      throw err;
+    }
+
     const record: StoredUserRecord = {
       id: `usr-${crypto.randomBytes(6).toString('hex')}`,
       name: cleanName,
       email: cleanEmail,
-      passwordHash: await this.hashPassword(password),
+      passwordHash,
       role: 'Member',
     };
 
-    this.userRepo.save(record);
+    try {
+      await this.userRepo.save(record);
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      const message = err instanceof Error ? err.message : '';
+      if (code === '23505' || code === 'SQLITE_CONSTRAINT_UNIQUE' || message.includes('UNIQUE constraint failed')) {
+        return {
+          ok: false,
+          status: 409,
+          title: 'Conflict',
+          error: 'Email already registered.',
+          slug: 'email-conflict',
+          fieldErrors: { email: 'Email already registered.' },
+        };
+      }
+      throw err;
+    }
     const user = this.toPublicUser(record);
-    const issued = this.issueSession(user);
+    const issued = await this.issueSession(user);
     return {
       ok: true,
       token: issued.token,
@@ -150,10 +209,24 @@ export class AuthUseCases {
       };
     }
 
-    const stored = this.userRepo.findByEmail(cleanEmail);
-    const passwordMatches = stored
-      ? await this.verifyPassword(password, stored.passwordHash)
-      : await this.verifyPassword(password, DUMMY_PASSWORD_HASH);
+    const stored = await this.userRepo.findByEmail(cleanEmail);
+    let passwordMatches: boolean;
+    try {
+      passwordMatches = stored
+        ? await this.verifyPassword(password, stored.passwordHash)
+        : await this.verifyPassword(password, DUMMY_PASSWORD_HASH);
+    } catch (err) {
+      if (err instanceof ScryptOverloadError) {
+        return {
+          ok: false,
+          status: 503,
+          title: 'Service Unavailable',
+          error: 'Authentication service is busy; retry shortly.',
+          slug: 'auth-overloaded',
+        };
+      }
+      throw err;
+    }
     if (!stored || !passwordMatches) {
       return {
         ok: false,
@@ -166,7 +239,7 @@ export class AuthUseCases {
     }
 
     const user = this.toPublicUser(stored);
-    const issued = this.issueSession(user);
+    const issued = await this.issueSession(user);
     return {
       ok: true,
       token: issued.token,
@@ -178,73 +251,94 @@ export class AuthUseCases {
     };
   }
 
-  refresh(refreshToken: string | undefined): AuthOutcome {
+  async refresh(refreshToken: string | undefined): Promise<AuthOutcome> {
     if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken) || !this.sessionRepo.rotateRefreshToken) {
       return this.invalidRefresh();
     }
     const now = Date.now();
     const replacement = crypto.randomBytes(48).toString('base64url');
-    const rotated = this.sessionRepo.rotateRefreshToken(
+    const rotated = await this.sessionRepo.rotateRefreshToken(
       this.hashToken(refreshToken), this.hashToken(replacement), now, now + REFRESH_TTL_MS
     );
     if (!rotated) return this.invalidRefresh();
-    const stored = this.userRepo.findById(rotated.userId);
+    const stored = await this.userRepo.findById(rotated.userId);
     if (!stored) {
-      this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
+      await this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
       return this.invalidRefresh();
     }
     const user = this.toPublicUser(stored);
-    return { ok: true, token: this.issueAccessJwt(user), tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
+    let token: string;
+    try {
+      token = await this.issueAccessJwt(user, rotated.familyId);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'SessionFamilyRevokedError') {
+        return this.invalidRefresh();
+      }
+      throw err;
+    }
+    if (await this.sessionRepo.isRefreshFamilyRevoked?.(rotated.familyId)) {
+      await this.sessionRepo.revokeRefreshFamily?.(rotated.familyId);
+      return this.invalidRefresh();
+    }
+    return { ok: true, token, tokenType: 'Bearer', expiresIn: SESSION_TTL_SECONDS,
       jwksUri: '/.well-known/jwks.json', user, refreshToken: replacement };
   }
 
-  logoutRefresh(refreshToken: string | undefined): void {
-    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken)) return;
-    this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken));
+  async logoutRefresh(refreshToken: string | undefined): Promise<string | null> {
+    if (!refreshToken || !/^[A-Za-z0-9_-]{40,128}$/.test(refreshToken)) return null;
+    return (await this.sessionRepo.revokeRefreshToken?.(this.hashToken(refreshToken))) ?? null;
   }
 
-  authenticateBearer(token: string | undefined): AuthUser | null {
+  async authenticateBearer(token: string | undefined): Promise<AuthUser | null> {
     if (!token) return null;
     const claims = this.jwks.verifyJwt(token);
     if (!claims) return null;
 
     const now = Date.now();
-    const sess = this.sessionRepo.findByTokenHash(this.hashToken(claims.jti));
+    const sess = await this.sessionRepo.findByTokenHash(this.hashToken(claims.jti));
     if (!sess || sess.userId !== claims.sub) return null;
     if (sess.expiresAt <= now) {
-      this.sessionRepo.deleteByTokenHash(sess.tokenHash);
+      await this.sessionRepo.deleteByTokenHash(sess.tokenHash);
+      return null;
+    }
+    if (sess.familyId && (await this.sessionRepo.isRefreshFamilyRevoked?.(sess.familyId))) {
+      await this.sessionRepo.deleteByTokenHash(sess.tokenHash);
       return null;
     }
 
-    const user = this.userRepo.findById(claims.sub);
+    const user = await this.userRepo.findById(claims.sub);
     return user ? this.toPublicUser(user) : null;
   }
 
-  logout(token: string | undefined): void {
-    if (!token) return;
+  async logout(token: string | undefined): Promise<{ userId: string; familyId?: string } | null> {
+    if (!token) return null;
     const claims = this.jwks.verifyJwt(token);
-    if (!claims) return;
-    this.sessionRepo.deleteByTokenHash(this.hashToken(claims.jti));
+    if (!claims) return null;
+    const tokenHash = this.hashToken(claims.jti);
+    const existing = await this.sessionRepo.findByTokenHash(tokenHash);
+    await this.sessionRepo.deleteByTokenHash(tokenHash);
+    return existing ? { userId: existing.userId, familyId: existing.familyId } : { userId: claims.sub };
   }
 
-  private issueSession(user: AuthUser): { token: string; refreshToken: string } {
+  private async issueSession(user: AuthUser): Promise<{ token: string; refreshToken: string }> {
     const now = Date.now();
-    this.sessionRepo.deleteExpired(now);
+    await this.sessionRepo.deleteExpired(now);
     const familyId = crypto.randomBytes(16).toString('hex');
     const refreshToken = crypto.randomBytes(48).toString('base64url');
     if (this.sessionRepo.saveRefreshToken) {
-      this.sessionRepo.saveRefreshToken(this.hashToken(refreshToken), user.id, familyId, now, now + REFRESH_TTL_MS);
+      await this.sessionRepo.saveRefreshToken(this.hashToken(refreshToken), user.id, familyId, now, now + REFRESH_TTL_MS);
     }
-    return { token: this.issueAccessJwt(user), refreshToken };
+    return { token: await this.issueAccessJwt(user, familyId), refreshToken };
   }
 
-  private issueAccessJwt(user: AuthUser): string {
+  private async issueAccessJwt(user: AuthUser, familyId?: string): Promise<string> {
     const now = Date.now();
-    this.sessionRepo.deleteExpired(now);
+    await this.sessionRepo.deleteExpired(now);
     const jti = crypto.randomBytes(16).toString('hex');
-    this.sessionRepo.save({
+    await this.sessionRepo.save({
       tokenHash: this.hashToken(jti),
       userId: user.id,
+      ...(familyId ? { familyId } : {}),
       createdAt: now,
       expiresAt: now + SESSION_TTL_MS,
     });
@@ -267,12 +361,27 @@ export class AuthUseCases {
   }
 
   private async derivePassword(password: string, salt: string): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-      crypto.scrypt(password, salt, 64, { N: 1 << 17, maxmem: 256 * 1024 * 1024 }, (error, key) => {
-        if (error) reject(error);
-        else resolve(key);
+    if (this.activeScrypt >= MAX_CONCURRENT_SCRYPT) {
+      if (this.scryptWaiters.length >= MAX_PENDING_SCRYPT) {
+        throw new ScryptOverloadError();
+      }
+      await new Promise<void>((resolve) => {
+        this.scryptWaiters.push(resolve);
       });
-    });
+    }
+    this.activeScrypt += 1;
+    try {
+      return await new Promise<Buffer>((resolve, reject) => {
+        crypto.scrypt(password, salt, 64, { N: 1 << 17, maxmem: 256 * 1024 * 1024 }, (error, key) => {
+          if (error) reject(error);
+          else resolve(key);
+        });
+      });
+    } finally {
+      this.activeScrypt -= 1;
+      const next = this.scryptWaiters.shift();
+      if (next) next();
+    }
   }
 
   private async hashPassword(password: string): Promise<string> {

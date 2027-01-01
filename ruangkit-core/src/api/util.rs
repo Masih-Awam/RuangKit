@@ -20,14 +20,42 @@ pub(crate) fn valid_traceparent(value: &str) -> bool {
 
 pub(crate) fn make_traceparent() -> String {
     let mut bytes = [0u8; 24];
-    use rand::{rngs::OsRng, RngCore};
-    let _ = OsRng.try_fill_bytes(&mut bytes);
+    use rand::{rngs::SysRng, TryRng};
+    let _ = SysRng.try_fill_bytes(&mut bytes);
     let h: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     format!("00-{}-{}-01", &h[..32], &h[32..])
 }
 
 pub(crate) fn problem(status: StatusCode, title: &str, detail: &str, trace: &str) -> Response {
     let body = json!({"type":format!("https://ruangkit.io/problems/{}", title.to_lowercase().replace(' ', "-")),"title":title,"status":status.as_u16(),"detail":detail,"traceId":trace.get(3..11).unwrap_or("--------")});
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(body),
+    )
+        .into_response()
+}
+
+/// RFC 9457 problem response with additive sanitized Tuya diagnostic fields.
+pub(crate) fn problem_typed(
+    status: StatusCode,
+    title: &str,
+    detail: &str,
+    trace: &str,
+    error_code: &str,
+    stage: &str,
+    retryable: bool,
+) -> Response {
+    let body = json!({
+        "type": format!("https://ruangkit.io/problems/{}", title.to_lowercase().replace(' ', "-")),
+        "title": title,
+        "status": status.as_u16(),
+        "detail": crate::diagnostics::sanitize_message(detail),
+        "traceId": trace.get(3..11).unwrap_or("--------"),
+        "errorCode": crate::diagnostics::sanitize_identifier(error_code),
+        "stage": crate::diagnostics::sanitize_identifier(stage),
+        "retryable": retryable,
+    });
     (
         status,
         [(header::CONTENT_TYPE, "application/problem+json")],
@@ -44,7 +72,7 @@ pub(crate) fn unsupported(message: &str) -> (StatusCode, Json<Value>) {
 }
 
 pub(crate) fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::time_util::now_iso()
 }
 
 pub(crate) use crate::runtime::adapters::resync_registry_and_emit;

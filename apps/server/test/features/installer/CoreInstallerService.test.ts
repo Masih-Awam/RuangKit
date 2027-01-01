@@ -107,7 +107,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
     return names;
   }
 
-  it('sanitizes origins and public MQTT URLs safely', () => {
+  it('sanitizes origins and public MQTT URLs safely', async () => {
     expect(
       sanitizeOrigin({
         forwardedProto: ['https, http'],
@@ -147,7 +147,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
     vi.stubGlobal('URL', RealUrl);
   });
 
-  it('reads the package version only inside the Cargo package table', () => {
+  it('reads the package version only inside the Cargo package table', async () => {
     expect(
       parseCargoPackageVersion(
         '[package]\nname="ruangkit-core"\nversion = "2.4.1"\n\n[dependencies]\nversion = "99.0.0"\n'
@@ -352,7 +352,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
     expect(path.resolve).toBe(realResolve);
   });
 
-  it('rejects unsafe asset base URLs before manifest or script substitution', () => {
+  it('rejects unsafe asset base URLs before manifest or script substitution', async () => {
     const ws = makeTempWorkspace();
     const svc = new CoreInstallerService(ws);
     for (const unsafe of [
@@ -375,7 +375,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
     );
   });
 
-  it('keeps macOS launcher paths out of AppleScript source when workspace paths contain shell metacharacters', () => {
+  it('keeps macOS launcher paths out of AppleScript source when workspace paths contain shell metacharacters', async () => {
     const tempParent = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-inst-special-'));
     temps.push(tempParent);
     const workspace = path.join(tempParent, 'root " $(touch pwned) `');
@@ -440,7 +440,7 @@ describe('server/infrastructure/CoreInstallerService', () => {
     }
   });
 
-  it('rejects binary and DEB symlinks that resolve outside dist', () => {
+  it('rejects binary and DEB symlinks that resolve outside dist', async () => {
     const ws = makeTempWorkspace();
     const dist = path.join(ws, 'ruangkit-core', 'dist');
     const outsideBinary = path.join(ws, 'outside-binary');

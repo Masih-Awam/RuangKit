@@ -101,6 +101,11 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     configureTuyaCloud: vi.fn(async () => [
       {
         id: 'tc-1',
+        canonicalDeviceId: 'd_cloud000000000000000001',
+        capabilities: [
+          { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', deviceClass: 'switch' },
+          { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+        ],
         name: 'Cloud Plug',
         category: 'cz',
         online: true,
@@ -110,6 +115,11 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     syncTuyaCloud: vi.fn(async () => [
       {
         id: 'tc-1',
+        canonicalDeviceId: 'd_cloud000000000000000001',
+        capabilities: [
+          { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', deviceClass: 'switch' },
+          { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+        ],
         name: 'Cloud Plug',
         category: 'cz',
         online: true,
@@ -118,9 +128,33 @@ export function makeMockCoreClient(id = 'core-1', coreKey = 'core_one', urlSet =
     ]),
     sendTuyaCloudCommands: vi.fn(async () => {}),
     discoverTuyaLan: vi.fn(async () => [{ id: 'lan1', ip: '192.168.1.40', version: '3.3' as const }]),
-    connectTuyaLocal: vi.fn(async () => ({ '1': true })),
+    connectTuyaLocal: vi.fn(async () => ({
+      deviceId: 'd1',
+      canonicalDeviceId: 'd_0123456789abcdef01234567',
+      capabilities: [
+        { id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean', deviceClass: 'switch' },
+        { id: 'brightness', kind: 'property', access: 'read_write', valueType: 'number', min: 0, max: 100 },
+      ],
+      dps: { '1': true },
+    })),
     disconnectTuyaLocal: vi.fn(async () => {}),
     setTuyaLocalDps: vi.fn(async () => {}),
+    sendDeviceCommand: vi.fn(async () => ({
+      id: 'cmd_mock_accept',
+      requestId: 'devcmd_mock',
+      status: 'accepted',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    })),
+    getCommandStatus: vi.fn(async (commandId: string) => ({
+      id: commandId,
+      status: 'accepted',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    })),
+    refreshTuyaCloudDevice: vi.fn(async () => ({ ok: true })),
+    verifyTuyaCloud: vi.fn(async () => ({ ok: true })),
+    tuyaCloudRequest: vi.fn(async () => ({ status: 200, data: {} })) as unknown as IRuangKitCoreClient['tuyaCloudRequest'],
+    tuyaIrRequest: vi.fn(async () => ({})) as unknown as IRuangKitCoreClient['tuyaIrRequest'],
     permitZigbeeJoin: vi.fn(async () => {}),
     sendZigbeeCommand: vi.fn(async () => {}),
     onStatus: vi.fn(() => () => {}),
@@ -143,7 +177,7 @@ export function makeRegistry(clients: IRuangKitCoreClient[] = []): ICoreRegistry
     ),
     getClient: vi.fn((id) => map.get(id)),
     getOwnerId: vi.fn((id) => owners.get(id)),
-    listNodesForOwner: vi.fn((ownerId, counts = new Map<string, number>()) =>
+    listNodesForOwner: vi.fn(async (ownerId, counts = new Map<string, number>()) =>
       Array.from(map.values())
         .filter((c) => owners.get(c.id) === ownerId)
         .map((c) => c.getNodeSummary(counts.get(c.id) ?? 0))
@@ -163,12 +197,12 @@ export function makeRegistry(clients: IRuangKitCoreClient[] = []): ICoreRegistry
       const snapshot = input.url ? await client.syncState(createTraceparent()) : undefined;
       return { client, snapshot };
     }),
-    removeCore: vi.fn((id) => {
+    removeCore: vi.fn(async (id) => {
       owners.delete(id);
       return map.delete(id);
     }),
-    getAllCachedLogs: vi.fn(() => []),
-    clearAllCachedLogs: vi.fn(),
+    getAllCachedLogs: vi.fn(async () => []),
+    clearAllCachedLogs: vi.fn(async () => {}),
     onStatus: vi.fn(() => () => {}),
     onLog: vi.fn(() => () => {}),
     onMqttPacket: vi.fn(() => () => {}),

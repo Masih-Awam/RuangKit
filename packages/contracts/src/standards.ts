@@ -63,6 +63,9 @@ export interface ProblemDetail {
   detail: string;
   instance?: string;
   traceId?: string;
+  errorCode?: string;
+  stage?: string;
+  retryable?: boolean;
   fieldErrors?: Record<string, string>;
 }
 
@@ -102,7 +105,9 @@ export const WS_CLIENT_ACTIONS = [
   'device:level',
   'device:favorite',
   'device:delete',
+  'device:update',
   'device:provision',
+  'device:reimport',
   'group:toggle',
   'group:add',
   'group:delete',
@@ -111,13 +116,16 @@ export const WS_CLIENT_ACTIONS = [
   'security:set',
   'mcu:pin:set',
   'widget:add',
+  'widget:update',
   'widget:delete',
   'scene:run',
   'scene:add',
+  'scene:update',
   'scene:delete',
   'automation:toggle',
   'automation:test',
   'automation:add',
+  'automation:update',
   'automation:delete',
   'room:add',
   'room:delete',
@@ -131,6 +139,7 @@ export const WS_CLIENT_ACTIONS = [
   'zigbee:permit-join',
   'tuya:cloud:configure',
   'tuya:cloud:sync',
+  'tuya:cloud:refresh',
   'tuya:local:connect',
   'tuya:local:discover',
   'tuya:mode:switch',

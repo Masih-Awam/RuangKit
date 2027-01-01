@@ -91,6 +91,10 @@ const WS_ACTION_DESCRIPTIONS: Record<
     summary: 'Delete device and disconnect Tuya Local session if active',
     dataSchema: { type: 'object', required: ['deviceId'], properties: { deviceId: { type: 'string' } } },
   },
+  'device:update': {
+    summary: 'Rename device or reassign room without changing identity/bindings',
+    dataSchema: { type: 'object', required: ['deviceId'], properties: { deviceId: { type: 'string' }, name: { type: 'string', minLength: 2 }, roomId: { type: 'string' } } },
+  },
   'device:provision': {
     summary: 'Provision a new managed MQTT or Edge device',
     dataSchema: {
@@ -105,6 +109,22 @@ const WS_ACTION_DESCRIPTIONS: Record<
         mqttTopic: { type: 'string' },
         commandTopic: { type: 'string' },
         wattage: { type: 'number', minimum: 0 },
+        forceReimport: { type: 'boolean' },
+        commandMapping: { type: 'object', properties: { power: { type: 'string' }, level: { type: 'string' }, levelScale: { type: 'number' } } },
+      },
+    },
+  },
+  'device:reimport': {
+    summary: 'Explicitly restore a tombstoned device binding from cached Core inventory or exact MQTT binding',
+    dataSchema: {
+      type: 'object',
+      required: ['key', 'forceReimport'],
+      properties: {
+        key: { type: 'string' },
+        forceReimport: { type: 'boolean', enum: [true] },
+        name: { type: 'string', minLength: 2 },
+        roomId: { type: 'string' },
+        commandTopic: { type: 'string' },
       },
     },
   },
@@ -178,6 +198,22 @@ const WS_ACTION_DESCRIPTIONS: Record<
       },
     },
   },
+  'widget:update': {
+    summary: 'Update dashboard telemetry widget metadata and bounds',
+    dataSchema: {
+      type: 'object',
+      required: ['widgetId'],
+      properties: {
+        widgetId: { type: 'string' },
+        title: { type: 'string' },
+        roomId: { type: 'string' },
+        accent: { type: 'string', enum: [...WIDGET_ACCENTS] },
+        unit: { type: ['string', 'null'] },
+        min: { type: ['number', 'null'] },
+        max: { type: ['number', 'null'] },
+      },
+    },
+  },
   'widget:delete': {
     summary: 'Delete dashboard widget',
     dataSchema: { type: 'object', required: ['widgetId'], properties: { widgetId: { type: 'string' } } },
@@ -192,6 +228,20 @@ const WS_ACTION_DESCRIPTIONS: Record<
       type: 'object',
       required: ['name'],
       properties: {
+        name: { type: 'string' },
+        accent: { type: 'string', enum: [...WIDGET_ACCENTS] },
+        icon: { type: 'string', enum: [...SCENE_ICONS] },
+        actions: { type: 'array' },
+      },
+    },
+  },
+  'scene:update': {
+    summary: 'Edit a saved scene while preserving its ID',
+    dataSchema: {
+      type: 'object',
+      required: ['sceneId'],
+      properties: {
+        sceneId: { type: 'string' },
         name: { type: 'string' },
         accent: { type: 'string', enum: [...WIDGET_ACCENTS] },
         icon: { type: 'string', enum: [...SCENE_ICONS] },
@@ -214,6 +264,10 @@ const WS_ACTION_DESCRIPTIONS: Record<
   'automation:add': {
     summary: 'Create an automation rule',
     dataSchema: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
+  },
+  'automation:update': {
+    summary: 'Edit an automation rule while preserving its ID',
+    dataSchema: { type: 'object', required: ['ruleId'], properties: { ruleId: { type: 'string' } } },
   },
   'automation:delete': {
     summary: 'Delete an automation rule',
@@ -313,8 +367,16 @@ const WS_ACTION_DESCRIPTIONS: Record<
     },
   },
   'tuya:cloud:sync': {
-    summary: 'Sync Tuya Cloud device roster into RuangKitCore',
-    dataSchema: { type: 'object', properties: { coreId: { type: 'string' } } },
+    summary: 'Explicit manual Tuya Cloud inventory synchronization (vendor API request; never automatic)',
+    dataSchema: { type: 'object', properties: { coreId: { type: 'string' }, force: { type: 'boolean' } } },
+  },
+  'tuya:cloud:refresh': {
+    summary: 'Explicit manual Tuya Cloud device status refresh (single vendor request; no automatic polling)',
+    dataSchema: {
+      type: 'object',
+      required: ['deviceId'],
+      properties: { deviceId: { type: 'string' }, force: { type: 'boolean' } },
+    },
   },
   'tuya:local:connect': {
     summary: 'Connect Tuya device directly over LAN TCP 6668',

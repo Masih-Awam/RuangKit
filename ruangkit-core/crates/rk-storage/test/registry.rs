@@ -314,6 +314,7 @@ fn command_journal_idempotency_expiry_and_validation() {
         "",
         &serde_json::json!(true),
         3600,
+        None,
     )
     .unwrap();
     assert_eq!(command.status, CommandStatus::Accepted);
@@ -329,6 +330,9 @@ fn command_journal_idempotency_expiry_and_validation() {
         [&command.id],
     )
     .unwrap();
+    assert_eq!(cleanup_expired_commands(&db).unwrap(), 0);
+    assert!(get_command(&db, &command.id).unwrap().is_some());
+    update_command_status(&db, &command.id, CommandStatus::Failed, Some("done")).unwrap();
     assert_eq!(cleanup_expired_commands(&db).unwrap(), 1);
     assert!(get_command(&db, &command.id).unwrap().is_none());
     assert!(parse_expiry("2000-01-01T00:00:00Z").is_err());

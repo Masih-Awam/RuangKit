@@ -1,38 +1,16 @@
 //! Composition-root implementations of the application-owned command ports.
 
 use crate::runtime::adapters;
+use crate::runtime::command_utils::*;
 use crate::AppState;
 use futures_util::future::BoxFuture;
 use rk_application::{
     CommandDispatcher, CommandError, CommandEvents, CommandRepository, CommandService,
-    DispatchBinding, SubmitOutcome,
+    DispatchBinding, DispatchFailure, DispatchReceipt, SubmitOutcome,
 };
-use rk_domain::{
-    CanonicalEvent, Capability, CommandRequest, CommandStatus, CommandView, DeviceView,
-};
-use serde_json::{json, Map, Value};
+use rk_domain::{Capability, CommandRequest, CommandStatus, CommandView, DeviceView};
+use serde_json::{Map, Value};
 use std::sync::Arc;
-
-fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-fn command_event(state: &AppState, command: &CommandView) -> CanonicalEvent {
-    CanonicalEvent {
-        event_type: "command_updated".to_owned(),
-        core_id: state.core_id.clone(),
-        device_id: command.device_id.clone(),
-        payload: json!({
-            "id": command.id,
-            "requestId": command.request_id,
-            "status": command.status.as_str(),
-            "capability": command.capability,
-            "error": command.error,
-            "principal": command.principal,
-        }),
-        timestamp: now_iso(),
-    }
-}
 
 impl CommandRepository for AppState {
     fn cleanup_expired_commands(&self) -> BoxFuture<'_, ()> {
@@ -81,6 +59,7 @@ impl CommandRepository for AppState {
         endpoint: &'a str,
         value: &'a Value,
         ttl_seconds: i64,
+        execution_expires_at: Option<&'a str>,
     ) -> BoxFuture<'a, Result<CommandView, String>> {
         Box::pin(async move {
             let db = self.db.lock().await;
@@ -93,6 +72,7 @@ impl CommandRepository for AppState {
                 endpoint,
                 value,
                 ttl_seconds,
+                execution_expires_at,
             )
         })
     }
@@ -106,6 +86,47 @@ impl CommandRepository for AppState {
         Box::pin(async move {
             let db = self.db.lock().await;
             crate::registry::update_command_status(&db, command_id, status, error)
+        })
+    }
+
+    fn update_command_outcome<'a>(
+        &'a self,
+        command_id: &'a str,
+        status: CommandStatus,
+        error: Option<&'a str>,
+        error_code: Option<&'a str>,
+        error_stage: Option<&'a str>,
+        error_kind: Option<&'a str>,
+        dispatch_generation: Option<u64>,
+        sent_at: Option<&'a str>,
+        dispatch_config_revision: Option<i64>,
+        dispatch_boundary_sequence: Option<u64>,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        Box::pin(async move {
+            let db = self.db.lock().await;
+            crate::registry::update_command_outcome(
+                &db,
+                command_id,
+                status,
+                error,
+                error_code,
+                error_stage,
+                error_kind,
+                dispatch_generation,
+                sent_at,
+                dispatch_config_revision,
+                dispatch_boundary_sequence,
+            )
+        })
+    }
+
+    fn confirm_from_fresh_state<'a>(
+        &'a self,
+        command_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        Box::pin(async move {
+            let db = self.db.lock().await;
+            crate::registry::confirm_command_from_fresh_state(&db, &self.core_id, command_id)
         })
     }
 
@@ -132,66 +153,90 @@ async fn select_dispatch_binding(
     endpoint: &str,
     capability_id: &str,
 ) -> Result<Result<DispatchBinding, CommandError>, String> {
-    let db = state.db.lock().await;
-    let bindings = crate::registry::load_device_bindings(&db, device_id)?;
-    let mut had_mapping = false;
-    for (adapter, native_id, _endpoint, _priority) in bindings {
-        let Some(mapping) =
-            crate::registry::mapping_for(&db, device_id, endpoint, capability_id, &adapter)?
-        else {
-            continue;
-        };
-        had_mapping = true;
-        let ready = match adapter.as_str() {
-            crate::registry::ADAPTER_TUYA_LOCAL => {
-                db.query_row(
-                    "SELECT COUNT(*) FROM tuya_local_devices WHERE device_id=?1",
-                    [&native_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-                    > 0
+    let candidates = {
+        let db = state.db.lock().await;
+        if let Err(message) = crate::registry::ensure_device_isolation(&db, device_id) {
+            return Ok(Err(CommandError::Conflict(message)));
+        }
+        let bindings = crate::registry::load_device_bindings(&db, device_id)?;
+        if bindings.iter().any(|binding| {
+            matches!(
+                binding.0.as_str(),
+                crate::registry::ADAPTER_TUYA_LOCAL | crate::registry::ADAPTER_TUYA_CLOUD
+            )
+        }) {
+            let Some((adapter, native_id, _endpoint, _priority)) = bindings.into_iter().next()
+            else {
+                return Ok(Err(CommandError::Unprocessable(
+                    "Device has no adapter binding".into(),
+                )));
+            };
+            let Some(mapping) =
+                crate::registry::mapping_for(&db, device_id, endpoint, capability_id, &adapter)?
+            else {
+                return Ok(Err(CommandError::Unprocessable(
+                    "Capability is not supported by this device".into(),
+                )));
+            };
+            let cloud_ready = adapter == crate::registry::ADAPTER_TUYA_LOCAL
+                || db
+                    .query_row(
+                        "SELECT COUNT(*) FROM tuya_cloud_config WHERE id='default' AND client_id!='' AND enabled!=0",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap_or(0)
+                    > 0;
+            vec![(adapter, native_id, mapping, cloud_ready)]
+        } else {
+            let mut list = Vec::new();
+            for (adapter, native_id, _endpoint, _priority) in bindings {
+                if let Some(mapping) =
+                    crate::registry::mapping_for(&db, device_id, endpoint, capability_id, &adapter)?
+                {
+                    let ready = match adapter.as_str() {
+                        crate::registry::ADAPTER_ZIGBEE => db
+                            .query_row(
+                                "SELECT COUNT(*) FROM zigbee_config WHERE id='default' AND broker_url!=''",
+                                [],
+                                |row| row.get::<_, i64>(0),
+                            )
+                            .unwrap_or(0)
+                            > 0,
+                        crate::registry::ADAPTER_GENERIC_MQTT => db
+                            .query_row(
+                                "SELECT COUNT(*) FROM mqtt_config WHERE id='default' AND broker_url!=''",
+                                [],
+                                |row| row.get::<_, i64>(0),
+                            )
+                            .unwrap_or(0)
+                            > 0,
+                        _ => false,
+                    };
+                    list.push((adapter, native_id, mapping, ready));
+                }
             }
-            crate::registry::ADAPTER_TUYA_CLOUD => {
-                db.query_row(
-                    "SELECT COUNT(*) FROM tuya_cloud_config WHERE id='default' AND client_id!=''",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-                    > 0
+            list
+        }
+    };
+    if candidates.is_empty() {
+        return Ok(Err(CommandError::Unprocessable(
+            "Capability is not supported by this device".into(),
+        )));
+    }
+    for (adapter, native_id, mapping, configured) in candidates {
+        let ready = if adapter == crate::registry::ADAPTER_TUYA_LOCAL {
+            let handle = state.tuya_sessions.lock().await.get(&native_id).cloned();
+            match handle {
+                Some(handle) => {
+                    let status = handle.status();
+                    status.state == crate::tuya_session::SessionState::Ready
+                        && status.last_inbound_at.is_some()
+                }
+                None => false,
             }
-            crate::registry::ADAPTER_ZIGBEE => {
-                db.query_row(
-                    "SELECT COUNT(*) FROM zigbee_config WHERE id='default' AND broker_url!=''",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-                    > 0
-            }
-            crate::registry::ADAPTER_GENERIC_MQTT => {
-                db.query_row(
-                    "SELECT COUNT(*) FROM mqtt_config WHERE id='default' AND broker_url!=''",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .unwrap_or(0)
-                    > 0
-            }
-            _ => false,
+        } else {
+            configured
         };
         if ready {
             return Ok(Ok(DispatchBinding {
@@ -200,16 +245,18 @@ async fn select_dispatch_binding(
                 mapping,
             }));
         }
+        if matches!(
+            adapter.as_str(),
+            crate::registry::ADAPTER_TUYA_LOCAL | crate::registry::ADAPTER_TUYA_CLOUD
+        ) {
+            return Ok(Err(CommandError::Unavailable(
+                "Device adapter is not configured or unavailable".into(),
+            )));
+        }
     }
-    if had_mapping {
-        Ok(Err(CommandError::Unavailable(
-            "Device adapter is not configured or unavailable".into(),
-        )))
-    } else {
-        Ok(Err(CommandError::Unprocessable(
-            "Capability is not supported by this device".into(),
-        )))
-    }
+    Ok(Err(CommandError::Unavailable(
+        "Device adapter is not configured or unavailable".into(),
+    )))
 }
 
 use rusqlite::OptionalExtension;
@@ -235,59 +282,311 @@ impl CommandDispatcher for AppState {
         device_id: &'a str,
         capability: &'a Capability,
         value: &'a Value,
-    ) -> BoxFuture<'a, Result<(), String>> {
+        expires_at: &'a str,
+    ) -> BoxFuture<'a, Result<DispatchReceipt, DispatchFailure>> {
         Box::pin(async move {
             let device_value =
-                crate::registry::convert_to_device(capability, value, &binding.mapping)?;
+                crate::registry::convert_to_device(capability, value, &binding.mapping).map_err(
+                    |error| DispatchFailure::not_sent("TUYA_INVALID_VALUE", "convert", error),
+                )?;
+            let is_ir_action = binding.mapping.get("irCodeId").is_some();
+            if is_ir_action && !action_value_is_press(value) {
+                return Err(DispatchFailure::not_sent(
+                    "TUYA_IR_UNSUPPORTED_ACTION",
+                    "validate_action",
+                    "IR action capability only accepts the exact value \"press\"",
+                ));
+            }
+            if !expires_at.trim().is_empty() {
+                let _ = dispatch_deadline(expires_at)?;
+            }
+            // Re-validate ownership/enabled and arbiter availability immediately
+            // before any network write; a queued command must not transmit after
+            // the device was disabled, removed, or an IR study took ownership.
+            let _operation = {
+                if binding.adapter == crate::registry::ADAPTER_TUYA_LOCAL {
+                    let db = self.db.lock().await;
+                    crate::registry::ensure_device_isolation(&db, device_id).map_err(
+                        |message| {
+                            DispatchFailure::not_sent("TUYA_BINDING_CONFLICT", "isolation", message)
+                        },
+                    )?;
+                    if !crate::registry::device_exists(&db, device_id).unwrap_or(false) {
+                        return Err(DispatchFailure::not_sent(
+                            "TUYA_DEVICE_REMOVED",
+                            "validate_device",
+                            "Device was removed before dispatch",
+                        ));
+                    }
+                    let enabled: Option<i64> = db
+                        .query_row(
+                            "SELECT enabled FROM tuya_local_devices WHERE device_id=?1",
+                            [&binding.native_id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    if enabled != Some(1) {
+                        return Err(DispatchFailure::not_sent(
+                            "TUYA_LOCAL_DEVICE_DISABLED",
+                            "validate_device",
+                            "Tuya Local device is disabled or no longer enrolled",
+                        ));
+                    }
+                    if crate::registry::has_pending_ir_cleanup(&db, device_id).unwrap_or(false) {
+                        return Err(DispatchFailure::not_sent(
+                            "TUYA_IR_CLEANUP_REQUIRED",
+                            "validate_cleanup",
+                            "IR cleanup remediation is pending for this device",
+                        ));
+                    }
+                }
+                self.device_arbiter
+                    .try_acquire(
+                        device_id,
+                        crate::runtime::operations::OperationKind::Command,
+                        None,
+                    )
+                    .map_err(|busy| {
+                        DispatchFailure::not_sent(
+                            busy.code(),
+                            "arbiter",
+                            if busy == crate::runtime::operations::ArbiterBusy::IrLearn {
+                                "IR learning currently owns this device"
+                            } else {
+                                "Another device operation is in progress"
+                            },
+                        )
+                    })?
+            };
             match binding.adapter.as_str() {
                 crate::registry::ADAPTER_TUYA_LOCAL => {
-                    let Some((encrypted_key, ip, version_text)) =
-                        adapters::read_tuya_local_config(self, &binding.native_id).await?
-                    else {
-                        return Err("Tuya Local device is not configured".into());
-                    };
-                    let key_text = self
-                        .secrets
-                        .decrypt(&encrypted_key)
-                        .map_err(|_| "Tuya Local key cannot be decrypted".to_owned())?;
-                    let local_key = crate::tuya_local::decode_local_key(&key_text)
-                        .ok_or_else(|| "Tuya Local key is invalid".to_owned())?;
-                    let version = crate::tuya_local::parse_version(&version_text)
-                        .map_err(|_| "Tuya Local protocol version is invalid".to_owned())?;
-                    let dp = binding
-                        .mapping
-                        .get("dp")
-                        .and_then(Value::as_u64)
-                        .filter(|dp| *dp >= 1 && *dp <= u32::MAX as u64)
-                        .ok_or_else(|| "Tuya Local capability mapping has no valid dp".to_owned())?
-                        as u32;
-                    crate::tuya_local::set_dps(
-                        &ip,
-                        local_key,
-                        version,
-                        &binding.native_id,
-                        dp,
-                        device_value,
-                    )
-                    .await
-                    .map_err(|_| "Tuya Local command failed".to_owned())
+                    let handle = self
+                        .tuya_sessions
+                        .lock()
+                        .await
+                        .get(&binding.native_id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            DispatchFailure::not_sent(
+                                "TUYA_LAN_UNREACHABLE",
+                                "session",
+                                "Tuya Local session is not running",
+                            )
+                        })?;
+                    if handle.status().state != crate::tuya_session::SessionState::Ready {
+                        return Err(DispatchFailure::not_sent(
+                            "TUYA_LAN_UNREACHABLE",
+                            "session",
+                            "Tuya Local session is not ready",
+                        ));
+                    }
+                    if is_ir_action {
+                        let record = {
+                            let db = self.db.lock().await;
+                            crate::registry::resolve_ir_action(&db, device_id, &binding.mapping)
+                                .map_err(|error| {
+                                    DispatchFailure::not_sent(
+                                        "TUYA_IR_NOT_FOUND",
+                                        "resolve_ir",
+                                        error,
+                                    )
+                                })?
+                        };
+                        if record.view.encoding_format
+                            != crate::tuya_ir::IR_ENCODING_WIFI_SYSTEM_BASE64
+                            || record.view.profile != crate::tuya_ir::IR_PROFILE_WIFI_SYSTEM
+                        {
+                            return Err(DispatchFailure::not_sent(
+                                "TUYA_IR_UNSUPPORTED_PROFILE",
+                                "validate_profile",
+                                "Unsupported IR code profile",
+                            ));
+                        }
+                        let payload = crate::tuya_ir::playback_payload(
+                            &record.raw_code,
+                            record.view.head.as_deref(),
+                            1,
+                        )
+                        .map_err(local_failure)?;
+                        let generation = handle.status().generation;
+                        let deadline = dispatch_deadline(expires_at)?;
+                        let receipt = handle
+                            .set_dp_fenced(
+                                crate::tuya_ir::DP_IR_CONTROL,
+                                Value::String(payload),
+                                crate::tuya_session::SetDpOptions {
+                                    expected_generation: Some(generation),
+                                    deadline: Some(deadline),
+                                    cancel: None,
+                                },
+                            )
+                            .await
+                            .map_err(local_failure)?;
+                        Ok(DispatchReceipt {
+                            generation: Some(receipt.generation),
+                            sent_at: Some(receipt.sent_at),
+                            boundary_sequence: Some(receipt.boundary_sequence),
+                            config_revision: None,
+                        })
+                    } else {
+                        let dp = binding
+                            .mapping
+                            .get("dp")
+                            .and_then(Value::as_u64)
+                            .filter(|dp| *dp >= 1 && *dp <= u32::MAX as u64)
+                            .ok_or_else(|| {
+                                DispatchFailure::not_sent(
+                                    "TUYA_INVALID_MAPPING",
+                                    "validate_mapping",
+                                    "Tuya Local capability mapping has no valid dp",
+                                )
+                            })? as u32;
+                        let generation = handle.status().generation;
+                        let deadline = dispatch_deadline(expires_at)?;
+                        let receipt = handle
+                            .set_dp_fenced(
+                                dp,
+                                device_value,
+                                crate::tuya_session::SetDpOptions {
+                                    expected_generation: Some(generation),
+                                    deadline: Some(deadline),
+                                    cancel: None,
+                                },
+                            )
+                            .await
+                            .map_err(local_failure)?;
+                        Ok(DispatchReceipt {
+                            generation: Some(receipt.generation),
+                            sent_at: Some(receipt.sent_at),
+                            boundary_sequence: Some(receipt.boundary_sequence),
+                            config_revision: None,
+                        })
+                    }
                 }
                 crate::registry::ADAPTER_TUYA_CLOUD => {
+                    let config_guard = lock_cloud_config(self).await;
                     let code = binding
                         .mapping
                         .get("code")
                         .and_then(Value::as_str)
-                        .filter(|code| !code.is_empty())
-                        .ok_or_else(|| "Tuya Cloud capability mapping has no code".to_owned())?;
-                    let (client, _, _) = adapters::tuya_cloud_client(self).await?;
+                        .filter(|code| !code.is_empty() && code.len() <= 128)
+                        .ok_or_else(|| {
+                            DispatchFailure::not_sent(
+                                "TUYA_INVALID_MAPPING",
+                                "validate_mapping",
+                                "Tuya Cloud capability mapping has no valid code",
+                            )
+                        })?;
+                    let revision = {
+                        let db = self.db.lock().await;
+                        let ready = db
+                            .query_row(
+                                "SELECT COUNT(*) FROM tuya_cloud_config WHERE id='default' AND client_id!='' AND enabled!=0",
+                                [],
+                                |row| row.get::<_, i64>(0),
+                            )
+                            .unwrap_or(0)
+                            > 0;
+                        if !ready {
+                            return Err(DispatchFailure::not_sent(
+                                "TUYA_CLOUD_UNAVAILABLE",
+                                "validate_cloud",
+                                "Tuya Cloud is not configured or disabled",
+                            ));
+                        }
+                        let revision = crate::registry::cloud_config_revision(&db).ok().flatten();
+                        let synced: i64 = db
+                            .query_row(
+                                "SELECT COUNT(*) FROM tuya_cloud_devices WHERE id=?1 AND account_revision=COALESCE(?2,0)",
+                                rusqlite::params![&binding.native_id, revision],
+                                |row| row.get(0),
+                            )
+                            .unwrap_or(0);
+                        if synced == 0 {
+                            return Err(DispatchFailure::not_sent(
+                                "TUYA_CLOUD_INVENTORY_STALE",
+                                "validate_inventory",
+                                "Cloud inventory has not been synchronized for the active account configuration",
+                            ));
+                        }
+                        revision
+                    };
+                    let handle = self.cloud_policy.client(self).await.map_err(|message| {
+                        DispatchFailure::not_sent("TUYA_CLOUD_UNAVAILABLE", "config", message)
+                    })?;
+                    if Some(handle.revision) != revision {
+                        return Err(DispatchFailure::not_sent(
+                            "TUYA_CLOUD_CONFIG_CHANGED",
+                            "validate_cloud",
+                            "Tuya Cloud configuration changed before dispatch",
+                        ));
+                    }
+                    let client = std::sync::Arc::clone(&handle.client);
                     let commands = vec![crate::tuya_cloud::TuyaCloudCommand {
                         code: code.to_owned(),
                         value: device_value,
                     }];
-                    client
-                        .send_commands(&binding.native_id, &commands)
-                        .await
-                        .map_err(|_| "Tuya Cloud command failed".to_owned())
+                    // Recheck config revision immediately before admission/send.
+                    {
+                        let db = self.db.lock().await;
+                        if crate::registry::cloud_config_revision(&db).ok().flatten() != revision {
+                            return Err(DispatchFailure::not_sent(
+                                "TUYA_CLOUD_CONFIG_CHANGED",
+                                "validate_cloud",
+                                "Tuya Cloud configuration changed before dispatch",
+                            ));
+                        }
+                    }
+                    drop(config_guard);
+                    let deadline = dispatch_deadline(expires_at)?;
+                    let result = match tokio::time::timeout_at(
+                        deadline,
+                        client.send_commands(&binding.native_id, &commands),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => Err(crate::tuya_cloud::TuyaCloudError::Transport),
+                    };
+                    {
+                        let db = self.db.lock().await;
+                        if crate::registry::cloud_config_revision(&db).ok().flatten() == revision {
+                            match &result {
+                                Ok(()) => {
+                                    let _ = crate::registry::update_cloud_command_result(
+                                        &db, "accepted", None,
+                                    );
+                                }
+                                Err(error) => {
+                                    let status = if error.write_may_be_sent() {
+                                        "unknown"
+                                    } else {
+                                        "rejected"
+                                    };
+                                    let _ = crate::registry::update_cloud_command_result(
+                                        &db,
+                                        status,
+                                        Some(error.code()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Err(error) = &result {
+                        self.cloud_policy
+                            .note_tuya_error(self, &handle, error)
+                            .await;
+                    }
+                    let _ = crate::runtime::tuya_cloud_policy::flush_usage(self).await;
+                    result.map_err(cloud_failure)?;
+                    Ok(DispatchReceipt {
+                        generation: None,
+                        sent_at: None,
+                        boundary_sequence: None,
+                        config_revision: revision,
+                    })
                 }
                 crate::registry::ADAPTER_ZIGBEE => {
                     let property = binding
@@ -295,8 +594,16 @@ impl CommandDispatcher for AppState {
                         .get("property")
                         .and_then(Value::as_str)
                         .filter(|property| !property.is_empty())
-                        .ok_or_else(|| "Zigbee capability mapping has no property".to_owned())?;
-                    let base = adapters::zigbee_base_topic(self).await?;
+                        .ok_or_else(|| {
+                            DispatchFailure::not_sent(
+                                "TUYA_INVALID_MAPPING",
+                                "validate_mapping",
+                                "Zigbee capability mapping has no property",
+                            )
+                        })?;
+                    let base = adapters::zigbee_base_topic(self).await.map_err(|message| {
+                        DispatchFailure::not_sent("ZIGBEE_UNAVAILABLE", "config", message)
+                    })?;
                     let friendly: Option<String> = {
                         let db = self.db.lock().await;
                         db.query_row(
@@ -305,7 +612,8 @@ impl CommandDispatcher for AppState {
                             |row| row.get(0),
                         )
                         .optional()
-                        .map_err(|_| "Could not read Zigbee device".to_owned())?
+                        .ok()
+                        .flatten()
                     };
                     let friendly = friendly.unwrap_or_else(|| binding.native_id.clone());
                     if friendly.is_empty()
@@ -313,25 +621,47 @@ impl CommandDispatcher for AppState {
                         || friendly.contains("..")
                         || matches!(friendly.as_str(), "bridge" | "request" | "response")
                     {
-                        return Err("Zigbee device topic is invalid".into());
+                        return Err(DispatchFailure::not_sent(
+                            "ZIGBEE_INVALID_TOPIC",
+                            "validate_topic",
+                            "Zigbee device topic is invalid",
+                        ));
                     }
                     let mut payload = Map::new();
                     payload.insert(property.to_owned(), device_value);
-                    adapters::publish_configured_mqtt(
+                    let deadline = dispatch_deadline(expires_at)?;
+                    adapters::publish_configured_mqtt_until(
                         self,
                         true,
                         &format!("{base}/{friendly}/set"),
                         Value::Object(payload),
+                        Some(deadline),
                     )
                     .await
+                    .map_err(|error| publish_failure(&error))?;
+                    Ok(DispatchReceipt {
+                        generation: None,
+                        sent_at: None,
+                        boundary_sequence: None,
+                        config_revision: None,
+                    })
                 }
                 crate::registry::ADAPTER_GENERIC_MQTT => {
                     let topic = binding
                         .mapping
                         .get("commandTopic")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| "Generic MQTT capability has no command topic".to_owned())?;
-                    crate::registry::validate_device_topic(topic)?;
+                        .ok_or_else(|| {
+                            DispatchFailure::not_sent(
+                                "TUYA_INVALID_MAPPING",
+                                "validate_mapping",
+                                "Generic MQTT capability has no command topic",
+                            )
+                        })?;
+                    crate::registry::validate_device_topic(topic).map_err(|error| {
+                        DispatchFailure::not_sent("MQTT_INVALID_TOPIC", "validate_topic", error)
+                    })?;
+                    let deadline = dispatch_deadline(expires_at)?;
                     let payload_text = if let Some(template) = binding
                         .mapping
                         .get("payloadTemplate")
@@ -347,63 +677,61 @@ impl CommandDispatcher for AppState {
                         object.insert(capability.id.clone(), device_value);
                         Value::Object(object).to_string()
                     };
-                    let _ = device_id;
-                    adapters::publish_configured_mqtt(
+                    adapters::publish_configured_mqtt_until(
                         self,
                         false,
                         topic,
                         Value::String(payload_text),
+                        Some(deadline),
                     )
                     .await
+                    .map_err(|error| publish_failure(&error))?;
+                    Ok(DispatchReceipt {
+                        generation: None,
+                        sent_at: None,
+                        boundary_sequence: None,
+                        config_revision: None,
+                    })
                 }
-                _ => Err("Unsupported adapter".into()),
+                _ => Err(DispatchFailure::not_sent(
+                    "TUYA_UNSUPPORTED_ADAPTER",
+                    "validate_adapter",
+                    "Unsupported adapter",
+                )),
             }
         })
     }
 
     fn confirm<'a>(
         &'a self,
+        command_id: &'a str,
         device_id: &'a str,
         binding: &'a DispatchBinding,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if binding.adapter != crate::registry::ADAPTER_TUYA_LOCAL {
-                return;
-            }
-            let Some(_dp) = binding.mapping.get("dp").and_then(Value::as_u64) else {
-                return;
-            };
-            let Ok(Some((encrypted_key, ip, version_text))) =
-                adapters::read_tuya_local_config(self, &binding.native_id).await
-            else {
-                return;
-            };
-            let Ok(key_text) = self.secrets.decrypt(&encrypted_key) else {
-                return;
-            };
-            let Some(local_key) = crate::tuya_local::decode_local_key(&key_text) else {
-                return;
-            };
-            let Ok(version) = crate::tuya_local::parse_version(&version_text) else {
-                return;
-            };
-            let Ok(dps) = crate::tuya_local::query_dps(&ip, local_key, version).await else {
-                return;
-            };
-            let observed_at = now_iso();
-            {
-                let db = self.db.lock().await;
-                let _ = db.execute(
-                    "UPDATE tuya_local_devices SET dps_json=?2,online=1,updated_at=?3 WHERE device_id=?1",
-                    rusqlite::params![&binding.native_id, dps.to_string(), observed_at],
-                );
-                if let Ok(outcome) =
-                    crate::registry::refresh_legacy_state(&db, &self.core_id, device_id)
-                {
-                    for updated in outcome.events {
-                        let _ = self.events.send(updated);
-                    }
+            if binding.adapter == crate::registry::ADAPTER_TUYA_LOCAL {
+                let handle = self
+                    .tuya_sessions
+                    .lock()
+                    .await
+                    .get(&binding.native_id)
+                    .cloned();
+                let Some(handle) = handle else {
+                    return;
+                };
+                if handle.status().state != crate::tuya_session::SessionState::Ready {
+                    return;
                 }
+                // Confirmation uses the actor's QueryResponse event through the
+                // single session bridge writer; do not write a second time.
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(4), handle.query_dps())
+                    .await;
+                let _ = (device_id, binding);
+            } else if binding.adapter == crate::registry::ADAPTER_TUYA_CLOUD {
+                // Manual-only Cloud policy (#18): command dispatch never issues a
+                // hidden post-command status fetch. Only an explicit manual
+                // device refresh can provide fresh Cloud observation evidence.
+                let _ = (command_id, device_id, binding);
             }
         })
     }

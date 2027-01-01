@@ -8,41 +8,139 @@
   --color-canvas: var(--rk-canvas);
   --color-surface: var(--rk-surface);
   --color-surface-subtle: var(--rk-surface-subtle);
+  --color-border: var(--rk-border);
+  --color-border-strong: var(--rk-border-strong);
   --color-ink: var(--rk-ink);
   --color-ink-muted: var(--rk-ink-muted);
   --color-ink-subtle: var(--rk-ink-subtle);
-  --color-accent: #559129;
-  --color-accent-deep: #43761E;
-  --color-lime: #A3E635;
-  --color-warm: #D9482B;
-  --color-sun: #EAB308;
-  --color-coral: #E04B3A;
+  --color-primary: var(--rk-primary);
+  --color-primary-hover: var(--rk-primary-hover);
+  --color-on-primary: var(--rk-on-primary);
+  --color-secondary: var(--rk-secondary);
+  --color-secondary-hover: var(--rk-secondary-hover);
+  --color-accent: var(--rk-accent);
+  --color-selected: var(--rk-selected);
+  --color-selected-border: var(--rk-selected-border);
+  --color-focus: var(--rk-focus);
+  --color-disabled: var(--rk-disabled);
+  --color-disabled-ink: var(--rk-disabled-ink);
+  --color-success: var(--rk-success);
+  --color-success-bg: var(--rk-success-bg);
+  --color-success-border: var(--rk-success-border);
+  --color-warning: var(--rk-warning);
+  --color-warning-bg: var(--rk-warning-bg);
+  --color-warning-border: var(--rk-warning-border);
+  --color-error: var(--rk-error);
+  --color-error-bg: var(--rk-error-bg);
+  --color-error-border: var(--rk-error-border);
+  --color-error-solid: var(--rk-error-solid);
+  --color-on-error: var(--rk-on-error);
+  --color-info: var(--rk-info);
+  --color-info-bg: var(--rk-info-bg);
+  --color-info-border: var(--rk-info-border);
+  --color-overlay: var(--rk-overlay);
+  --color-bar-muted: var(--rk-bar-muted);
+
+  --shadow-popover: var(--rk-shadow-popover);
+  --shadow-modal: var(--rk-shadow-modal);
+  --shadow-toast: var(--rk-shadow-toast);
+  --shadow-primary: var(--rk-shadow-primary);
+  --shadow-selected: var(--rk-shadow-selected);
+  --shadow-dock: var(--rk-shadow-dock);
 }
 
 :root {
+  color-scheme: light;
   --rk-canvas: #eff4f0;
   --rk-surface: #ffffff;
   --rk-surface-subtle: #f4f7f4;
   --rk-border: #e3eae4;
+  --rk-border-strong: #74897a;
   --rk-ink: #142217;
-  --rk-ink-muted: #6c796f;
-  --rk-ink-subtle: #9aa79d;
+  --rk-ink-muted: #5c6a60;
+  --rk-ink-subtle: #627166;
+  --rk-primary: #a3e635;
+  --rk-primary-hover: #94d82d;
+  --rk-on-primary: #14260d;
+  --rk-secondary: #eff4f0;
+  --rk-secondary-hover: #e1eae2;
+  --rk-accent: #43761e;
+  --rk-selected: #dcebd6;
+  --rk-selected-border: #5a8a4c;
+  --rk-focus: #43761e;
+  --rk-disabled: #f4f4f4;
+  --rk-disabled-ink: #627166;
+  --rk-success: #2f6616;
+  --rk-success-bg: #eef7e9;
+  --rk-success-border: #5c8c4d;
+  --rk-warning: #8a4b00;
+  --rk-warning-bg: #fff6e8;
+  --rk-warning-border: #a97a2f;
+  --rk-error: #b42318;
+  --rk-error-bg: #fff8f7;
+  --rk-error-border: #c36b64;
+  --rk-error-solid: #b42318;
+  --rk-on-error: #ffffff;
+  --rk-info: #1d4ed8;
+  --rk-info-bg: #eff6ff;
+  --rk-info-border: #5478b3;
+  --rk-overlay: rgba(8, 16, 10, 0.42);
   --rk-bar-muted: #dde3de;
   --rk-shadow: 0 2px 14px rgba(16, 28, 18, 0.04), 0 1px 2px rgba(16, 28, 18, 0.02);
   --rk-shadow-hover: 0 10px 26px rgba(16, 28, 18, 0.07), 0 1px 3px rgba(16, 28, 18, 0.03);
+  --rk-shadow-popover: 0 14px 36px rgba(16, 28, 18, 0.16), 0 1px 2px rgba(16, 28, 18, 0.04);
+  --rk-shadow-modal: 0 24px 64px rgba(16, 28, 18, 0.28);
+  --rk-shadow-toast: 0 12px 32px rgba(16, 28, 18, 0.14);
+  --rk-shadow-primary: 0 4px 14px rgba(132, 204, 22, 0.28);
+  --rk-shadow-selected: 0 6px 14px rgba(85, 145, 41, 0.22);
+  --rk-shadow-dock: 0 -6px 24px rgba(16, 28, 18, 0.06);
 }
 
 .dark {
+  color-scheme: dark;
   --rk-canvas: #0e1310;
   --rk-surface: #161e1a;
   --rk-surface-subtle: #1e2822;
   --rk-border: #2a362f;
+  --rk-border-strong: #6b8173;
   --rk-ink: #eef4ef;
   --rk-ink-muted: #98a69b;
-  --rk-ink-subtle: #66756a;
+  --rk-ink-subtle: #8a9a8e;
+  --rk-primary: #a3e635;
+  --rk-primary-hover: #94d82d;
+  --rk-on-primary: #14260d;
+  --rk-secondary: #232f28;
+  --rk-secondary-hover: #2c3831;
+  --rk-accent: #8ce63c;
+  --rk-selected: #22362a;
+  --rk-selected-border: #6da070;
+  --rk-focus: #8ce63c;
+  --rk-disabled: #202722;
+  --rk-disabled-ink: #8a9a8e;
+  --rk-success: #a3e635;
+  --rk-success-bg: #1e3317;
+  --rk-success-border: #5b8f52;
+  --rk-warning: #fcd34d;
+  --rk-warning-bg: #261e12;
+  --rk-warning-border: #8a6c35;
+  --rk-error: #fca5a5;
+  --rk-error-bg: #291716;
+  --rk-error-border: #a85a52;
+  --rk-error-solid: #b42318;
+  --rk-on-error: #ffffff;
+  --rk-info: #93c5fd;
+  --rk-info-bg: #162233;
+  --rk-info-border: #5b7fae;
+  --rk-overlay: rgba(0, 0, 0, 0.62);
   --rk-bar-muted: #2c3831;
   --rk-shadow: 0 2px 14px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.05);
   --rk-shadow-hover: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --rk-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --rk-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --rk-shadow-toast: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --rk-shadow-primary: 0 4px 16px rgba(163, 230, 53, 0.22);
+  --rk-shadow-selected: 0 6px 14px rgba(0, 0, 0, 0.35);
+  --rk-shadow-dock: 0 -6px 24px rgba(0, 0, 0, 0.35);
 }
 
 @layer base {
@@ -57,6 +155,11 @@
     transition: background-color 180ms ease, color 180ms ease;
   }
 
+  ::selection {
+    background-color: color-mix(in srgb, var(--rk-primary) 45%, transparent);
+    color: var(--rk-ink);
+  }
+
   button,
   [role="button"] {
     cursor: pointer;
@@ -65,9 +168,25 @@
   button:focus-visible,
   input:focus-visible,
   select:focus-visible,
-  textarea:focus-visible {
-    outline: 2px solid #559129;
+  textarea:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--rk-focus);
     outline-offset: 2px;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--rk-ink-subtle);
+    opacity: 1;
+  }
+
+  select option {
+    background-color: var(--rk-surface);
+    color: var(--rk-ink);
   }
 }
 
@@ -90,6 +209,80 @@
   box-shadow: var(--rk-shadow-hover);
 }
 
+.rk-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: color-mix(in srgb, var(--rk-ink) 8%, var(--rk-surface-subtle));
+}
+
+.rk-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--rk-surface) 65%, transparent),
+    transparent
+  );
+  animation: rkSkeletonShimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes rkSkeletonShimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* Customizable dashboard grid (react-grid-layout) */
+.dashboard-grid {
+  width: 100%;
+  min-width: 0;
+}
+
+.dashboard-grid .react-grid-item {
+  border-radius: 24px;
+}
+
+.dashboard-grid .react-grid-item.react-grid-placeholder {
+  background: var(--rk-primary);
+  opacity: 0.18;
+  border-radius: 24px;
+}
+
+.dashboard-grid--editing .react-grid-item {
+  user-select: none;
+}
+
+.dashboard-grid--editing .react-grid-item > .react-resizable-handle {
+  width: 28px;
+  height: 28px;
+  opacity: 1;
+  z-index: 25;
+  background-image: none;
+  border-radius: 0 0 24px 0;
+}
+
+.dashboard-grid--editing .react-grid-item > .react-resizable-handle::after {
+  right: 8px;
+  bottom: 8px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--rk-accent);
+  border-bottom: 2px solid var(--rk-accent);
+}
+
+.dashboard-grid--editing .react-grid-item > .react-resizable-handle:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -4px;
+}
+
+.dashboard-drag-handle {
+  user-select: none;
+  touch-action: none;
+}
+
 .rk-pill-shadow {
   box-shadow: var(--rk-shadow);
 }
@@ -110,9 +303,9 @@ input[type="range"].rk-slider::-webkit-slider-thumb {
   width: 18px;
   height: 18px;
   border-radius: 999px;
-  background: #559129;
+  background: var(--rk-accent);
   border: 3px solid var(--rk-surface);
-  box-shadow: 0 2px 6px rgba(16, 28, 18, 0.25);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--rk-ink) 25%, transparent);
   cursor: pointer;
   transition: transform 120ms ease;
 }
@@ -185,5 +378,10 @@ input[type="range"].rk-slider::-webkit-slider-thumb:hover {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .rk-skeleton::after {
+    animation: none;
+    opacity: 0;
   }
 }

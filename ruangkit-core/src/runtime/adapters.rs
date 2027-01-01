@@ -3,12 +3,11 @@
 //! live outside the HTTP delivery layer.
 
 use crate::AppState;
-use rusqlite::OptionalExtension;
 use secrecy::SecretString;
 use serde_json::{json, Value};
 
 fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::time_util::now_iso()
 }
 
 pub(crate) async fn resync_registry_and_emit(state: &AppState) {
@@ -28,33 +27,86 @@ pub(crate) async fn resync_registry_and_emit(state: &AppState) {
     }
 }
 
+#[cfg(test)]
+static TEST_CLOUD_BASE: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn set_test_cloud_base(base_url: Option<String>) {
+    let slot = TEST_CLOUD_BASE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = base_url;
+    }
+}
+
+#[cfg(test)]
+fn test_cloud_base() -> Option<String> {
+    TEST_CLOUD_BASE
+        .get()
+        .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
+}
+
+pub(crate) fn build_cloud_client(
+    region: &str,
+    client_id: String,
+    secret: SecretString,
+    hooks: std::sync::Arc<crate::tuya_cloud::CloudRequestHooks>,
+) -> Result<std::sync::Arc<crate::tuya_cloud::TuyaCloudClient>, String> {
+    #[cfg(test)]
+    let loopback = test_cloud_base();
+    #[cfg(not(test))]
+    let loopback: Option<String> = None;
+    let client = match loopback {
+        Some(base_url) => {
+            crate::tuya_cloud::TuyaCloudClient::with_loopback_base_url(client_id, secret, base_url)
+        }
+        None => crate::tuya_cloud::TuyaCloudClient::new(region, client_id, secret),
+    }
+    .map_err(|_| "Tuya Cloud region or credentials are invalid".to_owned())?
+    .with_hooks(hooks);
+    Ok(std::sync::Arc::new(client))
+}
+
 pub(crate) async fn tuya_cloud_client(
     state: &AppState,
-) -> Result<(crate::tuya_cloud::TuyaCloudClient, String, String), String> {
-    let row = {
-        let db = state.db.lock().await;
-        db.query_row(
-            "SELECT region,client_id,client_secret,uid FROM tuya_cloud_config WHERE id='default'",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .map_err(|_| "Tuya Cloud credentials are not configured".to_owned())?
-    };
-    let secret = state
-        .secrets
-        .decrypt(&row.2)
-        .map_err(|_| "Tuya Cloud credential cannot be decrypted".to_owned())?;
-    let client =
-        crate::tuya_cloud::TuyaCloudClient::new(&row.0, row.1, SecretString::new(secret.into()))
-            .map_err(|_| "Tuya Cloud region or credentials are invalid".to_owned())?;
-    Ok((client, row.3, row.0))
+) -> Result<
+    (
+        std::sync::Arc<crate::tuya_cloud::TuyaCloudClient>,
+        String,
+        String,
+    ),
+    String,
+> {
+    let handle = state.cloud_policy.client(state).await?;
+    Ok((handle.client, handle.uid, handle.region))
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PublishFailure {
+    pub code: &'static str,
+    pub stage: &'static str,
+    pub message: String,
+    pub unknown: bool,
+}
+
+impl PublishFailure {
+    fn not_sent(code: &'static str, stage: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            stage,
+            message: message.into(),
+            unknown: false,
+        }
+    }
+
+    fn unknown(code: &'static str, stage: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            stage,
+            message: message.into(),
+            unknown: true,
+        }
+    }
 }
 
 pub(crate) async fn publish_configured_mqtt(
@@ -63,12 +115,33 @@ pub(crate) async fn publish_configured_mqtt(
     topic: &str,
     payload: Value,
 ) -> Result<(), String> {
+    publish_configured_mqtt_until(state, zigbee, topic, payload, None)
+        .await
+        .map_err(|error| error.message)
+}
+
+pub(crate) async fn publish_configured_mqtt_until(
+    state: &AppState,
+    zigbee: bool,
+    topic: &str,
+    payload: Value,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<(), PublishFailure> {
+    let deadline =
+        deadline.unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+    if tokio::time::Instant::now() >= deadline {
+        return Err(PublishFailure::not_sent(
+            "MQTT_DEADLINE_EXPIRED",
+            "connect",
+            "MQTT publish deadline elapsed before admission",
+        ));
+    }
     let table = if zigbee {
         "zigbee_config"
     } else {
         "mqtt_config"
     };
-    let row = {
+    let row = match tokio::time::timeout_at(deadline, async {
         let db = state.db.lock().await;
         db.query_row(
             &format!("SELECT broker_url,username,password FROM {table} WHERE id='default'"),
@@ -81,24 +154,61 @@ pub(crate) async fn publish_configured_mqtt(
                 ))
             },
         )
-        .map_err(|_| "MQTT broker is not configured".to_owned())?
+        .map_err(|_| "MQTT broker is not configured".to_owned())
+    })
+    .await
+    {
+        Err(_) => {
+            return Err(PublishFailure::not_sent(
+                "MQTT_DEADLINE_EXPIRED",
+                "adapter_config",
+                "MQTT publish deadline elapsed while loading adapter configuration",
+            ))
+        }
+        Ok(Err(error)) => {
+            return Err(PublishFailure::not_sent(
+                "MQTT_CONFIG_INVALID",
+                "adapter_config",
+                error,
+            ))
+        }
+        Ok(Ok(row)) => row,
     };
-    let username = state
-        .secrets
-        .decrypt(&row.1)
-        .map_err(|_| "MQTT credentials cannot be decrypted".to_owned())?;
-    let password = state
-        .secrets
-        .decrypt(&row.2)
-        .map_err(|_| "MQTT credentials cannot be decrypted".to_owned())?;
-    let parsed =
-        reqwest::Url::parse(&row.0).map_err(|_| "MQTT broker URL is invalid".to_owned())?;
+    let username = state.secrets.decrypt(&row.1).map_err(|_| {
+        PublishFailure::not_sent(
+            "MQTT_CONFIG_INVALID",
+            "adapter_config",
+            "MQTT credentials cannot be decrypted",
+        )
+    })?;
+    let password = state.secrets.decrypt(&row.2).map_err(|_| {
+        PublishFailure::not_sent(
+            "MQTT_CONFIG_INVALID",
+            "adapter_config",
+            "MQTT credentials cannot be decrypted",
+        )
+    })?;
+    let parsed = reqwest::Url::parse(&row.0).map_err(|_| {
+        PublishFailure::not_sent(
+            "MQTT_CONFIG_INVALID",
+            "adapter_config",
+            "MQTT broker URL is invalid",
+        )
+    })?;
     if !matches!(parsed.scheme(), "mqtt" | "mqtts") {
-        return Err("MQTT broker must use mqtt:// or mqtts://".into());
+        return Err(PublishFailure::not_sent(
+            "MQTT_CONFIG_INVALID",
+            "adapter_config",
+            "MQTT broker must use mqtt:// or mqtts://",
+        ));
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "MQTT broker host is missing".to_owned())?;
+    let host = parsed.host_str().ok_or_else(|| {
+        PublishFailure::not_sent(
+            "MQTT_CONFIG_INVALID",
+            "adapter_config",
+            "MQTT broker host is missing",
+        )
+    })?;
     let settings = crate::mqtt::BrokerSettings {
         host: host.to_owned(),
         port: parsed.port().unwrap_or(if parsed.scheme() == "mqtts" {
@@ -117,32 +227,94 @@ pub(crate) async fn publish_configured_mqtt(
         payload.to_string().into_bytes()
     };
     if payload.len() > 64 * 1024 {
-        return Err("MQTT payload exceeds 64 KiB".into());
+        return Err(PublishFailure::not_sent(
+            "MQTT_CONFIG_INVALID",
+            "adapter_config",
+            "MQTT payload exceeds 64 KiB",
+        ));
     }
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let mut published = false;
-        loop {
-            match event_loop
-                .poll()
-                .await
-                .map_err(|_| "MQTT broker connection failed".to_owned())?
-            {
-                rumqttc::Event::Incoming(rumqttc::Incoming::ConnAck(_)) if !published => {
-                    client
-                        .publish(topic, rumqttc::QoS::AtLeastOnce, false, payload.clone())
-                        .await
-                        .map_err(|_| "MQTT publish failed".to_owned())?;
-                    published = true;
-                }
-                rumqttc::Event::Incoming(rumqttc::Incoming::PubAck(_)) if published => {
-                    return Ok(())
-                }
-                _ => {}
-            }
+    if tokio::time::Instant::now() >= deadline {
+        return Err(PublishFailure::not_sent(
+            "MQTT_DEADLINE_EXPIRED",
+            "connect",
+            "MQTT publish deadline elapsed before connecting",
+        ));
+    }
+    let mut published = false;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(if published {
+                PublishFailure::unknown(
+                    "MQTT_UNKNOWN_OUTCOME",
+                    "publish",
+                    "MQTT publish acknowledgement deadline elapsed after the PUBLISH was enqueued",
+                )
+            } else {
+                PublishFailure::not_sent(
+                    "MQTT_DEADLINE_EXPIRED",
+                    "connect",
+                    "MQTT publish deadline elapsed before PUBLISH was sent",
+                )
+            });
         }
-    })
-    .await
-    .map_err(|_| "MQTT connection timed out".to_owned())?
+        let event = match tokio::time::timeout_at(deadline, event_loop.poll()).await {
+            Err(_) => {
+                return Err(if published {
+                    PublishFailure::unknown(
+                        "MQTT_UNKNOWN_OUTCOME",
+                        "publish",
+                        "MQTT publish acknowledgement deadline elapsed after the PUBLISH was enqueued",
+                    )
+                } else {
+                    PublishFailure::not_sent(
+                        "MQTT_DEADLINE_EXPIRED",
+                        "connect",
+                        "MQTT publish deadline elapsed before PUBLISH was sent",
+                    )
+                })
+            }
+            Ok(Err(_)) => {
+                return Err(if published {
+                    PublishFailure::unknown(
+                        "MQTT_UNKNOWN_OUTCOME",
+                        "publish",
+                        "MQTT connection closed after PUBLISH without acknowledgement",
+                    )
+                } else {
+                    PublishFailure::not_sent(
+                        "MQTT_CONNECTION_FAILED",
+                        "connect",
+                        "MQTT broker connection failed before PUBLISH was sent",
+                    )
+                })
+            }
+            Ok(Ok(event)) => event,
+        };
+        match event {
+            rumqttc::Event::Incoming(rumqttc::Incoming::ConnAck(_)) if !published => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(PublishFailure::not_sent(
+                        "MQTT_DEADLINE_EXPIRED",
+                        "connect",
+                        "MQTT publish deadline elapsed after ConnAck before PUBLISH was sent",
+                    ));
+                }
+                client
+                    .publish(topic, rumqttc::QoS::AtLeastOnce, false, payload.clone())
+                    .await
+                    .map_err(|_| {
+                        PublishFailure::unknown(
+                            "MQTT_UNKNOWN_OUTCOME",
+                            "publish",
+                            "MQTT PUBLISH could not be confirmed as enqueued",
+                        )
+                    })?;
+                published = true;
+            }
+            rumqttc::Event::Incoming(rumqttc::Incoming::PubAck(_)) if published => return Ok(()),
+            _ => {}
+        }
+    }
 }
 
 pub(crate) fn local_mqtt_client(
@@ -181,24 +353,4 @@ pub(crate) fn valid_zigbee_base_topic(topic: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
         })
-}
-
-pub(crate) async fn read_tuya_local_config(
-    state: &AppState,
-    native_id: &str,
-) -> Result<Option<(String, String, String)>, String> {
-    let db = state.db.lock().await;
-    db.query_row(
-        "SELECT local_key,ip,version FROM tuya_local_devices WHERE device_id=?1",
-        [native_id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        },
-    )
-    .optional()
-    .map_err(|_| "Could not load Tuya Local device".to_owned())
 }

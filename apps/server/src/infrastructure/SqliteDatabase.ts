@@ -61,6 +61,13 @@ function secureSqliteStorage(dbPath: string): void {
   }
 }
 
+export const BACKEND_SCHEMA_VERSION = 4;
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return rows.some((row) => row.name === column);
+}
+
 export function openSqliteDatabase(dbPath: string): DatabaseSync {
   prepareSqliteStorage(dbPath);
 
@@ -78,8 +85,17 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
   db.exec('PRAGMA busy_timeout = 5000;');
   secureSqliteStorage(dbPath);
 
-  db.exec('BEGIN IMMEDIATE;');
   try {
+    const versionRow = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+    const currentVersion = Number(versionRow?.user_version ?? 0);
+    if (currentVersion > BACKEND_SCHEMA_VERSION) {
+      throw new Error(
+        `Unsupported newer backend database schema version ${currentVersion} (supported <= ${BACKEND_SCHEMA_VERSION}).`
+      );
+    }
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
     db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -93,6 +109,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      family_id TEXT,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
@@ -175,24 +192,113 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
     );
   `);
 
-  // Safe schema upgrades for existing SQLite files
-  const safeMigrations = [
-    `ALTER TABLE core_nodes ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE cloud_mqtt_config ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE core_logs ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE core_nodes ADD COLUMN core_key TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE core_nodes ADD COLUMN transport_mode TEXT NOT NULL DEFAULT 'http'`,
+  // Safe additive column checks for existing SQLite files; unexpected SQL errors fail closed.
+  const safeMigrations: Array<{ table: string; column: string; sql: string }> = [
+    { table: 'sessions', column: 'family_id', sql: `ALTER TABLE sessions ADD COLUMN family_id TEXT` },
+    { table: 'core_nodes', column: 'owner_id', sql: `ALTER TABLE core_nodes ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''` },
+    { table: 'cloud_mqtt_config', column: 'owner_id', sql: `ALTER TABLE cloud_mqtt_config ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''` },
+    { table: 'core_logs', column: 'owner_id', sql: `ALTER TABLE core_logs ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''` },
+    { table: 'core_nodes', column: 'core_key', sql: `ALTER TABLE core_nodes ADD COLUMN core_key TEXT NOT NULL DEFAULT ''` },
+    { table: 'core_nodes', column: 'transport_mode', sql: `ALTER TABLE core_nodes ADD COLUMN transport_mode TEXT NOT NULL DEFAULT 'http'` },
   ];
-    for (const sql of safeMigrations) {
-      try {
-        db.exec(sql);
-      } catch {
-        // Column already exists
+    for (const migration of safeMigrations) {
+      if (!hasColumn(db, migration.table, migration.column)) {
+        db.exec(migration.sql);
       }
     }
+
+    if (currentVersion < 2) {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS activity_history (
+        id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        timestamp TEXT NOT NULL,
+        device_or_place TEXT NOT NULL,
+        room_name TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_detail TEXT NOT NULL,
+        status_label TEXT NOT NULL,
+        badge_tone TEXT NOT NULL,
+        traceparent TEXT,
+        PRIMARY KEY (user_id, id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_activity_history_user_ts ON activity_history(user_id, timestamp DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS energy_history (
+        id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        watt REAL NOT NULL,
+        kwh_total REAL,
+        PRIMARY KEY (user_id, id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_energy_history_user_ts ON energy_history(user_id, timestamp ASC, id ASC);
+      CREATE INDEX IF NOT EXISTS idx_energy_history_user_dev_ts ON energy_history(user_id, device_id, timestamp ASC);
+      `);
+    }
+
+    if (currentVersion === 2) {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS activity_history_v3 (
+        id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        timestamp TEXT NOT NULL,
+        device_or_place TEXT NOT NULL,
+        room_name TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_detail TEXT NOT NULL,
+        status_label TEXT NOT NULL,
+        badge_tone TEXT NOT NULL,
+        traceparent TEXT,
+        PRIMARY KEY (user_id, id)
+      );
+      INSERT OR IGNORE INTO activity_history_v3 SELECT * FROM activity_history;
+      DROP TABLE activity_history;
+      ALTER TABLE activity_history_v3 RENAME TO activity_history;
+      CREATE INDEX IF NOT EXISTS idx_activity_history_user_ts ON activity_history(user_id, timestamp DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS energy_history_v3 (
+        id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        watt REAL NOT NULL,
+        kwh_total REAL,
+        PRIMARY KEY (user_id, id)
+      );
+      INSERT OR IGNORE INTO energy_history_v3 SELECT * FROM energy_history;
+      DROP TABLE energy_history;
+      ALTER TABLE energy_history_v3 RENAME TO energy_history;
+      CREATE INDEX IF NOT EXISTS idx_energy_history_user_ts ON energy_history(user_id, timestamp ASC, id ASC);
+      CREATE INDEX IF NOT EXISTS idx_energy_history_user_dev_ts ON energy_history(user_id, device_id, timestamp ASC);
+      `);
+    }
+
+    if (currentVersion < 4) {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS dashboard_history_sources (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        source_key TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        property TEXT NOT NULL,
+        endpoint TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (user_id, source_key)
+      );
+      `);
+    }
+
+    db.exec(`PRAGMA user_version = ${BACKEND_SCHEMA_VERSION};`);
     db.exec('COMMIT;');
   } catch (error) {
     try { db.exec('ROLLBACK;'); } catch { /* ignore rollback failure */ }
+    throw error;
+  }
+  } catch (error) {
+    try { db.close(); } catch { /* ignore close failure */ }
     throw error;
   }
 

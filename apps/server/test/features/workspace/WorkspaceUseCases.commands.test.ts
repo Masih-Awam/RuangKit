@@ -105,15 +105,27 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       name: 'MQTT Switch',
       roomId: studioId,
       protocol: 'mqtt',
+      mqttTopic: 'home/mqtt-switch/data',
+      commandTopic: 'home/mqtt-switch/set',
+      commandMapping: { power: 'state', level: 'brightness' },
     });
     expect(provisioned.devices.find((device) => device.name === 'MQTT Switch')?.id)
       .toMatch(/^dev-core-1-[0-9a-f-]{36}$/i);
-    await uc.executeCommand('u1', 'device:provision', {
-      name: 'Zigbee Bulb',
-      roomId: studioId,
-      protocol: 'zigbee2mqtt',
-      mqttTopic: 'zb/bulb',
-      commandTopic: 'zb/bulb/set',
+    // Verified Core capabilities authorize Zigbee commands; telemetry alone never does.
+    const withZigbee = await uc.getOrCreateWorkspace('u1');
+    await wsRepo.set('u1', {
+      ...withZigbee,
+      devices: [...withZigbee.devices, {
+        id: 'core-1-zb-bulb', name: 'Zigbee Bulb', roomId: studioId, category: 'lighting',
+        protocol: 'zigbee2mqtt', isOn: false, isFavorite: false, online: true,
+        signalStrength: -50, lastSeen: '2026-01-01T00:00:00Z',
+        ieeeAddress: '0x11223344', mqttTopic: 'zb/bulb', commandTopic: 'zb/bulb/set',
+        coreId: 'core-1', coreManaged: true,
+        capabilities: [
+          { id: 'power', access: 'read_write', valueType: 'boolean', mapping: { property: 'state' } },
+          { id: 'brightness', access: 'read_write', valueType: 'number', min: 0, max: 100, mapping: { property: 'brightness' } },
+        ],
+      }],
     });
     await uc.executeCommand('u1', 'tuya:cloud:configure', {
       region: 'sg',
@@ -143,7 +155,7 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       receivedAtIso: '2026-01-01T00:05:00Z',
     });
 
-    const cur = uc.getOrCreateWorkspace('u1');
+    const cur = await uc.getOrCreateWorkspace('u1');
     const mqttDev = cur.devices.find((d) => d.name === 'MQTT Switch')!;
     const zbDev = cur.devices.find((d) => d.name === 'Zigbee Bulb')!;
     const tuyaCloudDev = cur.devices.find((d) => d.tuyaDeviceId === 'tc-1')!;
@@ -166,15 +178,15 @@ describe('server/application/WorkspaceUseCases - commands', () => {
     await expect(
       uc.executeCommand('u1', 'tuya:mode:switch', { deviceId: 'missing', mode: 'local' })
     ).rejects.toThrow();
-    await uc.executeCommand('u1', 'tuya:mode:switch', {
+    await expect(uc.executeCommand('u1', 'tuya:mode:switch', {
       deviceId: tuyaCloudDev.id,
       mode: 'local',
       localKey: 'lk',
-    });
-    await uc.executeCommand('u1', 'tuya:mode:switch', {
+    })).rejects.toThrow(/cannot be switched/i);
+    await expect(uc.executeCommand('u1', 'tuya:mode:switch', {
       deviceId: tuyaCloudDev.id,
       mode: 'cloud',
-    });
+    })).rejects.toThrow(/cannot be switched/i);
 
     await expect(
       uc.executeCommand('u1', 'mcu:pin:set', { mcuId: 'missing', pinName: 'P1' })
@@ -227,8 +239,8 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       accent: 'purple',
       icon: 'moon',
       actions: [
-        { targetType: 'device', targetId: mqttDev.id, value: true },
-        { targetType: 'virtualPin', targetId: 'core-1-mcu-plc-control', virtualPin: 'P1' },
+        { targetType: 'device', targetId: mqttDev.id, capabilityId: 'power', value: true },
+        { targetType: 'virtualPin', targetId: 'core-1-mcu-plc-control', virtualPin: 'P1', capabilityId: 'P1', value: true },
       ],
     });
     const sceneId = sScene.scenes[0].id;
@@ -253,13 +265,14 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       enabled: true,
       trigger: {
         type: 'virtualPin',
-        sourceId: 'm',
-        sourceLabel: 'm',
+        sourceId: 'core-1-mcu-plc-control',
+        sourceLabel: 'PLC',
         pin: 'P1',
-        operator: '>',
-        threshold: 1,
+        property: 'P1',
+        operator: 'is',
+        threshold: false,
       },
-      action: { type: 'device', targetId: mqttDev.id, targetLabel: 'MQTT Switch', value: false },
+      action: { type: 'device', targetId: mqttDev.id, targetLabel: 'MQTT Switch', capabilityId: 'power', value: false },
     });
     const ruleId = sAuto.automations[0].id;
     await uc.executeCommand('u1', 'automation:toggle', { ruleId });
@@ -299,14 +312,14 @@ describe('server/application/WorkspaceUseCases - commands', () => {
       mqttBrokerHost: 'mqtts://b.test',
       twoFactorEnabled: true,
     });
-    expect(userRepo.findById('u1')).toMatchObject({
+    expect(await userRepo.findById('u1')).toMatchObject({
       name: 'Raka Updated',
       email: 'raka2@ruangkit.io',
     });
 
     // Inject unread notification so notifications:read-all covers map callback
-    const curWithNotif = uc.getOrCreateWorkspace('u1');
-    wsRepo.set('u1', {
+    const curWithNotif = await uc.getOrCreateWorkspace('u1');
+    await wsRepo.set('u1', {
       ...curWithNotif,
       notifications: [
         {

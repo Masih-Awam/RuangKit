@@ -428,6 +428,59 @@ pub fn build_entities_for_device(
             }
         }
         for capability in caps.iter().copied() {
+            if capability.kind == CapabilityKind::Action {
+                if !capability.access.writable() {
+                    continue;
+                }
+                let component = "button";
+                let entity_id = entity_id_for(component, &capability.id, &endpoint);
+                let state_topic = ha_state_topic(gateway_base, &device.id, &entity_id);
+                let command_topic = ha_command_topic(gateway_base, &device.id, &entity_id);
+                let label = capability
+                    .display_name
+                    .clone()
+                    .or_else(|| capability.device_class.clone())
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| capability_label(&capability.id).to_owned());
+                let unique_id = format!(
+                    "{}_{}_{}",
+                    core_id,
+                    device.id,
+                    sanitize_component(&entity_id)
+                );
+                let config = json!({
+                    "name": format!("{} {}", device.name, label),
+                    "unique_id": unique_id,
+                    "command_topic": command_topic,
+                    "payload_press": "PRESS",
+                    "retain": false,
+                    "qos": 1,
+                    "availability": availability.clone(),
+                    "availability_mode": "all",
+                    "device": device_info.clone(),
+                    "origin": origin.clone(),
+                });
+                let config_topic = discovery_config_topic(
+                    discovery_prefix,
+                    component,
+                    core_id,
+                    &device.id,
+                    &entity_id,
+                );
+                entities.push(HaEntity {
+                    component: component.into(),
+                    device_id: device.id.clone(),
+                    endpoint: endpoint.clone(),
+                    entity_id,
+                    unique_id,
+                    config_topic,
+                    state_topic,
+                    command_topic: Some(command_topic),
+                    capabilities: vec![capability.clone()],
+                    config,
+                });
+                continue;
+            }
             if capability.kind == CapabilityKind::Event || capability.id == "action" {
                 let component = "event";
                 let entity_id = entity_id_for(component, &capability.id, &endpoint);

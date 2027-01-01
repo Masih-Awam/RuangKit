@@ -138,7 +138,7 @@ fn legacy_schema_migration_is_additive_idempotent_and_preserves_rows() {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 4);
     }
     // Re-opening applies the same migration without errors or duplicates.
     let reopened = open_with_secrets(&path, &store).unwrap();
@@ -147,7 +147,7 @@ fn legacy_schema_migration_is_additive_idempotent_and_preserves_rows() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(migrated, 1);
+    assert_eq!(migrated, 3);
     let devices: i64 = reopened
         .query_row("SELECT COUNT(*) FROM devices", [], |row| row.get(0))
         .unwrap();

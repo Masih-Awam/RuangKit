@@ -28,6 +28,7 @@ import type {
   IncomingMqttPacket,
   IRealtimeHub,
   IRuangKitCoreClient,
+  IHistoryRepository,
   IUserRepository,
   IWorkspaceRepository,
   TuyaLocalDataEvent,
@@ -49,17 +50,19 @@ import type {
 } from '@ruangkit/contracts';
 
 import { WorkspaceRuntimeUseCases } from './WorkspaceRuntimeUseCases.ts';
+import { extractObservedHistorySamples, recordTopActivityIfNew } from '../../domain/historyObservationExtractor.ts';
 import { getRoomName, makeLog } from './workspaceRuntime/helpers.ts';
 import { markWorkspaceNotificationsRead, updateWorkspaceProfile } from '../settings/WorkspaceProfileCommands.ts';
 import { addWorkspaceRoom, deleteWorkspaceRoom, selectWorkspaceHome } from './WorkspaceLocationCommands.ts';
-import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation } from '../automations/WorkspaceAutomationCommands.ts';
-import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite } from '../devices/WorkspaceDeviceCommands.ts';
-import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene } from '../presentation/WorkspacePresentationCommands.ts';
+import { addWorkspaceAutomation, deleteWorkspaceAutomation, toggleWorkspaceAutomation, updateWorkspaceAutomation } from '../automations/WorkspaceAutomationCommands.ts';
+import { addWorkspaceDeviceGroup, deleteWorkspaceDeviceGroup, removeWorkspaceDevice, toggleWorkspaceDeviceFavorite, updateWorkspaceDevice } from '../devices/WorkspaceDeviceCommands.ts';
+import { addWorkspaceScene, addWorkspaceWidget, deleteWorkspaceScene, deleteWorkspaceWidget, runWorkspaceScene, updateWorkspaceScene, updateWorkspaceWidget } from '../presentation/WorkspacePresentationCommands.ts';
 import { addWorkspaceMember, deleteWorkspaceMember, setWorkspaceSecurityMode, setWorkspaceThermostat, toggleWorkspaceThermostat } from '../settings/WorkspaceSettingsCommands.ts';
 import { provisionWorkspaceDevice, publishWorkspaceMqtt, setWorkspaceDeviceLevel, setWorkspaceMcuPin, toggleWorkspaceDevice, toggleWorkspaceDeviceGroup } from '../devices/WorkspaceDeviceIoCommands.ts';
+import { restoreWorkspaceDevice } from '../devices/WorkspaceDeviceReimport.ts';
 import { addWorkspaceCore, clearWorkspaceCoreLogs, configureWorkspaceCore, removeWorkspaceCore, resetWorkspaceState, selectWorkspaceCore, syncWorkspaceCore } from '../core/WorkspaceCoreCommands.ts';
 import { configureWorkspaceCloudMqtt, syncWorkspaceCloudMqtt } from '../integrations/WorkspaceCloudMqttCommands.ts';
-import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from '../integrations/WorkspaceTuyaCommands.ts';
+import { configureWorkspaceTuyaCloud, connectWorkspaceTuyaLocal, discoverWorkspaceTuyaLocal, refreshWorkspaceTuyaCloudDevice, switchWorkspaceTuyaMode, syncWorkspaceTuyaCloud } from '../integrations/WorkspaceTuyaCommands.ts';
 
 export class WorkspaceUseCases {
   private readonly runtime: WorkspaceRuntimeUseCases;
@@ -68,13 +71,15 @@ export class WorkspaceUseCases {
     workspaceRepo: IWorkspaceRepository,
     userRepo: IUserRepository,
     coreRegistry: ICoreRegistry,
-    cloudMqttBridge?: ICloudMqttBridge
+    cloudMqttBridge?: ICloudMqttBridge,
+    historyRepo?: IHistoryRepository
   ) {
     this.runtime = new WorkspaceRuntimeUseCases(
       workspaceRepo,
       userRepo,
       coreRegistry,
-      cloudMqttBridge
+      cloudMqttBridge,
+      historyRepo
     );
   }
 
@@ -82,7 +87,15 @@ export class WorkspaceUseCases {
     this.runtime.attachRealtimeHub(hub);
   }
 
-  getOrCreateWorkspace(userId: string): AppState {
+  startScheduler(): void {
+    this.runtime.scheduler.start();
+  }
+
+  stopScheduler(): void {
+    this.runtime.shutdownAutomationRuntime();
+  }
+
+  getOrCreateWorkspace(userId: string): Promise<AppState> {
     return this.runtime.getOrCreateWorkspace(userId);
   }
 
@@ -136,9 +149,53 @@ export class WorkspaceUseCases {
     data: Record<string, unknown>,
     traceparent = createTraceparent()
   ): Promise<AppState> {
-    return this.runtime.withUserMutation(userId, () =>
+    const prevTopLogId = (await this.runtime.workspaceRepo.get(userId))?.activityLogs[0]?.id;
+    const state = await this.runtime.withUserMutation(userId, () =>
       this.executeCommandSerial(userId, action, data, traceparent)
     );
+    recordTopActivityIfNew(this.runtime.historyRepo, userId, prevTopLogId, state.activityLogs);
+    void this.runtime.schedulePendingTuyaReconciliation(userId).catch((err) => {
+      console.error('Pending Tuya reconciliation failed:', err instanceof Error ? err.message : String(err));
+    });
+    return state;
+  }
+
+  reconcilePendingTuyaCommands(
+    userId: string,
+    coreId?: string,
+    traceparent = createTraceparent()
+  ): Promise<AppState | null> {
+    return this.runtime.reconcilePendingTuyaCommands(userId, coreId, traceparent);
+  }
+
+  /** Verifies Core/workspace ownership of every scoped definition target and saved IR code. */
+  private async verifyAutomationScope(
+    state: AppState,
+    userId: string,
+    sources: ReadonlyArray<{ sourceId?: string; sourceType?: string; coreId?: string }>,
+    actions: ReadonlyArray<{ type?: string; targetType?: string; targetId: string; remoteId?: string; codeId?: string }>,
+    traceparent: string
+  ): Promise<void> {
+    const requireOwnedCore = (coreId: string | undefined) => {
+      if (coreId && !this.runtime.ownsCore(userId, coreId)) {
+        throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
+      }
+    };
+    for (const source of sources) {
+      const device = state.devices.find((d) => d.id === source.sourceId);
+      const mcu = state.microcontrollers.find((m) => m.id === source.sourceId);
+      requireOwnedCore(device?.coreId ?? mcu?.coreId);
+    }
+    for (const action of actions) {
+      const device = state.devices.find((d) => d.id === action.targetId);
+      const mcu = state.microcontrollers.find((m) => m.id === action.targetId);
+      requireOwnedCore(device?.coreId ?? mcu?.coreId);
+      if ((action.type ?? action.targetType) !== 'ir') continue;
+      if (!device) throw new AppError(422, 'Unprocessable Content', 'Saved IR blaster not found.', 'ir-blaster-not-found');
+      const core = this.runtime.getOwnedCoreClient(userId, device.coreId || state.activeCoreId);
+      if (!core) throw new AppError(409, 'Conflict', 'Core unavailable for IR blaster.', 'core-missing');
+      await this.runtime.verifyIrSavedCode(core, device, action.remoteId!, action.codeId!, traceparent);
+    }
   }
 
   private async executeCommandSerial(
@@ -147,16 +204,16 @@ export class WorkspaceUseCases {
     data: Record<string, unknown>,
     traceparent: string
   ): Promise<AppState> {
-    let state = this.runtime.getOrCreateWorkspace(userId);
+    let state = await this.runtime.getOrCreateWorkspace(userId);
     const user = this.runtime.userRepo.findById(userId);
     const adminOnlyActions = new Set<string>([
       'core:select', 'core:add', 'core:configure', 'core:remove', 'core:sync', 'core:logs:clear',
       'cloud-mqtt:configure', 'cloud-mqtt:sync', 'mqtt:publish',
-      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:local:connect', 'tuya:local:discover',
+      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:cloud:refresh', 'tuya:local:connect', 'tuya:local:discover',
       'tuya:mode:switch', 'zigbee:permit-join',
       'device:toggle', 'device:level', 'scene:run', 'automation:test',
     ]);
-    if (adminOnlyActions.has(action) && user?.role !== 'Administrator') {
+    if (adminOnlyActions.has(action) && (await user)?.role !== 'Administrator') {
       throw new AppError(403, 'Forbidden', 'Administrator role required for Core infrastructure operations.', 'forbidden');
     }
     const requestedCoreId =
@@ -188,7 +245,7 @@ export class WorkspaceUseCases {
 
       case 'core:remove': {
         const coreId = String(data.coreId ?? '').trim();
-        state = removeWorkspaceCore(state, userId, coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
+        state = await removeWorkspaceCore(state, userId, coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
         break;
       }
 
@@ -198,7 +255,7 @@ export class WorkspaceUseCases {
       }
 
       case 'core:logs:clear': {
-        state = clearWorkspaceCoreLogs(state, userId, data.coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
+        state = await clearWorkspaceCoreLogs(state, userId, data.coreId, this.runtime.coreRegistry, (owner, id) => this.runtime.ownsCore(owner, id));
         break;
       }
 
@@ -231,16 +288,34 @@ export class WorkspaceUseCases {
       case 'device:delete': {
         const deviceId = String(data.deviceId ?? '');
         const target = state.devices.find((d) => d.id === deviceId);
-        if (target?.tuyaDeviceId && target.tuyaMode === 'local') {
-          const core = this.runtime.getOwnedCoreClient(userId, target.coreId || state.activeCoreId);
+        if (
+          target?.tuyaDeviceId &&
+          target.coreId &&
+          (target.tuyaSource ?? target.tuyaMode) === 'local' &&
+          target.protocol === 'tuya_local'
+        ) {
+          const core = this.runtime.getOwnedCoreClient(userId, target.coreId);
           await core?.disconnectTuyaLocal(target.tuyaDeviceId, traceparent).catch(() => {});
         }
         state = removeWorkspaceDevice(state, deviceId);
         break;
       }
 
+      case 'device:update': {
+        state = updateWorkspaceDevice(state, data);
+        break;
+      }
+
       case 'device:provision': {
         state = await provisionWorkspaceDevice(state, userId, requestedCoreId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id), getRoomName, makeLog);
+        break;
+      }
+
+      case 'device:reimport': {
+        state = await restoreWorkspaceDevice(state, userId, data, traceparent,
+          (owner, id) => this.runtime.requireCoreClient(owner, id),
+          (owner, id) => this.runtime.ownsCore(owner, id),
+          getRoomName, makeLog, applyCoreSnapshotToState);
         break;
       }
 
@@ -298,14 +373,22 @@ export class WorkspaceUseCases {
 
       case 'scene:run': {
         state = await runWorkspaceScene(state, userId, String(data.sceneId ?? ''), traceparent,
-          (owner, id) => this.runtime.requireCoreClient(owner, id),
-          (core, device, nextOn, trace) => this.runtime.dispatchDeviceSwitch(core, device, nextOn, trace),
-          (current, device, isOn, eventSource, trace) => this.runtime.applyDevicePower(current, device, isOn, eventSource, trace));
+          this.runtime.automationContext);
         break;
       }
 
       case 'scene:add': {
-        state = addWorkspaceScene(state, data);
+        const candidate = addWorkspaceScene(state, data);
+        await this.verifyAutomationScope(candidate, userId, [], candidate.scenes[candidate.scenes.length - 1]!.actions, traceparent);
+        state = candidate;
+        break;
+      }
+
+      case 'scene:update': {
+        const candidate = updateWorkspaceScene(state, data);
+        const sceneId = typeof data.sceneId === 'string' ? data.sceneId.trim() : String(data.id ?? '').trim();
+        await this.verifyAutomationScope(candidate, userId, [], candidate.scenes.find((s) => s.id === sceneId)?.actions ?? [], traceparent);
+        state = candidate;
         break;
       }
 
@@ -316,6 +399,11 @@ export class WorkspaceUseCases {
 
       case 'widget:add': {
         state = addWorkspaceWidget(state, data);
+        break;
+      }
+
+      case 'widget:update': {
+        state = updateWorkspaceWidget(state, data);
         break;
       }
 
@@ -332,19 +420,32 @@ export class WorkspaceUseCases {
       case 'automation:test': {
         const ruleId = String(data.ruleId ?? '');
         const rule = state.automations.find((a) => a.id === ruleId);
-        if (rule) {
-          state = await this.runtime.executeAutomationRule(userId, state, rule, traceparent);
-        }
+        if (!rule) throw new AppError(404, 'Not Found', 'Automation rule not found.', 'automation-not-found');
+        state = (await this.runtime.executeAutomationRule(userId, state, rule, traceparent, true)).state;
         break;
       }
 
       case 'automation:add': {
-        state = addWorkspaceAutomation(state, data);
+        const candidate = addWorkspaceAutomation(state, data);
+        const rule = candidate.automations[candidate.automations.length - 1]!;
+        await this.verifyAutomationScope(candidate, userId, [rule.trigger], rule.actions ?? [rule.action], traceparent);
+        state = candidate;
+        break;
+      }
+
+      case 'automation:update': {
+        const candidate = updateWorkspaceAutomation(state, data);
+        const ruleId = typeof data.ruleId === 'string' ? data.ruleId.trim() : String(data.id ?? '').trim();
+        const rule = candidate.automations.find((a) => a.id === ruleId)!;
+        await this.verifyAutomationScope(candidate, userId, [rule.trigger], rule.actions ?? [rule.action], traceparent);
+        state = candidate;
         break;
       }
 
       case 'automation:delete': {
-        state = deleteWorkspaceAutomation(state, String(data.ruleId ?? ''));
+        const ruleId = String(data.ruleId ?? '');
+        state = deleteWorkspaceAutomation(state, ruleId);
+        this.runtime.clearAutomationRuntime(userId, ruleId);
         break;
       }
 
@@ -388,10 +489,18 @@ export class WorkspaceUseCases {
       }
 
       case 'profile:update': {
+        const resolvedUser = await user;
+        let updatedProfile: { name: string; email: string } | undefined;
         state = updateWorkspaceProfile(state, data as Partial<AppState['profile']>, (profile) => {
-          if (!user) return;
-          this.runtime.userRepo.save({ ...user, name: profile.name, email: profile.email });
+          updatedProfile = profile;
         });
+        if (resolvedUser && updatedProfile) {
+          await this.runtime.userRepo.save({
+            ...resolvedUser,
+            name: updatedProfile.name,
+            email: updatedProfile.email,
+          });
+        }
         break;
       }
 
@@ -416,7 +525,57 @@ export class WorkspaceUseCases {
       }
 
       case 'tuya:cloud:sync': {
+        const beforeById = new Map(state.devices.map((d) => [d.id, d]));
         state = await syncWorkspaceTuyaCloud(state, userId, requestedCoreId, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        if (this.runtime.historyRepo?.recordObservedSamples) {
+          const changedTimestamps = new Map<string, string>();
+          const observedKeysByTarget = new Map<string, Set<string>>();
+          for (const d of state.devices) {
+            if (!d.lastSeen) continue;
+            const prev = beforeById.get(d.id);
+            if (d.lastSeen === prev?.lastSeen) continue;
+            const keys = new Set<string>();
+            if (typeof d.wattage === 'number' && d.wattage !== prev?.wattage) keys.add('wattage');
+            for (const [k, v] of Object.entries(d.metrics ?? {})) {
+              if (typeof v === 'number' && v !== prev?.metrics?.[k]) keys.add(k);
+            }
+            if (keys.size > 0) {
+              changedTimestamps.set(d.id, d.lastSeen);
+              observedKeysByTarget.set(d.id, keys);
+            }
+          }
+          if (changedTimestamps.size > 0) {
+            const samples = extractObservedHistorySamples(state, '', requestedCoreId, {
+              targetIds: new Set(changedTimestamps.keys()),
+              timestampsByTarget: changedTimestamps,
+              observedKeysByTarget,
+            });
+            if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+          }
+        }
+        break;
+      }
+
+      case 'tuya:cloud:refresh': {
+        const prevDev = typeof data.deviceId === 'string' ? state.devices.find((d) => d.id === data.deviceId) : undefined;
+        state = await refreshWorkspaceTuyaCloudDevice(state, userId, data, traceparent, (owner, id) => this.runtime.requireCoreClient(owner, id));
+        if (this.runtime.historyRepo?.recordObservedSamples && typeof data.deviceId === 'string') {
+          const nextDev = state.devices.find((d) => d.id === data.deviceId);
+          if (nextDev?.lastSeen && nextDev.lastSeen !== prevDev?.lastSeen) {
+            const keys = new Set<string>();
+            if (typeof nextDev.wattage === 'number' && nextDev.wattage !== prevDev?.wattage) keys.add('wattage');
+            for (const [k, v] of Object.entries(nextDev.metrics ?? {})) {
+              if (typeof v === 'number' && v !== prevDev?.metrics?.[k]) keys.add(k);
+            }
+            if (keys.size > 0) {
+              const samples = extractObservedHistorySamples(state, nextDev.lastSeen, requestedCoreId, {
+                targetIds: new Set([nextDev.id]),
+                observedKeys: keys,
+              });
+              if (samples.length > 0) await this.runtime.historyRepo.recordObservedSamples(userId, samples).catch(() => undefined);
+            }
+          }
+        }
         break;
       }
 
@@ -436,8 +595,8 @@ export class WorkspaceUseCases {
       }
 
       case 'workspace:reset': {
-        const user = this.runtime.userRepo.findById(userId);
-        state = resetWorkspaceState(user, userId, this.runtime.coreRegistry);
+        const user = await this.runtime.userRepo.findById(userId);
+        state = await resetWorkspaceState(user, userId, this.runtime.coreRegistry);
         break;
       }
 
@@ -445,8 +604,8 @@ export class WorkspaceUseCases {
         break;
     }
 
-    state = this.runtime.syncCoreMirrors(state, userId);
-    this.runtime.workspaceRepo.set(userId, state);
+    state = await this.runtime.syncCoreMirrors(state, userId);
+    await this.runtime.workspaceRepo.set(userId, state);
     this.runtime.hub?.broadcastWorkspaceState(userId, state, traceparent);
     return state;
   }

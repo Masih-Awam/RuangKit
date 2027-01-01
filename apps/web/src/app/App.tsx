@@ -1,10 +1,23 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { NavTab } from '../shared/navigation.ts';
 import { useRuangKitStore } from './useRuangKitStore.ts';
 import { selectActiveCore, selectUnreadNotificationCount } from '../shared/session/selectors.ts';
 import { SidebarRail } from './SidebarRail.tsx';
 import { TopBar } from './TopBar.tsx';
 import { ToastContainer } from '../shared/ui/ToastContainer.tsx';
+import { ErrorBoundary } from './ErrorBoundary.tsx';
+import {
+  AuthBootSkeleton,
+  LazyChunkError,
+  ModalSkeleton,
+  RouteSkeleton,
+  type SkeletonVariant,
+} from '../shared/ui/Skeleton.tsx';
+import { useDashboardLayout } from '../features/dashboard/useDashboardLayout.ts';
+import { deriveHistorySelectionFromVisibleCards } from '../features/dashboard/dashboardHistorySelection.ts';
+import { createTraceparent, type HistorySelectionResponse } from '@ruangkit/contracts';
+import { makeWidgetCardId, type DashboardCardId } from '../features/dashboard/dashboardLayoutModel.ts';
+import type { DashboardWidget } from '@ruangkit/contracts';
 const AuthView = lazy(() => import('../features/auth/AuthView.tsx').then((m) => ({ default: m.AuthView })));
 const DashboardView = lazy(() => import('../features/dashboard/DashboardView.tsx').then((m) => ({ default: m.DashboardView })));
 const DevicesView = lazy(() => import('../features/devices/DevicesView.tsx').then((m) => ({ default: m.DevicesView })));
@@ -21,29 +34,139 @@ const CoreConnectModal = lazy(() => import('../features/hardware/CoreConnectModa
 const NotificationsDrawer = lazy(() => import('../features/overlays/QuickOverlays.tsx').then((m) => ({ default: m.NotificationsDrawer })));
 const QuickSearchModal = lazy(() => import('../features/overlays/QuickOverlays.tsx').then((m) => ({ default: m.QuickSearchModal })));
 
-function ViewFallback() {
+interface LazyModalProps {
+  loadingLabel: string;
+  errorLabel: string;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+function LazyModal({ loadingLabel, errorLabel, onClose, children }: LazyModalProps) {
   return (
-    <div role="status" className="rounded-2xl bg-white dark:bg-[#161E1A] px-4 py-6 text-sm text-[#556358] dark:text-[#A8B8AC]">
-      Loading…
-    </div>
+    <ErrorBoundary fallback={<LazyChunkError label={errorLabel} onClose={onClose} />}>
+      <Suspense fallback={<ModalSkeleton label={loadingLabel} onClose={onClose} />}>
+        {children}
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 
 const THEME_STORAGE_KEY = 'ruangkit_theme';
 
+function routeSkeletonVariant(tab: NavTab): SkeletonVariant {
+  switch (tab) {
+    case 'dashboard':
+      return 'dashboard';
+    case 'devices':
+      return 'cards';
+    case 'energy':
+      return 'chart';
+    case 'profile':
+      return 'form';
+    default:
+      return 'list';
+  }
+}
+
 export default function App() {
   const {
+    token,
     user,
     state,
     wsStatus,
+    sessionLoading = false,
     authLoading,
     authProblem,
+    commandResult,
     toasts,
     dismissToast,
     notifyFormError,
     authActions,
     actions,
   } = useRuangKitStore();
+  const [dismissedFeedbackTrace, setDismissedFeedbackTrace] = useState<string | null>(null);
+  const historyRevisionRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!token) {
+      historyRevisionRef.current = undefined;
+      return;
+    }
+    const controller = new AbortController();
+    void fetch('/api/v1/history/selection', {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as HistorySelectionResponse;
+        historyRevisionRef.current = data.revision;
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [token]);
+
+  const commitHistorySelection = useCallback(
+    async (visibleCards: readonly DashboardCardId[]) => {
+      if (!token || !state) return { ok: true as const };
+      const sources = deriveHistorySelectionFromVisibleCards(visibleCards, state);
+      try {
+        const res = await fetch('/api/v1/history/selection', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            traceparent: createTraceparent(),
+          },
+          body: JSON.stringify({
+            sources,
+            ...(historyRevisionRef.current !== undefined ? { expectedRevision: historyRevisionRef.current } : {}),
+          }),
+        });
+        if (!res.ok) {
+          if (res.status === 409) {
+            const latestRes = await fetch('/api/v1/history/selection', {
+              headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+            }).catch(() => null);
+            if (latestRes?.ok) {
+              const latestData = (await latestRes.json()) as HistorySelectionResponse;
+              historyRevisionRef.current = latestData.revision;
+            }
+          }
+          const problem = (await res.json().catch(() => null)) as { detail?: string; title?: string } | null;
+          return {
+            ok: false as const,
+            error: problem?.detail || problem?.title || `Failed to sync history selection (HTTP ${res.status}). Retry Save.`,
+          };
+        }
+        const data = (await res.json()) as HistorySelectionResponse;
+        historyRevisionRef.current = data.revision;
+        return { ok: true as const };
+      } catch (err) {
+        return {
+          ok: false as const,
+          error: err instanceof Error ? err.message : 'Failed to sync history selection. Retry Save.',
+        };
+      }
+    },
+    [token, state]
+  );
+
+  const dashboardEntities = useMemo(
+    () => ({
+      widgets: state?.widgets ?? [],
+      scenes: state?.scenes ?? [],
+      devices: state?.devices ?? [],
+    }),
+    [state?.widgets, state?.scenes, state?.devices]
+  );
+  const dashboardLayout = useDashboardLayout({
+    accountId: user?.id ?? '',
+    homeId: state?.activeHomeId ?? '',
+    entities: dashboardEntities,
+    onCommitVisibleCards: token ? commitHistorySelection : undefined,
+  });
+  const pendingWidgetBaselineRef = useRef<Set<string> | null>(null);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     let saved: string | null = null;
@@ -73,6 +196,36 @@ export default function App() {
   const [coreModalOpen, setCoreModalOpen] = useState(false);
   const [coreModalMode, setCoreModalMode] = useState<'add' | 'edit'>('edit');
   const [editingCoreId, setEditingCoreId] = useState<string | undefined>(undefined);
+
+  const scopeKey = `${user?.id ?? ''}\u0000${state?.activeHomeId ?? ''}`;
+  const previousScopeKeyRef = useRef(scopeKey);
+  useEffect(() => {
+    if (previousScopeKeyRef.current === scopeKey) return;
+    previousScopeKeyRef.current = scopeKey;
+    setCustomizeMode(false);
+    setWidgetBuilderOpen(false);
+  }, [scopeKey]);
+
+  useEffect(() => {
+    const baseline = pendingWidgetBaselineRef.current;
+    if (!baseline || !state) return;
+    const created = state.widgets.find((widget) => !baseline.has(widget.id));
+    if (!created) return;
+    pendingWidgetBaselineRef.current = null;
+    dashboardLayout.beginEdit();
+    dashboardLayout.showCard(makeWidgetCardId(created.id));
+    setCustomizeMode(true);
+  }, [state?.widgets, dashboardLayout.beginEdit, dashboardLayout.showCard]);
+
+  useEffect(() => {
+    if (
+      pendingWidgetBaselineRef.current &&
+      commandResult?.action === 'widget:add' &&
+      !commandResult.ok
+    ) {
+      pendingWidgetBaselineRef.current = null;
+    }
+  }, [commandResult]);
 
   const closeProvision = useCallback(() => setProvisionOpen(false), []);
   const closeWidgetBuilder = useCallback(() => setWidgetBuilderOpen(false), []);
@@ -128,13 +281,55 @@ export default function App() {
     setCoreModalOpen(true);
   }, [openAddCoreModal, state]);
 
-  const handleToggleCustomize = useCallback(() => {
-    setCustomizeMode((c) => !c);
-  }, []);
+  const handleStartDashboardEdit = useCallback(() => {
+    dashboardLayout.beginEdit();
+    setCustomizeMode(true);
+  }, [dashboardLayout.beginEdit]);
+
+  const handleDoneDashboardEdit = useCallback(async () => {
+    const result = await dashboardLayout.saveEditAndSync();
+    if (result.ok) {
+      setCustomizeMode(false);
+    } else {
+      notifyFormError('Dashboard not saved', result.error);
+    }
+  }, [dashboardLayout.saveEditAndSync, notifyFormError]);
+
+  const handleCancelDashboardEdit = useCallback(() => {
+    dashboardLayout.cancelEdit();
+    setCustomizeMode(false);
+  }, [dashboardLayout.cancelEdit]);
+
+  const handleResetDashboard = useCallback(() => {
+    if (
+      !window.confirm(
+        'Clear all cards from this dashboard? Devices, scenes, and widgets stay in your account.'
+      )
+    ) {
+      return;
+    }
+    dashboardLayout.resetLayout();
+  }, [dashboardLayout.resetLayout]);
+
+  const handleAddCardFromCatalog = useCallback(
+    (cardId: string) => {
+      dashboardLayout.beginEdit();
+      dashboardLayout.showCard(cardId as DashboardCardId);
+      setCustomizeMode(true);
+    },
+    [dashboardLayout.beginEdit, dashboardLayout.showCard]
+  );
+
+  const handleAddWidget = useCallback(
+    (widget: Omit<DashboardWidget, 'id'>) => {
+      pendingWidgetBaselineRef.current = new Set((state?.widgets ?? []).map((item) => item.id));
+      actions.addWidget(widget);
+    },
+    [actions.addWidget, state?.widgets]
+  );
 
   const handleSelectTab = useCallback((tab: NavTab) => {
     setActiveTab(tab);
-    if (tab !== 'dashboard') setCustomizeMode(false);
   }, []);
 
   const handleLogout = useCallback(() => {
@@ -144,18 +339,33 @@ export default function App() {
 
   const openProvision = useCallback(() => setProvisionOpen(true), []);
   const openWidgetBuilder = useCallback(() => setWidgetBuilderOpen(true), []);
+  const openHardwareHubFromProvision = useCallback(() => {
+    setProvisionOpen(false);
+    handleSelectTab('hardware');
+  }, [handleSelectTab]);
   const openRoomManager = useCallback(() => setRoomManagerOpen(true), []);
   const openNotifications = useCallback(() => setNotificationsOpen(true), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const openMqttModal = useCallback(() => setMqttModalOpen(true), []);
-  const openSettings = useCallback(() => handleSelectTab('profile'), [handleSelectTab]);
+  const openMqttFromCoreModal = useCallback(() => {
+    closeCoreModal();
+    openMqttModal();
+  }, [closeCoreModal, openMqttModal]);
   const toggleSearchDevice = useCallback((id: string) => actions.toggleDevice(id, 'Search'), [actions.toggleDevice]);
 
   if (!user || !state) {
+    if (sessionLoading) {
+      return (
+        <>
+          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+          <AuthBootSkeleton />
+        </>
+      );
+    }
     return (
       <>
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-        <Suspense fallback={<ViewFallback />}>
+        <Suspense fallback={<AuthBootSkeleton label="Loading sign in" />}>
           <AuthView
             loading={authLoading}
             problem={authProblem}
@@ -173,17 +383,19 @@ export default function App() {
   const activeCore = selectActiveCore(state, editingCoreId);
 
   return (
-    <div className="min-h-dvh bg-[#EFF4F0] dark:bg-[#0E1310] text-[#142217] dark:text-[#EEF4EF] overflow-x-clip transition-colors">
+    <div className="flex min-h-dvh flex-col bg-canvas text-ink overflow-x-clip transition-colors">
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-4">
+      <div className="mx-auto flex min-h-0 w-full max-w-[1440px] flex-1 flex-col px-3 pt-3 pb-4 sm:px-6 sm:pt-5">
         <TopBar
           cores={state.cores}
           activeCoreId={state.activeCoreId}
           onSelectCore={actions.selectCore}
           onOpenAddCore={openAddCoreModal}
+          onOpenCoreSettings={openEditCoreModal}
+          rooms={state.rooms}
+          selectedRoomId={selectedRoomId}
           onSelectRoom={setSelectedRoomId}
-          onOpenProvision={openProvision}
           onOpenSearch={openSearch}
           onOpenRoomManager={openRoomManager}
           wsStatus={wsStatus}
@@ -193,67 +405,83 @@ export default function App() {
           onOpenNotifications={openNotifications}
           onSelectTab={handleSelectTab}
           activeTab={activeTab}
+          dashboardEditing={customizeMode}
+          dashboardDirty={dashboardLayout.isDirty}
+          onOpenAddCard={openWidgetBuilder}
+          onStartDashboardEdit={handleStartDashboardEdit}
+          onDoneDashboardEdit={handleDoneDashboardEdit}
+          onCancelDashboardEdit={handleCancelDashboardEdit}
+          onResetDashboard={handleResetDashboard}
           profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
           theme={theme}
           onChangeTheme={setTheme}
         />
 
-        <div className="flex gap-4 md:gap-5 items-start">
+        <div className="flex min-h-0 flex-1 items-stretch gap-4 md:gap-5">
           <SidebarRail
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
-            onOpenSettings={openSettings}
             profileAvatar={state.members[0]?.avatarVariant ?? 'raka'}
           />
 
-          <div className="flex-1 min-w-0 flex flex-col">
-            {state.cores.length === 0 ? (
-              <div className="mb-4 rounded-2xl bg-white dark:bg-[#161E1A] rk-pill-shadow text-[#142217] dark:text-[#EEF4EF] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-                <span>No RuangKitCore added yet. Add a Core to manage devices.</span>
-                <button
-                  type="button"
-                  onClick={openAddCoreModal}
-                  className="px-3.5 py-1.5 rounded-full bg-[#A3E635] hover:bg-[#94D82D] text-[#14260D] font-semibold"
-                >
-                  Add Core
-                </button>
-              </div>
-            ) : (
-              state.coreStatus.status !== 'connected' && (
-                <div className="mb-4 rounded-2xl bg-[#FFF6E8] dark:bg-[#261E12] border border-[#F6DFB7] dark:border-[#4D3B1E] text-[#8E5400] dark:text-[#FCD34D] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-                  <span>
-                    {activeCore?.name || 'RuangKitCore'} offline. Connect Core to manage devices.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openEditCoreModal(state.activeCoreId)}
-                    className="px-3.5 py-1 rounded-full bg-[#142217] dark:bg-[#A3E635] text-white dark:text-[#14260D] font-semibold"
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {state.lastCommandFeedback &&
+                (state.lastCommandFeedback.failed > 0 || state.lastCommandFeedback.skipped > 0 ||
+                  (state.lastCommandFeedback.unknown ?? 0) > 0) &&
+                dismissedFeedbackTrace !== state.lastCommandFeedback.traceparent && (
+                  <div
+                    role="alert"
+                    aria-label="Command outcome"
+                    className="m-4 mb-0 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-warning-border bg-warning-bg px-4 py-2.5 text-xs text-warning"
                   >
-                    Connect Core
-                  </button>
-                </div>
-              )
-            )}
-
-            <main className="flex-1 min-w-0">
-              <Suspense fallback={<ViewFallback />}>
+                    <span>
+                      {state.lastCommandFeedback.action}: {state.lastCommandFeedback.submitted} submitted,{' '}
+                      {state.lastCommandFeedback.skipped} skipped, {state.lastCommandFeedback.failed} failed
+                      {state.lastCommandFeedback.unknown ? `, ${state.lastCommandFeedback.unknown} unknown` : ''}.
+                      {' '}{state.lastCommandFeedback.details?.slice(0, 3).join(' · ')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDismissedFeedbackTrace(state.lastCommandFeedback!.traceparent)}
+                      className="rounded-full bg-surface px-2.5 py-1 text-[11px] font-semibold"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+              <ErrorBoundary
+                key={activeTab}
+                fallback={
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error-border bg-error-bg px-4 py-3 text-xs text-error"
+                  >
+                    <span>This section failed to load. Reload the page or switch sections.</span>
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="rounded-full bg-primary px-3 py-1.5 text-[11px] font-semibold text-on-primary"
+                    >
+                      Reload page
+                    </button>
+                  </div>
+                }
+              >
+              <Suspense fallback={<RouteSkeleton variant={routeSkeletonVariant(activeTab)} />}>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   state={state}
                   selectedRoomId={selectedRoomId}
-                  onSelectRoom={setSelectedRoomId}
-                  onOpenRoomManager={openRoomManager}
                   customizeMode={customizeMode}
-                  onToggleCustomize={handleToggleCustomize}
-                  onOpenAddWidget={openWidgetBuilder}
+                  layout={dashboardLayout}
+                  onUpdateWidget={actions.updateWidget}
                   onRemoveWidget={actions.removeWidget}
                   onToggleDevice={actions.toggleDevice}
                   onAdjustThermostat={(delta) => actions.adjustThermostat(delta, false)}
                   onToggleThermostat={actions.toggleThermostat}
                   onUpdateVirtualPin={actions.updateVirtualPin}
                   onRunScene={actions.runScene}
-                  onOpenMqttConnect={openMqttModal}
-                  onSyncCore={actions.syncCore}
                   onNavigate={handleSelectTab}
                 />
               )}
@@ -262,15 +490,17 @@ export default function App() {
                 <DevicesView
                   state={state}
                   selectedRoomId={selectedRoomId}
-                  onSelectRoom={setSelectedRoomId}
                   onToggleDevice={actions.toggleDevice}
                   onSetDeviceLevel={actions.setDeviceLevel}
                   onToggleFavorite={actions.toggleFavoriteDevice}
                   onDeleteDevice={actions.deleteDevice}
+                  onEditDevice={actions.updateDevice}
                   onToggleGroup={actions.toggleGroup}
-                  onSwitchTuyaMode={actions.switchTuyaMode}
+                  onRefreshCloudDevice={actions.refreshCloudDevice}
+                  onSyncCloud={actions.syncCloud}
                   onOpenProvision={openProvision}
-                  onOpenRoomManager={openRoomManager}
+                  commandResult={commandResult}
+                  token={token}
                 />
               )}
 
@@ -279,12 +509,16 @@ export default function App() {
                   state={state}
                   onRunScene={actions.runScene}
                   onAddScene={actions.addScene}
+                  onUpdateScene={actions.updateScene}
                   onDeleteScene={actions.deleteScene}
                   onToggleAutomation={actions.toggleAutomation}
                   onTestRunAutomation={actions.testRunAutomation}
                   onAddAutomation={actions.addAutomation}
+                  onUpdateAutomation={actions.updateAutomation}
                   onDeleteAutomation={actions.deleteAutomation}
                   onNotifyError={notifyFormError}
+                  token={token}
+                  commandResult={commandResult}
                 />
               )}
 
@@ -293,8 +527,6 @@ export default function App() {
                   state={state}
                   onUpdateVirtualPin={actions.updateVirtualPin}
                   onPublishMqtt={actions.publishMqtt}
-                  onConfigureMqtt={openMqttModal}
-                  onSelectCore={actions.selectCore}
                   onAddCore={openAddCoreModal}
                   onConfigureCore={openEditCoreModal}
                   onSyncCore={actions.syncCore}
@@ -302,15 +534,13 @@ export default function App() {
                   onInspectCoreDb={actions.inspectCoreDb}
                   onRunCoreConsole={actions.runCoreConsole}
                   onStartPermitJoin={actions.startZigbeePermitJoin}
-                  onOpenProvision={openProvision}
-                  onOpenAddWidget={openWidgetBuilder}
                   onNotifyError={notifyFormError}
                 />
               )}
 
-              {activeTab === 'energy' && <EnergyView state={state} />}
+              {activeTab === 'energy' && <EnergyView state={state} token={token ?? undefined} />}
 
-              {activeTab === 'activity' && <ActivityView state={state} />}
+              {activeTab === 'activity' && <ActivityView state={state} token={token ?? undefined} />}
 
               {activeTab === 'profile' && (
                 <ProfileSettingsView
@@ -322,7 +552,6 @@ export default function App() {
                   onOpenMqttConnect={openMqttModal}
                   onOpenCoreConnect={openEditCoreModal}
                   onSyncCore={actions.syncCore}
-                  onAddCore={openAddCoreModal}
                   onRemoveCore={actions.removeCore}
                   onResetWorkspace={actions.resetWorkspace}
                   onLogout={handleLogout}
@@ -330,38 +559,53 @@ export default function App() {
                 />
               )}
               </Suspense>
+              </ErrorBoundary>
             </main>
           </div>
         </div>
       </div>
 
       {provisionOpen && (
-        <Suspense fallback={null}>
+        <LazyModal loadingLabel="Loading Add Device" errorLabel="Add Device failed to load" onClose={closeProvision}>
         <ProvisionModal
           open={provisionOpen}
           state={state}
+          commandResult={commandResult}
+          wsStatus={wsStatus}
           onClose={closeProvision}
-          onSyncCore={actions.syncCore}
           onProvision={actions.provisionDevice}
+          onDiscoverTuyaLocal={actions.discoverTuyaLocal}
+          onConnectTuyaLocal={actions.connectTuyaLocal}
+          onConfigureTuyaCloud={actions.configureTuyaCloud}
+          onSyncTuyaCloud={actions.syncCloud}
+          onStartZigbeeJoin={actions.startZigbeePermitJoin}
+          onOpenAddCore={openAddCoreModal}
+          onOpenCoreSettings={openEditCoreModal}
+          onOpenMqttConnect={openMqttModal}
+          onOpenHardwareHub={openHardwareHubFromProvision}
+          onRestoreDevice={actions.reimportDevice}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {widgetBuilderOpen && (
-        <Suspense fallback={null}>
+        <LazyModal loadingLabel="Loading card picker" errorLabel="Add Card failed to load" onClose={closeWidgetBuilder}>
         <WidgetBuilderModal
           open={widgetBuilderOpen}
           state={state}
           onClose={closeWidgetBuilder}
-          onAddWidget={actions.addWidget}
+          onAddWidget={handleAddWidget}
           onNotifyError={notifyFormError}
+          onNavigate={handleSelectTab}
+          availableCards={dashboardLayout.hiddenCards}
+          onAddCard={handleAddCardFromCatalog}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {roomManagerOpen && (
-        <Suspense fallback={null}>
+        <LazyModal loadingLabel="Loading room manager" errorLabel="Room manager failed to load" onClose={closeRoomManager}>
         <RoomManagerModal
           open={roomManagerOpen}
           state={state}
@@ -372,27 +616,36 @@ export default function App() {
           onDeleteGroup={actions.deleteDeviceGroup}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {mqttModalOpen && (
-        <Suspense fallback={null}>
+        <LazyModal loadingLabel="Loading Cloud Broker" errorLabel="Cloud Broker dialog failed to load" onClose={closeMqttModal}>
         <MqttConnectModal
           open={mqttModalOpen}
           cloudMqtt={state.cloudMqtt}
+          activityLogs={state.activityLogs}
+          commandResult={commandResult}
+          wsStatus={wsStatus}
           onClose={closeMqttModal}
           onConfigureCloud={actions.configureCloudMqtt}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {coreModalOpen && (
-        <Suspense fallback={null}>
+        <LazyModal loadingLabel="Loading Core settings" errorLabel="Core dialog failed to load" onClose={closeCoreModal}>
         <CoreConnectModal
           open={coreModalOpen}
           mode={coreModalMode}
           coreNode={activeCore}
+          cores={state.cores}
+          cloudMqtt={state.cloudMqtt}
+          onOpenMqttConnect={openMqttFromCoreModal}
+          activityLogs={state.activityLogs}
+          commandResult={commandResult}
+          wsStatus={wsStatus}
           canRemove={state.cores.length > 0}
           onClose={closeCoreModal}
           onAdd={actions.addCore}
@@ -401,22 +654,22 @@ export default function App() {
           onRemove={actions.removeCore}
           onNotifyError={notifyFormError}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {notificationsOpen && (
-        <Suspense fallback={null}>
+        <LazyModal loadingLabel="Loading alerts" errorLabel="Alerts failed to load" onClose={closeNotifications}>
         <NotificationsDrawer
           open={notificationsOpen}
           state={state}
           onClose={closeNotifications}
           onMarkAllRead={actions.markAllNotificationsRead}
         />
-        </Suspense>
+        </LazyModal>
       )}
 
       {searchOpen && (
-        <Suspense fallback={null}>
+        <LazyModal loadingLabel="Loading search" errorLabel="Search failed to load" onClose={closeSearch}>
         <QuickSearchModal
           open={searchOpen}
           state={state}
@@ -425,7 +678,7 @@ export default function App() {
           onRunScene={actions.runScene}
           onNavigate={handleSelectTab}
         />
-        </Suspense>
+        </LazyModal>
       )}
     </div>
   );

@@ -13,6 +13,7 @@ import type {
   TuyaConnectionState,
   TuyaDiscoveredLanDevice,
   TuyaLocalVersion,
+  TuyaMappedCapability,
   TuyaRegion,
 } from '@ruangkit/contracts';
 import type { ProblemDetail } from '@ruangkit/contracts';
@@ -79,6 +80,9 @@ export interface TuyaCloudConfig {
   clientId?: string;
   clientSecret?: string;
   uid?: string;
+  enabled?: boolean;
+  localDailyBudget?: number;
+  refreshCooldownSeconds?: number;
 }
 
 export interface TuyaCloudStatusItem {
@@ -88,6 +92,8 @@ export interface TuyaCloudStatusItem {
 
 export interface TuyaCloudDeviceSnapshot {
   id: string;
+  canonicalDeviceId?: string;
+  capabilities?: TuyaMappedCapability[];
   name: string;
   category: string;
   productName?: string;
@@ -96,6 +102,7 @@ export interface TuyaCloudDeviceSnapshot {
   hasLocalKey?: boolean;
   localKey?: string;
   status: TuyaCloudStatusItem[];
+  updatedAtIso?: string;
 }
 
 export interface TuyaCloudEvent {
@@ -116,6 +123,12 @@ export interface TuyaLocalDeviceConfig {
   category?: DeviceCategory;
   dpIndex?: number;
   dpCode?: string;
+  importCloudKey?: boolean;
+  irProfile?: string;
+  productKey?: string;
+  productId?: string;
+  firmware?: string;
+  profileId?: string;
 }
 
 export interface TuyaLocalDataEvent {
@@ -140,19 +153,33 @@ export interface CoreZigbeeDeviceEvent {
   friendlyName: string;
   online: boolean;
   metrics: Record<string, number | boolean | string>;
+  /** Verified canonical capabilities derived by Core from Zigbee2MQTT exposes, never from metrics/category. */
+  capabilities?: TuyaMappedCapability[];
   model?: string;
   receivedAtIso: string;
 }
 
 export interface CoreTuyaLocalSnapshot {
   deviceId: string;
+  canonicalDeviceId?: string;
+  capabilities?: TuyaMappedCapability[];
+  irProfile?: string;
+  mappingStatus?: string;
   name?: string;
   ip?: string;
   version: TuyaLocalVersion;
-  dpIndex?: number;
-  dpCode?: string;
   online: boolean;
   dps: Record<string, unknown>;
+  lastSuccessAt?: string | null;
+}
+
+export interface TuyaLocalConnectResult {
+  deviceId: string;
+  canonicalDeviceId?: string;
+  capabilities?: TuyaMappedCapability[];
+  dps: Record<string, unknown>;
+  version?: string;
+  connectionState?: string;
 }
 
 export interface CoreStateSnapshot {
@@ -166,7 +193,7 @@ export interface CoreStateSnapshot {
   tuyaCloudStatus?: Pick<
     TuyaConnectionState,
     'cloudStatus' | 'region' | 'pulsarStatus' | 'clientIdSet' | 'lastSyncIso' | 'error'
-  >;
+  > & Partial<Pick<TuyaConnectionState, 'requestUsage' | 'lastRefreshAt' | 'lastSuccessfulRefreshAt' | 'lastRefreshErrorCode' | 'retryAfterUntil' | 'exhaustedCode'>>;
   tuyaCloudDevices?: TuyaCloudDeviceSnapshot[];
   tuyaLocalOnline: number;
   discoveredLan: TuyaDiscoveredLanDevice[];
@@ -242,12 +269,41 @@ export interface IRuangKitCoreClient {
     commands: Array<{ code: string; value: unknown }>,
     traceparent: string
   ): Promise<void>;
+  sendDeviceCommand(
+    canonicalDeviceId: string,
+    capabilityId: string,
+    value: unknown,
+    traceparent: string,
+    endpoint?: string
+  ): Promise<import('@ruangkit/contracts').CoreCommandSubmission>;
+  getCommandStatus(
+    commandId: string,
+    traceparent: string
+  ): Promise<import('@ruangkit/contracts').CoreCommandSubmission>;
+  refreshTuyaCloudDevice(
+    canonicalDeviceId: string,
+    options: { force?: boolean },
+    traceparent: string
+  ): Promise<unknown>;
+  verifyTuyaCloud(options: { force?: boolean }, traceparent: string): Promise<unknown>;
+  tuyaCloudRequest<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown,
+    traceparent: string
+  ): Promise<{ status: number; data: T }>;
   discoverTuyaLan(traceparent: string): Promise<TuyaDiscoveredLanDevice[]>;
   connectTuyaLocal(
     config: TuyaLocalDeviceConfig,
     traceparent: string
-  ): Promise<Record<string, unknown>>;
+  ): Promise<TuyaLocalConnectResult>;
   disconnectTuyaLocal(deviceId: string, traceparent: string): Promise<void>;
+  tuyaIrRequest<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    body: unknown,
+    traceparent: string
+  ): Promise<{ status: number; data: T }>;
   setTuyaLocalDps(
     deviceId: string,
     dpIndex: number,
@@ -276,7 +332,7 @@ export interface IRuangKitCoreClient {
 
 export interface ICoreRegistry {
   listNodes(deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
-  listNodesForOwner?(ownerId: string, deviceCountByCore?: ReadonlyMap<string, number>): CoreNode[];
+  listNodesForOwner?(ownerId: string, deviceCountByCore?: ReadonlyMap<string, number>): Promise<CoreNode[]>;
   getClient(coreId: string): IRuangKitCoreClient | undefined;
   getOwnerId?(coreId: string): string | undefined;
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined;
@@ -293,9 +349,9 @@ export interface ICoreRegistry {
     },
     traceparent: string
   ): Promise<{ client: IRuangKitCoreClient; snapshot?: CoreStateSnapshot }>;
-  removeCore(coreId: string): boolean;
-  getAllCachedLogs(): CoreLogEntry[];
-  clearAllCachedLogs(coreId?: string): void;
+  removeCore(coreId: string): Promise<boolean>;
+  getAllCachedLogs(): Promise<CoreLogEntry[]>;
+  clearAllCachedLogs(coreId?: string): Promise<void>;
   onStatus(listener: (coreId: string, status: CoreConnectionState) => void): () => void;
   onLog(listener: (coreId: string, entry: CoreLogEntry) => void): () => void;
   onMqttPacket(listener: (coreId: string, packet: IncomingMqttPacket) => void): () => void;
@@ -340,11 +396,11 @@ export interface IRealtimeHub {
 }
 
 export interface IUserRepository {
-  findByEmail(email: string): StoredUserRecord | undefined;
-  findById(id: string): StoredUserRecord | undefined;
-  hasAdministrator(): boolean;
-  createAdministratorIfNone(user: StoredUserRecord): boolean;
-  save(user: StoredUserRecord): void;
+  findByEmail(email: string): Promise<StoredUserRecord | undefined>;
+  findById(id: string): Promise<StoredUserRecord | undefined>;
+  hasAdministrator(): Promise<boolean>;
+  createAdministratorIfNone(user: StoredUserRecord): Promise<boolean>;
+  save(user: StoredUserRecord): Promise<void>;
 }
 
 export interface StoredUserRecord {
@@ -358,19 +414,21 @@ export interface StoredUserRecord {
 export interface StoredSessionRecord {
   tokenHash: string;
   userId: string;
+  familyId?: string;
   createdAt: number;
   expiresAt: number;
 }
 
 export interface ISessionRepository {
-  save(session: StoredSessionRecord): void;
-  findByTokenHash(tokenHash: string): StoredSessionRecord | undefined;
-  deleteByTokenHash(tokenHash: string): void;
-  deleteExpired(nowMs: number): void;
-  saveRefreshToken?(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): void;
-  rotateRefreshToken?(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): { userId: string; familyId: string } | null;
-  revokeRefreshFamily?(familyId: string): void;
-  revokeRefreshToken?(tokenHash: string): string | null;
+  save(session: StoredSessionRecord): Promise<void>;
+  findByTokenHash(tokenHash: string): Promise<StoredSessionRecord | undefined>;
+  deleteByTokenHash(tokenHash: string): Promise<void>;
+  deleteExpired(nowMs: number): Promise<void>;
+  saveRefreshToken?(tokenHash: string, userId: string, familyId: string, createdAt: number, expiresAt: number): Promise<void>;
+  rotateRefreshToken?(tokenHash: string, replacementHash: string, nowMs: number, expiresAt: number): Promise<{ userId: string; familyId: string } | null>;
+  revokeRefreshFamily?(familyId: string): Promise<void>;
+  revokeRefreshToken?(tokenHash: string): Promise<string | null>;
+  isRefreshFamilyRevoked?(familyId: string): Promise<boolean>;
 }
 
 export interface StoredCloudMqttConfig {
@@ -384,9 +442,9 @@ export interface StoredCloudMqttConfig {
 }
 
 export interface ICloudMqttRepository {
-  get(): StoredCloudMqttConfig | undefined;
-  save(config: StoredCloudMqttConfig): void;
-  clear(): void;
+  get(): Promise<StoredCloudMqttConfig | undefined>;
+  save(config: StoredCloudMqttConfig): Promise<void>;
+  clear(): Promise<void>;
 }
 
 export interface StoredCoreRecord {
@@ -402,19 +460,71 @@ export interface StoredCoreRecord {
 }
 
 export interface ICoreRepository {
-  list(): StoredCoreRecord[];
-  listByOwner(ownerId: string): StoredCoreRecord[];
-  findById(id: string): StoredCoreRecord | undefined;
-  findByIdForOwner(id: string, ownerId: string): StoredCoreRecord | undefined;
-  upsert(core: StoredCoreRecord): void;
-  delete(id: string): boolean;
-  appendLog(coreId: string, entry: CoreLogEntry): void;
-  listLogs(coreId?: string, limit?: number): CoreLogEntry[];
-  clearLogs(coreId?: string): void;
+  list(): Promise<StoredCoreRecord[]>;
+  listByOwner(ownerId: string): Promise<StoredCoreRecord[]>;
+  findById(id: string): Promise<StoredCoreRecord | undefined>;
+  findByIdForOwner(id: string, ownerId: string): Promise<StoredCoreRecord | undefined>;
+  upsert(core: StoredCoreRecord): Promise<void>;
+  delete(id: string): Promise<boolean>;
+  appendLog(coreId: string, entry: CoreLogEntry): Promise<void>;
+  listLogs(coreId?: string, limit?: number): Promise<CoreLogEntry[]>;
+  clearLogs(coreId?: string): Promise<void>;
 }
 
 export interface IWorkspaceRepository {
-  get(userId: string): AppState | undefined;
-  set(userId: string, state: AppState): void;
-  entries(): Array<{ userId: string; state: AppState }>;
+  get(userId: string): Promise<AppState | undefined>;
+  set(userId: string, state: AppState): Promise<void>;
+  entries(): Promise<Array<{ userId: string; state: AppState }>>;
+}
+
+export interface ObservedHistorySample {
+  targetType: 'device' | 'virtualPin';
+  coreId: string;
+  adapterMode: string;
+  targetId: string;
+  propertyKey: string;
+  endpoint?: string;
+  value: number;
+  kwhCounter?: number;
+  observedAtIso: string;
+}
+
+export interface ActivityHistoryRecord {
+  bucketTimeIso: string;
+  ownerId: string;
+  eventId: string;
+  kind: string;
+  title: string;
+  detail: string;
+  outcome: string;
+  badgeTone?: import('@ruangkit/contracts').ActivityBadgeTone;
+  roomName?: string;
+  traceId?: string;
+  sourceId?: string;
+}
+
+export interface IHistoryRepository {
+  recordObservedSamples?(ownerId: string, samples: readonly ObservedHistorySample[]): Promise<void>;
+  flushCompletedHours?(nowIso?: string): Promise<void>;
+  recordActivity?(entry: ActivityHistoryRecord): Promise<void>;
+  shutdown?(): void;
+  getDashboardHistorySources(ownerId: string): Promise<import('@ruangkit/contracts').DashboardHistorySourceDto[]>;
+  getDashboardHistorySelection?(ownerId: string): Promise<import('@ruangkit/contracts').HistorySelectionResponse>;
+  setDashboardHistorySources(
+    ownerId: string,
+    sources: import('@ruangkit/contracts').DashboardHistorySourceDto[],
+    expectedRevision?: number
+  ): Promise<import('@ruangkit/contracts').HistorySelectionResponse | void>;
+  queryActivity(
+    ownerId: string,
+    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number }
+  ): Promise<import('@ruangkit/contracts').HistoryActivityResponse>;
+  queryEnergy(
+    ownerId: string,
+    opts: { from?: string; to?: string; sourceKey?: string; deviceId?: string; bucket?: 'hour' | 'day'; limit?: number }
+  ): Promise<import('@ruangkit/contracts').HistoryEnergyResponse>;
+  querySensor?(
+    ownerId: string,
+    opts: { from?: string; to?: string; sourceKey?: string; limit?: number }
+  ): Promise<import('@ruangkit/contracts').HistorySensorResponse>;
 }

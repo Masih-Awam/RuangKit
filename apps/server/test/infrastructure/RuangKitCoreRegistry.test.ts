@@ -34,7 +34,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
   it('covers persistence, event forwarding, key/mode upsert sync, rollback, and removal', async () => {
     const db = openSqliteDatabase(':memory:');
     const coreRepo = new SqliteCoreRepository(db);
-    coreRepo.upsert({
+    await coreRepo.upsert({
       id: 'pre-saved',
       name: 'Pre',
       url: '',
@@ -65,16 +65,19 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     ];
 
     expect(registry.findClientByCoreKey('   ')).toBeUndefined();
+    await registry.init();
     expect(registry.findClientByCoreKey('pre_key')?.id).toBe('pre-saved');
     expect(registry.findClientByCoreKey('nope')).toBeUndefined();
     expect(registry.getDefaultCoreId()).toBe('pre-saved');
     expect(registry.listNodes()).toHaveLength(1);
     expect(registry.getOwnerId('pre-saved')).toBeUndefined();
-    expect(registry.listNodesForOwner('some-admin')).toEqual([]);
+    expect(await registry.listNodesForOwner('some-admin')).toEqual([]);
 
     // Trigger status listener with changed coreKey so existing record is updated in repo
     registry.getClient('pre-saved')?.setCoreKey('pre_key_v2');
-    expect(coreRepo.findById('pre-saved')?.coreKey).toBe('pre_key_v2');
+    await vi.waitFor(async () => {
+      expect((await coreRepo.findById('pre-saved'))?.coreKey).toBe('pre_key_v2');
+    });
     await expect(
       registry.addOrConfigureCore({ name: 'Duplicate Key', coreKey: 'pre_key_v2', transportMode: 'cloud-mqtt' })
     ).rejects.toMatchObject({ slug: 'core-key-conflict', status: 409 });
@@ -90,7 +93,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     expect(registry.getClient('pre-saved')).toBeTruthy();
 
     // Remove core that only exists in repo (covers unregisterClient missing client/unsubs + removeCore repo existence check)
-    coreRepo.upsert({
+    await coreRepo.upsert({
       id: 'repo-only',
       name: 'Repo Only',
       url: '',
@@ -100,7 +103,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       createdAt: '2026-01-01',
       updatedAt: '2026-01-01',
     });
-    expect(registry.removeCore('repo-only')).toBe(true);
+    expect(await registry.removeCore('repo-only')).toBe(true);
 
     // Reconfigure existing cloud-mqtt core without explicit coreKey (inherits from existingRecord)
     await registry.addOrConfigureCore({
@@ -149,7 +152,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     });
     expect(addedHttp.snapshot?.coreKey).toBe('http_01');
     expect(fetchOnce).toHaveBeenCalledTimes(1);
-    expect(registry.getAllCachedLogs()).toHaveLength(1);
+    expect(await registry.getAllCachedLogs()).toHaveLength(1);
 
     // HTTP core reconfigure when snapshot.logs is undefined & getCoreKey returns empty
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
@@ -254,16 +257,16 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     expect(events).toContain('zb:http-core');
     expect(events).toContain('snap:http-core');
 
-    registry.clearAllCachedLogs('http-core');
-    registry.clearAllCachedLogs();
+    await registry.clearAllCachedLogs('http-core');
+    await registry.clearAllCachedLogs();
     // Log emitted when core row is absent in repo skips appendLog
-    const findSpy = vi.spyOn(coreRepo, 'findById').mockReturnValueOnce(undefined);
+    const findSpy = vi.spyOn(coreRepo, 'findById').mockResolvedValueOnce(undefined);
     c.logListeners.forEach((fn) =>
       fn({ id: 'l-orphan', timestamp: '2026', level: 'info', module: 'core', message: 'orphan' })
     );
     findSpy.mockRestore();
-    expect(registry.removeCore('missing')).toBe(false);
-    expect(registry.removeCore('http-core')).toBe(true);
+    expect(await registry.removeCore('missing')).toBe(false);
+    expect(await registry.removeCore('http-core')).toBe(true);
     for (const u of uList) u();
     db.close();
   });
@@ -271,7 +274,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
   it('requires a fresh bearer token when the configured Core origin changes', async () => {
     const db = openSqliteDatabase(':memory:');
     const coreRepo = new SqliteCoreRepository(db);
-    coreRepo.upsert({
+    await coreRepo.upsert({
       id: 'owned-core',
       name: 'Owned Core',
       url: 'https://trusted.example',
@@ -288,10 +291,10 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
     db.close();
   });
 
-  it('disconnects all registered Core clients on closeAll', () => {
+  it('disconnects all registered Core clients on closeAll', async () => {
     const db = openSqliteDatabase(':memory:');
     const coreRepo = new SqliteCoreRepository(db);
-    coreRepo.upsert({
+    await coreRepo.upsert({
       id: 'close-core',
       name: 'Close Core',
       url: '',
@@ -302,6 +305,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       updatedAt: '2026-01-01',
     });
     const registry = new RuangKitCoreRegistry({ coreRepo, cloudMqttBridge: makeMockBridge() });
+    await registry.init();
     const client = registry.getClient('close-core');
     expect(client).toBeTruthy();
     const disconnect = vi.spyOn(client!, 'disconnect');

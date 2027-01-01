@@ -4,7 +4,7 @@ use crate::tuya::{
     decode_application_payload, decode_frame, encode_application_payload, encode_frame,
     TuyaFrameDecoder, TuyaProtocolVersion, TuyaSessionNegotiator,
 };
-use rand::{rngs::OsRng, RngCore};
+use rand::{rngs::SysRng, TryRng};
 use serde_json::Value;
 use std::{io, net::IpAddr, time::Duration};
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
@@ -57,6 +57,81 @@ pub async fn query_dps(
     query_on_stream(stream, local_key, version).await
 }
 
+/// Typed probe/query variant with an explicit port and loopback test seam.
+/// Production API callers use the default port 6668 with loopback disabled.
+pub async fn query_dps_with_options(
+    ip: &str,
+    port: u16,
+    allow_loopback_test: bool,
+    local_key: [u8; 16],
+    version: TuyaProtocolVersion,
+) -> Result<Value, crate::error::TuyaLocalError> {
+    let target: IpAddr = ip.parse().map_err(|_| {
+        crate::error::TuyaLocalError::new(
+            crate::error::TuyaLocalErrorCode::InvalidRequest,
+            "validate_target",
+            "invalid Tuya device IP",
+        )
+    })?;
+    let loopback = allow_loopback_test && target.is_loopback();
+    if !loopback {
+        validate_target(ip).map_err(|error| {
+            crate::error::TuyaLocalError::new(
+                crate::error::TuyaLocalErrorCode::InvalidRequest,
+                "validate_target",
+                error.to_string(),
+            )
+        })?;
+    }
+    if port == 0 {
+        return Err(crate::error::TuyaLocalError::new(
+            crate::error::TuyaLocalErrorCode::InvalidRequest,
+            "validate_target",
+            "invalid Tuya device port",
+        ));
+    }
+    let stream = timeout(EXCHANGE_TIMEOUT, TcpStream::connect((target, port)))
+        .await
+        .map_err(|_| {
+            crate::error::TuyaLocalError::new(
+                crate::error::TuyaLocalErrorCode::LanTimeout,
+                "tcp_connect",
+                "Tuya device connection timed out",
+            )
+        })?
+        .map_err(|error| {
+            let code = if error.kind() == io::ErrorKind::TimedOut {
+                crate::error::TuyaLocalErrorCode::LanTimeout
+            } else {
+                crate::error::TuyaLocalErrorCode::LanUnreachable
+            };
+            crate::error::TuyaLocalError::new(code, "tcp_connect", error.to_string())
+        })?;
+    query_on_stream(stream, local_key, version)
+        .await
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::TimedOut {
+                crate::error::TuyaLocalError::new(
+                    crate::error::TuyaLocalErrorCode::LanTimeout,
+                    "query",
+                    error.to_string(),
+                )
+            } else if error.kind() == io::ErrorKind::InvalidData {
+                crate::error::TuyaLocalError::new(
+                    crate::error::TuyaLocalErrorCode::HandshakeFailed,
+                    "handshake_or_response",
+                    error.to_string(),
+                )
+            } else {
+                crate::error::TuyaLocalError::new(
+                    crate::error::TuyaLocalErrorCode::LanUnreachable,
+                    "query",
+                    error.to_string(),
+                )
+            }
+        })
+}
+
 pub async fn set_dps(
     ip: &str,
     local_key: [u8; 16],
@@ -91,7 +166,7 @@ async fn set_dps_on_stream(
     let mut sequence = 1;
     if version != TuyaProtocolVersion::V33 {
         let mut nonce = [0u8; 16];
-        OsRng
+        SysRng
             .try_fill_bytes(&mut nonce)
             .map_err(|_| io::Error::other("secure random source unavailable"))?;
         let mut negotiation = TuyaSessionNegotiator::new(version, local_key, nonce)?;
@@ -124,9 +199,9 @@ async fn set_dps_on_stream(
     };
     let dps = serde_json::json!({(dp_index.to_string()):value});
     let payload = if version == TuyaProtocolVersion::V33 {
-        serde_json::json!({"gwId":device_id,"devId":device_id,"uid":device_id,"t":chrono::Utc::now().timestamp().to_string(),"dps":dps})
+        serde_json::json!({"gwId":device_id,"devId":device_id,"uid":device_id,"t":crate::time_util::now_utc().unix_timestamp().to_string(),"dps":dps})
     } else {
-        serde_json::json!({"protocol":5,"t":chrono::Utc::now().timestamp(),"data":{"dps":dps}})
+        serde_json::json!({"protocol":5,"t":crate::time_util::now_utc().unix_timestamp(),"data":{"dps":dps}})
     };
     let encoded = encode_application_payload(
         version,
@@ -168,7 +243,7 @@ async fn query_on_stream(
 
     if version != TuyaProtocolVersion::V33 {
         let mut nonce = [0u8; 16];
-        OsRng
+        SysRng
             .try_fill_bytes(&mut nonce)
             .map_err(|_| io::Error::other("secure random source unavailable"))?;
         let mut negotiation = TuyaSessionNegotiator::new(version, local_key, nonce)?;

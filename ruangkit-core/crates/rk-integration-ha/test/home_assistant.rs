@@ -18,6 +18,7 @@ fn capability(
         step: None,
         enum_values: None,
         device_class: None,
+        display_name: None,
         fields: None,
     }
 }
@@ -345,4 +346,87 @@ fn two_cores_and_renamed_devices_produce_distinct_stable_entity_ids() {
     );
     assert_ne!(first[0].unique_id, other_core[0].unique_id);
     assert_ne!(first[0].config_topic, other_core[0].config_topic);
+}
+
+#[test]
+fn stateless_action_capabilities_publish_button_and_parse_press_only() {
+    let mut device = device("tuya_local");
+    device.adapter = "tuya_local".into();
+    device.capabilities.push(Capability {
+        id: "ir_irc_0123456789abcdef0123456789abcdef".into(),
+        kind: crate::domain::CapabilityKind::Action,
+        access: crate::domain::CapabilityAccess::WriteOnly,
+        value_type: crate::domain::ValueType::String,
+        unit: None,
+        min: None,
+        max: None,
+        step: None,
+        enum_values: None,
+        device_class: Some("Power".into()),
+        display_name: None,
+        fields: None,
+    });
+    let capabilities: Vec<(String, Capability)> = device
+        .capabilities
+        .iter()
+        .cloned()
+        .map(|capability| (String::new(), capability))
+        .collect();
+    let entities = build_entities_for_device(
+        "ruangkit/v1/gateways/c_core",
+        "c_core",
+        "homeassistant",
+        &device,
+        Some(true),
+        false,
+        &capabilities,
+    );
+    let button = entities
+        .iter()
+        .find(|entity| entity.component == "button")
+        .expect("button entity for action");
+    assert!(button.unique_id.contains(&device.id));
+    assert!(button.unique_id.contains("ir_"));
+    assert_eq!(button.config["payload_press"], "PRESS");
+    assert_eq!(button.config["retain"], false);
+    assert_eq!(button.config["name"], format!("{} Power", device.name));
+    assert!(button
+        .config_topic
+        .starts_with("homeassistant/button/c_core/"));
+    let command = parse_command(button, b"PRESS").unwrap();
+    assert_eq!(command.len(), 1);
+    assert_eq!(
+        command[0].capability_id,
+        "ir_irc_0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(command[0].value, serde_json::json!("press"));
+    assert!(parse_command(button, b"ON").is_err());
+    // Renaming updates display name while stable unique_id/config topic stay.
+    let mut renamed = device.clone();
+    renamed.capabilities.last_mut().unwrap().device_class = Some("Main Power".into());
+    let caps2: Vec<(String, Capability)> = renamed
+        .capabilities
+        .iter()
+        .cloned()
+        .map(|capability| (String::new(), capability))
+        .collect();
+    let entities2 = build_entities_for_device(
+        "ruangkit/v1/gateways/c_core",
+        "c_core",
+        "homeassistant",
+        &renamed,
+        Some(true),
+        false,
+        &caps2,
+    );
+    let button2 = entities2
+        .iter()
+        .find(|entity| entity.component == "button")
+        .unwrap();
+    assert_eq!(button2.unique_id, button.unique_id);
+    assert_eq!(button2.config_topic, button.config_topic);
+    assert_eq!(
+        button2.config["name"],
+        format!("{} Main Power", renamed.name)
+    );
 }

@@ -68,7 +68,7 @@ export async function performCoreHttpRequest<T>(opts: {
   traceparent: string;
   body?: unknown;
   timeoutMs: number;
-}): Promise<{ data: T; latencyMs: number }> {
+}): Promise<{ data: T; latencyMs: number; status: number }> {
   const { baseUrl, token, name, allowLoopbackForTest, method, path, traceparent, body, timeoutMs } = opts;
     if (!baseUrl || !token) {
       throw new AppError(
@@ -118,7 +118,11 @@ export async function performCoreHttpRequest<T>(opts: {
     }
 
     if (!res.ok) {
-      const problem = (parsed && typeof parsed === 'object' ? parsed : {}) as Partial<ProblemDetail>;
+      const problem = (parsed && typeof parsed === 'object' ? parsed : {}) as Partial<ProblemDetail> & {
+        errorCode?: string;
+        stage?: string;
+        retryable?: boolean;
+      };
       const { detail, isHtmlProxyError } = summarizeUpstreamError(res, text, parsed);
       if (isHtmlProxyError && res.status >= 502 && res.status <= 504) {
         throw new CoreHttpTransportError(
@@ -128,15 +132,22 @@ export async function performCoreHttpRequest<T>(opts: {
       if (res.status >= 500) {
         throw badGatewayError(`Core "${name}" HTTP ${res.status} on ${path}: ${detail}`);
       }
+      const rawCode = typeof problem.errorCode === 'string' ? problem.errorCode : undefined;
+      const rawStage = typeof problem.stage === 'string' ? problem.stage : undefined;
       throw new AppError(
         res.status,
         problem.title || 'Core Request Error',
         detail,
-        'core-client-error',
-        problem.fieldErrors
+        rawCode ? `core-${rawCode.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : 'core-client-error',
+        problem.fieldErrors,
+        {
+          ...(rawCode ? { errorCode: rawCode } : {}),
+          ...(rawStage ? { stage: rawStage } : {}),
+          ...(typeof problem.retryable === 'boolean' ? { retryable: problem.retryable } : {}),
+        }
       );
     }
 
-    return { data: parsed as T, latencyMs };
+    return { data: parsed as T, latencyMs, status: res.status };
   
 }

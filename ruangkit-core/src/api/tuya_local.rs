@@ -1,129 +1,25 @@
+//! Legacy and namespaced Tuya Local API orchestration. All runtime traffic is
+//! delegated to the persistent session owner; raw operations share the same
+//! serialized owner and never write optimistic observed state.
+
+use crate::api::auth::TraceContext;
+use crate::api::util::now_iso;
+use crate::diagnostics::{log_diagnostic, DiagnosticEvent};
+use crate::runtime::sessions::{acquire_tuya_lifecycle, stop_tuya_session_locked};
+use crate::tuya_local_error::TuyaLocalErrorCode;
 use crate::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
 use serde_json::{json, Value};
+use std::time::Duration;
 
-use super::util::{now_iso, problem};
+use rusqlite::OptionalExtension;
 
-use super::tuya::valid_tuya_device_id;
-pub(crate) async fn connect(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
-    if body
-        .get("deviceId")
-        .and_then(Value::as_str)
-        .is_some_and(|device_id| !valid_tuya_device_id(device_id))
-    {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "Invalid Tuya request",
-            "Invalid Tuya device ID",
-            "",
-        );
-    }
-    let Some(ip) = body.get("ip").and_then(Value::as_str) else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "Invalid Tuya request",
-            "Tuya LAN IP is required",
-            "",
-        );
-    };
-    let raw_device_id = body.get("deviceId").and_then(Value::as_str);
-    let key_text = match resolve_tuya_local_key(
-        &state,
-        raw_device_id,
-        body.get("localKey").and_then(Value::as_str),
-    )
-    .await
-    {
-        Ok(key) => key,
-        Err((status, title, detail)) => return problem(status, title, detail, ""),
-    };
-    let version_candidates =
-        match resolve_version_candidates(body.get("version").and_then(Value::as_str).unwrap_or(""))
-        {
-            Ok(versions) => versions,
-            Err(_) => {
-                return problem(
-                    StatusCode::BAD_REQUEST,
-                    "Invalid Tuya request",
-                    "Unsupported Tuya protocol version",
-                    "",
-                )
-            }
-        };
-    if crate::tuya_local::validate_target(ip).is_err() {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "Invalid Tuya target",
-            "Tuya device IP must be an RFC1918 or IPv6 ULA address",
-            "",
-        );
-    }
-    let local_key = decode_tuya_local_key(&key_text);
-    let Some(local_key) = local_key else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "Invalid Tuya key",
-            "Tuya local key must decode to exactly 16 bytes",
-            "",
-        );
-    };
-    let mut connected = None;
-    for (version_label, version) in version_candidates {
-        if let Ok(dps) = crate::tuya_local::query_dps(ip, local_key, version).await {
-            connected = Some((version_label, version, dps));
-            break;
-        }
-    }
-    match connected {
-        Some((resolved_version, version, dps)) => {
-            let device_id = raw_device_id.unwrap_or(ip).to_owned();
-            let encrypted_key = match state.secrets.encrypt(&key_text) {
-                Ok(value) => value,
-                Err(_) => {
-                    return problem(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Persistence failed",
-                        "Could not protect Tuya local key",
-                        "",
-                    )
-                }
-            };
-            let dps_json = serde_json::to_string(&dps).unwrap_or_else(|_| "{}".to_owned());
-            let db = state.db.lock().await;
-            if db.execute(
-                "INSERT INTO tuya_local_devices(device_id,local_key,ip,version,name,dp_index,dp_code,dps_json,online,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9) ON CONFLICT(device_id) DO UPDATE SET local_key=excluded.local_key,ip=excluded.ip,version=excluded.version,name=excluded.name,dp_index=excluded.dp_index,dp_code=excluded.dp_code,dps_json=excluded.dps_json,online=1,updated_at=excluded.updated_at",
-                rusqlite::params![device_id, encrypted_key, ip, resolved_version, body.get("name").and_then(Value::as_str).unwrap_or(""), body.get("dpIndex").and_then(Value::as_i64).unwrap_or(1), body.get("dpCode").and_then(Value::as_str).unwrap_or(""), dps_json, now_iso()],
-            ).is_err() {
-                return problem(StatusCode::INTERNAL_SERVER_ERROR, "Persistence failed", "Could not persist Tuya local session", "");
-            }
-            drop(db);
-            start_tuya_session(&state, device_id.clone(), ip.to_owned(), local_key, version).await;
-            if let Some(sender) = state.telemetry.lock().await.clone() {
-                let packet = json!({"kind":"tuya_local","deviceId":device_id,"dps":dps,"online":true,"receivedAtIso":now_iso()});
-                let _ = sender
-                    .send(format!("tuya_local:::{}:", device_id), packet)
-                    .await;
-            }
-            super::util::resync_registry_and_emit(&state).await;
-            (
-                StatusCode::OK,
-                Json(json!({"ok":true,"deviceId":device_id,"version":resolved_version,"dps":dps})),
-            )
-                .into_response()
-        }
-        None => problem(
-            StatusCode::BAD_GATEWAY,
-            "Tuya device unavailable",
-            "Tuya device exchange failed",
-            "",
-        ),
-    }
-}
+use super::tuya_local_auth::{invalid, legacy_dps_failure, ApiFailure};
 
 pub(crate) fn resolve_version_candidates(
     raw: &str,
@@ -145,247 +41,437 @@ pub(crate) fn resolve_version_candidates(
     Ok(vec![(label, version)])
 }
 
-pub(crate) fn lookup_encrypted_tuya_key(
-    db: &rusqlite::Connection,
-    device_id: &str,
-) -> Result<Option<String>, rusqlite::Error> {
-    match db.query_row(
-        "SELECT local_key FROM tuya_cloud_devices WHERE id=?1 AND local_key!=''",
-        [device_id],
-        |row| row.get::<_, String>(0),
-    ) {
-        Ok(value) => return Ok(Some(value)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => {}
-        Err(error) => return Err(error),
-    }
-    match db.query_row(
-        "SELECT local_key FROM tuya_local_devices WHERE device_id=?1 AND local_key!=''",
-        [device_id],
-        |row| row.get::<_, String>(0),
-    ) {
-        Ok(value) => Ok(Some(value)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
+#[path = "tuya_local_connect.rs"]
+mod connect_impl;
+pub(crate) use connect_impl::connect;
 
-async fn resolve_tuya_local_key(
-    state: &AppState,
-    device_id: Option<&str>,
-    provided: Option<&str>,
-) -> Result<String, (StatusCode, &'static str, &'static str)> {
-    if let Some(key) = provided.filter(|value| !value.is_empty()) {
-        return Ok(key.to_owned());
-    }
-    let Some(device_id) = device_id.filter(|value| !value.is_empty()) else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Invalid Tuya request",
-            "Tuya local key is required (provide localKey or sync device from Tuya Cloud first)",
-        ));
-    };
-    let encrypted = {
-        let db = state.db.lock().await;
-        lookup_encrypted_tuya_key(&db, device_id).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Persistence failed",
-                "Could not load saved Tuya local key",
+pub(crate) async fn tuya_dps(
+    State(state): State<AppState>,
+    Extension(trace): Extension<TraceContext>,
+    Json(body): Json<Value>,
+) -> Response {
+    let traceparent = trace.traceparent.clone();
+    match raw_dps_inner(&state, &body, &traceparent).await {
+        Ok(value) => Json(value).into_response(),
+        Err((status, failure)) => {
+            log_diagnostic(
+                &state,
+                DiagnosticEvent {
+                    level: "warn",
+                    module: "tuya_local",
+                    device_ref: failure.stage,
+                    traceparent: &traceparent,
+                    error_code: failure.code,
+                    stage: failure.stage,
+                    message: &failure.detail,
+                },
             )
-        })?
-    };
-    let Some(encrypted) = encrypted else {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Invalid Tuya request",
-            "Tuya local key is required (provide localKey or sync device from Tuya Cloud first)",
-        ));
-    };
-    state.secrets.decrypt(&encrypted).map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Persistence failed",
-            "Saved Tuya key cannot be decrypted",
-        )
-    })
+            .await;
+            legacy_dps_failure(status, &failure, &traceparent)
+        }
+    }
 }
 
-use crate::runtime::sessions::start_tuya_session;
-
-pub(crate) async fn tuya_dps(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
-    let Some(device_id) = body.get("deviceId").and_then(Value::as_str) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok":false,"error":"deviceId is required"})),
-        )
-            .into_response();
-    };
-    let Some(dp_index) = body
+async fn raw_dps_inner(
+    state: &AppState,
+    body: &Value,
+    _trace: &str,
+) -> Result<Value, (StatusCode, ApiFailure)> {
+    let device_id = body
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, invalid("deviceId is required")))?;
+    let dp_index = body
         .get("dpIndex")
         .and_then(Value::as_u64)
         .filter(|index| *index > 0 && *index <= u32::MAX as u64)
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok":false,"error":"dpIndex must be a positive integer"})),
-        )
-            .into_response();
-    };
-    let Some(value) = body.get("value").cloned() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok":false,"error":"value is required"})),
-        )
-            .into_response();
-    };
-    let saved = {
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                invalid("dpIndex must be a positive integer"),
+            )
+        })? as u32;
+    let value = body
+        .get("value")
+        .cloned()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, invalid("value is required")))?;
+    let (native_id, canonical_id, enabled) = {
         let db = state.db.lock().await;
-        db.query_row(
-            "SELECT local_key,ip,version FROM tuya_local_devices WHERE device_id=?1",
-            [device_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-    };
-    let (encrypted_key, ip, version_text) = match saved {
-        Ok(saved) => saved,
-        Err(rusqlite::Error::QueryReturnedNoRows) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({"ok":false,"error":"Tuya device has no saved local session"})),
-            )
-                .into_response()
-        }
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"ok":false,"error":"Could not load saved Tuya session"})),
-            )
-                .into_response()
-        }
-    };
-    let key_text = match state.secrets.decrypt(&encrypted_key) {
-        Ok(key) => key,
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"ok":false,"error":"Saved Tuya key cannot be decrypted"})),
-            )
-                .into_response()
-        }
-    };
-    let Some(key) = decode_tuya_local_key(&key_text) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok":false,"error":"Saved Tuya key is invalid"})),
-        )
-            .into_response();
-    };
-    let version = match crate::tuya_local::parse_version(&version_text) {
-        Ok(version) => version,
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"ok":false,"error":"Saved Tuya protocol version is invalid"})),
-            )
-                .into_response()
-        }
-    };
-    match crate::tuya_local::set_dps(&ip, key, version, device_id, dp_index as u32, value.clone())
-        .await
-    {
-        Ok(()) => {
-            let mut dps = {
-                let db = state.db.lock().await;
-                db.query_row(
-                    "SELECT dps_json FROM tuya_local_devices WHERE device_id=?1",
-                    [device_id],
-                    |row| row.get::<_, String>(0),
+        match local_row_locked(&db, device_id) {
+            Some((_, _, _, enabled, _)) => {
+                let canonical = crate::runtime::tuya_observation::canonical_for_native(
+                    &db,
+                    crate::registry::ADAPTER_TUYA_LOCAL,
+                    device_id,
                 )
                 .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .unwrap_or_else(|| json!({}))
-            };
-            if !dps.is_object() {
-                dps = json!({});
+                .flatten();
+                (device_id.to_owned(), canonical, enabled)
             }
-            if let Some(object) = dps.as_object_mut() {
-                object.insert(dp_index.to_string(), value);
+            None if crate::domain::valid_device_id(device_id) => {
+                let bindings =
+                    crate::registry::load_device_bindings(&db, device_id).unwrap_or_default();
+                let local = bindings
+                    .iter()
+                    .find(|binding| binding.0 == crate::registry::ADAPTER_TUYA_LOCAL);
+                let Some(local) = local else {
+                    return Err((
+                        StatusCode::NOT_FOUND,
+                        ApiFailure::new(
+                            StatusCode::NOT_FOUND,
+                            "Tuya Local device not found",
+                            "TUYA_LOCAL_DEVICE_NOT_FOUND",
+                            "lookup",
+                            "Tuya device has no saved local session",
+                            false,
+                        ),
+                    ));
+                };
+                let Some(row) = local_row_locked(&db, &local.1) else {
+                    return Err((
+                        StatusCode::NOT_FOUND,
+                        ApiFailure::new(
+                            StatusCode::NOT_FOUND,
+                            "Tuya Local device not found",
+                            "TUYA_LOCAL_DEVICE_NOT_FOUND",
+                            "lookup",
+                            "Tuya device has no saved local session",
+                            false,
+                        ),
+                    ));
+                };
+                (local.1.clone(), Some(device_id.to_owned()), row.3)
             }
-            let serialized = dps.to_string();
-            let persisted = {
-                let db = state.db.lock().await;
-                db.execute("UPDATE tuya_local_devices SET dps_json=?2,online=1,updated_at=?3 WHERE device_id=?1", rusqlite::params![device_id, serialized, now_iso()])
-            };
-            if persisted.is_err() {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":"Command sent but could not persist Tuya device state"}))).into_response();
+            None => {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    ApiFailure::new(
+                        StatusCode::NOT_FOUND,
+                        "Tuya Local device not found",
+                        "TUYA_LOCAL_DEVICE_NOT_FOUND",
+                        "lookup",
+                        "Tuya device has no saved local session",
+                        false,
+                    ),
+                ));
             }
-            super::util::resync_registry_and_emit(&state).await;
-            Json(json!({"ok":true,"deviceId":device_id,"dpIndex":dp_index})).into_response()
         }
-        Err(_) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"ok":false,"error":"Tuya device write failed"})),
+    };
+    if enabled == 0 {
+        return Err((
+            StatusCode::CONFLICT,
+            ApiFailure::new(
+                StatusCode::CONFLICT,
+                "Tuya Local device disabled",
+                "TUYA_LOCAL_DEVICE_DISABLED",
+                "validate",
+                "Tuya Local device is explicitly disabled",
+                false,
+            ),
+        ));
+    }
+    let lock_key = canonical_id
+        .clone()
+        .unwrap_or_else(|| format!("tuya-local:{native_id}"));
+    let lock = state.command_locks.lock_for(&lock_key);
+    let _guard = lock.lock().await;
+    let Some(handle) = state.tuya_sessions.lock().await.get(&native_id).cloned() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Tuya Local session unavailable",
+                "TUYA_LAN_UNREACHABLE",
+                "session",
+                "Tuya Local session is not running",
+                true,
+            ),
+        ));
+    };
+    if handle.status().state != crate::tuya_session::SessionState::Ready {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Tuya Local session unavailable",
+                "TUYA_LAN_UNREACHABLE",
+                "session_state",
+                "Tuya Local session is not ready",
+                true,
+            ),
+        ));
+    }
+    let _lease = state
+        .device_arbiter
+        .try_acquire(
+            &lock_key,
+            crate::runtime::operations::OperationKind::RawWrite,
+            None,
         )
-            .into_response(),
+        .map_err(|busy| {
+            (
+                StatusCode::CONFLICT,
+                ApiFailure::new(
+                    StatusCode::CONFLICT,
+                    "Tuya device operation conflict",
+                    busy.code(),
+                    "arbiter",
+                    "Device has an incompatible operation in progress",
+                    true,
+                ),
+            )
+        })?;
+    {
+        let db = state.db.lock().await;
+        let still_enabled: i64 = db
+            .query_row(
+                "SELECT enabled FROM tuya_local_devices WHERE device_id=?1",
+                [&native_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let binding_ok = match canonical_id.as_deref() {
+            Some(canonical) => {
+                crate::registry::device_exists(&db, canonical).unwrap_or(false)
+                    && crate::registry::ensure_device_isolation(&db, canonical).is_ok()
+                    && crate::runtime::tuya_observation::canonical_for_native(
+                        &db,
+                        crate::registry::ADAPTER_TUYA_LOCAL,
+                        &native_id,
+                    )
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                        == Some(canonical)
+            }
+            None => true,
+        };
+        if still_enabled == 0 || !binding_ok {
+            return Err((
+                StatusCode::CONFLICT,
+                ApiFailure::new(
+                    StatusCode::CONFLICT,
+                    "Tuya Local device disabled or rebound",
+                    "TUYA_LOCAL_DEVICE_DISABLED",
+                    "validate",
+                    "Tuya Local device ownership changed before dispatch",
+                    false,
+                ),
+            ));
+        }
+        if let Some(canonical) = canonical_id.as_deref() {
+            if crate::registry::has_pending_ir_cleanup(&db, canonical).unwrap_or(false) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    ApiFailure::new(
+                        StatusCode::CONFLICT,
+                        "IR cleanup remediation required",
+                        "TUYA_IR_CLEANUP_REQUIRED",
+                        "validate_cleanup",
+                        "Persistent IR cleanup must be remediated before raw writes",
+                        false,
+                    ),
+                ));
+            }
+        }
+    }
+    let generation = handle.status().generation;
+    match handle
+        .set_dp_fenced(
+            dp_index,
+            value,
+            crate::tuya_session::SetDpOptions {
+                expected_generation: Some(generation),
+                deadline: Some(tokio::time::Instant::now() + Duration::from_secs(5)),
+                cancel: None,
+            },
+        )
+        .await
+    {
+        Ok(_) => Ok(json!({
+            "ok": true,
+            "deviceId": device_id,
+            "dpIndex": dp_index,
+            "acknowledged": true,
+            "outcome": "accepted",
+            "stateUpdated": false,
+        })),
+        Err(error) => {
+            if error.write_may_be_sent {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    ApiFailure::new(
+                        StatusCode::BAD_GATEWAY,
+                        "Tuya device write outcome unknown",
+                        "TUYA_UNKNOWN_OUTCOME",
+                        "write_ack",
+                        format!(
+                            "{}: write may have been transmitted; outcome is unknown and was not retried",
+                            error.detail
+                        ),
+                        false,
+                    ),
+                ));
+            }
+            let status = if error.code == TuyaLocalErrorCode::LanTimeout {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            Err((
+                status,
+                ApiFailure::new(
+                    status,
+                    "Tuya device write failed",
+                    error.code_str(),
+                    error.stage,
+                    error.detail,
+                    error.retryable,
+                ),
+            ))
+        }
     }
 }
-pub(crate) async fn disconnect(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+
+fn local_row_locked(
+    db: &rusqlite::Connection,
+    device_id: &str,
+) -> Option<(String, String, String, i64, String)> {
+    db.query_row(
+        "SELECT local_key,ip,version,enabled,ir_profile FROM tuya_local_devices WHERE device_id=?1",
+        [device_id],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+pub(crate) async fn disconnect(
+    State(state): State<AppState>,
+    Extension(trace): Extension<TraceContext>,
+    Path(id): Path<String>,
+) -> Response {
+    let traceparent = trace.traceparent.clone();
     if id.is_empty() || id.len() > 128 || id.contains(['/', '\\', '\0']) {
-        return (
+        return legacy_dps_failure(
             StatusCode::BAD_REQUEST,
-            Json(json!({"ok":false,"error":"Invalid Tuya device ID"})),
+            &invalid("Invalid Tuya device ID"),
+            &traceparent,
+        );
+    }
+    let (native_id, canonical_id) = {
+        let db = state.db.lock().await;
+        if local_row_locked(&db, &id).is_some() {
+            let canonical = crate::runtime::tuya_observation::canonical_for_native(
+                &db,
+                crate::registry::ADAPTER_TUYA_LOCAL,
+                &id,
+            )
+            .ok()
+            .flatten();
+            (Some(id.clone()), canonical)
+        } else if crate::domain::valid_device_id(&id) {
+            let native = crate::registry::load_device_bindings(&db, &id)
+                .ok()
+                .and_then(|bindings| {
+                    bindings
+                        .into_iter()
+                        .find(|binding| binding.0 == crate::registry::ADAPTER_TUYA_LOCAL)
+                        .map(|binding| binding.1)
+                });
+            (native, Some(id.clone()))
+        } else {
+            (None, None)
+        }
+    };
+    let Some(native_id) = native_id else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"ok":false,"error":"Tuya session not found","errorCode":"TUYA_LOCAL_DEVICE_NOT_FOUND"})),
         )
             .into_response();
-    }
-    let cancelled = {
-        let mut sessions = state.tuya_sessions.lock().await;
-        cancel_tuya_session(&mut sessions, &id)
     };
-    match cancelled {
-        true => {
-            let persisted = {
-                let db = state.db.lock().await;
-                db.execute(
-                    "UPDATE tuya_local_devices SET online=0,updated_at=?2 WHERE device_id=?1",
-                    rusqlite::params![id, now_iso()],
-                )
-            };
-            if persisted.is_err() {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"ok":false,"error":"Could not persist Tuya disconnect"})),
-                )
-                    .into_response();
-            }
-            super::util::resync_registry_and_emit(&state).await;
-            Json(json!({"ok":true,"deviceId":id})).into_response()
+    let _guard = match acquire_tuya_lifecycle(&state, &native_id).await {
+        Ok(guard) => guard,
+        Err(message) => {
+            return legacy_dps_failure(
+                StatusCode::CONFLICT,
+                &ApiFailure::new(
+                    StatusCode::CONFLICT,
+                    "Tuya lifecycle busy",
+                    "TUYA_DEVICE_BUSY",
+                    "lifecycle",
+                    message,
+                    true,
+                ),
+                &traceparent,
+            );
         }
-        false => (
-            StatusCode::NOT_FOUND,
-            Json(json!({"ok":false,"error":"Tuya session not found"})),
-        )
-            .into_response(),
+    };
+    stop_tuya_session_locked(&state, &native_id).await;
+    let mut events = Vec::new();
+    {
+        let db = state.db.lock().await;
+        let persisted = db.execute(
+            "UPDATE tuya_local_devices SET enabled=0,online=0,connection_state='disabled',last_error_code=NULL,updated_at=?2 WHERE device_id=?1",
+            rusqlite::params![native_id, now_iso()],
+        );
+        if persisted.is_err() {
+            return legacy_dps_failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &ApiFailure::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Persistence failed",
+                    "TUYA_STORAGE_ERROR",
+                    "persist",
+                    "Could not persist Tuya disconnect",
+                    true,
+                ),
+                &traceparent,
+            );
+        }
+        if canonical_id.is_some() {
+            if let Ok(list) = crate::runtime::tuya_observation::observe_local_availability_locked(
+                &db,
+                &state.core_id,
+                &native_id,
+                crate::domain::Availability::Offline,
+                &now_iso(),
+                None,
+                "disconnect",
+            ) {
+                events.extend(list);
+            }
+        }
     }
+    for event in events {
+        let _ = state.events.send(event);
+    }
+    crate::api::util::resync_registry_and_emit(&state).await;
+    Json(json!({
+        "ok": true,
+        "deviceId": id,
+        "nativeId": native_id,
+        "enabled": false,
+        "connectionState": "disabled",
+    }))
+    .into_response()
 }
 
-fn cancel_tuya_session(
-    sessions: &mut std::collections::HashMap<String, tokio_util::sync::CancellationToken>,
-    id: &str,
-) -> bool {
-    if let Some(stop) = sessions.remove(id) {
-        stop.cancel();
-        true
-    } else {
-        false
-    }
-}
-
+#[cfg(test)]
 pub(crate) fn decode_tuya_local_key(value: &str) -> Option<[u8; 16]> {
     crate::tuya_local::decode_local_key(value)
 }

@@ -232,6 +232,7 @@ export abstract class CoreClientBase {
   }
 
   protected canFallbackViaCloudMqtt(): boolean {
+    if (this.transportMode === 'http') return false;
     return Boolean(
       this.cloudMqtt &&
         this.coreKey &&

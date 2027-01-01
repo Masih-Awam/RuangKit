@@ -13,6 +13,7 @@ import {
 } from './lib/core-provenance.mjs';
 
 export const VITEST_PROJECTS = ['web', 'server', 'contracts', 'integration'];
+export const DEFAULT_VITEST_PROJECTS = ['web', 'server', 'contracts'];
 
 export function parseRunArgs(argv) {
   const selected = [];
@@ -49,7 +50,7 @@ export function parseRunArgs(argv) {
   return {
     coverage,
     extraVitestArgs,
-    selected: selected.length > 0 ? [...new Set(selected)] : VITEST_PROJECTS,
+    selected: selected.length > 0 ? [...new Set(selected)] : DEFAULT_VITEST_PROJECTS,
   };
 }
 
@@ -117,9 +118,11 @@ export function runTests(root, argv, options = {}) {
   }
   const tsc = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
   try {
+    console.log('[test] Building @ruangkit/contracts...');
     run(tsc, ['-b', 'packages/contracts/tsconfig.json', '--pretty', 'false'], { cwd: root });
     let env = {};
     if (parsed.selected.includes('integration')) {
+      console.log('[test] Preparing integration Core binary...');
       env = prepareIntegrationBinary(root);
     }
     const vitest = path.join(
@@ -132,6 +135,7 @@ export function runTests(root, argv, options = {}) {
     for (const project of parsed.selected) vitestArgs.push('--project', project);
     if (parsed.coverage) vitestArgs.push('--coverage');
     vitestArgs.push(...parsed.extraVitestArgs);
+    console.log(`[test] Running Vitest for projects: ${parsed.selected.join(', ')}...`);
     const command = options.vitestCommand || vitest;
     const result = spawnSync(command, vitestArgs, {
       cwd: root,

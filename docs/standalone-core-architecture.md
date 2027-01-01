@@ -186,7 +186,7 @@ break legacy flows.
 
 ## 8. Known limitations & future work
 
-- Real Mosquitto 2.0.22 and Home Assistant 2026.12.4 container runtime tests
+- Real Mosquitto 2.1.4 and Home Assistant 2026.12.4 container runtime tests
   pass locally and in GitHub Actions (`scripts/mosquitto-runtime-test.mjs`,
   `scripts/home-assistant-runtime-test.mjs`). Cold Docker Core image build and
   persistent-volume runtime validation pass locally with podman (see
@@ -200,9 +200,80 @@ break legacy flows.
   export for Zigbee requires disabling/disambiguating Z2M discovery manually.
 - Tuya devices without explicit capability profiles expose metadata only
   (unknown DPS are diagnostics, never guessed).
-- `cargo audit` reports 2 unmaintained-warning crates (no vulnerabilities).
+- `cargo audit` reports 0 vulnerabilities and 0 unmaintained warnings; `chrono` was replaced by `time` and `rustls-pemfile` removed from vendored `rumqttc`.
+- The latest upstream Home Assistant runtime-test image (2026.12.4, manual integration test only, not deployed by Compose) currently has upstream OS/Python/Go advisory findings reported separately in [stack-modernization.md](stack-modernization.md); repository-built runtime images scan clean.
 - Old-broker cleanup on broker URL change is documented manual; pending
   cleanup queue retries on the configured broker (no credentials reused on a
   new endpoint).
 - Matter, HomeKit, Google Home, Thread, BLE, Z-Wave, Modbus, OPC UA, full WoT
   export or plugin marketplace are explicitly out of scope.
+
+## Tuya independent Local & Cloud adapters (issue #7 remediation)
+
+Binding policy: Tuya Local and Tuya Cloud are independent optional integrations
+(ADR in issue #7). The same physical native ID may exist once in each adapter
+with separate opaque canonical device IDs, credentials, sessions, bindings,
+state and removal/tombstone lifecycle. Registry mutations, profile mappings and
+command routing fail closed (`TUYA_BINDING_CONFLICT`) on mixed or ambiguous
+Tuya bindings; existing malformed rows are preserved and operations on them are
+rejected until explicitly reconciled. Tuya Local never looks up a Cloud key
+implicitly: enrollment requires an explicit key (protected file/stdin/env) or
+the explicit `importCloudKey`/`--import-cloud-key` flag after a Cloud inventory
+sync; rotation requires an explicit key and probes before persisting.
+
+Persistent Local sessions: one actor/task per enrolled Local device owns a
+single TCP socket (bounded request channel, single in-flight request, continuous
+frame reader, unsolicited status push events, heartbeat/reconciliation timers,
+bounded jittered reconnect with fresh negotiation and session-key zeroization).
+Command dispatch, raw DP writes, polling/restore, discovery probing and IR
+operations all use this owner; raw DP writes no longer write optimistic state
+and acknowledgements never fabricate observed values. Action capabilities mark
+`confirmed` only as documented transport/protocol acceptance, not appliance
+actuation.
+
+Diagnostics: adapter crates classify typed errors (`TUYA_LAN_UNREACHABLE`,
+`TUYA_LAN_TIMEOUT`, `TUYA_HANDSHAKE_FAILED`, `TUYA_AUTH_FAILED`,
+`TUYA_PROTOCOL_ERROR`, `TUYA_UNSUPPORTED_VERSION`, `TUYA_LOCAL_KEY_MISSING`,
+`TUYA_CLOUD_*`, `TUYA_IR_*`, storage/backpressure/cancelled/unknown-outcome).
+Structured logs stored in `core_logs` are bounded/sanitized and correlated by
+trace ID; API errors are RFC 9457 with additive `errorCode`, `stage`,
+`retryable`; CLI prints actionable diagnostics and exit codes 0/1/2.
+
+Discovery: UDP 6666/6667/7000 are bound concurrently under one absolute
+deadline with private interface/subnet selection, ephemeral source-port
+acceptance, strict packet/CRC/HMAC/GCM/JSON validation, conflict-preserving
+candidates and port diagnostics. Port 7000 uses a 6699 discovery probe; explicit
+`--force-scan` probes TCP 6668 only on the authorized bounded CIDR and skips
+IPs with active session owners. Discovery results are unverified candidates.
+
+Mapping: Cloud sync fetches and caches device specifications, maps only
+documented semantic codes (`switch*`, `brightness`, `temp_current`,
+`humidity_value`, `battery_percentage`, confirmed `residual_electricity`,
+validated `presence_state` enum) into canonical capabilities and records
+unmapped/conflicting diagnostics; user profiles retain precedence. Local
+profiles are explicit user mappings (no speculative built-in profiles are
+promoted before live verification); numeric scale conversion is supported.
+Local IR uses explicit verified profile `wifi_system_dp201_202_v1` and DP
+201/202 JSON-string encoding; legacy DP1-13/RF/BLE/Zigbee/cloud IR are
+rejected.
+
+Storage migration v3 is additive: `enabled`/connection-health/product/IR
+profile columns, Cloud sync/specification cache, IR remotes/codes/operations.
+Old `online=0` rows conservatively migrate as disabled (not auto-restarted);
+explicit disconnect persists disabled intent while enabled offline devices
+restore. IR learn operations have one active per device, bounded deadlines and
+best-effort bounded cleanup, transactional code persistence with stable
+`irc_*` IDs and projected stateless Action capabilities; startup marks
+interrupted operations failed/cleanup-required without replaying them.
+
+HTTP/CLI: legacy Tuya routes and CLI aliases remain; namespaced routes live
+under `/api/v1/tuya/local/*`, `/api/v1/tuya/cloud/*` and
+`/api/v1/tuya/local/ir/*` with read/control/admin scopes. CLI adds
+`tuya local status|diagnostics|discover|connect|disconnect|dps|ir ...` and
+`tuya cloud status|configure|sync|devices|diagnostics|command`; Cloud secrets
+are accepted only via file/env. Home Assistant publishes stateless Action
+capabilities as MQTT Button entities with stable canonical IDs, non-retained
+press commands and retained discovery cleanup. Node/Web retain an
+adapter-source distinction and explicit import/profile options; a graphical
+IR remote/button management screen is not yet implemented (CLI/REST are the
+primary IR interface).

@@ -17,13 +17,35 @@ describe('server/infrastructure/JwksService', () => {
     dirs.length = 0;
   });
 
-  it('persists ES256 signing key in SQLite across server restarts', () => {
+  it('persists ES256 signing key in SQLite across server restarts', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-jwks-'));
     dirs.push(tmpDir);
     const dbFile = path.join(tmpDir, 'jwks.db');
 
-    const db1 = openSqliteDatabase(dbFile);
-    const jwks1 = new JwksService(undefined, db1);
+    const rows = new Map<string, { kid: string; alg: string; public_jwk: unknown; private_jwk: string; created_at: number; is_active: boolean }>();
+    const pgDb = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('WHERE kid = $1')) {
+          const found = rows.get(params[0] as string);
+          return { rows: found ? [found] : [] };
+        }
+        if (sql.includes('FROM jwks_keys')) {
+          return { rows: [...rows.values()] };
+        }
+        if (sql.includes('UPDATE jwks_keys')) {
+          for (const row of rows.values()) row.is_active = false;
+          return { rows: [] };
+        }
+        if (sql.includes('INSERT INTO jwks_keys')) {
+          const [kid, alg, public_jwk, private_jwk, created_at] = params as [string, string, string, string, number];
+          rows.set(kid, { kid, alg, public_jwk: JSON.parse(public_jwk), private_jwk, created_at, is_active: true });
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+    } as never;
+
+    const jwks1 = await JwksService.create(undefined, pgDb);
     const kid1 = jwks1.getJwks().keys[0]?.kid;
     const token = jwks1.signJwt({
       sub: 'usr-123',
@@ -33,19 +55,16 @@ describe('server/infrastructure/JwksService', () => {
       jti: 'jti-abc',
       ttlSeconds: 3600,
     });
-    db1.close();
 
-    const db2 = openSqliteDatabase(dbFile);
-    const jwks2 = new JwksService(undefined, db2);
+    const jwks2 = await JwksService.create(undefined, pgDb);
     const kid2 = jwks2.getJwks().keys[0]?.kid;
     expect(kid2).toBe(kid1);
     const verified = jwks2.verifyJwt(token);
     expect(verified?.sub).toBe('usr-123');
     expect(verified?.jti).toBe('jti-abc');
-    db2.close();
   });
 
-  it('handles env JWK (with/without kid), corrupt JWK/DB, and all verifyJwt failure paths', () => {
+  it('handles env JWK (with/without kid), corrupt JWK/DB, and all verifyJwt failure paths', async () => {
     const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const jwkNoKid = privateKey.export({ format: 'jwk' });
 
@@ -60,8 +79,29 @@ describe('server/infrastructure/JwksService', () => {
     expect(() => new JwksService(JSON.stringify({ kty: 'RSA' }))).toThrow('AUTH_JWKS_PRIVATE_JWK');
     expect(() => new JwksService('{not-valid-json')).toThrow('AUTH_JWKS_PRIVATE_JWK');
 
-    const db = openSqliteDatabase(':memory:');
-    const jwksDb1 = new JwksService(undefined, db);
+    const rows = new Map<string, { kid: string; alg: string; public_jwk: unknown; private_jwk: string; created_at: number; is_active: boolean }>();
+    const pgDb = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('WHERE kid = $1')) {
+          const found = rows.get(params[0] as string);
+          return { rows: found ? [found] : [] };
+        }
+        if (sql.includes('FROM jwks_keys')) {
+          return { rows: [...rows.values()] };
+        }
+        if (sql.includes('UPDATE jwks_keys')) {
+          for (const row of rows.values()) row.is_active = false;
+          return { rows: [] };
+        }
+        if (sql.includes('INSERT INTO jwks_keys')) {
+          const [kid, alg, public_jwk, private_jwk, created_at] = params as [string, string, string, string, number];
+          rows.set(kid, { kid, alg, public_jwk: JSON.parse(public_jwk), private_jwk, created_at, is_active: true });
+          return { rows: [] };
+        }
+        return { rows: [] };
+      },
+    } as never;
+    const jwksDb1 = await JwksService.create(undefined, pgDb);
     const kid1 = jwksDb1.getJwks().keys[0].kid;
     const tokenBeforeRotation = jwksDb1.signJwt({
       sub: 'usr-rotation',
@@ -71,14 +111,14 @@ describe('server/infrastructure/JwksService', () => {
       jti: 'rotation-jti',
       ttlSeconds: 3600,
     });
-    const jwksDb2 = new JwksService(undefined, db);
+    const jwksDb2 = await JwksService.create(undefined, pgDb);
     expect(jwksDb2.getJwks().keys[0].kid).toBe(kid1);
     expect(jwksDb2.verifyJwt(tokenBeforeRotation)?.sub).toBe('usr-rotation');
 
     const { privateKey: rotatedPrivate } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const rotatedJwk = rotatedPrivate.export({ format: 'jwk' });
-    expect(() => new JwksService(JSON.stringify({ ...rotatedJwk, kid: kid1 }), db)).toThrow('kid collides');
-    const jwksRotated = new JwksService(JSON.stringify(rotatedJwk), db);
+    await expect(JwksService.create(JSON.stringify({ ...rotatedJwk, kid: kid1 }), pgDb)).rejects.toThrow('kid collides');
+    const jwksRotated = await JwksService.create(JSON.stringify(rotatedJwk), pgDb);
     expect(jwksRotated.getJwks().keys).toHaveLength(2);
     expect(jwksRotated.verifyJwt(tokenBeforeRotation)?.sub).toBe('usr-rotation');
     const newRotationToken = jwksRotated.signJwt({
@@ -92,11 +132,11 @@ describe('server/infrastructure/JwksService', () => {
     expect(jwksRotated.verifyJwt(newRotationToken)?.sub).toBe('usr-new');
 
     const brokenDb = {
-      prepare: () => {
+      query: async () => {
         throw new Error('db broken');
       },
-    } as unknown as ReturnType<typeof openSqliteDatabase>;
-    expect(() => new JwksService(undefined, brokenDb)).toThrow('db broken');
+    } as never;
+    await expect(JwksService.create(undefined, brokenDb)).rejects.toThrow('db broken');
 
     const validToken = jwksWithKid.signJwt({
       sub: 'u1',
@@ -125,7 +165,7 @@ describe('server/infrastructure/JwksService', () => {
     corruptRowDb
       .prepare('INSERT INTO jwks_keys (kid, private_jwk_json, created_at) VALUES (?, ?, ?)')
       .run('bad', '{not-jwk', '2026');
-    const jwksCorruptRow = new JwksService(undefined, corruptRowDb);
+    const jwksCorruptRow = new JwksService(undefined);
     expect(jwksCorruptRow.getJwks().keys[0].kty).toBe('EC');
     corruptRowDb.close();
 
@@ -189,6 +229,21 @@ describe('server/infrastructure/JwksService', () => {
       return `${hdr}.${nonObjPayload}.${sig}`;
     })();
     expect(jwksWithKid.verifyJwt(badArrayClaimsTok)).toBeNull();
-    db.close();
+  });
+
+  it('fails closed when stored active key decrypts to malformed JWK instead of regenerating', async () => {
+    const { SecretStore } = await import('../../src/infrastructure/SecretStore.ts');
+    const secrets = new SecretStore(crypto.randomBytes(32).toString('base64'));
+    const malformedCipher = secrets.encrypt('{not-a-valid-ec-jwk');
+    const pgDb = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM jwks_keys')) {
+          return { rows: [{ private_jwk: malformedCipher }] };
+        }
+        return { rows: [] };
+      },
+    } as never;
+
+    await expect(JwksService.create(undefined, pgDb, secrets)).rejects.toThrow(/malformed/i);
   });
 });

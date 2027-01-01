@@ -14,8 +14,8 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
   const { auth: authUseCases, coreRegistry, traceLogger } = deps;
 
   // W3C Trace lookup endpoint (Administrator-only, maps masked 5xx traceId -> original server log)
-  app.get('/api/admin/traces/:traceId', (req: TracedRequest, res: Response) => {
-    const user = authUseCases.authenticateBearer(extractBearer(req));
+  app.get('/api/admin/traces/:traceId', async (req: TracedRequest, res: Response) => {
+    const user = await authUseCases.authenticateBearer(extractBearer(req));
     if (!user) {
       sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
       return;
@@ -24,7 +24,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
       sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
       return;
     }
-    const trace = traceLogger.getByTraceId(String(req.params.traceId));
+    const trace = await traceLogger.getByTraceId(String(req.params.traceId));
     if (!trace) {
       sendProblem(req, res, 404, 'Not Found', 'Trace ID not found.', 'trace-not-found');
       return;
@@ -35,7 +35,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
   // Core Remote Console & SQLite DB Inspector (FE -> Cloud -> Core Port X)
   app.get('/api/cores/:coreId/db', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
-      const user = authUseCases.authenticateBearer(extractBearer(req));
+      const user = await authUseCases.authenticateBearer(extractBearer(req));
       if (!user) {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
@@ -45,7 +45,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
         return;
       }
       const coreId = String(req.params.coreId).trim();
-      if (coreRegistry.getOwnerId(coreId) !== user.id) {
+      if ((await coreRegistry.getOwnerId(coreId)) !== user.id) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
         return;
       }
@@ -65,7 +65,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
 
   app.post('/api/cores/:coreId/console', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
-      const user = authUseCases.authenticateBearer(extractBearer(req));
+      const user = await authUseCases.authenticateBearer(extractBearer(req));
       if (!user) {
         sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
         return;
@@ -75,7 +75,7 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
         return;
       }
       const coreId = String(req.params.coreId).trim();
-      if (coreRegistry.getOwnerId(coreId) !== user.id) {
+      if ((await coreRegistry.getOwnerId(coreId)) !== user.id) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
         return;
       }
@@ -98,4 +98,358 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
       next(err);
     }
   });
+}
+
+type IrProxyMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+function coreIrPath(raw: string): string {
+  // Only fixed IR route suffixes built by this router are forwarded.
+  if (
+    !(raw.startsWith('/api/v1/tuya/local/ir/') || raw.startsWith('/api/v1/commands/')) ||
+    raw.includes('..')
+  ) {
+    throw new Error('Invalid Core IR proxy path');
+  }
+  return raw;
+}
+
+async function requireOwnedCore(
+  req: TracedRequest,
+  res: Response,
+  deps: CoreRouteDeps
+): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
+  const user = await deps.auth.authenticateBearer(extractBearer(req));
+  if (!user) {
+    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+    return null;
+  }
+  const coreId = String(req.params.coreId || '').trim();
+  if (!coreId || (await deps.coreRegistry.getOwnerId(coreId)) !== user.id) {
+    sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+    return null;
+  }
+  const client = deps.coreRegistry.getClient(coreId);
+  if (!client) {
+    sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
+    return null;
+  }
+  return { coreId, client };
+}
+
+function registerIrProxy(
+  app: Express,
+  deps: CoreRouteDeps,
+  method: IrProxyMethod,
+  route: string,
+  corePath: (req: TracedRequest) => string,
+  bodyOf: (req: TracedRequest) => unknown
+): void {
+  app[method.toLowerCase() as 'get' | 'post' | 'patch' | 'delete'](route, async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCore(req, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const path = coreIrPath(corePath(traced));
+      const result = await owned.client.tuyaIrRequest(
+        method,
+        path,
+        method === 'GET' || method === 'DELETE' ? undefined : bodyOf(traced),
+        traced.traceparent!
+      );
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+type CloudProxyMethod = 'GET' | 'POST';
+
+function coreCloudPath(raw: string): string {
+  if (!raw.startsWith('/api/v1/tuya/cloud/') || raw.includes('..')) {
+    throw new Error('Invalid Core Cloud proxy path');
+  }
+  return raw;
+}
+
+async function requireOwnedCoreAdmin(
+  req: TracedRequest,
+  res: Response,
+  deps: CoreRouteDeps
+): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
+  const user = await deps.auth.authenticateBearer(extractBearer(req));
+  if (!user) {
+    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+    return null;
+  }
+  if (user.role !== 'Administrator') {
+    sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
+    return null;
+  }
+  return requireOwnedCore(req, res, deps);
+}
+
+function registerCloudProxy(
+  app: Express,
+  deps: CoreRouteDeps,
+  method: CloudProxyMethod,
+  route: string,
+  corePath: (req: TracedRequest) => string,
+  bodyOf: (req: TracedRequest) => unknown
+): void {
+  app[method.toLowerCase() as 'get' | 'post'](route, async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const path = coreCloudPath(corePath(traced));
+      const result = await owned.client.tuyaCloudRequest(
+        method,
+        path,
+        method === 'GET' ? undefined : bodyOf(traced),
+        traced.traceparent!
+      );
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+export function registerTuyaIrRoutes(app: Express, deps: CoreRouteDeps): void {
+  const req = (r: TracedRequest, name: string) => encodeURIComponent(String(r.params[name] || ''));
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/remotes',
+    (r) => `/api/v1/tuya/local/ir/remotes?deviceId=${encodeURIComponent(String(r.query.deviceId || ''))}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/remotes',
+    () => '/api/v1/tuya/local/ir/remotes',
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'PATCH',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'DELETE',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId/codes',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}/codes`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/remotes/:remoteId/codes',
+    (r) => `/api/v1/tuya/local/ir/remotes/${req(r, 'remoteId')}/codes`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'PATCH',
+    '/api/cores/:coreId/tuya/ir/codes/:codeId',
+    (r) => `/api/v1/tuya/local/ir/codes/${req(r, 'codeId')}`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'DELETE',
+    '/api/cores/:coreId/tuya/ir/codes/:codeId',
+    (r) => `/api/v1/tuya/local/ir/codes/${req(r, 'codeId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/codes/:codeId/send',
+    (r) => `/api/v1/tuya/local/ir/codes/${req(r, 'codeId')}/send`,
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/learn',
+    () => '/api/v1/tuya/local/ir/learn',
+    (r) => r.body
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/operations',
+    (r) => {
+      const q = new URLSearchParams();
+      if (typeof r.query.deviceId === 'string' && r.query.deviceId) q.set('deviceId', r.query.deviceId);
+      if (typeof r.query.limit === 'string' && r.query.limit) q.set('limit', r.query.limit);
+      const suffix = q.toString();
+      return `/api/v1/tuya/local/ir/operations${suffix ? `?${suffix}` : ''}`;
+    },
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/operations/:operationId',
+    (r) => `/api/v1/tuya/local/ir/operations/${req(r, 'operationId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'DELETE',
+    '/api/cores/:coreId/tuya/ir/operations/:operationId',
+    (r) => `/api/v1/tuya/local/ir/operations/${req(r, 'operationId')}`,
+    () => undefined
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/ir/operations/:operationId/remediate',
+    (r) => `/api/v1/tuya/local/ir/operations/${req(r, 'operationId')}/remediate`,
+    (r) => r.body ?? {}
+  );
+  registerIrProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/ir/commands/:commandId',
+    (r) => `/api/v1/commands/${req(r, 'commandId')}`,
+    () => undefined
+  );
+  app.post('/api/cores/:coreId/tuya/ir/export', async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req as TracedRequest, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const result = await owned.client.tuyaIrRequest(
+        'POST',
+        coreIrPath('/api/v1/tuya/local/ir/export'),
+        traced.body,
+        traced.traceparent!
+      );
+      res
+        .status(result.status)
+        .set('Content-Type', 'application/json; charset=utf-8')
+        .set('Content-Disposition', 'attachment; filename="ruangkit-ir-library.ruangkit-ir.json"')
+        .set('Cache-Control', 'no-store')
+        .set('Pragma', 'no-cache')
+        .set('X-Content-Type-Options', 'nosniff')
+        .send(JSON.stringify(result.data));
+    } catch (err) {
+      next(err);
+    }
+  });
+  app.post('/api/cores/:coreId/tuya/ir/import', async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req as TracedRequest, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const result = await owned.client.tuyaIrRequest(
+        'POST',
+        coreIrPath('/api/v1/tuya/local/ir/import'),
+        traced.body,
+        traced.traceparent!
+      );
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+  app.post('/api/cores/:coreId/tuya/ir/import/preview', async (req, res, next) => {
+    try {
+      const owned = await requireOwnedCoreAdmin(req as TracedRequest, res, deps);
+      if (!owned) return;
+      const traced = req as TracedRequest;
+      const result = await owned.client.tuyaIrRequest(
+        'POST',
+        coreIrPath('/api/v1/tuya/local/ir/import/preview'),
+        traced.body,
+        traced.traceparent!
+      );
+      res.status(result.status).json(result.data);
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+export function registerTuyaCloudRoutes(app: Express, deps: CoreRouteDeps): void {
+  registerCloudProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/cloud/sync',
+    () => '/api/v1/tuya/cloud/sync',
+    (r) => r.body ?? {}
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/cloud/refresh',
+    (r) => {
+      const body = r.body && typeof r.body === 'object' ? r.body as Record<string, unknown> : {};
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+      if (!deviceId || deviceId.length > 128) {
+        throw new Error('Invalid deviceId');
+      }
+      return `/api/v1/tuya/cloud/devices/${encodeURIComponent(deviceId)}/refresh`;
+    },
+    (r) => {
+      const body = r.body && typeof r.body === 'object' ? r.body as Record<string, unknown> : {};
+      return { force: body.force === true };
+    }
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/cloud/verify',
+    () => '/api/v1/tuya/cloud/verify',
+    (r) => r.body ?? {}
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/cloud/usage',
+    () => '/api/v1/tuya/cloud/usage',
+    () => undefined
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'GET',
+    '/api/cores/:coreId/tuya/cloud/status',
+    () => '/api/v1/tuya/cloud/status',
+    () => undefined
+  );
 }

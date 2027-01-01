@@ -1,7 +1,7 @@
 use super::*;
 
 pub fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::time_util::now_iso()
 }
 
 // ---------------------------------------------------------------------------
@@ -56,9 +56,9 @@ pub fn issue_token(
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err("Token name must be 1-128 printable characters".into());
     }
-    use rand::{rngs::OsRng, RngCore};
+    use rand::{rngs::SysRng, TryRng};
     let mut random = [0u8; 32];
-    OsRng
+    SysRng
         .try_fill_bytes(&mut random)
         .map_err(|_| "secure random source unavailable".to_owned())?;
     let token = format!(

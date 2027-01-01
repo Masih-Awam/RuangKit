@@ -67,6 +67,7 @@ impl CommandRepository for StorageRepository {
         endpoint: &'a str,
         value: &'a Value,
         ttl_seconds: i64,
+        execution_expires_at: Option<&'a str>,
     ) -> BoxFuture<'a, Result<CommandView, String>> {
         let db = self.db.clone();
         Box::pin(async move {
@@ -79,6 +80,7 @@ impl CommandRepository for StorageRepository {
                 endpoint,
                 value,
                 ttl_seconds,
+                execution_expires_at,
             )
         })
     }
@@ -95,6 +97,38 @@ impl CommandRepository for StorageRepository {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn update_command_outcome<'a>(
+        &'a self,
+        command_id: &'a str,
+        status: CommandStatus,
+        error: Option<&'a str>,
+        error_code: Option<&'a str>,
+        error_stage: Option<&'a str>,
+        error_kind: Option<&'a str>,
+        dispatch_generation: Option<u64>,
+        sent_at: Option<&'a str>,
+        dispatch_config_revision: Option<i64>,
+        dispatch_boundary_sequence: Option<u64>,
+    ) -> BoxFuture<'a, Result<Option<CommandView>, String>> {
+        let db = self.db.clone();
+        Box::pin(async move {
+            registry::update_command_outcome(
+                &db.lock(),
+                command_id,
+                status,
+                error,
+                error_code,
+                error_stage,
+                error_kind,
+                dispatch_generation,
+                sent_at,
+                dispatch_config_revision,
+                dispatch_boundary_sequence,
+            )
+        })
+    }
+
     fn get_command<'a>(
         &'a self,
         command_id: &'a str,
@@ -104,8 +138,11 @@ impl CommandRepository for StorageRepository {
     }
 }
 
+type DispatchCalls = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
 struct TestDispatcher {
     db: TestDb,
+    calls: DispatchCalls,
 }
 
 impl CommandDispatcher for TestDispatcher {
@@ -200,12 +237,21 @@ impl CommandDispatcher for TestDispatcher {
         _device_id: &'a str,
         _capability: &'a Capability,
         _value: &'a Value,
-    ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Ok(()) })
+        expires_at: &'a str,
+    ) -> BoxFuture<'a, Result<DispatchReceipt, DispatchFailure>> {
+        let calls = Arc::clone(&self.calls);
+        Box::pin(async move {
+            calls.lock().unwrap().push((
+                _device_id.to_owned(),
+                (!expires_at.is_empty()).then(|| expires_at.to_owned()),
+            ));
+            Ok(DispatchReceipt::default())
+        })
     }
 
     fn confirm<'a>(
         &'a self,
+        _command_id: &'a str,
         _device_id: &'a str,
         _binding: &'a DispatchBinding,
     ) -> BoxFuture<'a, ()> {
@@ -228,6 +274,8 @@ struct TestHarness {
     db: TestDb,
     core_id: String,
     shutdown: CancellationToken,
+    locks: Arc<CommandLocks>,
+    calls: DispatchCalls,
 }
 
 fn test_harness() -> TestHarness {
@@ -236,13 +284,18 @@ fn test_harness() -> TestHarness {
     let core_id = registry::ensure_core_id(&db).unwrap();
     let db = TestDb(Arc::new(Mutex::new(db)));
     let shutdown = CancellationToken::new();
+    let locks = Arc::new(CommandLocks::default());
+    let calls = Arc::new(Mutex::new(Vec::new()));
     let service = CommandService::new(
         Arc::new(StorageRepository { db: db.clone() }),
-        Arc::new(TestDispatcher { db: db.clone() }),
+        Arc::new(TestDispatcher {
+            db: db.clone(),
+            calls: Arc::clone(&calls),
+        }),
         Arc::new(TestEvents {
             emitted: Mutex::new(Vec::new()),
         }),
-        Arc::new(CommandLocks::default()),
+        Arc::clone(&locks),
         shutdown.clone(),
     );
     TestHarness {
@@ -250,6 +303,8 @@ fn test_harness() -> TestHarness {
         db,
         core_id,
         shutdown,
+        locks,
+        calls,
     }
 }
 
@@ -451,6 +506,7 @@ async fn observed_state_confirms_dispatched_commands_and_response_status_transit
         "",
         &json!(true),
         3600,
+        None,
     )
     .unwrap();
     let command =
@@ -484,6 +540,7 @@ async fn observed_state_confirms_dispatched_commands_and_response_status_transit
         "",
         &json!(55),
         3600,
+        None,
     )
     .unwrap();
     registry::update_command_status(&db, &numeric.id, CommandStatus::Dispatched, None).unwrap();
@@ -523,4 +580,168 @@ fn command_locks_are_per_device_and_stable() {
     let other = locks.lock_for("d_bbbbbbbbbbbbbbbbbbbbbbbbbb");
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(&first, &other));
+}
+
+#[tokio::test]
+async fn request_execution_expiry_while_lock_held_prevents_transmission() {
+    let harness = test_harness();
+    let device_id = register_device(
+        &harness,
+        json!({
+            "nativeId": "expiry-device-1",
+            "name": "Expiry Lamp",
+            "capabilities": [{
+                "id": "power",
+                "kind": "property",
+                "access": "read_write",
+                "valueType": "boolean",
+                "mapping": { "commandTopic": "home/expiry/set" }
+            }]
+        }),
+    )
+    .await;
+    {
+        let db = harness.db.lock();
+        db.execute(
+            "INSERT INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default','mqtt://127.0.0.1:1','','',?1)",
+            ["2026-01-01T00:00:00Z"],
+        )
+        .unwrap();
+    }
+    let lock = harness.locks.lock_for(&device_id);
+    let guard = lock.lock().await;
+    let expires_at: String = harness
+        .db
+        .lock()
+        .query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+30 seconds')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let submitted = harness
+        .service
+        .submit_command(
+            &device_id,
+            "tester",
+            CommandRequest {
+                request_id: "expiry-req-1".into(),
+                capability: "power".into(),
+                value: json!(true),
+                endpoint: None,
+                expires_at: Some(expires_at),
+            },
+        )
+        .await
+        .unwrap();
+    // Simulate clock passing beyond the persisted execution deadline while
+    // the device lock is still held; worker must recheck before dispatch.
+    {
+        let db = harness.db.lock();
+        db.execute(
+            "UPDATE command_journal SET execution_expires_at='2000-01-01T00:00:00.000Z' WHERE id=?1",
+            [&submitted.command.id],
+        )
+        .unwrap();
+    }
+    drop(guard);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let final_command = loop {
+        let command = registry::get_command(&harness.db.lock(), &submitted.command.id)
+            .unwrap()
+            .unwrap();
+        if command.status != CommandStatus::Accepted || tokio::time::Instant::now() >= deadline {
+            break command;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(final_command.status, CommandStatus::Failed);
+    assert_eq!(
+        final_command.error_code.as_deref(),
+        Some("TUYA_COMMAND_EXPIRED")
+    );
+    assert_eq!(final_command.error_kind.as_deref(), Some("not_sent"));
+    assert!(
+        harness.calls.lock().unwrap().is_empty(),
+        "expired queued command must not transmit"
+    );
+    harness.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn dispatch_receives_persisted_execution_deadline_not_retention_ttl() {
+    let harness = test_harness();
+    let device_id = register_device(
+        &harness,
+        json!({
+            "nativeId": "expiry-device-2",
+            "name": "Deadline Lamp",
+            "capabilities": [{
+                "id": "power",
+                "kind": "property",
+                "access": "read_write",
+                "valueType": "boolean",
+                "mapping": { "commandTopic": "home/expiry/set" }
+            }]
+        }),
+    )
+    .await;
+    {
+        let db = harness.db.lock();
+        db.execute(
+            "INSERT INTO mqtt_config(id,broker_url,username,password,updated_at) VALUES('default','mqtt://127.0.0.1:1','','',?1)",
+            ["2026-01-01T00:00:00Z"],
+        )
+        .unwrap();
+    }
+    let expires_at: String = harness
+        .db
+        .lock()
+        .query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+20 minutes')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let submitted = harness
+        .service
+        .submit_command(
+            &device_id,
+            "tester",
+            CommandRequest {
+                request_id: "deadline-req-1".into(),
+                capability: "power".into(),
+                value: json!(true),
+                endpoint: None,
+                expires_at: Some(expires_at.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if !harness.calls.lock().unwrap().is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "dispatch not invoked"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let calls = harness.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1.as_deref(),
+        Some(expires_at.as_str()),
+        "calls={calls:?} expires={expires_at}"
+    );
+    let stored = registry::get_command(&harness.db.lock(), &submitted.command.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.execution_expires_at.as_deref(),
+        Some(expires_at.as_str())
+    );
+    harness.shutdown.cancel();
 }
