@@ -227,13 +227,13 @@ export class WorkspaceRuntimeUseCases {
     return (await this.userRepo.findById(userId))?.role === 'Administrator';
   }
 
-  async ownsCore(userId: string, coreId: string): Promise<boolean> {
-    const ownerId = await this.coreRegistry.getOwnerId?.(coreId);
-    return ownerId !== undefined ? ownerId === userId : !this.coreRegistry.getOwnerId && (await this.isWorkspaceAdmin(userId));
+  ownsCore(userId: string, coreId: string): boolean {
+    const ownerId = this.coreRegistry.getOwnerId?.(coreId);
+    return ownerId !== undefined && ownerId === userId;
   }
 
   getOwnedCoreClient(userId: string, coreId: string): IRuangKitCoreClient | undefined {
-    void userId;
+    if (!this.ownsCore(userId, coreId)) return undefined;
     return this.coreRegistry.getClient(coreId);
   }
 

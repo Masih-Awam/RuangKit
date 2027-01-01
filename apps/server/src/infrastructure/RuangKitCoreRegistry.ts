@@ -28,6 +28,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   private readonly coreRepo: ICoreRepository;
   private readonly cloudMqttBridge?: ICloudMqttBridge;
   private readonly clients = new Map<string, IRuangKitCoreClient>();
+  private readonly owners = new Map<string, string>();
   private readonly unsubs = new Map<string, Array<() => void>>();
   private readonly allowLoopbackForTest: boolean;
 
@@ -63,6 +64,9 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   async init(): Promise<void> {
     const savedCores = await this.coreRepo.list();
     for (const saved of savedCores) {
+      if (saved.ownerId) {
+        this.owners.set(saved.id, saved.ownerId);
+      }
       this.registerClient(
         new RuangKitCoreClient({
           id: saved.id,
@@ -184,9 +188,8 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     return this.clients.get(coreId);
   }
 
-  async getOwnerId(coreId: string): Promise<string | undefined> {
-    const record = await this.coreRepo.findById(coreId);
-    return record?.ownerId || undefined;
+  getOwnerId(coreId: string): string | undefined {
+    return this.owners.get(coreId);
   }
 
   findClientByCoreKey(coreKey: string): IRuangKitCoreClient | undefined {
@@ -292,9 +295,11 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
 
       if (resolvedMode === 'cloud-mqtt') {
         const ts = nowIso();
-        this.coreRepo.upsert({
+        const ownerId = existingRecord?.ownerId || input.ownerId || '';
+        if (ownerId) this.owners.set(targetId, ownerId);
+        await this.coreRepo.upsert({
           id: targetId,
-          ownerId: existingRecord?.ownerId || input.ownerId || '',
+          ownerId,
           name: client.getName(),
           url: '',
           token: '',
@@ -310,9 +315,11 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
       if (!snapshot) throw new Error('Core configure completed without a state snapshot.');
 
       const ts = nowIso();
-      this.coreRepo.upsert({
+      const ownerId = existingRecord?.ownerId || input.ownerId || '';
+      if (ownerId) this.owners.set(targetId, ownerId);
+      await this.coreRepo.upsert({
         id: targetId,
-        ownerId: existingRecord?.ownerId || input.ownerId || '',
+        ownerId,
         name: client.getName(),
         url: resolvedUrl,
         token: resolvedToken,
@@ -338,6 +345,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     const existed = this.clients.has(coreId) || Boolean(await this.coreRepo.findById(coreId));
     if (!existed) return false;
     this.unregisterClient(coreId);
+    this.owners.delete(coreId);
     await this.coreRepo.delete(coreId);
     return true;
   }
