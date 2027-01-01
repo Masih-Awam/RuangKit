@@ -61,7 +61,7 @@ function secureSqliteStorage(dbPath: string): void {
   }
 }
 
-export const BACKEND_SCHEMA_VERSION = 2;
+export const BACKEND_SCHEMA_VERSION = 3;
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -208,7 +208,7 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
     if (currentVersion < 2) {
       db.exec(`
       CREATE TABLE IF NOT EXISTS activity_history (
-        id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         timestamp TEXT NOT NULL,
         device_or_place TEXT NOT NULL,
@@ -217,19 +217,59 @@ export function openSqliteDatabase(dbPath: string): DatabaseSync {
         source_detail TEXT NOT NULL,
         status_label TEXT NOT NULL,
         badge_tone TEXT NOT NULL,
-        traceparent TEXT
+        traceparent TEXT,
+        PRIMARY KEY (user_id, id)
       );
       CREATE INDEX IF NOT EXISTS idx_activity_history_user_ts ON activity_history(user_id, timestamp DESC, id DESC);
 
       CREATE TABLE IF NOT EXISTS energy_history (
-        id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         device_id TEXT NOT NULL,
         device_name TEXT NOT NULL,
         timestamp TEXT NOT NULL,
         watt REAL NOT NULL,
-        kwh_total REAL
+        kwh_total REAL,
+        PRIMARY KEY (user_id, id)
       );
+      CREATE INDEX IF NOT EXISTS idx_energy_history_user_ts ON energy_history(user_id, timestamp ASC, id ASC);
+      CREATE INDEX IF NOT EXISTS idx_energy_history_user_dev_ts ON energy_history(user_id, device_id, timestamp ASC);
+      `);
+    }
+
+    if (currentVersion === 2) {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS activity_history_v3 (
+        id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        timestamp TEXT NOT NULL,
+        device_or_place TEXT NOT NULL,
+        room_name TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_detail TEXT NOT NULL,
+        status_label TEXT NOT NULL,
+        badge_tone TEXT NOT NULL,
+        traceparent TEXT,
+        PRIMARY KEY (user_id, id)
+      );
+      INSERT OR IGNORE INTO activity_history_v3 SELECT * FROM activity_history;
+      DROP TABLE activity_history;
+      ALTER TABLE activity_history_v3 RENAME TO activity_history;
+      CREATE INDEX IF NOT EXISTS idx_activity_history_user_ts ON activity_history(user_id, timestamp DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS energy_history_v3 (
+        id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        watt REAL NOT NULL,
+        kwh_total REAL,
+        PRIMARY KEY (user_id, id)
+      );
+      INSERT OR IGNORE INTO energy_history_v3 SELECT * FROM energy_history;
+      DROP TABLE energy_history;
+      ALTER TABLE energy_history_v3 RENAME TO energy_history;
       CREATE INDEX IF NOT EXISTS idx_energy_history_user_ts ON energy_history(user_id, timestamp ASC, id ASC);
       CREATE INDEX IF NOT EXISTS idx_energy_history_user_dev_ts ON energy_history(user_id, device_id, timestamp ASC);
       `);

@@ -96,6 +96,27 @@ describe('SQLite schema safety, corrupt workspace isolation, and durable history
     const pruned = history.pruneRetention(Date.parse('2026-06-01T00:00:00Z'), { activityMaxDays: 30, energyMaxDays: 30 });
     expect(pruned.activityDeleted).toBe(2);
     expect(pruned.energyDeleted).toBe(3);
+
+    // Multi-owner same-ID isolation and chronological counter reset (100 -> 101 -> 0 -> 2 => 3 kWh, 1 resetGap).
+    users.save({ id: 'u2', name: 'Other', email: 'other@rk.io', passwordHash: 'h', role: 'Member' });
+    history.recordActivity('u1', {
+      id: 'shared-id', timestamp: '2026-02-01T00:00:00Z', deviceOrPlace: 'A', roomName: 'R1',
+      source: 'Web', sourceDetail: 'U1', statusLabel: 'OK', badgeTone: 'green',
+    });
+    history.recordActivity('u2', {
+      id: 'shared-id', timestamp: '2026-02-01T00:00:00Z', deviceOrPlace: 'B', roomName: 'R2',
+      source: 'Web', sourceDetail: 'U2', statusLabel: 'OK', badgeTone: 'blue',
+    });
+    expect(history.queryActivity('u1').items[0]?.sourceDetail).toBe('U1');
+    expect(history.queryActivity('u2').items[0]?.sourceDetail).toBe('U2');
+
+    history.recordEnergySample('u2', { id: 'e1', deviceId: 'm1', deviceName: 'M1', timestamp: '2026-02-01T01:00:00Z', watt: 100, kwhTotal: 100 });
+    history.recordEnergySample('u2', { id: 'e2', deviceId: 'm1', deviceName: 'M1', timestamp: '2026-02-01T02:00:00Z', watt: 100, kwhTotal: 101 });
+    history.recordEnergySample('u2', { id: 'e3', deviceId: 'm1', deviceName: 'M1', timestamp: '2026-02-01T03:00:00Z', watt: 100, kwhTotal: 0 });
+    history.recordEnergySample('u2', { id: 'e4', deviceId: 'm1', deviceName: 'M1', timestamp: '2026-02-01T04:00:00Z', watt: 100, kwhTotal: 2 });
+    const resetEnergy = history.queryEnergy('u2', { from: '2026-02-01T00:00:00Z', to: '2026-02-01T23:59:59Z', bucket: 'day' });
+    expect(resetEnergy.summary.totalKwh).toBe(3);
+    expect(resetEnergy.summary.resetGaps).toBe(1);
     db.close();
   });
 });

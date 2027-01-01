@@ -47,7 +47,7 @@ export interface EnergyHistoryResult {
   to: string;
   bucket: 'hour' | 'day';
   meters: Array<{ deviceId: string; deviceName: string }>;
-  summary: { avgWatt: number; peakWatt: number; totalKwh: number };
+  summary: { avgWatt: number; peakWatt: number; totalKwh: number; resetGaps?: number };
   series: EnergyHistoryBucket[];
 }
 
@@ -70,8 +70,9 @@ export class SqliteHistoryRepository {
   }
 
   recordWorkspaceSnapshot(userId: string, state: AppState): void {
-    const latestActivity = state.activityLogs[0];
-    if (latestActivity) this.recordActivity(userId, latestActivity, state.lastCommandFeedback?.traceparent);
+    for (const entry of state.activityLogs) {
+      this.recordActivity(userId, entry, state.lastCommandFeedback?.traceparent);
+    }
     for (const dev of state.devices) {
       if (dev.category === 'meters' && typeof dev.wattage === 'number' && dev.lastSeen) {
         const kwh = typeof dev.metrics?.kwh === 'number' ? dev.metrics.kwh : undefined;
@@ -230,12 +231,14 @@ export class SqliteHistoryRepository {
         wattSum: number;
         peakWatt: number;
         sampleCount: number;
-        countersByDevice: Map<string, { min: number; max: number }>;
+        kwhDelta: number;
       }
     >();
-    const totalCountersByDevice = new Map<string, { min: number; max: number }>();
+    const prevKwhByDevice = new Map<string, number>();
     let totalWattSum = 0;
     let totalPeakWatt = 0;
+    let totalKwh = 0;
+    let resetGaps = 0;
 
     for (const row of rows) {
       const key = bucket === 'hour' ? row.timestamp.slice(0, 13) : row.timestamp.slice(0, 10);
@@ -246,7 +249,7 @@ export class SqliteHistoryRepository {
           wattSum: 0,
           peakWatt: 0,
           sampleCount: 0,
-          countersByDevice: new Map(),
+          kwhDelta: 0,
         };
         bucketMap.set(key, entry);
       }
@@ -258,43 +261,31 @@ export class SqliteHistoryRepository {
       totalPeakWatt = Math.max(totalPeakWatt, row.watt);
 
       if (typeof row.kwh_total === 'number' && Number.isFinite(row.kwh_total)) {
-        const bRange = entry.countersByDevice.get(row.device_id);
-        if (!bRange) entry.countersByDevice.set(row.device_id, { min: row.kwh_total, max: row.kwh_total });
-        else {
-          bRange.min = Math.min(bRange.min, row.kwh_total);
-          bRange.max = Math.max(bRange.max, row.kwh_total);
+        const prev = prevKwhByDevice.get(row.device_id);
+        if (prev !== undefined) {
+          if (row.kwh_total >= prev) {
+            const delta = row.kwh_total - prev;
+            entry.kwhDelta += delta;
+            totalKwh += delta;
+          } else {
+            resetGaps += 1;
+          }
         }
-        const tRange = totalCountersByDevice.get(row.device_id);
-        if (!tRange) totalCountersByDevice.set(row.device_id, { min: row.kwh_total, max: row.kwh_total });
-        else {
-          tRange.min = Math.min(tRange.min, row.kwh_total);
-          tRange.max = Math.max(tRange.max, row.kwh_total);
-        }
+        prevKwhByDevice.set(row.device_id, row.kwh_total);
       }
     }
 
     const round = (val: number, d = 2) => Math.round(val * 10 ** d) / 10 ** d;
     const series: EnergyHistoryBucket[] = Array.from(bucketMap.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([bucketKey, entry]) => {
-        let kwh = 0;
-        for (const range of entry.countersByDevice.values()) {
-          kwh += Math.max(0, range.max - range.min);
-        }
-        return {
-          bucketKey,
-          timestamp: entry.timestamp,
-          avgWatt: round(entry.wattSum / entry.sampleCount, 1),
-          peakWatt: round(entry.peakWatt, 1),
-          kwh: round(kwh, 3),
-          sampleCount: entry.sampleCount,
-        };
-      });
-
-    let totalKwh = 0;
-    for (const range of totalCountersByDevice.values()) {
-      totalKwh += Math.max(0, range.max - range.min);
-    }
+      .map(([bucketKey, entry]) => ({
+        bucketKey,
+        timestamp: entry.timestamp,
+        avgWatt: round(entry.wattSum / entry.sampleCount, 1),
+        peakWatt: round(entry.peakWatt, 1),
+        kwh: round(entry.kwhDelta, 3),
+        sampleCount: entry.sampleCount,
+      }));
 
     return {
       from,
@@ -305,6 +296,7 @@ export class SqliteHistoryRepository {
         avgWatt: rows.length > 0 ? round(totalWattSum / rows.length, 1) : 0,
         peakWatt: round(totalPeakWatt, 1),
         totalKwh: round(totalKwh, 3),
+        ...(resetGaps > 0 ? { resetGaps } : {}),
       },
       series,
     };
