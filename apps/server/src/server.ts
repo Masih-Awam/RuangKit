@@ -294,12 +294,9 @@ export async function startServer() {
   workspaceUseCases.startScheduler();
 
   const retentionTimer = setInterval(() => {
-    try {
-      historyRepo.flushCompletedHours();
-      historyRepo.pruneRetention();
-    } catch (error) {
-      console.error('History maintenance failed:', error);
-    }
+    void historyRepo.flushCompletedHours().catch((error) => {
+      console.error('History flush failed:', error);
+    });
   }, 5 * 60 * 1000);
   retentionTimer.unref?.();
 
@@ -311,14 +308,14 @@ export async function startServer() {
     coreRegistry.closeAll();
     let finished = false;
     let safetyTimer: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
+    const finish = async () => {
       if (finished) return;
       finished = true;
       if (safetyTimer) clearTimeout(safetyTimer);
       try {
-        db.close();
-      } catch {
-        // ignore
+        await db.close();
+      } catch (err) {
+        console.error('Database pool close failed:', err instanceof Error ? err.message : String(err));
       }
       process.exit(0);
     };

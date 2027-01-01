@@ -55,6 +55,14 @@ export interface ActivityRecord {
 export class PostgresHistoryRepository {
   constructor(private readonly db: PostgresDatabase) {}
 
+  recordWorkspaceSnapshot(_userId: string, _state: unknown): void {
+    // No-op: #29 uses fresh observation ingestion rather than whole-workspace snapshot scanning.
+  }
+
+  async flushCompletedHours(): Promise<void> {
+    // Hourly aggregation flush hook (populated in #29 observation ingestion).
+  }
+
   async getDashboardHistorySources(ownerId: string): Promise<DashboardHistorySource[]> {
     const res = await this.db.query<{
       source_key: string;

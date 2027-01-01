@@ -474,3 +474,38 @@ export interface IWorkspaceRepository {
   set(userId: string, state: AppState): Promise<void>;
   entries(): Promise<Array<{ userId: string; state: AppState }>>;
 }
+
+export interface IHistoryRepository {
+  recordWorkspaceSnapshot?(userId: string, state: AppState): void;
+  flushCompletedHours?(): Promise<void>;
+  getDashboardHistorySources(ownerId: string): Promise<Array<{
+    sourceKey: string;
+    targetType: string;
+    coreId: string;
+    adapterMode: string;
+    targetId: string;
+    propertyKey: string;
+    endpoint: string;
+    unit: string;
+    kind: 'sensor' | 'energy';
+  }>>;
+  setDashboardHistorySources(ownerId: string, sources: Array<{
+    sourceKey: string;
+    targetType: string;
+    coreId: string;
+    adapterMode: string;
+    targetId: string;
+    propertyKey: string;
+    endpoint: string;
+    unit: string;
+    kind: 'sensor' | 'energy';
+  }>): Promise<void>;
+  queryActivity(
+    ownerId: string,
+    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number }
+  ): Promise<{ items: unknown[]; total: number; page: number; pageSize: number }>;
+  queryEnergy(
+    ownerId: string,
+    opts: { from?: string; to?: string; sourceKey?: string; deviceId?: string; bucket?: 'hour' | 'day'; limit?: number }
+  ): Promise<unknown>;
+}
