@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+backups
+*.dump
+ruangkit-core/target
+apps/*/dist
+apps/*/test
+packages/*/dist
+packages/*/test
+docs
