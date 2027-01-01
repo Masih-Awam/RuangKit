@@ -559,4 +559,53 @@ describe('HardwareHubView pagination and bounded preview', () => {
     expect(screen.getByRole('button', { name: /Hub Node 45/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
   });
+
+  it('bounds console output in consoleHistory before storing and copies bounded output', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const state = createMockAppState({
+      coreStatus: { ...createMockAppState().coreStatus, status: 'connected' },
+    });
+    const runConsole = vi.fn(async (_coreId: string, command: string) => ({
+      command,
+      output: 'A'.repeat(20_000),
+      exitCode: 0,
+      timestamp: '2027-01-01T00:00:00.000Z',
+      traceId: 'trace-large',
+    }));
+    render(
+      <HardwareHubView
+        state={state}
+        onUpdateVirtualPin={vi.fn()}
+        onPublishMqtt={vi.fn()}
+        onAddCore={vi.fn()}
+        onConfigureCore={vi.fn()}
+        onSyncCore={vi.fn()}
+        onClearCoreLogs={vi.fn()}
+        onInspectCoreDb={vi.fn(async () => null)}
+        onRunCoreConsole={runConsole}
+        onStartPermitJoin={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Core Logs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Console' }));
+    fireEvent.click(screen.getByRole('button', { name: 'help' }));
+
+    expect(await screen.findByText(/output truncated at 16 KB/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copied = writeText.mock.calls[0]?.[0] as string;
+    expect(copied).toContain('output truncated at 16 KB');
+    expect(copied.length).toBeLessThan(16_500);
+  });
+
+  it('enforces a strict 16 KB UTF-8 byte limit including the truncation marker and rejects suffix bypass', async () => {
+    const { boundConsoleOutput, MAX_CONSOLE_OUTPUT_BYTES } = await import('../../../src/features/hardware/useHardwareHub.ts');
+    const oversizedWithSuffix = `${'🚀'.repeat(5000)}\n… [output truncated at 16 KB]`;
+    const bounded = boundConsoleOutput(oversizedWithSuffix);
+    const byteLength = new TextEncoder().encode(bounded).byteLength;
+    expect(byteLength).toBeLessThanOrEqual(MAX_CONSOLE_OUTPUT_BYTES);
+    expect(bounded.endsWith('\n… [output truncated at 16 KB]')).toBe(true);
+  });
 });

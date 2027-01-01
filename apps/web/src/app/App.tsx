@@ -26,6 +26,7 @@ const HardwareHubView = lazy(() => import('../features/hardware/HardwareHubView.
 const EnergyView = lazy(() => import('../features/energy/EnergyView.tsx').then((m) => ({ default: m.EnergyView })));
 const ActivityView = lazy(() => import('../features/activity/ActivityView.tsx').then((m) => ({ default: m.ActivityView })));
 const ProfileSettingsView = lazy(() => import('../features/profile/ProfileSettingsView.tsx').then((m) => ({ default: m.ProfileSettingsView })));
+const ObservabilityView = lazy(() => import('../features/observability/ObservabilityView.tsx').then((m) => ({ default: m.ObservabilityView })));
 const ProvisionModal = lazy(() => import('../features/devices/ProvisionModal.tsx').then((m) => ({ default: m.ProvisionModal })));
 const WidgetBuilderModal = lazy(() => import('../features/presentation/WidgetBuilderModal.tsx').then((m) => ({ default: m.WidgetBuilderModal })));
 const RoomManagerModal = lazy(() => import('../features/presentation/RoomManagerModal.tsx').then((m) => ({ default: m.RoomManagerModal })));
@@ -73,6 +74,10 @@ export default function App() {
     token,
     user,
     state,
+    workspaces,
+    activeWorkspaceId,
+    pendingInvitations,
+    devicePairing,
     wsStatus,
     sessionLoading = false,
     authLoading,
@@ -82,6 +87,7 @@ export default function App() {
     dismissToast,
     notifyFormError,
     authActions,
+    workspaceActions,
     actions,
   } = useRuangKitStore();
   const [dismissedFeedbackTrace, setDismissedFeedbackTrace] = useState<string | null>(null);
@@ -175,7 +181,13 @@ export default function App() {
   });
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const dark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    const links = document.querySelectorAll<HTMLLinkElement>('link[rel="icon"][data-mawam-favicon]');
+    for (const link of links) {
+      link.media = link.dataset.mawamFavicon === (dark ? 'dark' : 'light') ? 'all' : 'not all';
+    }
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -184,6 +196,9 @@ export default function App() {
   }, [theme]);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [settingsSection, setSettingsSection] = useState<'account' | 'workspace' | 'connections' | 'observability'>('account');
+  const settingsTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
   const [selectedRoomId, setSelectedRoomId] = useState<string | 'all'>('all');
   const [customizeMode, setCustomizeMode] = useState(false);
 
@@ -357,22 +372,38 @@ export default function App() {
     if (sessionLoading) {
       return (
         <>
-          <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+          <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onInspectTrace={(traceId) => {
+          setInspectTraceId(traceId);
+          setSettingsSection('observability');
+          setActiveTab('profile');
+        }}
+      />
           <AuthBootSkeleton />
         </>
       );
     }
     return (
       <>
-        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onInspectTrace={(traceId) => {
+          setInspectTraceId(traceId);
+          setSettingsSection('observability');
+          setActiveTab('profile');
+        }}
+      />
         <Suspense fallback={<AuthBootSkeleton label="Loading sign in" />}>
           <AuthView
             loading={authLoading}
             problem={authProblem}
-            onLogin={authActions.login}
-            onRegister={authActions.register}
+            devicePairing={devicePairing}
+            onStartNexusSignIn={authActions.startNexusSignIn}
+            onCancelNexusSignIn={authActions.cancelNexusSignIn}
             onClearError={authActions.clearAuthError}
-            onNotifyError={notifyFormError}
           />
         </Suspense>
       </>
@@ -384,7 +415,15 @@ export default function App() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-canvas text-ink overflow-x-clip transition-colors">
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={dismissToast}
+        onInspectTrace={(traceId) => {
+          setInspectTraceId(traceId);
+          setSettingsSection('observability');
+          setActiveTab('profile');
+        }}
+      />
 
       <div className="mx-auto flex min-h-0 w-full max-w-[1440px] flex-1 flex-col px-3 pt-3 pb-4 sm:px-6 sm:pt-5">
         <TopBar
@@ -538,25 +577,101 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'energy' && <EnergyView state={state} token={token ?? undefined} />}
+              {activeTab === 'energy' && <EnergyView state={state} token={token ?? undefined} workspaceId={activeWorkspaceId} />}
 
-              {activeTab === 'activity' && <ActivityView state={state} token={token ?? undefined} />}
+              {activeTab === 'activity' && <ActivityView state={state} token={token ?? undefined} workspaceId={activeWorkspaceId} />}
 
               {activeTab === 'profile' && (
-                <ProfileSettingsView
-                  state={state}
-                  user={user}
-                  onUpdateProfile={actions.updateProfile}
-                  onAddMember={actions.addMember}
-                  onRemoveMember={actions.removeMember}
-                  onOpenMqttConnect={openMqttModal}
-                  onOpenCoreConnect={openEditCoreModal}
-                  onSyncCore={actions.syncCore}
-                  onRemoveCore={actions.removeCore}
-                  onResetWorkspace={actions.resetWorkspace}
-                  onLogout={handleLogout}
-                  onNotifyError={notifyFormError}
-                />
+                <div className="space-y-4">
+                  <div
+                    role="tablist"
+                    aria-label="Settings sections"
+                    className="inline-flex flex-wrap rounded-full bg-surface rk-pill-shadow p-1 border border-border gap-0.5 max-w-full"
+                    onKeyDown={(e) => {
+                      const order = ['account', 'workspace', 'connections', 'observability'] as const;
+                      const idx = order.indexOf(settingsSection);
+                      let nextIdx = -1;
+                      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+                      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+                      else if (e.key === 'Home') nextIdx = 0;
+                      else if (e.key === 'End') nextIdx = order.length - 1;
+                      if (nextIdx >= 0) {
+                        e.preventDefault();
+                        setSettingsSection(order[nextIdx]);
+                        settingsTabRefs.current[nextIdx]?.focus();
+                      }
+                    }}
+                  >
+                    {(
+                      [
+                        { id: 'account', label: 'Account' },
+                        { id: 'workspace', label: 'Workspace' },
+                        { id: 'connections', label: 'Connections' },
+                        { id: 'observability', label: 'Observability' },
+                      ] as const
+                    ).map((tab, idx) => {
+                      const active = settingsSection === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          ref={(el) => {
+                            settingsTabRefs.current[idx] = el;
+                          }}
+                          id={`settings-tab-${tab.id}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          aria-controls={`settings-panel-${tab.id}`}
+                          tabIndex={active ? 0 : -1}
+                          onClick={() => setSettingsSection(tab.id)}
+                          className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                            active ? 'bg-selected text-accent ring-1 ring-selected-border' : 'text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    role="tabpanel"
+                    id={`settings-panel-${settingsSection}`}
+                    aria-labelledby={`settings-tab-${settingsSection}`}
+                  >
+                    {settingsSection === 'observability' ? (
+                    <ObservabilityView
+                      token={token ?? ''}
+                      workspaceId={activeWorkspaceId}
+                      cores={state.cores}
+                      initialTraceId={inspectTraceId}
+                      onNotifyError={notifyFormError}
+                    />
+                  ) : (
+                    <ProfileSettingsView
+                      section={settingsSection}
+                      state={state}
+                      user={user}
+                      token={token ?? ''}
+                      theme={theme}
+                      onChangeTheme={setTheme}
+                      workspaces={workspaces}
+                      activeWorkspaceId={activeWorkspaceId}
+                      pendingInvitations={pendingInvitations}
+                      onSwitchWorkspace={workspaceActions.switchWorkspace}
+                      onRefreshWorkspaces={workspaceActions.refreshWorkspaces}
+                      onOpenMqttConnect={openMqttModal}
+                      onOpenAddCore={openAddCoreModal}
+                      onOpenCoreConnect={openEditCoreModal}
+                      onSyncCore={actions.syncCore}
+                      onRemoveCore={actions.removeCore}
+                      onResetWorkspace={actions.resetWorkspace}
+                      onLogout={handleLogout}
+                      onNotifyError={notifyFormError}
+                    />
+                  )}
+                  </div>
+                </div>
               )}
               </Suspense>
               </ErrorBoundary>

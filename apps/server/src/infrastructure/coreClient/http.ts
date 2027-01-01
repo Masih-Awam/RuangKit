@@ -1,7 +1,11 @@
-import type { ProblemDetail } from '@ruangkit/contracts';
+import crypto from 'node:crypto';
+import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { extractFullTraceId, extractSpanId, isValidTraceparent, nowIso, type ProblemDetail } from '@ruangkit/contracts';
 import type { MqttConnectionState, TuyaConnectionState } from '@ruangkit/contracts';
 import { AppError, badGatewayError } from '../../domain/errors.ts';
 import { createPinnedPublicDispatcher } from '../envConfig.ts';
+import { getTraceContext, recordContextSpan } from '../observability/ObservabilityContext.ts';
+import { extractErrorDetails, sanitizeDiagnosticText, toRouteTemplate } from '../observability/redaction.ts';
 
 export const DEFAULT_MQTT_STATUS: MqttConnectionState = {
   status: 'needs_credentials',
@@ -23,13 +27,21 @@ export const DEFAULT_TUYA_STATUS: TuyaConnectionState = {
 export class CoreHttpTransportError extends AppError {
   public readonly isTransportOutage = true;
 
-  constructor(detail: string) {
-    super(502, 'Upstream Core Error', detail, 'upstream-core-error');
+  constructor(detail: string, cause?: unknown) {
+    super(502, 'Upstream Core Error', detail, 'upstream-core-error', undefined, cause !== undefined ? { cause } : undefined);
+    this.name = 'CoreHttpTransportError';
   }
 }
 
+function formatTransportErrorMessage(err: unknown): string {
+  const details = extractErrorDetails(err);
+  if (details.causeChain.length === 0) return details.message;
+  const causes = details.causeChain.map((c) => `${c.type}: ${c.message}`).join(' -> ');
+  return `${details.message} (${causes})`;
+}
+
 export function summarizeUpstreamError(
-  res: Response,
+  res: Pick<Response, 'status' | 'headers'>,
   text: string,
   parsed: unknown
 ): { detail: string; isHtmlProxyError: boolean } {
@@ -80,34 +92,88 @@ export async function performCoreHttpRequest<T>(opts: {
       );
     }
 
+    const startedAt = nowIso();
     const started = Date.now();
-    let res: Response;
-    const dispatcher = allowLoopbackForTest
-      ? undefined
-      : await createPinnedPublicDispatcher(new URL(baseUrl).hostname);
+    const ctx = getTraceContext();
+    const traceId = extractFullTraceId(traceparent) || ctx?.traceId || '';
+    const clientSpanId = crypto.randomBytes(8).toString('hex');
+    const parentSpanId = ctx?.spanId ?? (isValidTraceparent(traceparent) ? extractSpanId(traceparent) : undefined);
+    const clientTraceparent = traceId ? `00-${traceId}-${clientSpanId}-01` : traceparent;
+    const routeTemplate = toRouteTemplate(path, 200);
+    const emitCoreSpan = (status: 'ok' | 'error', statusCode?: number, errorType?: string, errorMessage?: string) => {
+      if (!traceId || !ctx?.workspaceId) return;
+      recordContextSpan({
+        spanId: clientSpanId,
+        ...(parentSpanId ? { parentSpanId } : {}),
+        traceId,
+        traceparent: clientTraceparent,
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorUserId,
+        scope: ctx.scope,
+        kind: 'core_http',
+        name: `core ${method} ${routeTemplate}`,
+        status,
+        ...(statusCode !== undefined ? { statusCode } : {}),
+        startedAt,
+        endedAt: nowIso(),
+        durationMs: Math.max(0, Date.now() - started),
+        ...(errorType ? { errorType: sanitizeDiagnosticText(errorType, 120) } : {}),
+        ...(errorMessage ? { errorMessage: sanitizeDiagnosticText(errorMessage, 300) } : {}),
+        attributes: { coreName: sanitizeDiagnosticText(name, 80), method, routeTemplate },
+        isRemoteObserved: true,
+      });
+    };
+    let res: Pick<Response, 'ok' | 'status' | 'headers' | 'text'>;
+    let dispatcher: Awaited<ReturnType<typeof createPinnedPublicDispatcher>> | undefined;
     try {
-      const init = {
-        method,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          traceparent,
-          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(timeoutMs),
-        redirect: 'error',
-        ...(dispatcher ? { dispatcher } : {}),
-      } as RequestInit & { dispatcher?: typeof dispatcher };
-      res = await fetch(`${baseUrl}${path}`, init);
+      dispatcher = allowLoopbackForTest
+        ? undefined
+        : await createPinnedPublicDispatcher(new URL(baseUrl).hostname);
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        traceparent: clientTraceparent,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      };
+      const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+      if (dispatcher) {
+        // Use undici's own fetch with the undici Agent dispatcher to avoid Node's
+        // bundled undici v6 mismatch (UND_ERR_INVALID_ARG: invalid onRequestStart method).
+        const undiciInit: UndiciRequestInit = {
+          method,
+          headers,
+          body: serializedBody,
+          signal: AbortSignal.timeout(timeoutMs),
+          redirect: 'error',
+          dispatcher,
+        };
+        res = await undiciFetch(`${baseUrl}${path}`, undiciInit);
+      } else {
+        res = await fetch(`${baseUrl}${path}`, {
+          method,
+          headers,
+          body: serializedBody,
+          signal: AbortSignal.timeout(timeoutMs),
+          redirect: 'error',
+        });
+      }
     } catch (err) {
       await dispatcher?.close().catch(() => {});
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      throw new CoreHttpTransportError(`Core "${name}" unreachable on ${path}: ${rawMsg}`);
+      const summaryMsg = formatTransportErrorMessage(err);
+      emitCoreSpan('error', undefined, 'CoreHttpTransportError', summaryMsg);
+      throw new CoreHttpTransportError(`Core "${name}" unreachable on ${path}: ${summaryMsg}`, err);
     }
     const latencyMs = Date.now() - started;
 
     let text: string;
-    try { text = await res.text(); } finally { await dispatcher?.close().catch(() => {}); }
+    try {
+      text = await res.text();
+    } catch (err) {
+      const summaryMsg = formatTransportErrorMessage(err);
+      emitCoreSpan('error', res.status, 'CoreHttpBodyError', summaryMsg);
+      throw new CoreHttpTransportError(`Core "${name}" response body error on ${path}: ${summaryMsg}`, err);
+    } finally {
+      await dispatcher?.close().catch(() => {});
+    }
     let parsed: unknown = {};
     if (text) {
       try {
@@ -124,6 +190,7 @@ export async function performCoreHttpRequest<T>(opts: {
         retryable?: boolean;
       };
       const { detail, isHtmlProxyError } = summarizeUpstreamError(res, text, parsed);
+      emitCoreSpan('error', res.status, 'CoreHttpError', detail);
       if (isHtmlProxyError && res.status >= 502 && res.status <= 504) {
         throw new CoreHttpTransportError(
           `Core "${name}" HTTP ${res.status} on ${path}: ${detail}`
@@ -148,6 +215,7 @@ export async function performCoreHttpRequest<T>(opts: {
       );
     }
 
+    emitCoreSpan('ok', res.status);
     return { data: parsed as T, latencyMs, status: res.status };
   
 }

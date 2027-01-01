@@ -299,22 +299,17 @@ describe('server/application/WorkspaceUseCases - commands', () => {
     await uc.executeCommand('u1', 'widget:delete', { widgetId });
     await uc.executeCommand('u1', 'group:delete', { groupId });
 
-    await expect(uc.executeCommand('u1', 'member:add', { name: '' })).rejects.toThrow();
-    const sMem = await uc.executeCommand('u1', 'member:add', { name: 'Nadia', role: 'Guest' });
-    const memId = sMem.members[sMem.members.length - 1].id;
-    await uc.executeCommand('u1', 'member:delete', { memberId: memId });
-
-    await expect(uc.executeCommand('u1', 'profile:update', { name: 'A' })).rejects.toThrow();
-    await expect(uc.executeCommand('u1', 'profile:update', { email: 'bad' })).rejects.toThrow();
-    await uc.executeCommand('u1', 'profile:update', {
-      name: 'Raka Updated',
-      email: 'raka2@ruangkit.io',
-      mqttBrokerHost: 'mqtts://b.test',
-      twoFactorEnabled: true,
+    await expect(uc.executeCommand('u1', 'member:add', { name: 'Nadia', role: 'Guest' })).rejects.toMatchObject({
+      status: 410,
+      slug: 'retired-flow',
     });
-    expect(await userRepo.findById('u1')).toMatchObject({
-      name: 'Raka Updated',
-      email: 'raka2@ruangkit.io',
+    await expect(uc.executeCommand('u1', 'member:delete', { memberId: 'mem-1' })).rejects.toMatchObject({
+      status: 410,
+      slug: 'retired-flow',
+    });
+    await expect(uc.executeCommand('u1', 'profile:update', { name: 'Raka Updated' })).rejects.toMatchObject({
+      status: 410,
+      slug: 'retired-flow',
     });
 
     // Inject unread notification so notifications:read-all covers map callback

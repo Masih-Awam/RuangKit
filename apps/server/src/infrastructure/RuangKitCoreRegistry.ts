@@ -70,6 +70,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
       this.registerClient(
         new RuangKitCoreClient({
           id: saved.id,
+          ownerId: saved.ownerId,
           name: saved.name,
           url: saved.url,
           token: saved.token,
@@ -272,6 +273,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     if (!client) {
       client = new RuangKitCoreClient({
         id: targetId,
+        ownerId: input.ownerId,
         name: resolvedName,
         coreKey: resolvedCoreKey,
         transportMode: resolvedMode,

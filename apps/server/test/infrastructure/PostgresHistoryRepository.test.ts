@@ -221,4 +221,132 @@ describe.skipIf(!TEST_DATABASE_URL)('PostgresHistoryRepository (TimescaleDB hype
     expect(plugEnergy.series[0]?.avgWatt).toBe(250);
     expect(plugEnergy.series[0]?.kwhDelta).toBeNull();
   });
+
+  it('paginates activity with keyset cursor across duplicate timestamps, concurrent inserts, filters, isolation, and rejects malformed cursors', async () => {
+    const users = new PostgresUserRepository(db);
+    await users.save({
+      id: 'u-hist-cursor',
+      name: 'Cursor Owner',
+      email: 'hist-cursor@example.com',
+      passwordHash: 'h',
+      role: 'Member',
+    });
+    await users.save({
+      id: 'u-hist-b',
+      name: 'Other Owner',
+      email: 'hist-b@example.com',
+      passwordHash: 'h',
+      role: 'Member',
+    });
+
+    const dupTs = '2027-01-01T05:00:00.000Z';
+    // Insert 3 events with identical timestamp and 1 older event, plus 1 in workspace B
+    await history.recordActivity({
+      ownerId: 'u-hist-cursor',
+      eventId: 'ev-a1',
+      bucketTimeIso: dupTs,
+      title: 'Lamp 1',
+      roomName: 'Room A',
+      kind: 'MQTT',
+      detail: 't/1',
+      outcome: 'On',
+      badgeTone: 'green',
+    });
+    await history.recordActivity({
+      ownerId: 'u-hist-cursor',
+      eventId: 'ev-a2',
+      bucketTimeIso: dupTs,
+      title: 'Lamp 2',
+      roomName: 'Room A',
+      kind: 'MQTT',
+      detail: 't/2',
+      outcome: 'On',
+      badgeTone: 'green',
+    });
+    await history.recordActivity({
+      ownerId: 'u-hist-cursor',
+      eventId: 'ev-a3',
+      bucketTimeIso: dupTs,
+      title: 'Scene Morning',
+      roomName: 'Room A',
+      kind: 'Scene',
+      detail: 'morning',
+      outcome: 'Run',
+      badgeTone: 'blue',
+    });
+    await history.recordActivity({
+      ownerId: 'u-hist-cursor',
+      eventId: 'ev-a0',
+      bucketTimeIso: '2027-01-01T04:00:00.000Z',
+      title: 'Lamp 0',
+      roomName: 'Room A',
+      kind: 'MQTT',
+      detail: 't/0',
+      outcome: 'Off',
+      badgeTone: 'neutral',
+    });
+    await history.recordActivity({
+      ownerId: 'u-hist-b',
+      eventId: 'ev-b1',
+      bucketTimeIso: dupTs,
+      title: 'Secret Workspace B',
+      roomName: 'Room B',
+      kind: 'MQTT',
+      detail: 't/b',
+      outcome: 'On',
+      badgeTone: 'green',
+    });
+
+    // Page 1 (pageSize=2)
+    const p1 = await history.queryActivity('u-hist-cursor', { pageSize: 2 });
+    expect(p1.items.map((i) => i.id)).toEqual(['ev-a3', 'ev-a2']);
+    expect(p1.nextCursor).toBeTruthy();
+
+    // Concurrent newer insert arrives before fetching page 2
+    await history.recordActivity({
+      ownerId: 'u-hist-cursor',
+      eventId: 'ev-a4-new',
+      bucketTimeIso: '2027-01-01T06:00:00.000Z',
+      title: 'Lamp 4',
+      roomName: 'Room A',
+      kind: 'MQTT',
+      detail: 't/4',
+      outcome: 'On',
+      badgeTone: 'green',
+    });
+
+    // Cursor page 2 must NOT duplicate ev-a2 or skip ev-a1 despite concurrent insert & duplicate timestamps
+    const p2 = await history.queryActivity('u-hist-cursor', { pageSize: 2, cursor: p1.nextCursor! });
+    expect(p2.items.map((i) => i.id)).toEqual(['ev-a1', 'ev-a0']);
+    expect(p2.nextCursor).toBeNull();
+
+    // Filtering + workspace isolation
+    const filtered = await history.queryActivity('u-hist-cursor', { source: 'MQTT', search: 'Lamp', pageSize: 10 });
+    expect(filtered.items.some((i) => i.id === 'ev-b1')).toBe(false);
+    expect(filtered.items.some((i) => i.id === 'ev-a3')).toBe(false);
+    expect(filtered.items).toHaveLength(4);
+
+    // HTTP route rejects malformed cursor with 422
+    const express = (await import('express')).default;
+    const { registerHistoryRoutes } = await import('../../src/features/history/historyRoutes.ts');
+    const { TraceErrorLogger } = await import('../../src/infrastructure/TraceErrorLogger.ts');
+    const app = express();
+    registerHistoryRoutes(app, {
+      authenticateBearer: async () => ({ id: 'u-hist-cursor' }),
+      historyRepo: history,
+      traceLogger: new TraceErrorLogger(),
+    });
+    const srv = await new Promise<import('node:http').Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const port = (srv.address() as { port: number }).port;
+      const badRes = await fetch(`http://127.0.0.1:${port}/api/v1/history/activity?cursor=not-a-valid-cursor`, {
+        headers: { Authorization: 'Bearer tok' },
+      });
+      expect(badRes.status).toBe(422);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
 });

@@ -2,6 +2,25 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { CoreDbInspection, CoreConsoleResult, CoreLogModule } from '@ruangkit/contracts';
 import type { HardwareHubViewProps, HubSubTab } from './types.ts';
 
+export const MAX_CONSOLE_OUTPUT_BYTES = 16_384;
+const CONSOLE_TRUNCATION_SUFFIX = '\n… [output truncated at 16 KB]';
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8');
+
+export function boundConsoleOutput(output: string): string {
+  const bytes = utf8Encoder.encode(output);
+  if (bytes.byteLength <= MAX_CONSOLE_OUTPUT_BYTES) {
+    return output;
+  }
+  const suffixBytes = utf8Encoder.encode(CONSOLE_TRUNCATION_SUFFIX);
+  let end = Math.max(0, MAX_CONSOLE_OUTPUT_BYTES - suffixBytes.byteLength);
+  // Avoid splitting a multi-byte UTF-8 sequence at the cut boundary.
+  while (end > 0 && (bytes[end] & 0b1100_0000) === 0b1000_0000) {
+    end -= 1;
+  }
+  return `${utf8Decoder.decode(bytes.subarray(0, end))}${CONSOLE_TRUNCATION_SUFFIX}`;
+}
+
 export function useHardwareHub({
   state,
   onInspectCoreDb,
@@ -73,7 +92,8 @@ export function useHardwareHub({
     try {
       const result = await onRunCoreConsole(coreId, command, controller.signal);
       if (!controller.signal.aborted && sequence === consoleRequestSequence.current && coreId === state.activeCoreId && result) {
-        setConsoleHistory((prev) => [result, ...prev].slice(0, 12));
+        const boundedResult = { ...result, output: boundConsoleOutput(result.output) };
+        setConsoleHistory((prev) => [boundedResult, ...prev].slice(0, 12));
       }
     } catch {
       if (!controller.signal.aborted && sequence === consoleRequestSequence.current) setConsoleError('Core console request failed.');
@@ -153,6 +173,7 @@ export function useHardwareHub({
     setConsoleError,
     consoleRunning,
     consoleHistory,
+    clearConsoleHistory: () => setConsoleHistory([]),
     dbTable,
     setDbTable,
     dbLoading,

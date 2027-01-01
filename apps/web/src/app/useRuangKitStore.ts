@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProblemDetail, WsClientAction } from '@ruangkit/contracts';
 import {
   ApiProblemError,
-  loginRequest,
+  cancelNexusDeviceRequest,
+  fetchWorkspacesRequest,
   logoutRequest,
+  pollNexusDeviceRequest,
   refreshRequest,
-  registerRequest,
+  startNexusDeviceRequest,
+  type NexusDeviceStartResponse,
 } from '../shared/infrastructure/authClient.ts';
 import { RuangKitWsClient, type WsConnectionStatus } from '../shared/infrastructure/wsClient.ts';
 import type { ToastItem } from '../shared/ui/ToastContainer.tsx';
-import type { AppState, AuthUser } from '@ruangkit/contracts';
+import type { AppState, AuthUser, WorkspaceInvitationInfo, WorkspaceSummary } from '@ruangkit/contracts';
 
 import { SUCCESS_TOAST_MAP } from '../shared/session/toastMessages.ts';
 import type { WsCommandResult } from '../features/hardware/types.ts';
@@ -27,6 +30,10 @@ export function useRuangKitStore() {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [state, setState] = useState<AppState | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
+  const [pendingInvitations, setPendingInvitations] = useState<WorkspaceInvitationInfo[]>([]);
+  const [devicePairing, setDevicePairing] = useState<NexusDeviceStartResponse | null>(null);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('closed');
   const [sessionLoading, setSessionLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
@@ -37,6 +44,9 @@ export function useRuangKitStore() {
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
+  const pollTimerRef = useRef<number | null>(null);
+  const pairingRef = useRef<NexusDeviceStartResponse | null>(null);
+  pairingRef.current = devicePairing;
 
   const commandResultSeqRef = useRef(0);
   const authRequestSequenceRef = useRef(0);
@@ -44,6 +54,18 @@ export function useRuangKitStore() {
 
   const wsClientRef = useRef<RuangKitWsClient | null>(null);
   const sessionRestoredRef = useRef(false);
+
+  const refreshWorkspaces = useCallback(async (overrideToken?: string) => {
+    const t = overrideToken ?? tokenRef.current;
+    if (!t) return;
+    try {
+      const res = await fetchWorkspacesRequest(t);
+      setWorkspaces(res.workspaces);
+      setPendingInvitations(res.pendingInvitations);
+    } catch {
+      // Non-fatal background refresh
+    }
+  }, []);
 
   useEffect(() => {
     if (sessionRestoredRef.current) return;
@@ -55,11 +77,13 @@ export function useRuangKitStore() {
       setToken(res.token);
       setUser(res.user);
       setState(res.state);
+      setActiveWorkspaceId(res.user.id);
+      void refreshWorkspaces(res.token);
       setSessionLoading(false);
     }).catch(() => {
       if (requestSequence === authRequestSequenceRef.current) setSessionLoading(false);
     });
-  }, []);
+  }, [refreshWorkspaces]);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -97,9 +121,17 @@ export function useRuangKitStore() {
 
   const handleUnauthorized = useCallback(() => {
     authRequestSequenceRef.current += 1;
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
     setToken(null);
     setUser(null);
     setState(null);
+    setWorkspaces([]);
+    setActiveWorkspaceId('');
+    setPendingInvitations([]);
+    setDevicePairing(null);
     setSessionLoading(false);
     setAuthLoading(false);
     setAuthProblem(null);
@@ -196,101 +228,115 @@ export function useRuangKitStore() {
     []
   );
 
-  const login = useCallback(
-    async (email: string, password: string): Promise<boolean> => {
-      const requestSequence = ++authRequestSequenceRef.current;
-      setAuthLoading(true);
-      setAuthProblem(null);
-      try {
-        const res = await loginRequest(email, password);
-        if (requestSequence !== authRequestSequenceRef.current) return false;
-        setToken(res.token);
-        setUser(res.user);
-        setState(res.state);
-        pushToast({ tone: 'success', title: 'Signed in', message: res.user.name });
-        return true;
-      } catch (err) {
-        if (requestSequence !== authRequestSequenceRef.current) return false;
-        if (err instanceof ApiProblemError) {
-          setAuthProblem(err.problem);
-          pushToast({
-            tone: 'error',
-            title: err.problem.status >= 500 ? 'Server Error' : err.problem.title,
-            message: err.problem.detail,
-            traceId: err.problem.traceId,
-          });
-        } else {
-          const msg = err instanceof Error ? err.message : 'Sign in failed.';
-          setAuthProblem({
-            type: 'https://ruangkit.io/problems/network-error',
-            title: 'Sign In Failed',
-            status: 500,
-            detail: msg,
-          });
-          pushToast({ tone: 'error', title: 'Sign In Failed', message: msg });
-        }
-        return false;
-      } finally {
-        if (requestSequence === authRequestSequenceRef.current) {
-          setAuthLoading(false);
-          setSessionLoading(false);
-        }
-      }
-    },
-    [pushToast]
-  );
+  const clearPollTimer = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
 
-  const register = useCallback(
-    async (name: string, email: string, password: string): Promise<boolean> => {
-      const requestSequence = ++authRequestSequenceRef.current;
-      setAuthLoading(true);
-      setAuthProblem(null);
-      try {
-        const res = await registerRequest(name, email, password);
-        if (requestSequence !== authRequestSequenceRef.current) return false;
-        setToken(res.token);
-        setUser(res.user);
-        setState(res.state);
-        pushToast({ tone: 'success', title: 'Account created', message: res.user.name });
-        return true;
-      } catch (err) {
-        if (requestSequence !== authRequestSequenceRef.current) return false;
-        if (err instanceof ApiProblemError) {
-          setAuthProblem(err.problem);
-          pushToast({
-            tone: 'error',
-            title: err.problem.status >= 500 ? 'Server Error' : err.problem.title,
-            message: err.problem.detail,
-            traceId: err.problem.traceId,
-          });
-        } else {
-          const msg = err instanceof Error ? err.message : 'Registration failed.';
-          setAuthProblem({
-            type: 'https://ruangkit.io/problems/network-error',
-            title: 'Registration Failed',
-            status: 500,
-            detail: msg,
-          });
-          pushToast({ tone: 'error', title: 'Registration Failed', message: msg });
-        }
-        return false;
-      } finally {
-        if (requestSequence === authRequestSequenceRef.current) {
-          setAuthLoading(false);
-          setSessionLoading(false);
-        }
+  useEffect(() => () => clearPollTimer(), [clearPollTimer]);
+
+  const cancelNexusSignIn = useCallback(async () => {
+    clearPollTimer();
+    const active = pairingRef.current;
+    setDevicePairing(null);
+    setAuthLoading(false);
+    if (active) {
+      await cancelNexusDeviceRequest(active.transactionId);
+    }
+  }, [clearPollTimer]);
+
+  const startNexusSignIn = useCallback(async () => {
+    const requestSequence = ++authRequestSequenceRef.current;
+    clearPollTimer();
+    setAuthLoading(true);
+    setAuthProblem(null);
+    try {
+      const started = await startNexusDeviceRequest();
+      if (requestSequence !== authRequestSequenceRef.current) return;
+      setDevicePairing(started);
+      setAuthLoading(false);
+
+      const pollOnce = async (delayMs: number) => {
+        pollTimerRef.current = window.setTimeout(async () => {
+          if (requestSequence !== authRequestSequenceRef.current) return;
+          try {
+            const res = await pollNexusDeviceRequest(started.transactionId);
+            if (requestSequence !== authRequestSequenceRef.current) return;
+            if (res.status === 'pending') {
+              void pollOnce(Math.max(2000, res.retryAfterSeconds * 1000));
+              return;
+            }
+            setDevicePairing(null);
+            if (res.status === 'complete') {
+              setToken(res.token);
+              setUser(res.user);
+              setState(res.state);
+              setActiveWorkspaceId(res.user.id);
+              void refreshWorkspaces(res.token);
+              pushToast({ tone: 'success', title: 'Signed in', message: res.user.name });
+              return;
+            }
+            setAuthProblem({
+              type: 'https://ruangkit.io/problems/nexus-auth-failed',
+              title: res.status === 'denied' ? 'Access Denied' : 'Pairing Expired',
+              status: 401,
+              detail: res.status === 'denied' ? 'Nexus sign-in was cancelled.' : 'Verification code expired. Please try again.',
+            });
+          } catch (err) {
+            if (requestSequence !== authRequestSequenceRef.current) return;
+            setDevicePairing(null);
+            if (err instanceof ApiProblemError) {
+              setAuthProblem(err.problem);
+            } else {
+              setAuthProblem({
+                type: 'https://ruangkit.io/problems/network-error',
+                title: 'Sign In Failed',
+                status: 500,
+                detail: err instanceof Error ? err.message : 'Nexus polling failed.',
+              });
+            }
+          }
+        }, delayMs);
+      };
+      void pollOnce(started.intervalSeconds * 1000);
+    } catch (err) {
+      if (requestSequence !== authRequestSequenceRef.current) return;
+      setAuthLoading(false);
+      if (err instanceof ApiProblemError) {
+        setAuthProblem(err.problem);
+      } else {
+        setAuthProblem({
+          type: 'https://ruangkit.io/problems/network-error',
+          title: 'Sign In Failed',
+          status: 500,
+          detail: err instanceof Error ? err.message : 'Could not start Nexus sign-in.',
+        });
       }
+    }
+  }, [clearPollTimer, pushToast, refreshWorkspaces]);
+
+  const switchWorkspace = useCallback(
+    (workspaceId: string) => {
+      setActiveWorkspaceId(workspaceId);
+      send('workspace:select', { workspaceId });
     },
-    [pushToast]
+    [send]
   );
 
   const logout = useCallback(async () => {
     const current = tokenRef.current;
     authRequestSequenceRef.current += 1;
+    clearPollTimer();
     wsClientRef.current?.disconnect();
     setToken(null);
     setUser(null);
     setState(null);
+    setWorkspaces([]);
+    setActiveWorkspaceId('');
+    setPendingInvitations([]);
+    setDevicePairing(null);
     setSessionLoading(false);
     setAuthLoading(false);
     setAuthProblem(null);
@@ -307,7 +353,7 @@ export function useRuangKitStore() {
         });
       }
     }
-  }, [pushToast]);
+  }, [clearPollTimer, pushToast]);
 
   // All commands flow strictly: FE => WS => Cloud => RuangKitCore => Device.
   // Feature action hooks own their command payloads; the session hook keeps a
@@ -326,6 +372,10 @@ export function useRuangKitStore() {
     token,
     user,
     state,
+    workspaces,
+    activeWorkspaceId: activeWorkspaceId || user?.id || '',
+    pendingInvitations,
+    devicePairing,
     wsStatus,
     sessionLoading,
     authLoading,
@@ -337,10 +387,14 @@ export function useRuangKitStore() {
     notifyFormError,
     clearProblem: () => setLastProblem(null),
     authActions: {
-      login,
-      register,
+      startNexusSignIn,
+      cancelNexusSignIn,
       logout,
       clearAuthError: () => setAuthProblem(null),
+    },
+    workspaceActions: {
+      switchWorkspace,
+      refreshWorkspaces: () => refreshWorkspaces(),
     },
     actions,
   };

@@ -43,7 +43,7 @@ export class SqliteUserRepository implements IUserRepository {
     const row = this.db
       .prepare('SELECT id, name, email, password_hash, role FROM users WHERE id = ? LIMIT 1')
       .get(id) as
-      | { id: string; name: string; email: string; password_hash: string; role: StoredUserRecord['role'] }
+      | { id: string; name: string; email: string; password_hash: string | null; role: StoredUserRecord['role'] }
       | undefined;
 
     if (!row) return undefined;
@@ -51,9 +51,40 @@ export class SqliteUserRepository implements IUserRepository {
       id: row.id,
       name: row.name,
       email: row.email,
-      passwordHash: row.password_hash,
+      passwordHash: row.password_hash ?? '',
       role: row.role,
     };
+  }
+
+  async findByIdentity(providerIss: string, providerSub: string): Promise<StoredUserRecord | undefined> {
+    const row = this.db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.password_hash, u.role
+         FROM user_identities ui
+         JOIN users u ON u.id = ui.user_id
+         WHERE ui.provider_iss = ? AND ui.provider_sub = ? LIMIT 1`
+      )
+      .get(providerIss, providerSub) as
+      | { id: string; name: string; email: string; password_hash: string | null; role: StoredUserRecord['role'] }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      passwordHash: row.password_hash ?? '',
+      role: row.role,
+    };
+  }
+
+  async linkIdentity(providerIss: string, providerSub: string, userId: string): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO user_identities (provider_iss, provider_sub, user_id, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(provider_iss, provider_sub) DO NOTHING`
+      )
+      .run(providerIss, providerSub, userId, nowIso());
   }
 
   async hasAdministrator(): Promise<boolean> {
@@ -261,6 +292,160 @@ export class SqliteWorkspaceRepository implements IWorkspaceRepository {
     }
     return result;
   }
+
+  async ensureOwnerMembership(workspaceId: string, ownerUserId: string, name = 'Personal Workspace'): Promise<void> {
+    this.db.prepare("UPDATE workspaces SET name = CASE WHEN name = '' THEN ? ELSE name END WHERE user_id = ?").run(name, workspaceId);
+    this.db
+      .prepare(
+        `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at)
+         VALUES (?, ?, 'owner', ?)
+         ON CONFLICT(workspace_id, user_id) DO NOTHING`
+      )
+      .run(workspaceId, ownerUserId, nowIso());
+  }
+
+  async listWorkspacesForUser(userId: string): Promise<import('@ruangkit/contracts').WorkspaceSummary[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT w.user_id AS id, w.name, wm.role, w.user_id AS owner_user_id
+         FROM workspace_members wm
+         JOIN workspaces w ON w.user_id = wm.workspace_id
+         WHERE wm.user_id = ?
+         ORDER BY (wm.role = 'owner') DESC, wm.joined_at ASC`
+      )
+      .all(userId) as Array<{ id: string; name: string; role: 'owner' | 'collaborator'; owner_user_id: string }>;
+    return rows.map((r) => ({ id: r.id, name: r.name, role: r.role, ownerUserId: r.owner_user_id }));
+  }
+
+  async getMemberRole(workspaceId: string, userId: string): Promise<'owner' | 'collaborator' | null> {
+    const row = this.db
+      .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ? LIMIT 1')
+      .get(workspaceId, userId) as { role: 'owner' | 'collaborator' } | undefined;
+    return row?.role ?? null;
+  }
+
+  async listMembers(workspaceId: string): Promise<import('@ruangkit/contracts').WorkspaceMemberInfo[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT wm.user_id, u.name, u.email, wm.role, wm.joined_at
+         FROM workspace_members wm
+         JOIN users u ON u.id = wm.user_id
+         WHERE wm.workspace_id = ?
+         ORDER BY (wm.role = 'owner') DESC, wm.joined_at ASC`
+      )
+      .all(workspaceId) as Array<{ user_id: string; name: string; email: string; role: 'owner' | 'collaborator'; joined_at: string }>;
+    return rows.map((r) => ({ userId: r.user_id, name: r.name, email: r.email, role: r.role, joinedAt: r.joined_at }));
+  }
+
+  async removeCollaborator(workspaceId: string, userId: string): Promise<boolean> {
+    const res = this.db
+      .prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND role = 'collaborator'")
+      .run(workspaceId, userId);
+    return Number(res.changes) > 0;
+  }
+
+  async createInvitation(
+    invite: Omit<import('../domain/ports.ts').StoredWorkspaceInvitation, 'createdAt' | 'acceptedAt' | 'acceptedByUserId' | 'revokedAt'>
+  ): Promise<import('../domain/ports.ts').StoredWorkspaceInvitation> {
+    const createdAt = nowIso();
+    const email = invite.recipientEmail.trim().toLowerCase();
+    this.db
+      .prepare(
+        `INSERT INTO workspace_invitations (id, workspace_id, invited_by_user_id, recipient_email, token_hash, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(invite.id, invite.workspaceId, invite.invitedByUserId, email, invite.tokenHash, createdAt, invite.expiresAt);
+    return {
+      ...invite,
+      recipientEmail: email,
+      createdAt,
+      acceptedAt: null,
+      acceptedByUserId: null,
+      revokedAt: null,
+    };
+  }
+
+  async listInvitationsForWorkspace(workspaceId: string): Promise<import('../domain/ports.ts').StoredWorkspaceInvitation[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, workspace_id, invited_by_user_id, recipient_email, token_hash, created_at, expires_at, accepted_at, accepted_by_user_id, revoked_at
+         FROM workspace_invitations WHERE workspace_id = ? ORDER BY created_at DESC`
+      )
+      .all(workspaceId) as Array<{
+      id: string; workspace_id: string; invited_by_user_id: string; recipient_email: string;
+      token_hash: string; created_at: string; expires_at: string;
+      accepted_at: string | null; accepted_by_user_id: string | null; revoked_at: string | null;
+    }>;
+    return rows.map((r) => ({
+      id: r.id, workspaceId: r.workspace_id, invitedByUserId: r.invited_by_user_id, recipientEmail: r.recipient_email,
+      tokenHash: r.token_hash, createdAt: r.created_at, expiresAt: r.expires_at,
+      acceptedAt: r.accepted_at, acceptedByUserId: r.accepted_by_user_id, revokedAt: r.revoked_at,
+    }));
+  }
+
+  async listPendingInvitationsForEmail(email: string, now: string): Promise<import('../domain/ports.ts').StoredWorkspaceInvitation[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT wi.id, wi.workspace_id, w.name AS workspace_name, wi.invited_by_user_id, wi.recipient_email, wi.token_hash, wi.created_at, wi.expires_at
+         FROM workspace_invitations wi
+         JOIN workspaces w ON w.user_id = wi.workspace_id
+         WHERE lower(wi.recipient_email) = ? AND wi.accepted_at IS NULL AND wi.revoked_at IS NULL AND wi.expires_at > ?
+         ORDER BY wi.created_at DESC`
+      )
+      .all(email.trim().toLowerCase(), now) as Array<{
+      id: string; workspace_id: string; workspace_name: string; invited_by_user_id: string;
+      recipient_email: string; token_hash: string; created_at: string; expires_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id, workspaceId: r.workspace_id, workspaceName: r.workspace_name, invitedByUserId: r.invited_by_user_id,
+      recipientEmail: r.recipient_email, tokenHash: r.token_hash, createdAt: r.created_at, expiresAt: r.expires_at,
+      acceptedAt: null, acceptedByUserId: null, revokedAt: null,
+    }));
+  }
+
+  async acceptInvitationByTokenHash(
+    tokenHash: string,
+    actorUserId: string,
+    actorEmail: string,
+    now: string
+  ): Promise<{ workspaceId: string } | null> {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT id, workspace_id FROM workspace_invitations
+           WHERE token_hash = ? AND lower(recipient_email) = ? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+           LIMIT 1`
+        )
+        .get(tokenHash, actorEmail.trim().toLowerCase(), now) as { id: string; workspace_id: string } | undefined;
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      this.db
+        .prepare('UPDATE workspace_invitations SET accepted_at = ?, accepted_by_user_id = ? WHERE id = ?')
+        .run(now, actorUserId, row.id);
+      this.db
+        .prepare(
+          `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at)
+           VALUES (?, ?, 'collaborator', ?)
+           ON CONFLICT(workspace_id, user_id) DO NOTHING`
+        )
+        .run(row.workspace_id, actorUserId, now);
+      this.db.exec('COMMIT');
+      return { workspaceId: row.workspace_id };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  async revokeInvitation(workspaceId: string, invitationId: string, now: string): Promise<boolean> {
+    const res = this.db
+      .prepare('UPDATE workspace_invitations SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND accepted_at IS NULL AND revoked_at IS NULL')
+      .run(now, invitationId, workspaceId);
+    return Number(res.changes) > 0;
+  }
 }
 
 export class SqliteCloudMqttRepository implements ICloudMqttRepository {
@@ -274,16 +459,23 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
     this.secrets.migrateColumn(db, 'cloud_mqtt_config', 'password');
   }
 
-  async get(): Promise<StoredCloudMqttConfig | undefined> {
-    const row = this.db
-      .prepare(
-        `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
-         FROM cloud_mqtt_config WHERE id = 'default' LIMIT 1`
-      )
-      .get() as
+  async get(workspaceId?: string): Promise<StoredCloudMqttConfig | undefined> {
+    const row = (workspaceId
+      ? this.db
+          .prepare(
+            `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
+             FROM cloud_mqtt_config WHERE owner_id = ? LIMIT 1`
+          )
+          .get(workspaceId)
+      : this.db
+          .prepare(
+            `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
+             FROM cloud_mqtt_config ORDER BY updated_at DESC LIMIT 1`
+          )
+          .get()) as
       | {
           broker_url: string;
-        owner_id: string;
+          owner_id: string;
           username: string;
           password: string;
           client_group: string;
@@ -305,10 +497,11 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
   }
 
   async save(config: StoredCloudMqttConfig): Promise<void> {
+    const rowId = config.ownerId || 'default';
     this.db
       .prepare(
         `INSERT INTO cloud_mqtt_config (id, owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at)
-         VALUES ('default', ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            owner_id = CASE WHEN excluded.owner_id != '' THEN excluded.owner_id ELSE cloud_mqtt_config.owner_id END,
            broker_url = excluded.broker_url,
@@ -321,6 +514,7 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
            updated_at = excluded.updated_at`
       )
       .run(
+        rowId,
         config.ownerId || '',
         config.brokerUrl.trim(),
         this.secrets.encrypt(config.username),
@@ -331,8 +525,38 @@ export class SqliteCloudMqttRepository implements ICloudMqttRepository {
       );
   }
 
-  async clear(): Promise<void> {
-    this.db.prepare(`DELETE FROM cloud_mqtt_config WHERE id = 'default'`).run();
+  async listAll(): Promise<StoredCloudMqttConfig[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT owner_id, broker_url, username, password, client_group, use_shared_sub, updated_at
+         FROM cloud_mqtt_config ORDER BY updated_at DESC`
+      )
+      .all() as Array<{
+      broker_url: string;
+      owner_id: string;
+      username: string;
+      password: string;
+      client_group: string;
+      use_shared_sub: number;
+      updated_at: string;
+    }>;
+    return rows.map((row) => ({
+      ownerId: row.owner_id || undefined,
+      brokerUrl: row.broker_url,
+      username: this.secrets.decrypt(row.username),
+      password: this.secrets.decrypt(row.password),
+      clientGroup: row.client_group,
+      useSharedSub: row.use_shared_sub === 1,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  async clear(workspaceId?: string): Promise<void> {
+    if (workspaceId) {
+      this.db.prepare('DELETE FROM cloud_mqtt_config WHERE owner_id = ?').run(workspaceId);
+    } else {
+      this.db.prepare('DELETE FROM cloud_mqtt_config').run();
+    }
   }
 }
 

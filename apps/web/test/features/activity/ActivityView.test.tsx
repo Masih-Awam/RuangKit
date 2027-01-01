@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { ActivityView } from '../../../src/features/activity/ActivityView.tsx';
 import { createMockAppState } from '../../fixtures/mockAppState.ts';
 import type { ActivityLog } from '@ruangkit/contracts';
@@ -89,5 +89,137 @@ describe('ActivityView retained cache and export', () => {
     const csv = await exportedBlob.text();
     expect(csv).toContain('Export Device 1');
     expect(csv).toContain('Export Device 10');
+  });
+
+  it('resets cursor pagination when workspaceId changes even with unchanged token', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      const isPage2 = url.includes('cursor=cursor-p2');
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: isPage2 ? 'row-p2' : 'row-p1',
+              timestamp: '2026-01-10T10:00:00.000Z',
+              deviceOrPlace: isPage2 ? 'Page 2 Device' : 'Page 1 Device',
+              roomName: 'Living Room',
+              source: 'MQTT',
+              sourceDetail: 'topic/1',
+              statusLabel: 'On',
+              badgeTone: 'green',
+            },
+          ],
+          total: 50,
+          page: isPage2 ? 2 : 1,
+          pageSize: 25,
+          nextCursor: isPage2 ? null : 'cursor-p2',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { rerender } = render(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-1" />
+    );
+    await waitFor(() => expect(screen.getAllByText('Page 1 Device').length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(screen.getAllByText('Page 2 Device').length).toBeGreaterThan(0));
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('cursor=cursor-p2'))).toBe(true);
+
+    rerender(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-2" />
+    );
+    await waitFor(() => {
+      const ws2Calls = fetchMock.mock.calls.filter(([, init]) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        return headers?.['x-workspace-id'] === 'ws-2';
+      });
+      expect(ws2Calls.length).toBeGreaterThan(0);
+      expect(ws2Calls.every(([u]) => !String(u).includes('cursor='))).toBe(true);
+    });
+  });
+
+  it('clears previous-workspace rows immediately on workspace change and aborts stale CSV exports', async () => {
+    let resolveExport!: (value: Response) => void;
+    const pendingExport = new Promise<Response>((resolve) => {
+      resolveExport = resolve;
+    });
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = init?.headers as Record<string, string> | undefined;
+      if (url.includes('pageSize=1000')) {
+        return pendingExport;
+      }
+      if (headers?.['x-workspace-id'] === 'ws-2') {
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'ws1-row',
+                timestamp: '2026-01-10T10:00:00.000Z',
+                deviceOrPlace: 'WS1 Device',
+                roomName: 'Living Room',
+                source: 'MQTT',
+                sourceDetail: 'topic/1',
+                statusLabel: 'On',
+                badgeTone: 'green',
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 25,
+            nextCursor: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const { rerender } = render(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-1" />
+    );
+    await waitFor(() => expect(screen.getAllByText('WS1 Device').length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+
+    rerender(
+      <ActivityView state={createMockAppState()} token="same-jwt-token" workspaceId="ws-2" />
+    );
+    await waitFor(() => expect(screen.queryAllByText('WS1 Device')).toHaveLength(0));
+
+    resolveExport(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'ws1-export',
+              timestamp: '2026-01-10T10:00:00.000Z',
+              deviceOrPlace: 'Stale Export Device',
+              roomName: 'Living Room',
+              source: 'MQTT',
+              sourceDetail: 'topic/1',
+              statusLabel: 'On',
+              badgeTone: 'green',
+            },
+          ],
+          total: 1,
+          page: 1,
+          pageSize: 1000,
+          nextCursor: null,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clickSpy).not.toHaveBeenCalled();
   });
 });

@@ -48,7 +48,7 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
       topic: 'sensors/allowed',
       payload: { state: true },
     });
-    const profileUpdate = uc.executeCommand('u1', 'profile:update', { name: 'Updated Name' });
+    const readAll = uc.executeCommand('u1', 'notifications:read-all', {});
     const coreLog = uc.handleCoreLog('core-1', {
       id: 'queued-core-log',
       timestamp: '2026-01-01T00:00:01Z',
@@ -57,11 +57,10 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
       message: 'arrived during publish',
     });
     await publishStarted;
-    expect((await wsRepo.get('u1'))?.profile.name).not.toBe('Updated Name');
+    expect((await wsRepo.get('u1'))?.activityLogs).toHaveLength(0);
     releasePublish();
-    await Promise.all([publish, profileUpdate, coreLog]);
-    expect((await wsRepo.get('u1'))?.profile.name).toBe('Updated Name');
-    expect((await userRepo.findById('u1'))?.name).toBe('Updated Name');
+    await Promise.all([publish, readAll, coreLog]);
+    expect((await wsRepo.get('u1'))?.notifications.every((n) => n.read)).toBe(true);
     expect((await wsRepo.get('u1'))?.activityLogs).toHaveLength(1);
     expect((await wsRepo.get('u1'))?.coreLogs.some((entry) => entry.id === 'queued-core-log')).toBe(true);
     db.close();
@@ -96,10 +95,10 @@ describe('server/application/WorkspaceUseCases - concurrency', () => {
     const active = uc.executeCommand('u1', 'mqtt:publish', {
       topic: 'sensors/allowed', payload: { state: true },
     });
-    const queued = Array.from({ length: 99 }, (_, index) =>
-      uc.executeCommand('u1', 'profile:update', { name: `Queued User ${index}` })
+    const queued = Array.from({ length: 99 }, () =>
+      uc.executeCommand('u1', 'notifications:read-all', {})
     );
-    await expect(uc.executeCommand('u1', 'profile:update', { name: 'Overflow User' }))
+    await expect(uc.executeCommand('u1', 'notifications:read-all', {}))
       .rejects.toMatchObject({ status: 429, slug: 'workspace-busy' });
     await publishStarted;
     releasePublish();

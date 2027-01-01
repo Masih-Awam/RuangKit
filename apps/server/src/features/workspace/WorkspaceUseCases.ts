@@ -147,11 +147,12 @@ export class WorkspaceUseCases {
     userId: string,
     action: WsClientAction,
     data: Record<string, unknown>,
-    traceparent = createTraceparent()
+    traceparent = createTraceparent(),
+    actorUserId = userId
   ): Promise<AppState> {
     const prevTopLogId = (await this.runtime.workspaceRepo.get(userId))?.activityLogs[0]?.id;
     const state = await this.runtime.withUserMutation(userId, () =>
-      this.executeCommandSerial(userId, action, data, traceparent)
+      this.executeCommandSerial(userId, action, data, traceparent, actorUserId)
     );
     recordTopActivityIfNew(this.runtime.historyRepo, userId, prevTopLogId, state.activityLogs);
     void this.runtime.schedulePendingTuyaReconciliation(userId).catch((err) => {
@@ -202,20 +203,19 @@ export class WorkspaceUseCases {
     userId: string,
     action: WsClientAction,
     data: Record<string, unknown>,
-    traceparent: string
+    traceparent: string,
+    actorUserId = userId
   ): Promise<AppState> {
-    let state = await this.runtime.getOrCreateWorkspace(userId);
-    const user = this.runtime.userRepo.findById(userId);
-    const adminOnlyActions = new Set<string>([
-      'core:select', 'core:add', 'core:configure', 'core:remove', 'core:sync', 'core:logs:clear',
-      'cloud-mqtt:configure', 'cloud-mqtt:sync', 'mqtt:publish',
-      'tuya:cloud:configure', 'tuya:cloud:sync', 'tuya:cloud:refresh', 'tuya:local:connect', 'tuya:local:discover',
-      'tuya:mode:switch', 'zigbee:permit-join',
-      'device:toggle', 'device:level', 'scene:run', 'automation:test',
-    ]);
-    if (adminOnlyActions.has(action) && (await user)?.role !== 'Administrator') {
-      throw new AppError(403, 'Forbidden', 'Administrator role required for Core infrastructure operations.', 'forbidden');
+    if (actorUserId !== userId) {
+      const memberRole = await this.runtime.workspaceRepo.getMemberRole?.(userId, actorUserId);
+      if (!memberRole) {
+        throw new AppError(403, 'Forbidden', 'Workspace membership revoked.', 'forbidden');
+      }
+      if (action === 'workspace:reset' && memberRole !== 'owner') {
+        throw new AppError(403, 'Forbidden', 'Only the workspace owner can reset the workspace.', 'forbidden');
+      }
     }
+    let state = await this.runtime.getOrCreateWorkspace(userId);
     const requestedCoreId =
       typeof data.coreId === 'string' && data.coreId.trim()
         ? data.coreId.trim()
@@ -478,30 +478,23 @@ export class WorkspaceUseCases {
         break;
       }
 
-      case 'member:add': {
-        state = addWorkspaceMember(state, data);
-        break;
-      }
-
+      case 'member:add':
       case 'member:delete': {
-        state = deleteWorkspaceMember(state, String(data.memberId ?? ''));
-        break;
+        throw new AppError(
+          410,
+          'Gone',
+          'Legacy household member mutations are retired. Use workspace invitations.',
+          'retired-flow'
+        );
       }
 
       case 'profile:update': {
-        const resolvedUser = await user;
-        let updatedProfile: { name: string; email: string } | undefined;
-        state = updateWorkspaceProfile(state, data as Partial<AppState['profile']>, (profile) => {
-          updatedProfile = profile;
-        });
-        if (resolvedUser && updatedProfile) {
-          await this.runtime.userRepo.save({
-            ...resolvedUser,
-            name: updatedProfile.name,
-            email: updatedProfile.email,
-          });
-        }
-        break;
+        throw new AppError(
+          410,
+          'Gone',
+          'Local profile editing is retired. Manage your identity in Masih Awam Nexus.',
+          'retired-flow'
+        );
       }
 
       case 'notifications:read-all': {

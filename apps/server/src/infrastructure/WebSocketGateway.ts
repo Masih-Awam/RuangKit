@@ -4,12 +4,15 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   createProblem,
   createTraceparent,
+  extractFullTraceId,
+  extractSpanId,
   isValidTraceparent,
   nowIso,
   type ProblemDetail,
   type WsClientFrame,
   type WsServerFrame,
 } from '@ruangkit/contracts';
+import { recordContextSpan, runWithTraceContext } from './observability/ObservabilityContext.ts';
 import type { AppState, AuthUser, MqttPacketLog } from '@ruangkit/contracts';
 import { hasUnsafeJsonShape } from '../app/http.ts';
 import type { AuthUseCases } from '../features/auth/AuthUseCases.ts';
@@ -22,6 +25,7 @@ interface ClientSession {
   id: string;
   socket: WebSocket;
   userId: string | null;
+  workspaceId: string | null;
   role: AuthUser['role'] | null;
   token: string | null;
   authGeneration: number;
@@ -61,7 +65,9 @@ export class WebSocketGateway implements IRealtimeHub {
     authUseCases: AuthUseCases,
     workspaceUseCases: WorkspaceUseCases,
     traceLogger: TraceErrorLogger = new TraceErrorLogger(),
-    private readonly allowedOrigins: string[] = []
+    private readonly allowedOrigins: string[] = [],
+    private readonly workspaceRepo?: import('../domain/ports.ts').IWorkspaceRepository,
+    private readonly ignoredUpgradePaths: string[] = []
   ) {
     this.authUseCases = authUseCases;
     this.workspaceUseCases = workspaceUseCases;
@@ -74,6 +80,7 @@ export class WebSocketGateway implements IRealtimeHub {
       if (this.closed) { socket.destroy?.(); return; }
       let url: URL;
       try { url = new URL(req.url || '/', 'http://localhost'); } catch { socket.destroy(); return; }
+      if (this.ignoredUpgradePaths.includes(url.pathname)) { return; }
       if (url.pathname !== '/ws') { socket.destroy?.(); return; }
       const origin = req.headers.origin;
       if (origin && !this.allowedOrigins.includes(origin)) {
@@ -162,6 +169,7 @@ export class WebSocketGateway implements IRealtimeHub {
       id: clientId,
       socket: ws,
       userId: null,
+      workspaceId: null,
       role: null,
       token: null,
       authGeneration: 0,
@@ -266,6 +274,7 @@ export class WebSocketGateway implements IRealtimeHub {
         clearTimeout(authTimeout);
         const gen = ++session.authGeneration;
         session.userId = user.id;
+        session.workspaceId = user.id;
         session.role = user.role;
         session.token = token as string;
         session.expiresAt = decodeJwtExpMs(token as string);
@@ -307,9 +316,18 @@ export class WebSocketGateway implements IRealtimeHub {
       }
       session.lastValidatedAt = Date.now();
 
+      const activeWorkspaceId = session.workspaceId ?? session.userId;
+      if (this.workspaceRepo?.getMemberRole) {
+        const memberRole = await this.workspaceRepo.getMemberRole(activeWorkspaceId, session.userId);
+        if (!memberRole) {
+          this.expireClient(clientId, session, 'Workspace access revoked', traceparent);
+          return;
+        }
+      }
+
       if (frame.type === 'state:sync') {
-        const state = (await this.workspaceUseCases.reconcilePendingTuyaCommands(session.userId, undefined, traceparent)
-          .catch(() => null)) ?? (await this.workspaceUseCases.getOrCreateWorkspace(session.userId));
+        const state = (await this.workspaceUseCases.reconcilePendingTuyaCommands(activeWorkspaceId, undefined, traceparent)
+          .catch(() => null)) ?? (await this.workspaceUseCases.getOrCreateWorkspace(activeWorkspaceId));
         this.sendFrame(ws, {
           type: 'state:snapshot',
           timestamp: nowIso(),
@@ -331,8 +349,58 @@ export class WebSocketGateway implements IRealtimeHub {
           );
           return;
         }
+        if (action === 'workspace:select') {
+          const targetId = typeof data.workspaceId === 'string' ? data.workspaceId.trim() : '';
+          const role = targetId
+            ? (this.workspaceRepo?.getMemberRole ? await this.workspaceRepo.getMemberRole(targetId, session.userId) : (targetId === session.userId ? 'owner' : null))
+            : null;
+          if (!role) {
+            this.sendProblem(
+              clientId,
+              createProblem(403, 'Forbidden', 'Workspace membership required.', 'forbidden', '/ws#workspace:select', traceparent),
+              traceparent
+            );
+            return;
+          }
+          session.workspaceId = targetId;
+          const state = await this.workspaceUseCases.getOrCreateWorkspace(targetId);
+          this.sendFrame(ws, {
+            type: 'state:snapshot',
+            timestamp: nowIso(),
+            traceparent,
+            replyTo: frame.id,
+            payload: { state },
+          });
+          this.sendFrame(ws, {
+            type: 'command:ok',
+            timestamp: nowIso(),
+            traceparent,
+            replyTo: frame.id,
+            payload: { action },
+          });
+          return;
+        }
+        const wsTraceId = extractFullTraceId(traceparent) || crypto.randomBytes(16).toString('hex');
+        const wsParentSpanId = extractSpanId(traceparent) || undefined;
+        const wsSpanId = crypto.randomBytes(8).toString('hex');
+        const wsChildTp = `00-${wsTraceId}-${wsSpanId}-01`;
+        const wsStartedAt = nowIso();
+        const wsT0 = Date.now();
+        let wsStatus: 'ok' | 'error' = 'ok';
+        let wsErrType: string | undefined;
+        let wsErrMsg: string | undefined;
         try {
-          await this.workspaceUseCases.executeCommand(session.userId, action, data, traceparent);
+          await runWithTraceContext(
+            {
+              traceId: wsTraceId,
+              traceparent: wsChildTp,
+              spanId: wsSpanId,
+              workspaceId: activeWorkspaceId,
+              actorUserId: session.userId,
+              scope: 'workspace',
+            },
+            () => this.workspaceUseCases.executeCommand(activeWorkspaceId, action, data, wsChildTp, session.userId!)
+          );
           this.sendFrame(ws, {
             type: 'command:ok',
             timestamp: nowIso(),
@@ -341,6 +409,9 @@ export class WebSocketGateway implements IRealtimeHub {
             payload: { action },
           });
         } catch (err) {
+          wsStatus = 'error';
+          wsErrType = err instanceof Error ? err.name : 'Error';
+          wsErrMsg = err instanceof Error ? err.message : String(err);
           const detailed =
             err instanceof AppError &&
             (err.status < 500 || err.slug === 'upstream-core-error' || err.slug === 'core-client-error');
@@ -365,6 +436,9 @@ export class WebSocketGateway implements IRealtimeHub {
                 source: 'ws',
                 location: `/ws#${action}`,
                 error: err,
+                userId: session.userId,
+                workspaceId: session.workspaceId ?? session.userId,
+                scope: 'workspace',
               });
             }
             return;
@@ -377,12 +451,33 @@ export class WebSocketGateway implements IRealtimeHub {
             source: 'ws',
             location: `/ws#${action}`,
             error: err,
+            userId: session.userId,
+            workspaceId: session.workspaceId ?? session.userId,
+            scope: 'workspace',
           });
           this.sendProblem(
             clientId,
             createProblem(status, 'Server Error', '', 'internal-error', `/ws#${action}`, traceparent),
             traceparent
           );
+        } finally {
+          recordContextSpan({
+            spanId: wsSpanId,
+            ...(wsParentSpanId ? { parentSpanId: wsParentSpanId } : {}),
+            traceId: wsTraceId,
+            traceparent: wsChildTp,
+            workspaceId: activeWorkspaceId,
+            actorUserId: session.userId,
+            scope: 'workspace',
+            kind: 'ws',
+            name: `ws:${action}`,
+            status: wsStatus,
+            startedAt: wsStartedAt,
+            endedAt: nowIso(),
+            durationMs: Math.max(0, Date.now() - wsT0),
+            ...(wsErrType ? { errorType: wsErrType } : {}),
+            ...(wsErrMsg ? { errorMessage: wsErrMsg } : {}),
+          });
         }
       }
       } catch {
@@ -507,11 +602,20 @@ export class WebSocketGateway implements IRealtimeHub {
     }
   }
 
-  private sendToUser(userId: string, frame: WsServerFrame): void {
+  revokeWorkspaceMember(workspaceId: string, userId: string): void {
+    for (const [id, session] of this.clients) {
+      if (session.userId !== userId) continue;
+      if ((session.workspaceId ?? session.userId) !== workspaceId) continue;
+      this.expireClient(id, session, 'Workspace access revoked');
+    }
+  }
+
+  private sendToUser(workspaceId: string, frame: WsServerFrame): void {
     const serialized = JSON.stringify(frame);
     const now = Date.now();
     for (const [id, client] of this.clients.entries()) {
-      if (client.userId !== userId || client.closed || client.socket.readyState !== WebSocket.OPEN) continue;
+      const activeWs = client.workspaceId ?? client.userId;
+      if (activeWs !== workspaceId || client.closed || client.socket.readyState !== WebSocket.OPEN) continue;
       if (client.expiresAt > 0 && client.expiresAt <= now) {
         this.expireClient(id, client, 'Session expired');
         continue;

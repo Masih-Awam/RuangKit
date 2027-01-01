@@ -8,9 +8,10 @@ import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 interface ActivityViewProps {
   state: AppState;
   token?: string;
+  workspaceId?: string;
 }
 
-const ACTIVITY_PAGE_SIZES = [8, 15] as const;
+const ACTIVITY_PAGE_SIZES = [8, 15, 25, 50, 100] as const;
 
 const BADGE_CLASSES: Record<ActivityBadgeTone, string> = {
   yellow: 'border border-warning-border bg-warning-bg text-warning',
@@ -20,7 +21,7 @@ const BADGE_CLASSES: Record<ActivityBadgeTone, string> = {
   blue: 'border border-info-border bg-info-bg text-info',
 };
 
-export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
+export const ActivityView: React.FC<ActivityViewProps> = ({ state, token, workspaceId }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
@@ -28,14 +29,24 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
   const [toDate, setToDate] = useState('');
   const [persistedPage, setPersistedPage] = useState<HistoryActivityResponse | null>(null);
   const [serverPage, setServerPage] = useState(1);
-  const [serverPageSize, setServerPageSize] = useState<number>(8);
+  const [serverPageSize, setServerPageSize] = useState<number>(25);
+  const [activeCursor, setActiveCursor] = useState<string | null>(null);
+  const [cursorTrail, setCursorTrail] = useState<Array<string | null>>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const seqRef = useRef(0);
+  const exportSeqRef = useRef(0);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
-  const buildActivityParams = (page: number, pageSize: number) => {
+  const scopeKey = JSON.stringify([fromDate, toDate, sourceFilter, query, token ?? '', workspaceId ?? '']);
+  const [appliedScopeKey, setAppliedScopeKey] = useState(scopeKey);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+
+  const buildActivityParams = (page: number, pageSize: number, cursor?: string | null) => {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+    if (cursor) params.set('cursor', cursor);
     if (fromDate) params.set('from', new Date(`${fromDate}T00:00:00`).toISOString());
     if (toDate) params.set('to', new Date(`${toDate}T23:59:59.999`).toISOString());
     if (sourceFilter !== 'all') params.set('source', sourceFilter);
@@ -43,20 +54,36 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
     return params;
   };
 
+  // Reset cursor pagination and clear stale workspace data whenever scope changes.
+  useEffect(() => {
+    if (scopeKey === appliedScopeKey) return;
+    exportAbortRef.current?.abort();
+    exportSeqRef.current += 1;
+    setAppliedScopeKey(scopeKey);
+    setPersistedPage(null);
+    setError(null);
+    setServerPage(1);
+    setActiveCursor(null);
+    setCursorTrail([]);
+  }, [scopeKey, appliedScopeKey]);
+
   useEffect(() => {
     if (!token) {
       setPersistedPage(null);
       setLoading(false);
       return;
     }
+    if (scopeKey !== appliedScopeKey) return;
     const seq = ++seqRef.current;
     const controller = new AbortController();
-    const params = buildActivityParams(serverPage, serverPageSize);
+    const params = buildActivityParams(serverPage, serverPageSize, activeCursor);
     setLoading(true);
     setError(null);
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, traceparent: createTraceparent() };
+    if (workspaceId) headers['x-workspace-id'] = workspaceId;
     fetch(`/api/v1/history/activity?${params.toString()}`, {
       signal: controller.signal,
-      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+      headers,
     })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -75,7 +102,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [fromDate, toDate, sourceFilter, query, token, serverPage, serverPageSize, retryNonce]);
+  }, [scopeKey, appliedScopeKey, token, workspaceId, serverPage, serverPageSize, activeCursor, retryNonce]);
 
   const filteredLogs = useMemo(
     () => (token ? (persistedPage?.items ?? []) : filterActivityLogs(state.activityLogs, query, sourceFilter)),
@@ -89,6 +116,7 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
   const pageLogs = token ? filteredLogs : pagination.slicePage(filteredLogs);
 
   useEffect(() => () => {
+    exportAbortRef.current?.abort();
     revokeTimersRef.current.forEach((url, timer) => {
       window.clearTimeout(timer);
       URL.revokeObjectURL(url);
@@ -99,19 +127,43 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
   const handleDownloadCsv = async () => {
     let exportItems = filteredLogs;
     if (token) {
+      exportAbortRef.current?.abort();
+      const controller = new AbortController();
+      exportAbortRef.current = controller;
+      const exportSeq = ++exportSeqRef.current;
+      const exportScope = scopeKeyRef.current;
       const collected: AppState['activityLogs'] = [];
       let page = 1;
       const pageSize = 1000;
-      while (page <= 10) {
-        const params = buildActivityParams(page, pageSize);
-        const res = await fetch(`/api/v1/history/activity?${params.toString()}`, {
-          headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
-        });
-        if (!res.ok) break;
-        const data = (await res.json()) as HistoryActivityResponse;
-        collected.push(...data.items);
-        if (collected.length >= data.total || data.items.length < pageSize) break;
-        page += 1;
+      try {
+        while (page <= 10) {
+          if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+            return;
+          }
+          const params = buildActivityParams(page, pageSize);
+          const headers: Record<string, string> = { Authorization: `Bearer ${token}`, traceparent: createTraceparent() };
+          if (workspaceId) headers['x-workspace-id'] = workspaceId;
+          const res = await fetch(`/api/v1/history/activity?${params.toString()}`, {
+            signal: controller.signal,
+            headers,
+          });
+          if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+            return;
+          }
+          if (!res.ok) break;
+          const data = (await res.json()) as HistoryActivityResponse;
+          if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+            return;
+          }
+          collected.push(...data.items);
+          if (collected.length >= data.total || data.items.length < pageSize) break;
+          page += 1;
+        }
+      } catch {
+        return;
+      }
+      if (controller.signal.aborted || exportSeqRef.current !== exportSeq || scopeKeyRef.current !== exportScope) {
+        return;
       }
       exportItems = collected;
     }
@@ -318,13 +370,31 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token }) => {
             totalItems={token ? (persistedPage?.total ?? 0) : filteredLogs.length}
             pageSizeOptions={ACTIVITY_PAGE_SIZES}
             onPageChange={(p) => {
-              if (token) setServerPage(p);
-              else pagination.setPage(p);
+              if (token) {
+                if (p === serverPage + 1 && persistedPage?.nextCursor) {
+                  setCursorTrail((prev) => [...prev, activeCursor]);
+                  setActiveCursor(persistedPage.nextCursor);
+                  setServerPage(p);
+                } else if (p === serverPage - 1 && cursorTrail.length > 0) {
+                  const prevCursor = cursorTrail[cursorTrail.length - 1] ?? null;
+                  setCursorTrail((prev) => prev.slice(0, -1));
+                  setActiveCursor(prevCursor);
+                  setServerPage(p);
+                } else if (p === 1) {
+                  setCursorTrail([]);
+                  setActiveCursor(null);
+                  setServerPage(1);
+                }
+              } else {
+                pagination.setPage(p);
+              }
             }}
             onPageSizeChange={(s) => {
               if (token) {
                 setServerPageSize(s);
                 setServerPage(1);
+                setActiveCursor(null);
+                setCursorTrail([]);
               } else {
                 pagination.setPageSize(s);
               }

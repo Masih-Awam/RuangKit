@@ -1,51 +1,63 @@
 import type { Express, NextFunction, Response } from 'express';
 import { extractBearer, sendProblem, type TracedRequest } from '../../app/http.ts';
+import type { IWorkspaceRepository } from '../../domain/ports.ts';
 import type { AuthUseCases } from '../auth/AuthUseCases.ts';
 import type { RuangKitCoreRegistry } from '../../infrastructure/RuangKitCoreRegistry.ts';
 import type { TraceErrorLogger } from '../../infrastructure/TraceErrorLogger.ts';
+import { updateTraceContext } from '../../infrastructure/observability/ObservabilityContext.ts';
 
 export interface CoreRouteDeps {
   auth: Pick<AuthUseCases, 'authenticateBearer'>;
   coreRegistry: Pick<RuangKitCoreRegistry, 'getOwnerId' | 'getClient'>;
   traceLogger: Pick<TraceErrorLogger, 'getByTraceId'>;
+  workspaceRepo?: Pick<IWorkspaceRepository, 'getMemberRole'>;
+}
+
+async function resolveWorkspaceAccess(
+  req: TracedRequest,
+  res: Response,
+  deps: CoreRouteDeps
+): Promise<{ userId: string; workspaceId: string; role: 'owner' | 'collaborator' } | null> {
+  const user = await deps.auth.authenticateBearer(extractBearer(req));
+  if (!user) {
+    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
+    return null;
+  }
+  const requested = typeof req.headers['x-workspace-id'] === 'string' ? req.headers['x-workspace-id'].trim() : '';
+  const workspaceId = requested || user.id;
+  const role = deps.workspaceRepo?.getMemberRole
+    ? await deps.workspaceRepo.getMemberRole(workspaceId, user.id)
+    : (workspaceId === user.id ? 'owner' : null);
+  if (!role) {
+    sendProblem(req, res, 403, 'Forbidden', 'Workspace membership required.', 'forbidden');
+    return null;
+  }
+  updateTraceContext({ workspaceId, actorUserId: user.id, scope: 'workspace' });
+  return { userId: user.id, workspaceId, role };
 }
 
 export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
-  const { auth: authUseCases, coreRegistry, traceLogger } = deps;
+  const { coreRegistry, traceLogger } = deps;
 
-  // W3C Trace lookup endpoint (Administrator-only, maps masked 5xx traceId -> original server log)
+  // W3C Trace lookup endpoint (strictly workspace-scoped; never returns ownerless/cross-tenant traces)
   app.get('/api/admin/traces/:traceId', async (req: TracedRequest, res: Response) => {
-    const user = await authUseCases.authenticateBearer(extractBearer(req));
-    if (!user) {
-      sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-      return;
-    }
-    if (user.role !== 'Administrator') {
-      sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
-      return;
-    }
+    const access = await resolveWorkspaceAccess(req, res, deps);
+    if (!access) return;
     const trace = await traceLogger.getByTraceId(String(req.params.traceId));
-    if (!trace) {
+    if (!trace || !trace.workspaceId || trace.workspaceId !== access.workspaceId) {
       sendProblem(req, res, 404, 'Not Found', 'Trace ID not found.', 'trace-not-found');
       return;
     }
     res.json({ trace });
   });
 
-  // Core Remote Console & SQLite DB Inspector (FE -> Cloud -> Core Port X)
+  // Core Remote Console & SQLite DB Inspector (Workspace members)
   app.get('/api/cores/:coreId/db', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
-      const user = await authUseCases.authenticateBearer(extractBearer(req));
-      if (!user) {
-        sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-        return;
-      }
-      if (user.role !== 'Administrator') {
-        sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
-        return;
-      }
+      const access = await resolveWorkspaceAccess(req, res, deps);
+      if (!access) return;
       const coreId = String(req.params.coreId).trim();
-      if ((await coreRegistry.getOwnerId(coreId)) !== user.id) {
+      if ((await coreRegistry.getOwnerId(coreId)) !== access.workspaceId) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
         return;
       }
@@ -65,17 +77,10 @@ export function registerCoreRoutes(app: Express, deps: CoreRouteDeps): void {
 
   app.post('/api/cores/:coreId/console', async (req: TracedRequest, res: Response, next: NextFunction) => {
     try {
-      const user = await authUseCases.authenticateBearer(extractBearer(req));
-      if (!user) {
-        sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-        return;
-      }
-      if (user.role !== 'Administrator') {
-        sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
-        return;
-      }
+      const access = await resolveWorkspaceAccess(req, res, deps);
+      if (!access) return;
       const coreId = String(req.params.coreId).trim();
-      if ((await coreRegistry.getOwnerId(coreId)) !== user.id) {
+      if ((await coreRegistry.getOwnerId(coreId)) !== access.workspaceId) {
         sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
         return;
       }
@@ -118,13 +123,10 @@ async function requireOwnedCore(
   res: Response,
   deps: CoreRouteDeps
 ): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
-  const user = await deps.auth.authenticateBearer(extractBearer(req));
-  if (!user) {
-    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-    return null;
-  }
+  const access = await resolveWorkspaceAccess(req, res, deps);
+  if (!access) return null;
   const coreId = String(req.params.coreId || '').trim();
-  if (!coreId || (await deps.coreRegistry.getOwnerId(coreId)) !== user.id) {
+  if (!coreId || (await deps.coreRegistry.getOwnerId(coreId)) !== access.workspaceId) {
     sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
     return null;
   }
@@ -177,15 +179,6 @@ async function requireOwnedCoreAdmin(
   res: Response,
   deps: CoreRouteDeps
 ): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
-  const user = await deps.auth.authenticateBearer(extractBearer(req));
-  if (!user) {
-    sendProblem(req, res, 401, 'Unauthorized', 'Valid Bearer token required.', 'unauthorized');
-    return null;
-  }
-  if (user.role !== 'Administrator') {
-    sendProblem(req, res, 403, 'Forbidden', 'Administrator role required.', 'forbidden');
-    return null;
-  }
   return requireOwnedCore(req, res, deps);
 }
 

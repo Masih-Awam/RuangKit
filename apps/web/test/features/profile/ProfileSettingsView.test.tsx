@@ -1,215 +1,140 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { createMockAppState, createMockCoreNode, mockUser } from '../../fixtures/mockAppState.ts';
 
 vi.mock('../../../src/features/profile/CoreInstallerCard.tsx', () => ({
-  CoreInstallerCard: () => <div data-testid="core-installer-card" />,
+  CoreInstallerCard: ({ defaultExpanded }: { defaultExpanded?: boolean }) => (
+    <div data-testid="core-installer-card" data-expanded={String(Boolean(defaultExpanded))} />
+  ),
 }));
 
 import { ProfileSettingsView } from '../../../src/features/profile/ProfileSettingsView.tsx';
 
-describe('src/components/views/ProfileSettingsView', () => {
+describe('src/features/profile/ProfileSettingsView', () => {
   afterEach(() => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it('handles profile editing, member management, 2FA, broker/core actions, and workspace actions', () => {
-    vi.useFakeTimers();
+  it('renders read-only Nexus Account tab with theme toggle and sign out, removing legacy access & profile edit', () => {
+    const onChangeTheme = vi.fn();
+    const onLogout = vi.fn();
+    const state = createMockAppState();
+
+    render(
+      <ProfileSettingsView
+        section="account"
+        state={state}
+        user={mockUser}
+        theme="light"
+        onChangeTheme={onChangeTheme}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={onLogout}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(mockUser.name)).toBeInTheDocument();
+    expect(screen.getByText(mockUser.email)).toBeInTheDocument();
+    expect(screen.getByText('Masih Awam Nexus')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByText('Access')).toBeNull();
+    expect(screen.queryByText('Administrator')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Dark/i }));
+    expect(onChangeTheme).toHaveBeenCalledWith('dark');
+
+    fireEvent.click(screen.getByRole('button', { name: /Sign out/i }));
+    expect(onLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Connections tab with Add Core, human-readable status, Cloud MQTT, and collapsible CoreInstallerCard', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
-    const onUpdateProfile = vi.fn();
-    const onAddMember = vi.fn();
-    const onRemoveMember = vi.fn();
     const onOpenMqttConnect = vi.fn();
+    const onOpenAddCore = vi.fn();
     const onOpenCoreConnect = vi.fn();
     const onSyncCore = vi.fn();
     const onRemoveCore = vi.fn();
-    const onResetWorkspace = vi.fn();
-    const onLogout = vi.fn();
-    const onNotifyError = vi.fn();
 
     const state = createMockAppState({
       activeCoreId: 'c1',
       cores: [
-        createMockCoreNode({ id: 'c1', name: 'Core Hybrid', transportMode: 'hybrid', status: 'connected', zigbeeOnline: true }),
-        createMockCoreNode({ id: 'c2', name: 'Core Cloud', transportMode: 'cloud-mqtt', status: 'connected', urlDisplay: '', zigbeeOnline: false }),
-        createMockCoreNode({ id: 'c3', name: 'Core Local', transportMode: 'http', status: 'disconnected', urlDisplay: '' }),
+        createMockCoreNode({ id: 'c1', name: 'Core Hybrid', transportMode: 'hybrid', status: 'connected', deviceCount: 4, zigbeeOnline: true }),
+        createMockCoreNode({ id: 'c2', name: 'Core Local', transportMode: 'http', status: 'disconnected', deviceCount: 1, urlDisplay: '' }),
       ],
     });
 
-    const { rerender } = render(
+    render(
       <ProfileSettingsView
+        section="connections"
         state={state}
         user={mockUser}
-        onUpdateProfile={onUpdateProfile}
-        onAddMember={onAddMember}
-        onRemoveMember={onRemoveMember}
         onOpenMqttConnect={onOpenMqttConnect}
+        onOpenAddCore={onOpenAddCore}
         onOpenCoreConnect={onOpenCoreConnect}
         onSyncCore={onSyncCore}
         onRemoveCore={onRemoveCore}
-        onResetWorkspace={onResetWorkspace}
-        onLogout={onLogout}
-        onNotifyError={onNotifyError}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
       />
     );
 
-    // Edit profile validation + save
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    fireEvent.change(screen.getByLabelText('Profile name'), { target: { value: 'A' } });
-    fireEvent.change(screen.getByLabelText('Profile email'), { target: { value: 'invalid' } });
-    fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!);
-    expect(screen.getByText('Name min 2 characters.')).toBeInTheDocument();
-    expect(screen.getByText('Valid email required.')).toBeInTheDocument();
+    expect(screen.getByText('Connected')).toBeInTheDocument();
+    expect(screen.getByText('Offline')).toBeInTheDocument();
+    expect(screen.getByText('4 devices')).toBeInTheDocument();
+    expect(screen.getByText('1 device')).toBeInTheDocument();
+    expect(screen.getByTestId('core-installer-card').getAttribute('data-expanded')).toBe('false');
 
-    fireEvent.change(screen.getByLabelText('Profile name'), { target: { value: 'Raka Updated' } });
-    fireEvent.change(screen.getByLabelText('Profile email'), { target: { value: 'raka2@ruangkit.io' } });
-    fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!);
-    expect(onUpdateProfile).toHaveBeenCalledWith({
-      name: 'Raka Updated',
-      email: 'raka2@ruangkit.io',
-    });
-    expect(screen.getByText('Saved')).toBeInTheDocument();
-    act(() => {
-      vi.advanceTimersByTime(1600);
-    });
-    expect(screen.queryByText('Saved')).toBeNull();
-
-    // Add member validation + submit
-    fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
-    const memInput = screen.getByLabelText('Member name');
-    fireEvent.submit(memInput.closest('form')!);
-    expect(screen.getByText('Name min 2 characters.')).toBeInTheDocument();
-
-    fireEvent.change(memInput, { target: { value: 'Bima Surya' } });
-    fireEvent.change(screen.getByDisplayValue('Member'), { target: { value: 'Guest' } });
-    fireEvent.submit(memInput.closest('form')!);
-    expect(onAddMember).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Bima Surya',
-        email: 'bima.surya@ruangkit.io',
-        role: 'Guest',
-        locationLabel: 'Core Hybrid',
-      })
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Nadia Kusuma' }));
-    expect(onRemoveMember).toHaveBeenCalledWith('mem-2');
-
-    // Nonfunctional 2FA placeholder is removed from Gateway.
-    expect(screen.queryByText(/2FA/i)).toBeNull();
-    expect(screen.queryByText('Coming soon')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Add Core/i }));
+    expect(onOpenAddCore).toHaveBeenCalledTimes(1);
 
     const configureButtons = screen.getAllByRole('button', { name: 'Configure' });
     fireEvent.click(configureButtons[0]);
-    expect(onOpenMqttConnect).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(configureButtons[1]);
     expect(onOpenCoreConnect).toHaveBeenCalledWith('c1');
+
+    fireEvent.click(configureButtons[2]);
+    expect(onOpenMqttConnect).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Sync Core Hybrid' }));
     expect(onSyncCore).toHaveBeenCalledWith('c1');
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Core Hybrid' }));
     expect(onRemoveCore).toHaveBeenCalledWith('c1');
-    expect(screen.queryByRole('button', { name: /Core$/i })).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
-    expect(onResetWorkspace).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole('button', { name: /Sign out/i }));
-    expect(onLogout).toHaveBeenCalledTimes(1);
-
-    // Empty cores, empty cloudMqtt brokerUrl, fallback home name
-    const emptyCoreState = createMockAppState({
-      cores: [],
-      members: [],
-      homes: [],
-      cloudMqtt: {
-        status: 'unconfigured',
-        brokerUrl: '',
-        usernameSet: false,
-        clientGroup: 'g',
-        useSharedSub: true,
-        connectedCoreKeys: [],
-        messageCount: 0,
-      },
-    });
-    rerender(
-      <ProfileSettingsView
-        state={emptyCoreState}
-        user={mockUser}
-        onUpdateProfile={onUpdateProfile}
-        onAddMember={onAddMember}
-        onRemoveMember={onRemoveMember}
-        onOpenMqttConnect={onOpenMqttConnect}
-        onOpenCoreConnect={onOpenCoreConnect}
-        onSyncCore={onSyncCore}
-        onRemoveCore={onRemoveCore}
-        onResetWorkspace={onResetWorkspace}
-        onLogout={onLogout}
-        onNotifyError={onNotifyError}
-      />
-    );
-
-    expect(screen.getByText('No Core nodes saved yet.')).toBeInTheDocument();
-    expect(screen.getByText('Not configured')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Add Core' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Core$/i })).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
-    fireEvent.change(screen.getByLabelText('Member name'), { target: { value: 'Clara' } });
-    fireEvent.submit(screen.getByLabelText('Member name').closest('form')!);
-    expect(onAddMember).toHaveBeenLastCalledWith(
-      expect.objectContaining({ locationLabel: 'Home' })
-    );
   });
 
-  it('syncs edited profile inputs with refreshed profile data and sanitizes generated emails', () => {
-    const onAddMember = vi.fn();
-    const props = {
-      state: createMockAppState(),
-      user: mockUser,
-      onUpdateProfile: vi.fn(),
-      onAddMember,
-      onRemoveMember: vi.fn(),
-      onOpenMqttConnect: vi.fn(),
-      onOpenCoreConnect: vi.fn(),
-      onSyncCore: vi.fn(),
-      onRemoveCore: vi.fn(),
-      onResetWorkspace: vi.fn(),
-      onLogout: vi.fn(),
-      onNotifyError: vi.fn(),
-    };
-    const { rerender } = render(<ProfileSettingsView {...props} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    fireEvent.change(screen.getByLabelText('Profile name'), { target: { value: 'Unsaved' } });
-    rerender(
-      <ProfileSettingsView
-        {...props}
-        state={{ ...props.state, profile: { ...props.state.profile, name: 'Updated Profile', email: 'updated@example.com' } }}
-      />
-    );
-    expect(screen.getByLabelText('Profile name')).toHaveValue('Updated Profile');
-    expect(screen.getByLabelText('Profile email')).toHaveValue('updated@example.com');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
-    fireEvent.change(screen.getByLabelText('Member name'), { target: { value: "Ava O'Neil!" } });
-    fireEvent.submit(screen.getByLabelText('Member name').closest('form')!);
-    expect(onAddMember).toHaveBeenCalledWith(expect.objectContaining({ email: 'ava.o.neil@ruangkit.io' }));
-  });
-
-  it('cancels a destructive workspace reset when confirmation is declined', () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  it('renders Workspace tab with owner-only Danger Zone reset', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onResetWorkspace = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            role: 'owner',
+            members: [{ userId: mockUser.id, name: mockUser.name, email: mockUser.email, role: 'owner', joinedAt: '2027-01-01T00:00:00.000Z' }],
+            invitations: [],
+          }),
+          { status: 200 }
+        )
+      )
+    );
+
     render(
       <ProfileSettingsView
+        section="workspace"
         state={createMockAppState()}
         user={mockUser}
-        onUpdateProfile={vi.fn()}
-        onAddMember={vi.fn()}
-        onRemoveMember={vi.fn()}
+        token="tok-1"
+        workspaces={[{ id: mockUser.id, name: 'Personal', role: 'owner', ownerUserId: mockUser.id }]}
+        activeWorkspaceId={mockUser.id}
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
         onOpenMqttConnect={vi.fn()}
         onOpenCoreConnect={vi.fn()}
         onSyncCore={vi.fn()}
@@ -219,34 +144,42 @@ describe('src/components/views/ProfileSettingsView', () => {
         onNotifyError={vi.fn()}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: /Reset/i }));
-    expect(confirm).toHaveBeenCalled();
-    expect(onResetWorkspace).not.toHaveBeenCalled();
-  });
-});
 
-describe('ProfileSettingsView pagination', () => {
-  it('paginates members and Core nodes independently when lists grow', () => {
-    const base = createMockAppState();
-    const state = createMockAppState({
-      members: Array.from({ length: 20 }, (_, index) => ({
-        ...base.members[0],
-        id: `pg-member-${index}`,
-        name: `Member ${index + 1}`,
-        role: index === 0 ? ('Administrator' as const) : ('Member' as const),
-      })),
-      cores: Array.from({ length: 10 }, (_, index) =>
-        createMockCoreNode({ id: `pg-core-${index}`, name: `Core ${index + 1}` })
-      ),
-      activeCoreId: 'pg-core-0',
-    });
-    render(
+    expect(await screen.findByText('Danger Zone')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Reset Workspace/i }));
+    expect(onResetWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed on workspace switch: clears stale state/tokens, hides owner actions until verified, and ignores stale responses', async () => {
+    let resolveWsA!: (res: Response) => void;
+    let resolveWsB!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/workspaces/ws-a/members')) {
+          return new Promise<Response>((res) => { resolveWsA = res; });
+        }
+        return new Promise<Response>((res) => { resolveWsB = res; });
+      })
+    );
+
+    const workspaces = [
+      { id: 'ws-a', name: 'Workspace A', role: 'owner' as const, ownerUserId: 'u1' },
+      { id: 'ws-b', name: 'Workspace B', role: 'collaborator' as const, ownerUserId: 'u2' },
+    ];
+
+    const { rerender } = render(
       <ProfileSettingsView
-        state={state}
+        section="workspace"
+        state={createMockAppState()}
         user={mockUser}
-        onUpdateProfile={vi.fn()}
-        onAddMember={vi.fn()}
-        onRemoveMember={vi.fn()}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-a"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
         onOpenMqttConnect={vi.fn()}
         onOpenCoreConnect={vi.fn()}
         onSyncCore={vi.fn()}
@@ -256,22 +189,241 @@ describe('ProfileSettingsView pagination', () => {
         onNotifyError={vi.fn()}
       />
     );
-    const access = screen.getByRole('heading', { name: 'Access' }).closest('section')!;
-    const gateway = screen.getByRole('heading', { name: 'Gateway' }).closest('section')!;
-    expect(within(access).getByText('20 total')).toBeInTheDocument();
-    expect(within(access).getByText('1/3')).toBeInTheDocument();
-    expect(within(access).getByText('Member 8')).toBeInTheDocument();
-    expect(within(access).queryByText('Member 9')).toBeNull();
-    fireEvent.click(within(access).getByRole('button', { name: 'Next' }));
-    expect(within(access).getByText('2/3')).toBeInTheDocument();
-    expect(within(access).getByText('Member 9')).toBeInTheDocument();
 
-    expect(within(gateway).getByText('10 total')).toBeInTheDocument();
-    expect(within(gateway).getByText('1/2')).toBeInTheDocument();
-    expect(within(gateway).getByText(/Core 6/)).toBeInTheDocument();
-    expect(within(gateway).queryByText(/Core 7/)).toBeNull();
-    fireEvent.click(within(gateway).getByRole('button', { name: 'Next' }));
-    expect(within(gateway).getByText('2/2')).toBeInTheDocument();
-    expect(within(gateway).getByText(/Core 7/)).toBeInTheDocument();
+    // Before ws-a resolves, owner actions must NOT be exposed
+    expect(screen.queryByText('Danger Zone')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Invite$/i })).toBeNull();
+
+    // Switch to ws-b before ws-a resolves
+    rerender(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-b"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // Resolve stale ws-a response as owner — must be ignored!
+    resolveWsA(
+      new Response(
+        JSON.stringify({
+          role: 'owner',
+          members: [{ userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+          invitations: [],
+        }),
+        { status: 200 }
+      )
+    );
+    await Promise.resolve();
+    expect(screen.queryByText('Danger Zone')).toBeNull();
+    expect(screen.queryByText('Alice')).toBeNull();
+
+    // Resolve ws-b as collaborator — shows Leave Workspace, never Danger Zone
+    resolveWsB(
+      new Response(
+        JSON.stringify({
+          role: 'collaborator',
+          members: [{ userId: 'u2', name: 'Bob', email: 'b@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+          invitations: [],
+        }),
+        { status: 200 }
+      )
+    );
+    expect(await screen.findByText('Bob')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Leave Workspace/i })).toBeInTheDocument();
+    expect(screen.queryByText('Danger Zone')).toBeNull();
+  });
+
+  it('ignores delayed invitation mutation response after workspace switch so inviteToken never leaks', async () => {
+    let resolveInvite!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/workspaces/ws-a/invitations') && init?.method === 'POST') {
+          return new Promise<Response>((res) => { resolveInvite = res; });
+        }
+        if (url.includes('/workspaces/ws-a/members')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                role: 'owner',
+                members: [{ userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+                invitations: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              role: 'owner',
+              members: [{ userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' }],
+              invitations: [],
+            }),
+            { status: 200 }
+          )
+        );
+      })
+    );
+
+    const workspaces = [
+      { id: 'ws-a', name: 'Workspace A', role: 'owner' as const, ownerUserId: 'u1' },
+      { id: 'ws-b', name: 'Workspace B', role: 'owner' as const, ownerUserId: 'u1' },
+    ];
+
+    const { rerender } = render(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-a"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // Open Invite form and submit while on ws-a
+    const inviteBtn = await screen.findByRole('button', { name: /^Invite$/i });
+    fireEvent.click(inviteBtn);
+    fireEvent.change(screen.getByLabelText('Collaborator email'), { target: { value: 'collab@example.com' } });
+    fireEvent.submit(screen.getByRole('button', { name: /Send Invite/i }).closest('form')!);
+
+    // Switch to ws-b while invite request is still in-flight
+    rerender(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={workspaces}
+        activeWorkspaceId="ws-b"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // Resolve delayed ws-a invite response — token must NOT appear in ws-b!
+    resolveInvite(
+      new Response(JSON.stringify({ inviteToken: 'secret-ws-a-token' }), { status: 201 })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByText('secret-ws-a-token')).toBeNull();
+  });
+
+  it('completes invite, revoke, and remove operations and resets busy state after loadMembers', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    let invitationsState: Array<{ id: string; recipientEmail: string; createdAt: string; expiresAt: string }> = [];
+    let membersState = [
+      { userId: 'u1', name: 'Alice', email: 'a@example.com', role: 'owner', joinedAt: '2027-01-01T00:00:00Z' },
+      { userId: 'u2', name: 'Bob', email: 'b@example.com', role: 'collaborator', joinedAt: '2027-01-01T00:00:00Z' },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method || 'GET').toUpperCase();
+        if (url.includes('/workspaces/ws-a/invitations/inv-1') && method === 'DELETE') {
+          invitationsState = [];
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.includes('/workspaces/ws-a/invitations') && method === 'POST') {
+          invitationsState = [
+            { id: 'inv-1', recipientEmail: 'collab@example.com', createdAt: '2027-01-01T00:00:00Z', expiresAt: '2027-01-08T00:00:00Z' },
+          ];
+          return new Response(JSON.stringify({ inviteToken: 'tok-invite-123' }), { status: 201 });
+        }
+        if (url.includes('/workspaces/ws-a/members/u2') && method === 'DELETE') {
+          membersState = membersState.filter((m) => m.userId !== 'u2');
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            role: 'owner',
+            members: membersState,
+            invitations: invitationsState,
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    render(
+      <ProfileSettingsView
+        section="workspace"
+        state={createMockAppState()}
+        user={mockUser}
+        token="tok-1"
+        workspaces={[{ id: 'ws-a', name: 'Workspace A', role: 'owner', ownerUserId: 'u1' }]}
+        activeWorkspaceId="ws-a"
+        pendingInvitations={[]}
+        onSwitchWorkspace={vi.fn()}
+        onRefreshWorkspaces={vi.fn(async () => {})}
+        onOpenMqttConnect={vi.fn()}
+        onOpenCoreConnect={vi.fn()}
+        onSyncCore={vi.fn()}
+        onRemoveCore={vi.fn()}
+        onResetWorkspace={vi.fn()}
+        onLogout={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    // 1. Invite succeeds, shows issuedToken, adds pending invite, and clears busy
+    fireEvent.click(await screen.findByRole('button', { name: /^Invite$/i }));
+    fireEvent.change(screen.getByLabelText('Collaborator email'), { target: { value: 'collab@example.com' } });
+    fireEvent.submit(screen.getByRole('button', { name: /Send Invite/i }).closest('form')!);
+
+    expect(await screen.findByText('tok-invite-123')).toBeInTheDocument();
+    const revokeBtn = await screen.findByRole('button', { name: 'Revoke' });
+    expect(revokeBtn).not.toBeDisabled();
+
+    // 2. Revoke succeeds and clears pending invite + busy
+    fireEvent.click(revokeBtn);
+    await waitFor(() => {
+      expect(screen.queryByText('collab@example.com')).toBeNull();
+    });
+    const removeBobBtn = screen.getByRole('button', { name: 'Remove Bob' });
+    expect(removeBobBtn).not.toBeDisabled();
+
+    // 3. Remove collaborator succeeds and clears Bob
+    fireEvent.click(removeBobBtn);
+    await waitFor(() => {
+      expect(screen.queryByText('Bob')).toBeNull();
+    });
   });
 });

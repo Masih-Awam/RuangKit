@@ -630,7 +630,7 @@ export class PostgresHistoryRepository implements IHistoryRepository {
 
   async queryActivity(
     ownerId: string,
-    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number }
+    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number; cursor?: string }
   ): Promise<HistoryActivityResponse> {
     const page = Math.max(1, opts.page ?? 1);
     const pageSize = Math.min(1000, Math.max(1, opts.pageSize ?? 20));
@@ -665,6 +665,19 @@ export class PostgresHistoryRepository implements IHistoryRepository {
     );
     const total = Number(countRes.rows[0]?.total ?? 0);
 
+    let cursorClause = '';
+    const queryParams = [...params];
+    if (opts.cursor && opts.cursor.includes('|')) {
+      const sep = opts.cursor.indexOf('|');
+      const cursorTs = opts.cursor.slice(0, sep);
+      const cursorId = opts.cursor.slice(sep + 1);
+      if (cursorTs && cursorId && !Number.isNaN(Date.parse(cursorTs))) {
+        cursorClause = ` AND (bucket_time, event_id) < ($${idx}::timestamptz, $${idx + 1})`;
+        queryParams.push(cursorTs, cursorId);
+        idx += 2;
+      }
+    }
+
     const rowsRes = await this.db.query<{
       bucket_time: Date;
       event_id: string;
@@ -676,15 +689,24 @@ export class PostgresHistoryRepository implements IHistoryRepository {
       source_id: string | null;
       badge_tone: string | null;
     }>(
-      `SELECT bucket_time, event_id, kind, title, detail, outcome, trace_id, source_id, badge_tone
-       FROM activity_history
-       WHERE ${where}
-       ORDER BY bucket_time DESC, event_id DESC
-       LIMIT $${idx} OFFSET $${idx + 1}`,
-      [...params, pageSize, offset]
+      cursorClause
+        ? `SELECT bucket_time, event_id, kind, title, detail, outcome, trace_id, source_id, badge_tone
+           FROM activity_history
+           WHERE ${where}${cursorClause}
+           ORDER BY bucket_time DESC, event_id DESC
+           LIMIT $${idx}`
+        : `SELECT bucket_time, event_id, kind, title, detail, outcome, trace_id, source_id, badge_tone
+           FROM activity_history
+           WHERE ${where}
+           ORDER BY bucket_time DESC, event_id DESC
+           LIMIT $${idx} OFFSET $${idx + 1}`,
+      cursorClause ? [...queryParams, pageSize + 1] : [...queryParams, pageSize + 1, offset]
     );
 
-    const items: ActivityLog[] = rowsRes.rows.map((r) => ({
+    const hasMore = rowsRes.rows.length > pageSize;
+    const slicedRows = hasMore ? rowsRes.rows.slice(0, pageSize) : rowsRes.rows;
+
+    const items: ActivityLog[] = slicedRows.map((r) => ({
       id: r.event_id,
       timestamp: r.bucket_time.toISOString(),
       deviceOrPlace: r.title,
@@ -698,7 +720,14 @@ export class PostgresHistoryRepository implements IHistoryRepository {
       ...(r.trace_id ? { traceparent: r.trace_id } : {}),
     }));
 
-    return { items, total, page, pageSize };
+    const last = items[items.length - 1];
+    return {
+      items,
+      total,
+      page,
+      pageSize,
+      nextCursor: hasMore && last ? `${last.timestamp}|${last.id}` : null,
+    };
   }
 
   async querySensor(

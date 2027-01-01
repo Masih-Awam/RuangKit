@@ -41,24 +41,31 @@ export type {
   CoreInstallerPackage,
 } from './coreInstaller/packages.ts';
 
+export const DEFAULT_CORE_RELEASE_TAG = 'v1.3.0-rc.1';
+const SAFE_RELEASE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
+
 export class CoreInstallerService {
+  private readonly workspaceRoot: string;
   private readonly coreDir: string;
   private readonly distDir: string;
   private readonly installerDir: string;
   private readonly releasedAt: string;
   private readonly publicAssetBaseUrl: string;
+  private readonly explicitReleaseTag: string;
   private readonly hashCache = new Map<string, { mtimeMs: number; size: number; sha256: string }>();
   private readonly bundleCache = new Map<string, { signature: string; result: { filename: string; contentType: string; buffer: Buffer } }>();
   private readonly packageCache = new Map<string, { signature: string; result: ClickablePackageResult }>();
   private readonly bundleBuilds = new Map<string, Promise<{ filename: string; contentType: string; buffer: Buffer }>>();
   private readonly packageBuilds = new Map<string, Promise<ClickablePackageResult | null>>();
 
-  constructor(workspaceRoot: string, options: { publicAssetBaseUrl?: string } = {}) {
-    this.coreDir = path.resolve(workspaceRoot, 'ruangkit-core');
+  constructor(workspaceRoot: string, options: { publicAssetBaseUrl?: string; releaseTag?: string } = {}) {
+    this.workspaceRoot = path.resolve(workspaceRoot);
+    this.coreDir = path.resolve(this.workspaceRoot, 'ruangkit-core');
     this.distDir = path.resolve(this.coreDir, 'dist');
     this.installerDir = path.resolve(this.coreDir, 'installer');
     this.releasedAt = new Date().toISOString();
     this.publicAssetBaseUrl = normalizeAssetBaseUrl(options.publicAssetBaseUrl || '');
+    this.explicitReleaseTag = (options.releaseTag || process.env.CORE_INSTALLER_RELEASE_TAG || '').trim();
   }
 
   getPublicAssetBaseUrl(): string {
@@ -66,15 +73,14 @@ export class CoreInstallerService {
   }
 
   getCoreVersion(): string {
-    try {
-      const cargoPath = path.resolve(this.coreDir, 'Cargo.toml');
-      const cargoText = fs.readFileSync(cargoPath, 'utf8');
-      const version = parseCargoPackageVersion(cargoText);
-      if (version) return version;
-    } catch {
-      // fall back to the last verified package version when Cargo.toml is absent
+    return this.getReleaseTag().replace(/^v/, '');
+  }
+
+  getReleaseTag(): string {
+    if (SAFE_RELEASE_TAG_RE.test(this.explicitReleaseTag)) {
+      return this.explicitReleaseTag;
     }
-    return '1.3.0';
+    return DEFAULT_CORE_RELEASE_TAG;
   }
 
   private getFileMeta(filePath: string): { sizeBytes: number; sha256: string } {
@@ -376,11 +382,13 @@ export class CoreInstallerService {
     });
 
     const prebuiltAvailableCount = binaries.filter((b) => b.available).length;
+    const releaseTag = this.getReleaseTag();
+    const manifestVersion = releaseTag.replace(/^v/, '');
     const unixScriptUrl = assetBase ? `${assetBase}/install.sh` : `${base}/api/installer/core/install.sh`;
     const windowsScriptUrl = assetBase ? `${assetBase}/install.ps1` : `${base}/api/installer/core/install.ps1`;
 
     return {
-      version,
+      version: manifestVersion,
       releasedAt: this.releasedAt,
       cloudBaseUrl: base,
       cloudMqttUrl: safeMqtt,
@@ -391,14 +399,14 @@ export class CoreInstallerService {
         windows: assetBase ? windowsScriptUrl : '/api/installer/core/install.ps1',
       },
       commands: {
-        unix: `curl -fsSL ${unixScriptUrl} | sh`,
-        windows: `irm ${windowsScriptUrl} | iex`,
+        unix: `curl -fsSL ${unixScriptUrl} | sh -s -- --version ${releaseTag}`,
+        windows: `& ([scriptblock]::Create((irm ${windowsScriptUrl}))) -Version ${releaseTag}`,
       },
       bundleTarGzUrl: assetBase
-        ? `${assetBase}/ruangkit-core-v${version}.tar.gz`
+        ? `${assetBase}/ruangkit-core-${releaseTag}.tar.gz`
         : '/api/installer/core/bundle?format=tar.gz',
       bundleZipUrl: assetBase
-        ? `${assetBase}/ruangkit-core-v${version}.zip`
+        ? `${assetBase}/ruangkit-core-${releaseTag}.zip`
         : '/api/installer/core/bundle?format=zip',
       packages,
       binaries,

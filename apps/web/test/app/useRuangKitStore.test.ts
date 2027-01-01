@@ -4,15 +4,17 @@ import { renderHook, act } from '@testing-library/react';
 import { StrictMode } from 'react';
 import type { AppState, CoreDbInspection } from '@ruangkit/contracts';
 import type { WsClientCallbacks } from '../../src/shared/infrastructure/wsClient.ts';
-import type { AuthResponse } from '../../src/shared/infrastructure/authClient.ts';
+import type { NexusDevicePollResponse, NexusDeviceStartResponse, AuthResponse } from '../../src/shared/infrastructure/authClient.ts';
 
 const mockState = {
   wsCallbacks: null as WsClientCallbacks | null,
   connectSpy: vi.fn<(token: string) => void>(),
   disconnectSpy: vi.fn<() => void>(),
   sendCommandSpy: vi.fn<(action: string, data?: Record<string, unknown>) => void>(),
-  loginRequestSpy: vi.fn<(email: string, password: string) => Promise<AuthResponse>>(),
-  registerRequestSpy: vi.fn<(name: string, email: string, password: string) => Promise<AuthResponse>>(),
+  startDeviceSpy: vi.fn<() => Promise<NexusDeviceStartResponse>>(),
+  pollDeviceSpy: vi.fn<(txId: string) => Promise<NexusDevicePollResponse>>(),
+  cancelDeviceSpy: vi.fn<(txId: string) => Promise<void>>(async () => {}),
+  fetchWorkspacesSpy: vi.fn(async () => ({ workspaces: [], pendingInvitations: [] })),
   refreshRequestSpy: vi.fn<() => Promise<AuthResponse>>(async () => { throw new Error('no refresh session'); }),
   logoutRequestSpy: vi.fn<(token: string) => Promise<void>>(async () => {}),
   inspectCoreDbSpy: vi.fn<(token: string, coreId: string, table: string, limit?: number, signal?: AbortSignal) => Promise<CoreDbInspection>>(),
@@ -40,8 +42,10 @@ vi.mock('../../src/shared/infrastructure/authClient.ts', async (importOriginal) 
   const actual = await importOriginal<typeof import('../../src/shared/infrastructure/authClient.ts')>();
   return {
     ...actual,
-    loginRequest: (email: string, password: string) => mockState.loginRequestSpy(email, password),
-    registerRequest: (name: string, email: string, password: string) => mockState.registerRequestSpy(name, email, password),
+    startNexusDeviceRequest: () => mockState.startDeviceSpy(),
+    pollNexusDeviceRequest: (txId: string) => mockState.pollDeviceSpy(txId),
+    cancelNexusDeviceRequest: (txId: string) => mockState.cancelDeviceSpy(txId),
+    fetchWorkspacesRequest: () => mockState.fetchWorkspacesSpy(),
     refreshRequest: () => mockState.refreshRequestSpy(),
     logoutRequest: (token: string) => mockState.logoutRequestSpy(token),
     inspectCoreDbRequest: (token: string, coreId: string, table: string, limit?: number, signal?: AbortSignal) => mockState.inspectCoreDbSpy(token, coreId, table, limit, signal),
@@ -104,71 +108,56 @@ describe('src/store/useRuangKitStore', () => {
       vi.advanceTimersByTime(4600);
     });
 
-    // Login failures: ApiProblemError (4xx & 5xx), Error, non-Error
-    mockState.loginRequestSpy.mockRejectedValueOnce(
-      new ApiProblemError({ type: 't', title: 'Invalid', status: 401, detail: 'bad pass', traceId: 't1' })
+    // Nexus SSO start failure + clearAuthError
+    mockState.startDeviceSpy.mockRejectedValueOnce(
+      new ApiProblemError({ type: 't', title: 'Unavailable', status: 503, detail: 'nexus down', traceId: 't1' })
     );
-    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
-    expect(result.current.authProblem?.status).toBe(401);
-
-    mockState.loginRequestSpy.mockRejectedValueOnce(
-      new ApiProblemError({ type: 't', title: 'Server', status: 500, detail: 'secret', traceId: 't2' })
-    );
-    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
-
-    mockState.loginRequestSpy.mockRejectedValueOnce(new Error('network down'));
-    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
-
-    mockState.loginRequestSpy.mockRejectedValueOnce('raw-err');
-    expect(await act(async () => result.current.authActions.login('a@b.c', 'bad'))).toBe(false);
-
+    await act(async () => {
+      await result.current.authActions.startNexusSignIn();
+    });
+    expect(result.current.authProblem?.status).toBe(503);
     act(() => {
       result.current.authActions.clearAuthError();
     });
     expect(result.current.authProblem).toBeNull();
 
-    // Register failures: ApiProblemError (4xx & 5xx), Error, non-Error
-    mockState.registerRequestSpy.mockRejectedValueOnce(
-      new ApiProblemError({ type: 't', title: 'Conflict', status: 409, detail: 'exists' })
-    );
-    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
-
-    mockState.registerRequestSpy.mockRejectedValueOnce(
-      new ApiProblemError({ type: 't', title: 'Err', status: 503, detail: 'down' })
-    );
-    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
-
-    mockState.registerRequestSpy.mockRejectedValueOnce(new Error('reg net'));
-    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
-
-    mockState.registerRequestSpy.mockRejectedValueOnce('reg-str');
-    expect(await act(async () => result.current.authActions.register('A', 'a@b.c', 'pw'))).toBe(false);
-
-    // Register success
+    // Nexus SSO start + poll complete + cancel
     const fakeState = { activeCoreId: 'c1' } as AppState;
-    mockState.registerRequestSpy.mockResolvedValueOnce({
-      token: 'jwt-reg',
-      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Administrator' },
+    mockState.startDeviceSpy.mockResolvedValueOnce({
+      transactionId: 'tx-1',
+      userCode: 'ABCD-1234',
+      verificationUri: 'https://masihawam.com/oidc/device',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      expiresIn: 120,
+      intervalSeconds: 2,
+    });
+    mockState.pollDeviceSpy.mockResolvedValueOnce({
+      status: 'complete',
+      token: 'jwt-nexus',
+      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Member' },
       state: fakeState,
     });
-    expect(await act(async () => result.current.authActions.register('Alice', 'a@b.c', 'pw'))).toBe(true);
-    expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-reg');
+    await act(async () => {
+      await result.current.authActions.startNexusSignIn();
+    });
+    expect(result.current.devicePairing?.userCode).toBe('ABCD-1234');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-nexus');
 
-    // Login success
-    mockState.loginRequestSpy.mockResolvedValueOnce({
-      token: 'jwt-login',
-      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Administrator' },
-      state: fakeState,
+    // Workspace switch
+    act(() => {
+      result.current.workspaceActions.switchWorkspace('ws-shared');
     });
-    expect(await act(async () => result.current.authActions.login('a@b.c', 'pw'))).toBe(true);
-    expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-login');
+    expect(mockState.sendCommandSpy).toHaveBeenCalledWith('workspace:select', { workspaceId: 'ws-shared' });
 
     // WS callbacks
     act(() => {
       mockState.wsCallbacks!.onStatus('open');
       mockState.wsCallbacks!.onState(fakeState);
       mockState.wsCallbacks!.onCommandOk?.('core:add', 'tp');
-      mockState.wsCallbacks!.onCommandOk?.('device:toggle', 'tp'); // unmapped toast
+      mockState.wsCallbacks!.onCommandOk?.('device:toggle', 'tp');
       mockState.wsCallbacks!.onProblem({ type: 't', title: 'Bad', status: 422, detail: 'err', traceId: 't3' });
       mockState.wsCallbacks!.onProblem({ type: 't', title: 'Crash', status: 500, detail: 'secret', traceId: 't4' });
       result.current.clearProblem();
@@ -317,14 +306,24 @@ describe('src/store/useRuangKitStore', () => {
     });
     expect(result.current.user).toBeNull();
 
-    // Login again and logout with active token
-    mockState.loginRequestSpy.mockResolvedValueOnce({
+    // Re-authenticate via Nexus and logout with active token
+    mockState.startDeviceSpy.mockResolvedValueOnce({
+      transactionId: 'tx-2',
+      userCode: 'EFGH-5678',
+      verificationUri: 'https://masihawam.com/oidc/device',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      expiresIn: 120,
+      intervalSeconds: 2,
+    });
+    mockState.pollDeviceSpy.mockResolvedValueOnce({
+      status: 'complete',
       token: 'jwt-2',
-      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Administrator' },
+      user: { id: 'u1', name: 'Alice', email: 'a@b.c', role: 'Member' },
       state: fakeState,
     });
     await act(async () => {
-      await result.current.authActions.login('a@b.c', 'pw');
+      await result.current.authActions.startNexusSignIn();
+      await vi.advanceTimersByTimeAsync(2100);
     });
     await act(async () => {
       await result.current.authActions.logout();
@@ -335,120 +334,45 @@ describe('src/store/useRuangKitStore', () => {
     expect(mockState.disconnectSpy).toHaveBeenCalled();
   });
 
-  it('ignores an auth response that finishes after logout', async () => {
+  it('cancels pending Nexus pairing and handles stale REST 401 cleanly', async () => {
     const { result } = renderHook(() => useRuangKitStore());
-    let resolveLogin!: (value: { token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }) => void;
-    const pendingLogin = new Promise<{ token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }>((resolve) => {
-      resolveLogin = resolve;
-    });
-    mockState.loginRequestSpy.mockReturnValueOnce(pendingLogin);
-
-    let loginResult!: Promise<boolean>;
-    act(() => {
-      loginResult = result.current.authActions.login('a@b.c', 'pw');
+    mockState.startDeviceSpy.mockResolvedValueOnce({
+      transactionId: 'tx-cancel',
+      userCode: 'WXYZ-9999',
+      verificationUri: 'https://masihawam.com/oidc/device',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      expiresIn: 120,
+      intervalSeconds: 5,
     });
     await act(async () => {
-      await result.current.authActions.logout();
+      await result.current.authActions.startNexusSignIn();
     });
+    expect(result.current.devicePairing?.transactionId).toBe('tx-cancel');
     await act(async () => {
-      resolveLogin({
-        token: 'stale-token',
-        user: { id: 'stale', name: 'Stale', email: 'a@b.c', role: 'Member' },
-        state: { activeCoreId: 'c1' } as AppState,
-      });
-      expect(await loginResult).toBe(false);
+      await result.current.authActions.cancelNexusSignIn();
     });
+    expect(mockState.cancelDeviceSpy).toHaveBeenCalledWith('tx-cancel');
+    expect(result.current.devicePairing).toBeNull();
 
-    expect(result.current.user).toBeNull();
-    expect(result.current.state).toBeNull();
-    expect(mockState.connectSpy).not.toHaveBeenCalledWith('stale-token');
-  });
-
-  it('ignores a registration response that finishes after logout', async () => {
-    const { result } = renderHook(() => useRuangKitStore());
-    let resolveRegister!: (value: { token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }) => void;
-    mockState.registerRequestSpy.mockReturnValueOnce(new Promise((resolve) => { resolveRegister = resolve; }));
-    let registerResult!: Promise<boolean>;
-    act(() => {
-      registerResult = result.current.authActions.register('Alice', 'a@b.c', 'pw');
-    });
-    await act(async () => {
-      await result.current.authActions.logout();
-    });
-    await act(async () => {
-      resolveRegister({
-        token: 'stale-register-token',
-        user: { id: 'stale', name: 'Stale', email: 'a@b.c', role: 'Member' },
-        state: { activeCoreId: 'c1' } as AppState,
-      });
-      expect(await registerResult).toBe(false);
-    });
-    expect(result.current.user).toBeNull();
-    expect(mockState.connectSpy).not.toHaveBeenCalledWith('stale-register-token');
-  });
-
-  it('invalidates older overlapping auth requests and routes REST 401s through unauthorized handling', async () => {
-    const { result } = renderHook(() => useRuangKitStore());
-    let resolveOldLogin!: (value: { token: string; user: { id: string; name: string; email: string; role: 'Member' }; state: AppState }) => void;
-    mockState.loginRequestSpy.mockReturnValueOnce(new Promise((resolve) => { resolveOldLogin = resolve; }));
-    mockState.loginRequestSpy.mockResolvedValueOnce({
-      token: 'new-token',
+    // REST 401 routes through unauthorized handling
+    const fakeState = { activeCoreId: 'c1' } as AppState;
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-active',
       user: { id: 'u1', name: 'Current', email: 'a@b.c', role: 'Member' },
-      state: { activeCoreId: 'c1' } as AppState,
+      state: fakeState,
     });
-
-    let oldResult!: Promise<boolean>;
-    act(() => {
-      oldResult = result.current.authActions.login('old@b.c', 'pw');
-    });
-    await act(async () => {
-      expect(await result.current.authActions.login('new@b.c', 'pw')).toBe(true);
-    });
-    await act(async () => {
-      resolveOldLogin({
-        token: 'old-token',
-        user: { id: 'old', name: 'Old', email: 'old@b.c', role: 'Member' },
-        state: { activeCoreId: 'old-core' } as AppState,
-      });
-      expect(await oldResult).toBe(false);
-    });
-    expect(result.current.user?.name).toBe('Current');
-    expect(result.current.state?.activeCoreId).toBe('c1');
+    const { result: authed } = renderHook(() => useRuangKitStore());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(authed.current.user?.name).toBe('Current');
 
     mockState.inspectCoreDbSpy.mockRejectedValueOnce(
       new ApiProblemError({ type: 't', title: 'Unauthorized', status: 401, detail: 'expired' })
     );
     await act(async () => {
-      expect(await result.current.actions.inspectCoreDb('c1')).toBeNull();
+      expect(await authed.current.actions.inspectCoreDb('c1')).toBeNull();
     });
-    expect(result.current.user).toBeNull();
-    expect(result.current.state).toBeNull();
-  });
-
-  it('does not let a stale REST 401 log out a newer session', async () => {
-    const { result } = renderHook(() => useRuangKitStore());
-    const fakeState = { activeCoreId: 'c1' } as AppState;
-    mockState.loginRequestSpy
-      .mockResolvedValueOnce({ token: 'old-token', user: { id: 'old', name: 'Old', email: 'old@b.c', role: 'Member' }, state: fakeState })
-      .mockResolvedValueOnce({ token: 'new-token', user: { id: 'new', name: 'New', email: 'new@b.c', role: 'Member' }, state: fakeState });
-    await act(async () => {
-      await result.current.authActions.login('old@b.c', 'pw');
-    });
-
-    let rejectOldInspect!: (error: Error) => void;
-    mockState.inspectCoreDbSpy.mockReturnValueOnce(new Promise((_, reject) => { rejectOldInspect = reject; }));
-    let inspectResult!: Promise<CoreDbInspection | null>;
-    act(() => {
-      inspectResult = result.current.actions.inspectCoreDb('c1');
-    });
-    await act(async () => {
-      await result.current.authActions.login('new@b.c', 'pw');
-    });
-    await act(async () => {
-      rejectOldInspect(new ApiProblemError({ type: 't', title: 'Unauthorized', status: 401, detail: 'expired' }));
-      expect(await inspectResult).toBeNull();
-    });
-    expect(result.current.user?.name).toBe('New');
+    expect(authed.current.user).toBeNull();
+    expect(authed.current.state).toBeNull();
   });
 
   it('clears toast timers when dismissing a toast and unmounting', () => {

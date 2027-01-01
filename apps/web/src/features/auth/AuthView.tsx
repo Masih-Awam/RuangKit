@@ -1,303 +1,166 @@
-import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, Lock, Mail, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Check, Copy, ExternalLink, X } from 'lucide-react';
 import type { ProblemDetail } from '@ruangkit/contracts';
+import type { NexusDeviceStartResponse } from '../../shared/infrastructure/authClient.ts';
 import { RuangKitLogo } from '../../shared/ui/Primitives.tsx';
 
 interface AuthViewProps {
   loading: boolean;
   problem: ProblemDetail | null;
-  onLogin: (email: string, password: string) => Promise<boolean>;
-  onRegister: (name: string, email: string, password: string) => Promise<boolean>;
+  devicePairing: NexusDeviceStartResponse | null;
+  onStartNexusSignIn: () => Promise<void>;
+  onCancelNexusSignIn: () => Promise<void>;
   onClearError: () => void;
-  onNotifyError: (title: string, message?: string) => void;
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({
   loading,
   problem,
-  onLogin,
-  onRegister,
+  devicePairing,
+  onStartNexusSignIn,
+  onCancelNexusSignIn,
   onClearError,
-  onNotifyError,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [localError, setLocalError] = useState('');
-  const [localFieldErrors, setLocalFieldErrors] = useState<Record<string, string>>({});
-  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
-  const switchMode = (nextMode: 'login' | 'register') => {
-    setMode(nextMode);
-    setShowPassword(false);
-    setShowConfirmPassword(false);
-    setLocalError('');
-    setLocalFieldErrors({});
-    onClearError();
-  };
+  useEffect(() => {
+    if (!devicePairing) {
+      setSecondsLeft(0);
+      return;
+    }
+    const update = () => {
+      const diff = Math.max(0, Math.floor((new Date(devicePairing.expiresAt).getTime() - Date.now()) / 1000));
+      setSecondsLeft(diff);
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [devicePairing]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError('');
-    setLocalFieldErrors({});
-    onClearError();
-
-    const errs: Record<string, string> = {};
-    if (mode === 'register') {
-      if (name.trim().length < 2) errs.name = 'Name min 2 characters.';
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errs.email = 'Valid email required.';
-      if (password.length < 6) errs.password = 'Password min 6 characters.';
-      if (password !== confirmPassword) errs.confirmPassword = 'Passwords must match.';
-      if (Object.keys(errs).length > 0) {
-        const msg = Object.values(errs)[0];
-        setLocalFieldErrors(errs);
-        setLocalError(msg);
-        onNotifyError('Check form', msg);
-        return;
-      }
-      await onRegister(name.trim(), email.trim(), password);
-    } else {
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errs.email = 'Valid email required.';
-      if (!password) errs.password = 'Password required.';
-      if (Object.keys(errs).length > 0) {
-        const msg = Object.values(errs)[0];
-        setLocalFieldErrors(errs);
-        setLocalError(msg);
-        onNotifyError('Check form', msg);
-        return;
-      }
-      await onLogin(email.trim(), password);
+  const handleCopyCode = async () => {
+    if (!devicePairing) return;
+    try {
+      await navigator.clipboard.writeText(devicePairing.userCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts.
     }
   };
 
-  const fieldErrors = { ...(problem?.fieldErrors ?? {}), ...localFieldErrors };
-  const displayError =
-    localError ||
-    (problem
-      ? problem.status >= 500
-        ? 'Internal service error.'
-        : problem.detail
-      : '');
+  const displayError = problem
+    ? problem.status >= 500
+      ? 'Internal service error.'
+      : problem.detail
+    : '';
+
+  const minutes = Math.floor(secondsLeft / 60);
+  const seconds = String(secondsLeft % 60).padStart(2, '0');
+  const expired = Boolean(devicePairing && secondsLeft === 0);
 
   return (
-    <div className="min-h-dvh bg-canvas flex items-center justify-center p-3 sm:p-6 overflow-x-clip">
-      <div className="w-full max-w-[920px] grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch my-auto">
-        {/* Hero artwork and photo scrims keep fixed brand/image colors in both themes for legibility. */}
-        <section className="lg:col-span-6 rounded-[24px] sm:rounded-[28px] min-h-[164px] sm:min-h-[240px] lg:min-h-[460px] bg-gradient-to-br from-[#65A30D] via-[#4C8724] to-[#2F5B16] text-white shadow-[0_16px_42px_rgba(32,68,24,0.22)] flex flex-col justify-between relative overflow-hidden p-5 sm:p-8">
-          {!heroImgFailed && (
-            <img
-              src="/src/assets/images/auth_smart_home_1797130434545.jpg"
-              alt="RuangKit smart home interior"
-              width={896}
-              height={1200}
-              loading="eager"
-              fetchPriority="high"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={() => setHeroImgFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover select-none"
-            />
-          )}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-black/60 pointer-events-none"
-          />
-          <div className="relative z-10">
-            <div className="inline-flex items-center gap-2 bg-surface/90 backdrop-blur-md text-ink px-3.5 py-2 rounded-full shadow-sm">
-              <RuangKitLogo size={20} />
-              <span className="text-sm font-bold tracking-tight">RuangKit</span>
-            </div>
-          </div>
-          <div className="relative z-10 mt-auto pt-10 sm:pt-16 lg:pt-20">
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight leading-tight drop-shadow-xs">
-              Smart Home
-            </h1>
-            <p className="text-xs sm:text-sm text-white/90 mt-1">
-              Live control &amp; energy.
-            </p>
-          </div>
-        </section>
+    <main className="min-h-dvh bg-canvas flex items-center justify-center py-6 overflow-x-clip">
+      <section className="w-[calc(100%-32px)] max-w-[420px] rk-card p-6 sm:p-8 flex flex-col items-center text-center">
+        <RuangKitLogo size={52} />
 
-        <section className="lg:col-span-6 rk-card p-5 sm:p-8 flex flex-col justify-center">
-          <div className="flex items-center gap-1 p-1 bg-secondary rounded-full mb-6">
-            <button
-              type="button"
-              onClick={() => switchMode('login')}
-              className={`flex-1 py-2.5 rounded-full text-xs font-semibold transition-all ${
-                mode === 'login'
-                  ? 'bg-selected text-ink shadow-xs ring-1 ring-selected-border'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              Sign in
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('register')}
-              className={`flex-1 py-2.5 rounded-full text-xs font-semibold transition-all ${
-                mode === 'register'
-                  ? 'bg-selected text-ink shadow-xs ring-1 ring-selected-border'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              Register
-            </button>
-          </div>
+        <h1 className="text-[26px] font-semibold tracking-tight text-ink mt-4">
+          RuangKit
+        </h1>
+        <p className="text-sm text-ink-muted mt-1.5 mb-7">
+          Manage your smart home in one place.
+        </p>
 
-          <h2 className="text-xl font-bold text-ink mb-5">
-            {mode === 'login' ? 'Sign in' : 'Create account'}
-          </h2>
-
-          <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
-            {mode === 'register' && (
-              <div>
-                <label htmlFor="auth-name" className="block text-xs font-semibold text-ink mb-1">
-                  Name
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="auth-name"
-                    type="text"
-                    autoComplete="name"
-                    aria-invalid={Boolean(fieldErrors.name)}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Your name"
-                    className={`w-full pl-10 pr-4 py-2.5 rounded-2xl bg-surface-subtle border text-sm text-ink ${
-                      fieldErrors.name ? 'border-error' : 'border-border-strong'
-                    }`}
-                  />
-                </div>
-                {fieldErrors.name && (
-                  <p className="mt-1 text-[11px] text-error font-medium">{fieldErrors.name}</p>
-                )}
-              </div>
-            )}
-
-            <div>
-              <label htmlFor="auth-email" className="block text-xs font-semibold text-ink mb-1">
-                Email
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="auth-email"
-                  type="email"
-                  autoComplete="email"
-                  aria-invalid={Boolean(fieldErrors.email)}
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className={`w-full pl-10 pr-4 py-2.5 rounded-2xl bg-surface-subtle border text-sm text-ink ${
-                    fieldErrors.email ? 'border-error' : 'border-border-strong'
-                  }`}
-                />
-              </div>
-              {fieldErrors.email && (
-                <p className="mt-1 text-[11px] text-error font-medium">{fieldErrors.email}</p>
-              )}
-            </div>
-
-            <div>
-              <label htmlFor="auth-password" className="block text-xs font-semibold text-ink mb-1">
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  aria-invalid={Boolean(fieldErrors.password)}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Min 6 chars"
-                  className={`w-full pl-10 pr-10 py-2.5 rounded-2xl bg-surface-subtle border text-sm text-ink ${
-                    fieldErrors.password ? 'border-error' : 'border-border-strong'
-                  }`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  aria-pressed={showPassword}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-ink-muted hover:text-ink transition-colors"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {fieldErrors.password && (
-                <p className="mt-1 text-[11px] text-error font-medium">{fieldErrors.password}</p>
-              )}
-            </div>
-
-            {mode === 'register' && (
-              <div>
-                <label htmlFor="auth-confirm" className="block text-xs font-semibold text-ink mb-1">
-                  Confirm
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="auth-confirm"
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    aria-invalid={Boolean(fieldErrors.confirmPassword)}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Repeat password"
-                    className={`w-full pl-10 pr-10 py-2.5 rounded-2xl bg-surface-subtle border text-sm text-ink ${
-                      fieldErrors.confirmPassword ? 'border-error' : 'border-border-strong'
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword((prev) => !prev)}
-                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                    aria-pressed={showConfirmPassword}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-ink-muted hover:text-ink transition-colors"
-                  >
-                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                {fieldErrors.confirmPassword && (
-                  <p className="mt-1 text-[11px] text-error font-medium">
-                    {fieldErrors.confirmPassword}
-                  </p>
-                )}
-              </div>
-            )}
-
+        {!devicePairing ? (
+          <div className="w-full space-y-4">
             {displayError && (
               <div
                 role="alert"
-                className="rounded-xl bg-error-bg text-error px-3.5 py-2 text-xs font-medium flex items-center justify-between gap-2"
+                className="p-3 rounded-[14px] bg-error-bg text-error text-xs font-medium flex items-center justify-between gap-2 text-left"
               >
                 <span>{displayError}</span>
-                {problem?.traceId && (
-                  <span className="font-mono text-[10px] opacity-80 shrink-0">
-                    {problem.traceId}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={onClearError}
+                  aria-label="Dismiss error"
+                  className="shrink-0 rounded-full p-0.5 focus-visible:outline-2 focus-visible:outline-error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 
             <button
-              type="submit"
+              type="button"
               disabled={loading}
-              className="w-full py-3 rounded-full bg-primary hover:bg-primary-hover disabled:opacity-60 text-on-primary text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors mt-2"
+              onClick={() => void onStartNexusSignIn()}
+              className="w-full h-11 sm:h-12 px-5 rounded-full bg-primary hover:bg-primary-hover disabled:opacity-60 text-on-primary text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             >
-              {loading ? 'Loading...' : mode === 'login' ? 'Continue' : 'Register'}
+              <span>{loading ? 'Connecting to Nexus…' : 'Continue with Nexus'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
-          </form>
-        </section>
-      </div>
-    </div>
+          </div>
+        ) : (
+          <div className="w-full space-y-4 text-left">
+            <div className="p-4 rounded-[16px] bg-secondary border border-border space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-ink-muted">
+                <span>Verification code</span>
+                <span className="font-mono">
+                  {expired ? 'Expired' : `Expires in ${minutes}:${seconds}`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <code className="text-2xl font-bold tracking-[0.2em] text-ink font-mono select-all">
+                  {devicePairing.userCode}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCode()}
+                  className="px-3 py-1.5 rounded-full bg-surface border border-border text-xs font-semibold text-ink hover:bg-canvas inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-primary"
+                >
+                  {copiedCode ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+
+            {expired ? (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void onStartNexusSignIn()}
+                className="w-full h-11 sm:h-12 px-5 rounded-full bg-primary hover:bg-primary-hover disabled:opacity-60 text-on-primary text-sm font-semibold flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <span>Retry with Nexus</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <a
+                href={devicePairing.verificationUriComplete || devicePairing.verificationUri}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-11 sm:h-12 px-5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-sm font-semibold flex items-center justify-center gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <span>Open Nexus</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            )}
+
+            <div className="flex items-center justify-between text-xs text-ink-muted pt-1">
+              <span>{expired ? 'Code expired.' : 'Waiting for authorization…'}</span>
+              <button
+                type="button"
+                onClick={() => void onCancelNexusSignIn()}
+                className="font-semibold text-ink hover:text-error focus-visible:outline-2 focus-visible:outline-primary rounded-sm"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <p className="text-xs text-ink-subtle mt-6">by Masih Awam</p>
+      </section>
+    </main>
   );
 };

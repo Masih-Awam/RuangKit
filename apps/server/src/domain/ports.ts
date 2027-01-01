@@ -366,19 +366,20 @@ export interface ICoreRegistry {
 
 export interface ICloudMqttBridge {
   configure(config: CloudMqttConnectConfig, traceparent?: string): Promise<CloudMqttBrokerState>;
-  getStatus(): CloudMqttBrokerState;
-  getPersistedConfig(): StoredCloudMqttConfig | undefined;
+  getStatus(workspaceId?: string): CloudMqttBrokerState;
+  getPersistedConfig(workspaceId?: string): StoredCloudMqttConfig | undefined;
   publishCoreCommand(
     coreKey: string,
     action: string,
     payload: Record<string, unknown>,
-    traceparent: string
+    traceparent: string,
+    workspaceId?: string
   ): Promise<void>;
-  onStatus(listener: (status: CloudMqttBrokerState) => void): () => void;
-  onTelemetry(listener: (coreKey: string, batch: CloudTelemetryBatchEnvelope) => void): () => void;
-  onCoreState(listener: (coreKey: string, state: CloudCoreStateEnvelope) => void): () => void;
-  onAck(listener: (coreKey: string, ack: CloudCommandAckEnvelope) => void): () => void;
-  close(): void;
+  onStatus(listener: (status: CloudMqttBrokerState, workspaceId?: string) => void): () => void;
+  onTelemetry(listener: (coreKey: string, batch: CloudTelemetryBatchEnvelope, workspaceId?: string) => void): () => void;
+  onCoreState(listener: (coreKey: string, state: CloudCoreStateEnvelope, workspaceId?: string) => void): () => void;
+  onAck(listener: (coreKey: string, ack: CloudCommandAckEnvelope, workspaceId?: string) => void): () => void;
+  close(workspaceId?: string): void;
 }
 
 export interface IRealtimeHub {
@@ -398,6 +399,8 @@ export interface IRealtimeHub {
 export interface IUserRepository {
   findByEmail(email: string): Promise<StoredUserRecord | undefined>;
   findById(id: string): Promise<StoredUserRecord | undefined>;
+  findByIdentity?(providerIss: string, providerSub: string): Promise<StoredUserRecord | undefined>;
+  linkIdentity?(providerIss: string, providerSub: string, userId: string): Promise<void>;
   hasAdministrator(): Promise<boolean>;
   createAdministratorIfNone(user: StoredUserRecord): Promise<boolean>;
   save(user: StoredUserRecord): Promise<void>;
@@ -442,9 +445,10 @@ export interface StoredCloudMqttConfig {
 }
 
 export interface ICloudMqttRepository {
-  get(): Promise<StoredCloudMqttConfig | undefined>;
+  get(workspaceId?: string): Promise<StoredCloudMqttConfig | undefined>;
+  listAll?(): Promise<StoredCloudMqttConfig[]>;
   save(config: StoredCloudMqttConfig): Promise<void>;
-  clear(): Promise<void>;
+  clear(workspaceId?: string): Promise<void>;
 }
 
 export interface StoredCoreRecord {
@@ -471,10 +475,35 @@ export interface ICoreRepository {
   clearLogs(coreId?: string): Promise<void>;
 }
 
+export interface StoredWorkspaceInvitation {
+  id: string;
+  workspaceId: string;
+  workspaceName?: string;
+  invitedByUserId: string;
+  recipientEmail: string;
+  tokenHash: string;
+  createdAt: string;
+  expiresAt: string;
+  acceptedAt?: string | null;
+  acceptedByUserId?: string | null;
+  revokedAt?: string | null;
+}
+
 export interface IWorkspaceRepository {
   get(userId: string): Promise<AppState | undefined>;
   set(userId: string, state: AppState): Promise<void>;
   entries(): Promise<Array<{ userId: string; state: AppState }>>;
+  ensureOwnerMembership?(workspaceId: string, ownerUserId: string, name?: string): Promise<void>;
+  listWorkspacesForUser?(userId: string): Promise<import('@ruangkit/contracts').WorkspaceSummary[]>;
+  getMemberRole?(workspaceId: string, userId: string): Promise<import('@ruangkit/contracts').WorkspaceAccessRole | null>;
+  listMembers?(workspaceId: string): Promise<import('@ruangkit/contracts').WorkspaceMemberInfo[]>;
+  addCollaborator?(workspaceId: string, userId: string): Promise<void>;
+  removeCollaborator?(workspaceId: string, userId: string): Promise<boolean>;
+  createInvitation?(invite: Omit<StoredWorkspaceInvitation, 'createdAt' | 'acceptedAt' | 'acceptedByUserId' | 'revokedAt'>): Promise<StoredWorkspaceInvitation>;
+  listInvitationsForWorkspace?(workspaceId: string): Promise<StoredWorkspaceInvitation[]>;
+  listPendingInvitationsForEmail?(email: string, nowIso: string): Promise<StoredWorkspaceInvitation[]>;
+  acceptInvitationByTokenHash?(tokenHash: string, actorUserId: string, actorEmail: string, nowIso: string): Promise<{ workspaceId: string } | null>;
+  revokeInvitation?(workspaceId: string, invitationId: string, nowIso: string): Promise<boolean>;
 }
 
 export interface ObservedHistorySample {
@@ -517,7 +546,7 @@ export interface IHistoryRepository {
   ): Promise<import('@ruangkit/contracts').HistorySelectionResponse | void>;
   queryActivity(
     ownerId: string,
-    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number }
+    opts: { from?: string; to?: string; source?: string; search?: string; page?: number; pageSize?: number; cursor?: string }
   ): Promise<import('@ruangkit/contracts').HistoryActivityResponse>;
   queryEnergy(
     ownerId: string,

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,19 +6,30 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import helmet from 'helmet';
 import {
   createTraceparent,
+  extractFullTraceId,
+  extractSpanId,
   isValidTraceparent,
+  nowIso,
 } from '@ruangkit/contracts';
 import { AuthUseCases } from './features/auth/AuthUseCases.ts';
 import { registerAuthRoutes } from './features/auth/authRoutes.ts';
+import { NexusOidcClient } from './features/auth/NexusOidcClient.ts';
+import { NexusDeviceManager } from './features/auth/NexusDeviceManager.ts';
+import { registerWorkspaceRoutes } from './features/workspace/workspaceRoutes.ts';
 import { registerSystemRoutes } from './app/systemRoutes.ts';
 import { hasUnsafeJsonShape, sendProblem, type TracedRequest } from './app/http.ts';
 import { registerInstallerRoutes } from './features/installer/installerRoutes.ts';
 import { registerCoreRoutes, registerTuyaCloudRoutes, registerTuyaIrRoutes } from './features/core/coreRoutes.ts';
 import { registerHistoryRoutes } from './features/history/historyRoutes.ts';
+import { registerObservabilityRoutes } from './features/observability/observabilityRoutes.ts';
 import { PostgresHistoryRepository } from './infrastructure/PostgresHistoryRepository.ts';
+import { ObservabilityRepository } from './infrastructure/observability/ObservabilityRepository.ts';
+import { ObservabilityService } from './infrastructure/observability/ObservabilityService.ts';
+import { getTraceContext, resolveTraceScope, runWithTraceContext } from './infrastructure/observability/ObservabilityContext.ts';
+import { toRouteTemplate } from './infrastructure/observability/redaction.ts';
 import { WorkspaceUseCases } from './features/workspace/WorkspaceUseCases.ts';
 import { AppError } from './domain/errors.ts';
-import { CloudMqttClient } from './infrastructure/CloudMqttClient.ts';
+import { CloudMqttManager } from './infrastructure/CloudMqttManager.ts';
 import { CoreInstallerService } from './features/installer/CoreInstallerService.ts';
 import { loadServerEnv } from './infrastructure/envConfig.ts';
 import { GcsInstallerPublisher } from './features/installer/GcsInstallerPublisher.ts';
@@ -47,7 +59,7 @@ export function createShutdownHandler(deps: {
   db: Pick<PostgresDatabase, 'close'>;
   historyRepo?: Pick<PostgresHistoryRepository, 'shutdown' | 'flushCompletedHours'>;
   workspaceUseCases?: Pick<WorkspaceUseCases, 'stopScheduler'>;
-  cloudMqttClient?: Pick<CloudMqttClient, 'close'>;
+  cloudMqttClient?: Pick<CloudMqttManager, 'close'>;
   webSocketGateway?: Pick<WebSocketGateway, 'close'>;
   coreRegistry?: Pick<RuangKitCoreRegistry, 'closeAll'>;
   onShuttingDown?: () => void;
@@ -160,11 +172,12 @@ export async function startServer() {
   // Run a single backend process per deployment; scheduler and WS state are in-process.
   const pgConfig = resolvePostgresConfig();
   const db = new PostgresDatabase(pgConfig);
-  let cloudMqttClient: CloudMqttClient | undefined;
+  let cloudMqttClient: CloudMqttManager | undefined;
   let coreRegistry: RuangKitCoreRegistry | undefined;
   let webSocketGateway: WebSocketGateway | undefined;
   let workspaceUseCases: WorkspaceUseCases | undefined;
   let historyRepo: PostgresHistoryRepository | undefined;
+  let observabilityService: ObservabilityService | undefined;
   let shuttingDown = false;
   let signingReady = false;
 
@@ -172,14 +185,20 @@ export async function startServer() {
   await db.runMigrations(ALL_MIGRATIONS);
 
   const secrets = new SecretStore();
-  const traceLogger = new TraceErrorLogger(db);
+  const observabilityRepo = new ObservabilityRepository(db);
+  const rawSampleRate = Number(process.env.OBSERVABILITY_SAMPLE_RATE ?? '1');
+  observabilityService = new ObservabilityService({
+    repo: observabilityRepo,
+    sampleRate: Number.isFinite(rawSampleRate) ? rawSampleRate : 1,
+  });
+  const traceLogger = new TraceErrorLogger(db, observabilityService);
   const userRepo = new PostgresUserRepository(db);
   const sessionRepo = new PostgresSessionRepository(db);
   const workspaceRepo = new PostgresWorkspaceRepository(db);
   const coreRepo = new PostgresCoreRepository(db, secrets);
   const cloudMqttRepo = new PostgresCloudMqttRepository(db, secrets);
 
-  cloudMqttClient = new CloudMqttClient({
+  cloudMqttClient = new CloudMqttManager({
     repo: cloudMqttRepo,
     envSeed: {
       brokerUrl: env.cloudMqttUrl,
@@ -222,7 +241,9 @@ export async function startServer() {
     authUseCases,
     workspaceUseCases,
     traceLogger,
-    [...wsAllowedOrigins]
+    [...wsAllowedOrigins],
+    workspaceRepo,
+    process.env.NODE_ENV !== 'production' ? ['/__vite_hmr'] : []
   );
 
   const guardIngress = (location: string, op: Promise<unknown>) => {
@@ -232,14 +253,14 @@ export async function startServer() {
   };
 
   // Bridge Cloud MQTT Broker streams -> WorkspaceUseCases
-  cloudMqttClient.onStatus(() => {
-    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases!.handleCloudMqttStatus());
+  cloudMqttClient.onStatus((_status, workspaceId) => {
+    guardIngress('ingress:cloud_mqtt_status', workspaceUseCases!.handleCloudMqttStatus(workspaceId));
   });
-  cloudMqttClient.onCoreState((coreKey, envelope) => {
-    guardIngress('ingress:cloud_core_state', workspaceUseCases!.handleCloudCoreState(coreKey, envelope));
+  cloudMqttClient.onCoreState((coreKey, envelope, workspaceId) => {
+    guardIngress('ingress:cloud_core_state', workspaceUseCases!.handleCloudCoreState(coreKey, envelope, workspaceId));
   });
-  cloudMqttClient.onTelemetry((coreKey, batch) => {
-    guardIngress('ingress:cloud_telemetry', workspaceUseCases!.handleCloudTelemetryBatch(coreKey, batch));
+  cloudMqttClient.onTelemetry((coreKey, batch, workspaceId) => {
+    guardIngress('ingress:cloud_telemetry', workspaceUseCases!.handleCloudTelemetryBatch(coreKey, batch, workspaceId));
   });
 
   // Bridge multi-Core HTTP/WS streams -> WorkspaceUseCases -> WebSocketGateway
@@ -268,13 +289,60 @@ export async function startServer() {
     guardIngress('ingress:zigbee_data', workspaceUseCases!.handleCoreZigbeeData(coreId, evt));
   });
 
-  // W3C Trace Context middleware
+  // W3C Trace Context middleware + measured HTTP span
   app.use((req: TracedRequest, res: Response, next: NextFunction) => {
     const incoming = req.headers.traceparent;
-    const tp = isValidTraceparent(incoming) ? incoming : createTraceparent();
+    const hasValidIncoming = isValidTraceparent(incoming);
+    const incomingParentSpanId = hasValidIncoming ? extractSpanId(incoming) : undefined;
+    const traceId = hasValidIncoming ? extractFullTraceId(incoming) : crypto.randomBytes(16).toString('hex');
+    const spanId = crypto.randomBytes(8).toString('hex');
+    const tp = `00-${traceId}-${spanId}-01`;
     req.traceparent = tp;
     res.setHeader('traceparent', tp);
-    next();
+    const requestId = crypto.randomUUID();
+    const startedAt = nowIso();
+    const startPerf = performance.now();
+
+    runWithTraceContext(
+      { traceId, traceparent: tp, spanId, requestId, scope: 'operator' },
+      () => {
+        res.on('finish', () => {
+          const reqPath = req.path || '';
+          const isApi = reqPath.startsWith('/api/');
+          if (!isApi) return;
+          if (reqPath === '/api/health' || reqPath === '/api/ready') return;
+          if (reqPath.startsWith('/api/observability/') && req.method === 'GET' && res.statusCode < 400) return;
+
+          const ctx = getTraceContext();
+          const status = res.statusCode >= 500 ? 'error' : 'ok';
+          const rawRoute = typeof req.route?.path === 'string' ? `${req.baseUrl || ''}${req.route.path}` : reqPath;
+          const routeTemplate = toRouteTemplate(rawRoute, 200);
+          const durationMs = Math.max(0, Math.round(performance.now() - startPerf));
+          const workspaceId = ctx?.workspaceId;
+          const actorUserId = ctx?.actorUserId;
+          const scope = resolveTraceScope(ctx?.scope, workspaceId, actorUserId);
+
+          observabilityService?.recordSpan({
+            spanId,
+            ...(incomingParentSpanId ? { parentSpanId: incomingParentSpanId } : {}),
+            traceId,
+            traceparent: tp,
+            workspaceId,
+            actorUserId,
+            scope,
+            kind: 'http',
+            name: `${req.method} ${routeTemplate}`,
+            status,
+            statusCode: res.statusCode,
+            startedAt,
+            endedAt: nowIso(),
+            durationMs,
+            attributes: { method: req.method, routeTemplate, status: res.statusCode },
+          });
+        });
+        next();
+      }
+    );
   });
 
   // RFC 9110 Content-Type 415 enforcement for JSON API mutations
@@ -327,8 +395,9 @@ export async function startServer() {
 
   const openApiSpec = buildCloudOpenApiSpec();
   const gcsPublisher = new GcsInstallerPublisher({ workspaceRoot });
+  const explicitAssetBase = process.env.CORE_INSTALLER_ASSET_BASE_URL?.trim() || '';
   const coreInstaller = new CoreInstallerService(workspaceRoot, {
-    publicAssetBaseUrl: gcsPublisher.getPublicBaseUrl(),
+    publicAssetBaseUrl: explicitAssetBase || (gcsPublisher.hasServiceAccount() ? gcsPublisher.getPublicBaseUrl() : ''),
   });
   if (gcsPublisher.hasServiceAccount()) {
     void gcsPublisher
@@ -336,9 +405,19 @@ export async function startServer() {
       .catch(() => {});
   }
 
+  const nexusDevice = new NexusDeviceManager(new NexusOidcClient());
+
   registerAuthRoutes(app, {
     auth: authUseCases,
+    nexusDevice,
     workspace: workspaceUseCases,
+    webSocketGateway,
+    publicBaseUrl: env.publicBaseUrl,
+    allowedOrigins: env.allowedOrigins,
+  });
+  registerWorkspaceRoutes(app, {
+    authenticateBearer: (token) => authUseCases.authenticateBearer(token),
+    workspaceRepo,
     webSocketGateway,
     publicBaseUrl: env.publicBaseUrl,
     allowedOrigins: env.allowedOrigins,
@@ -351,21 +430,29 @@ export async function startServer() {
   registerInstallerRoutes(app, {
     env,
     coreInstaller,
-    cloudMqttBrokerUrl: () => cloudMqttClient?.getStatus().brokerUrl ?? '',
+    cloudMqttBrokerUrl: () => env.cloudMqttUrl ?? '',
   });
-  registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
-  registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
-  registerTuyaCloudRoutes(app, { auth: authUseCases, coreRegistry, traceLogger });
+  registerCoreRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
+  registerTuyaIrRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
+  registerTuyaCloudRoutes(app, { auth: authUseCases, coreRegistry, traceLogger, workspaceRepo });
   registerHistoryRoutes(app, {
     authenticateBearer: (token) => authUseCases.authenticateBearer(token),
     historyRepo,
     workspaceRepo,
     traceLogger,
   });
+  registerObservabilityRoutes(app, {
+    authenticateBearer: (token) => authUseCases.authenticateBearer(token),
+    workspaceRepo,
+    observabilityRepo,
+    observabilityService,
+    coreRegistry,
+  });
 
   // Central HTTP 5xx Error Masker + W3C Trace Recorder
   app.use((err: unknown, req: TracedRequest, res: Response, _next: NextFunction) => {
     const tp = req.traceparent!;
+    const ctx = getTraceContext();
     if (err instanceof AppError && err.status < 500) {
       sendProblem(req, res, err.status, err.title, err.detail, err.slug, err.fieldErrors, {
         ...(err.errorCode ? { errorCode: err.errorCode } : {}),
@@ -375,12 +462,20 @@ export async function startServer() {
       return;
     }
     const status = err instanceof AppError && err.status >= 500 ? err.status : 500;
+    const rawRoute = typeof req.route?.path === 'string' ? `${req.baseUrl || ''}${req.route.path}` : req.path;
+    const routeTemplate = toRouteTemplate(rawRoute || req.originalUrl, 200);
+    const errScope = resolveTraceScope(ctx?.scope, ctx?.workspaceId, ctx?.actorUserId);
     traceLogger.record({
       status,
       traceparent: tp,
       source: 'http',
-      location: `${req.method} ${req.originalUrl}`,
+      location: `${req.method} ${routeTemplate || req.originalUrl}`,
       error: err,
+      userId: ctx?.actorUserId,
+      workspaceId: ctx?.workspaceId,
+      scope: errScope,
+      method: req.method,
+      routeTemplate,
     });
     sendProblem(req, res, status, 'Server Error', '', 'internal-error');
   });
@@ -391,7 +486,10 @@ export async function startServer() {
     const vite = await createViteServer({
       root: webRoot,
       configFile: path.resolve(webRoot, 'vite.config.ts'),
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer, path: '/__vite_hmr' },
+      } as Record<string, unknown>,
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -410,7 +508,7 @@ export async function startServer() {
   workspaceUseCases.startScheduler();
   historyRepo.startFlushTimer(60_000);
 
-  const shutdown = createShutdownHandler({
+  const rawShutdown = createShutdownHandler({
     httpServer,
     db,
     historyRepo,
@@ -422,6 +520,10 @@ export async function startServer() {
       shuttingDown = true;
     },
   });
+  const shutdown = async () => {
+    await observabilityService?.close().catch(() => {});
+    await rawShutdown();
+  };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 
@@ -434,10 +536,12 @@ export async function startServer() {
     webSocketGateway,
     workspaceUseCases,
     traceLogger,
+    observabilityService,
     shutdown,
   };
   } catch (err) {
     shuttingDown = true;
+    await observabilityService?.close().catch(() => {});
     historyRepo?.shutdown();
     workspaceUseCases?.stopScheduler();
     webSocketGateway?.close();

@@ -11,6 +11,8 @@ import type {
 import { TUYA_IR_PROFILE_WIFI_SYSTEM, isTuyaIrTerminalState, tuyaIrCleanupPending } from '@ruangkit/contracts';
 import { ApiProblemError } from '../../shared/infrastructure/authClient.ts';
 import { Skeleton } from '../../shared/ui/Skeleton.tsx';
+import { TuyaIrCodeList } from './TuyaIrCodeList.tsx';
+import { TuyaIrLibraryBackupSection } from './TuyaIrLibraryBackupSection.tsx';
 import {
   cancelTuyaIrOperationRequest,
   createTuyaIrCodeRequest,
@@ -91,6 +93,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [remotes, setRemotes] = useState<TuyaIrRemote[]>([]);
   const [selectedRemoteId, setSelectedRemoteId] = useState('');
   const [codes, setCodes] = useState<TuyaIrCode[]>([]);
+  const [codeQuery, setCodeQuery] = useState('');
   const [codesLoading, setCodesLoading] = useState(false);
   const [operation, setOperation] = useState<TuyaIrOperation | null>(null);
   const [lastCommand, setLastCommand] = useState<TuyaIrCommandResponse | null>(null);
@@ -597,6 +600,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         {error && <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">{error}</div>}
         {pollError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Operation status refresh failed: {pollError}. Retrying…</div>}
 
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
+        <div className="space-y-4 rounded-2xl border border-border bg-surface-subtle/50 p-3.5">
         <section aria-label="IR remotes" className="space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Remotes</h3>
           <div className="flex flex-wrap gap-2">
@@ -621,7 +626,21 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         </section>
 
         <section aria-label="IR codes" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Saved codes {selectedRemote ? `— ${selectedRemote.name}` : ''}</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+              Saved codes {selectedRemote ? `— ${selectedRemote.name}` : ''}
+            </h3>
+            {selectedRemote && codes.length > 0 && (
+              <input
+                type="search"
+                aria-label="Search saved IR codes"
+                value={codeQuery}
+                onChange={(e) => setCodeQuery(e.target.value)}
+                placeholder="Filter codes…"
+                className={inputClass}
+              />
+            )}
+          </div>
           {codesLoading && (
             <div role="status" aria-busy="true" aria-label="Loading saved IR codes" className="space-y-2">
               <span className="sr-only">Loading codes…</span>
@@ -634,22 +653,22 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
               ))}
             </div>
           )}
-          {selectedRemote && !codesLoading && codes.map((code) => (
-            <div key={code.id} className="rounded-xl border border-border p-2 flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold">{code.commandName}</span>
-              <span className="text-[10px] font-mono text-ink-muted">{code.encodingFormat}</span>
-              <button type="button" disabled={writesBlocked || playbackPending} onClick={() => void playCode(code.id)} className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs">Press {code.commandName}</button>
-              {renameCodeId === code.id ? (
-                <>
-                  <input aria-label="Rename code" value={renameCodeName} maxLength={64} onChange={(e) => setRenameCodeName(e.target.value)} className={inputClass} />
-                  <button type="button" disabled={writesBlocked || !renameCodeName.trim()} onClick={() => void renameCode(code.id)} className="px-2 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Save name</button>
-                </>
-              ) : (
-                <button type="button" disabled={writesBlocked} onClick={() => { setRenameCodeId(code.id); setRenameCodeName(code.commandName); }} className="px-2 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Rename code</button>
-              )}
-              <button type="button" disabled={writesBlocked} onClick={() => void removeCode(code.id, code.commandName)} className="px-2 py-1 rounded-full bg-error-bg text-error text-xs">Delete code</button>
-            </div>
-          ))}
+          <TuyaIrCodeList
+            selectedRemote={Boolean(selectedRemote)}
+            codesLoading={codesLoading}
+            codes={codes}
+            codeQuery={codeQuery}
+            writesBlocked={writesBlocked}
+            playbackPending={playbackPending}
+            renameCodeId={renameCodeId}
+            renameCodeName={renameCodeName}
+            inputClass={inputClass}
+            setRenameCodeId={setRenameCodeId}
+            setRenameCodeName={setRenameCodeName}
+            playCode={playCode}
+            renameCode={renameCode}
+            removeCode={removeCode}
+          />
           {selectedRemote && (
             <div className="flex flex-wrap gap-2">
               <input aria-label="Command name" value={newCodeName} maxLength={64} onChange={(e) => setNewCodeName(e.target.value)} placeholder="Command name" className={inputClass} />
@@ -680,75 +699,26 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
             </div>
           )}
         </section>
+        </div>
 
-        <section aria-label="IR library backup" className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Backup &amp; restore library</h3>
-          <div className="flex flex-wrap gap-2 items-center">
-            <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary()} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">
-              {exportingLibrary ? 'Exporting library…' : 'Export library'}
-            </button>
-            {selectedRemote && (
-              <button type="button" disabled={busy || exportingLibrary} onClick={() => void exportLibrary({ remotes: [selectedRemote.name] })} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">
-                Export {selectedRemote.name}
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2 items-center">
-            <label className="text-xs flex items-center gap-2">
-              <span>Import file</span>
-              <input
-                aria-label="Import IR library file"
-                type="file"
-                accept=".json,.ruangkit-ir.json,application/json"
-                disabled={busy || importingLibrary}
-                onChange={(event) => { void selectImportFile(event.target.files?.[0]); }}
-                className="text-xs"
-              />
-            </label>
-            <label className="text-xs flex items-center gap-2">
-              <span>Conflict policy</span>
-              <select
-                aria-label="Import conflict policy"
-                value={importMode}
-                onChange={(event) => setImportMode(event.target.value as TuyaIrImportMode)}
-                className={inputClass}
-              >
-                <option value="reject">Reject conflicts</option>
-                <option value="skip">Skip existing</option>
-                <option value="overwrite">Overwrite existing</option>
-              </select>
-            </label>
-            <button
-              type="button"
-              disabled={busy || importingLibrary || !importBase64 || (importMode === 'reject' && Boolean(importPreview?.conflictCount))}
-              onClick={() => void confirmImport()}
-              className="px-3 py-1 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold"
-            >
-              {importingLibrary ? 'Importing…' : 'Confirm import'}
-            </button>
-          </div>
-          {importFileName && <div className="text-[11px] text-ink-muted">Selected file: {importFileName}</div>}
-          {importPreview && (
-            <div aria-label="IR import preview" className="text-xs rounded-xl bg-surface-subtle p-2 space-y-1">
-              <div>
-                {importPreview.dryRun ? 'Preview' : 'Import summary'} ({importMode}): {importPreview.createdRemotes} new remotes,
-                {' '}{importPreview.createdCommands} new commands, {importPreview.updatedCommands} overwrite, {importPreview.skippedCommands} skip,
-                {' '}{importPreview.conflictCount} conflicts. No IR transmission or vendor request.
-              </div>
-              {importPreview.conflicts.length > 0 && (
-                <ul className="list-disc pl-4">
-                  {importPreview.conflicts.map((conflict, index) => (
-                    <li key={`${conflict.remote}-${conflict.command ?? 'remote'}-${index}`}>
-                      {conflict.kind}: {conflict.remote}{conflict.command ? ` / ${conflict.command}` : ''}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-          {importFileError && <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-2">{importFileError}</div>}
-          {importNotice && <div className="text-xs text-ink-muted">{importNotice}</div>}
-        </section>
+        <div className="space-y-4 rounded-2xl border border-border bg-surface-subtle/50 p-3.5">
+        <TuyaIrLibraryBackupSection
+          busy={busy}
+          exportingLibrary={exportingLibrary}
+          importingLibrary={importingLibrary}
+          selectedRemote={selectedRemote}
+          importMode={importMode}
+          setImportMode={setImportMode}
+          importBase64={importBase64}
+          importFileName={importFileName}
+          importPreview={importPreview}
+          importFileError={importFileError}
+          importNotice={importNotice}
+          inputClass={inputClass}
+          exportLibrary={exportLibrary}
+          selectImportFile={selectImportFile}
+          confirmImport={confirmImport}
+        />
 
         <section aria-label="IR learning" className="space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">Learn a command</h3>
@@ -767,6 +737,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
             </div>
           )}
         </section>
+        </div>
+        </div>
       </div>
     </div>
   );

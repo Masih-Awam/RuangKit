@@ -17,6 +17,10 @@ const WS_ACTION_DESCRIPTIONS: Record<
   WsClientAction,
   { summary: string; dataSchema: Record<string, unknown> }
 > = {
+  'workspace:select': {
+    summary: 'Switch active workspace (personal or invited)',
+    dataSchema: { type: 'object', required: ['workspaceId'], properties: { workspaceId: { type: 'string' } } },
+  },
   'home:select': {
     summary: 'Switch active Home workspace',
     dataSchema: { type: 'object', required: ['homeId'], properties: { homeId: { type: 'string' } } },

@@ -2,10 +2,110 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download, Gauge, Zap } from 'lucide-react';
 import { AppState, createTraceparent, type HistoryEnergyResponse } from '@ruangkit/contracts';
 import { calculateActiveWatts, calculateEnergySummary, serializeCsvRows } from '../../shared/utils/iotHelpers.ts';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
+
+const METER_PAGE_SIZES = [6, 12, 24] as const;
+const MAX_CHART_BARS = 24;
+
+interface EnergyDisplayPoint {
+  label: string;
+  timestamp: string;
+  sourceKey: string;
+  kwh: number | null;
+  watt: number | null;
+  minWatt: number | null;
+  maxWatt: number | null;
+  hasReset: boolean;
+  hasGap: boolean;
+  maxKwh: number;
+}
+
+/**
+ * Range-aware aggregation for chart bars when the returned series exceeds
+ * `maxBars`. Preserves kWh sums, average/min/max watt statistics, and
+ * reset/gap flags across merged contiguous buckets.
+ */
+export function aggregateEnergySeries(items: EnergyDisplayPoint[], maxBars: number): EnergyDisplayPoint[] {
+  if (items.length === 0) return items;
+
+  // Step 1: Merge concurrent meters sharing the same bucket timestamp by summing kWh and power.
+  const byTimestamp = new Map<string, EnergyDisplayPoint[]>();
+  for (const point of items) {
+    const group = byTimestamp.get(point.timestamp);
+    if (group) group.push(point);
+    else byTimestamp.set(point.timestamp, [point]);
+  }
+
+  const perTimestamp: EnergyDisplayPoint[] = [];
+  for (const group of byTimestamp.values()) {
+    if (group.length === 1) {
+      perTimestamp.push(group[0]);
+      continue;
+    }
+    const kwhVals = group.map((p) => p.kwh).filter((v): v is number => v !== null);
+    const wattVals = group.map((p) => p.watt).filter((v): v is number => v !== null);
+    const minVals = group.map((p) => p.minWatt).filter((v): v is number => v !== null);
+    const maxVals = group.map((p) => p.maxWatt).filter((v): v is number => v !== null);
+    const first = group[0];
+    const sameSource = group.every((p) => p.sourceKey === first.sourceKey);
+    perTimestamp.push({
+      label: first.label,
+      timestamp: first.timestamp,
+      sourceKey: sameSource ? first.sourceKey : 'all',
+      kwh: kwhVals.length > 0 ? Number(kwhVals.reduce((a, b) => a + b, 0).toFixed(4)) : null,
+      watt: wattVals.length > 0 ? Math.round(wattVals.reduce((a, b) => a + b, 0)) : null,
+      // Independent per-meter min/max peaks are not simultaneous across distinct meters.
+      minWatt: sameSource && minVals.length > 0 ? Math.min(...minVals) : null,
+      maxWatt: sameSource && maxVals.length > 0 ? Math.max(...maxVals) : null,
+      hasReset: group.some((p) => p.hasReset),
+      hasGap: group.some((p) => p.hasGap),
+      maxKwh: 0.1,
+    });
+  }
+
+  if (perTimestamp.length <= maxBars) {
+    const peakKwh = Math.max(0.1, ...perTimestamp.map((p) => p.kwh ?? 0));
+    return perTimestamp.map((p) => ({ ...p, maxKwh: peakKwh }));
+  }
+
+  // Step 2: Reduce > maxBars chronological buckets by summing kWh and averaging power.
+  const chunkSize = Math.ceil(perTimestamp.length / maxBars);
+  const aggregated: EnergyDisplayPoint[] = [];
+
+  for (let i = 0; i < perTimestamp.length; i += chunkSize) {
+    const chunk = perTimestamp.slice(i, i + chunkSize);
+    const kwhVals = chunk.map((p) => p.kwh).filter((v): v is number => v !== null);
+    const wattVals = chunk.map((p) => p.watt).filter((v): v is number => v !== null);
+    const minVals = chunk.map((p) => p.minWatt).filter((v): v is number => v !== null);
+    const maxVals = chunk.map((p) => p.maxWatt).filter((v): v is number => v !== null);
+
+    const kwhSum = kwhVals.length > 0 ? Number(kwhVals.reduce((a, b) => a + b, 0).toFixed(4)) : null;
+    const wattAvg = wattVals.length > 0 ? Math.round(wattVals.reduce((a, b) => a + b, 0) / wattVals.length) : null;
+    const first = chunk[0];
+    const last = chunk[chunk.length - 1];
+
+    aggregated.push({
+      label: chunk.length > 1 ? `${first.label}–${last.label}` : first.label,
+      timestamp: first.timestamp,
+      sourceKey: first.sourceKey,
+      kwh: kwhSum,
+      watt: wattAvg,
+      minWatt: minVals.length > 0 ? Math.min(...minVals) : null,
+      maxWatt: maxVals.length > 0 ? Math.max(...maxVals) : null,
+      hasReset: chunk.some((p) => p.hasReset),
+      hasGap: chunk.some((p) => p.hasGap),
+      maxKwh: 0.1,
+    });
+  }
+
+  const peakKwh = Math.max(0.1, ...aggregated.map((p) => p.kwh ?? 0));
+  return aggregated.map((p) => ({ ...p, maxKwh: peakKwh }));
+}
 
 interface EnergyViewProps {
   state: AppState;
   token?: string;
+  workspaceId?: string;
 }
 
 type EnergyPreset = 'today' | '7d' | '30d';
@@ -22,7 +122,7 @@ function presetRange(preset: EnergyPreset): { from: string; to: string; bucket: 
   return { from: new Date(now.getTime() - days * 86_400_000).toISOString(), to, bucket: 'day' };
 }
 
-export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
+export const EnergyView: React.FC<EnergyViewProps> = ({ state, token, workspaceId }) => {
   const revokeTimersRef = useRef(new Map<number, string>());
   const [preset, setPreset] = useState<EnergyPreset>('7d');
   const [selectedMeter, setSelectedMeter] = useState('all');
@@ -31,14 +131,28 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const seqRef = useRef(0);
+  const scopeRef = useRef(`${token ?? ''}::${workspaceId ?? ''}`);
 
   const series = state.energySeries;
   const summary = calculateEnergySummary(series);
   const activeWatts = calculateActiveWatts(state.devices);
 
   const totalBreakdown = state.energyBreakdown.reduce((s, b) => s + b.kwhTotal, 0);
+  const meterPagination = usePagination({
+    totalItems: state.energyBreakdown.length,
+    initialPageSize: 6,
+    pageSizeOptions: METER_PAGE_SIZES,
+  });
+  const visibleMeters = meterPagination.slicePage(state.energyBreakdown);
 
   useEffect(() => {
+    const nextScope = `${token ?? ''}::${workspaceId ?? ''}`;
+    if (scopeRef.current !== nextScope) {
+      scopeRef.current = nextScope;
+      setHistory(null);
+      setError(null);
+      setSelectedMeter('all');
+    }
     if (!token) {
       setHistory(null);
       setLoading(false);
@@ -50,9 +164,11 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
     const params = new URLSearchParams({ from, to, bucket, deviceId: selectedMeter });
     setLoading(true);
     setError(null);
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, traceparent: createTraceparent() };
+    if (workspaceId) headers['x-workspace-id'] = workspaceId;
     fetch(`/api/v1/history/energy?${params.toString()}`, {
       signal: controller.signal,
-      headers: { Authorization: `Bearer ${token}`, traceparent: createTraceparent() },
+      headers,
     })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -71,7 +187,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [preset, selectedMeter, token, retryNonce]);
+  }, [preset, selectedMeter, token, workspaceId, retryNonce]);
 
   useEffect(() => () => {
     revokeTimersRef.current.forEach((url, timer) => {
@@ -90,6 +206,8 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
         return { label: localLabel, timestamp: p.timestamp, sourceKey: p.sourceKey, kwh: p.kwhDelta, watt: p.avgWatt, minWatt: p.minWatt, maxWatt: p.maxWatt, hasReset: p.hasReset, hasGap: p.hasGap, maxKwh };
       })
     : (token || error ? [] : series.map((p) => ({ label: p.label, timestamp: p.label, sourceKey: 'live', kwh: p.kwh as number | null, watt: p.watt as number | null, minWatt: null as number | null, maxWatt: null as number | null, hasReset: false, hasGap: false, maxKwh: p.maxKwh })));
+
+  const chartSeries = aggregateEnergySeries(displaySeries, MAX_CHART_BARS);
 
   const handleExport = () => {
     const csv = serializeCsvRows([
@@ -170,9 +288,11 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
             <Zap className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-xs text-ink-muted">Power</div>
+            <div className="text-xs text-ink-muted">{history ? 'Avg Power' : 'Power'}</div>
             <div className="text-lg font-bold text-ink tabular-nums">
-              {summary.latestWatt} W
+              {history
+                ? (history.summary.avgWatt !== null ? `${Math.round(history.summary.avgWatt)} W` : '—')
+                : `${summary.latestWatt} W`}
             </div>
           </div>
         </div>
@@ -223,13 +343,13 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
               </button>
             </div>
           )}
-          {displaySeries.length === 0 ? (
+          {chartSeries.length === 0 ? (
             <div className="h-44 flex items-center justify-center text-xs text-ink-muted">
               {token ? 'No persisted energy history for this range.' : 'Waiting for meter packets...'}
             </div>
           ) : (
             <div className="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-44 pt-4">
-              {displaySeries.map((pt, idx) => {
+              {chartSeries.map((pt, idx) => {
                 const kwhVal = pt.kwh ?? 0;
                 const wattVal = pt.watt ?? 0;
                 const metricPct = pt.kwh !== null
@@ -263,7 +383,7 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
             <div className="text-xs text-ink-muted">No meter telemetry yet.</div>
           ) : (
             <div className="space-y-3">
-              {state.energyBreakdown.map((item) => {
+              {visibleMeters.map((item) => {
                 const pct = totalBreakdown > 0 ? Math.round((item.kwhTotal / totalBreakdown) * 100) : 0;
                 return (
                   <div key={item.id} className="rounded-2xl bg-surface-subtle p-3.5 space-y-1.5">
@@ -284,6 +404,15 @@ export const EnergyView: React.FC<EnergyViewProps> = ({ state, token }) => {
                   </div>
                 );
               })}
+              <Pagination
+                page={meterPagination.page}
+                pageCount={meterPagination.pageCount}
+                pageSize={meterPagination.pageSize}
+                totalItems={state.energyBreakdown.length}
+                pageSizeOptions={METER_PAGE_SIZES}
+                onPageChange={meterPagination.setPage}
+                onPageSizeChange={meterPagination.setPageSize}
+              />
             </div>
           )}
         </section>

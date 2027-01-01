@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Pencil, Play, Plus, Sparkles, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Pencil, Play, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
 import type { AppState, AutomationRule, Scene } from '@ruangkit/contracts';
 import type { WsCommandResult } from '../../shared/session/commandResult.ts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
@@ -43,22 +43,51 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
   commandResult,
 }) => {
   const [tab, setTab] = useState<'rules' | 'scenes'>('rules');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [ruleFilter, setRuleFilter] = useState<'all' | 'enabled' | 'disabled' | 'issues'>('all');
   const [createChoice, setCreateChoice] = useState(false);
   const [ruleModal, setRuleModal] = useState<{ open: boolean; rule?: AutomationRule | null }>({ open: false });
   const [sceneModal, setSceneModal] = useState<{ open: boolean; scene?: Scene | null }>({ open: false });
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredScenes = useMemo(
+    () =>
+      state.scenes.filter((scene) => {
+        if (!normalizedQuery) return true;
+        return (
+          scene.name.toLowerCase().includes(normalizedQuery) ||
+          describeSceneSummary(state, scene).toLowerCase().includes(normalizedQuery)
+        );
+      }),
+    [normalizedQuery, state]
+  );
+  const filteredRules = useMemo(
+    () =>
+      state.automations.filter((rule) => {
+        if (ruleFilter === 'enabled' && !rule.enabled) return false;
+        if (ruleFilter === 'disabled' && rule.enabled) return false;
+        if (ruleFilter === 'issues' && !describeRuleIssue(state, rule)) return false;
+        if (!normalizedQuery) return true;
+        return (
+          rule.name.toLowerCase().includes(normalizedQuery) ||
+          describeRuleSummary(state, rule).toLowerCase().includes(normalizedQuery)
+        );
+      }),
+    [normalizedQuery, ruleFilter, state]
+  );
+
   const scenePagination = usePagination({
-    totalItems: state.scenes.length,
+    totalItems: filteredScenes.length,
     initialPageSize: 8,
     pageSizeOptions: SCENE_PAGE_SIZES,
   });
   const rulePagination = usePagination({
-    totalItems: state.automations.length,
+    totalItems: filteredRules.length,
     initialPageSize: 6,
     pageSizeOptions: RULE_PAGE_SIZES,
   });
-  const visibleScenes = scenePagination.slicePage(state.scenes);
-  const visibleRules = rulePagination.slicePage(state.automations);
+  const visibleScenes = scenePagination.slicePage(filteredScenes);
+  const visibleRules = rulePagination.slicePage(filteredRules);
 
   const saveRule = (rule: Omit<AutomationRule, 'id'>, ruleId?: string) =>
     ruleId && onUpdateAutomation ? onUpdateAutomation(ruleId, rule) : onAddAutomation(rule);
@@ -105,6 +134,40 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
+          <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              scenePagination.resetPage();
+              rulePagination.resetPage();
+            }}
+            placeholder={tab === 'rules' ? 'Search rules...' : 'Search scenes...'}
+            aria-label="Search automations"
+            className="w-full pl-10 pr-4 py-2 rounded-full bg-surface text-xs text-ink placeholder:text-ink-subtle rk-pill-shadow"
+          />
+        </div>
+        {tab === 'rules' && (
+          <select
+            aria-label="Filter rules"
+            value={ruleFilter}
+            onChange={(e) => {
+              setRuleFilter(e.target.value as typeof ruleFilter);
+              rulePagination.resetPage();
+            }}
+            className="px-3 py-2 rounded-full bg-surface border border-border text-xs text-ink rk-pill-shadow"
+          >
+            <option value="all">All rules</option>
+            <option value="enabled">Enabled</option>
+            <option value="disabled">Disabled</option>
+            <option value="issues">Has issue</option>
+          </select>
+        )}
+      </div>
+
       {createChoice && (
         <div className="flex flex-wrap gap-2" data-create-choice>
           <button
@@ -126,8 +189,10 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
 
       {tab === 'scenes' ? (
         <section aria-label="Scenes" className="space-y-2.5">
-          {state.scenes.length === 0 ? (
-            <div className="rk-card p-6 text-center text-xs text-ink-muted">No scenes created yet.</div>
+          {filteredScenes.length === 0 ? (
+            <div className="rk-card p-6 text-center text-xs text-ink-muted">
+              {state.scenes.length === 0 ? 'No scenes created yet.' : 'No scenes matched your search.'}
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {visibleScenes.map((scene) => (
@@ -169,7 +234,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             page={scenePagination.page}
             pageCount={scenePagination.pageCount}
             pageSize={scenePagination.pageSize}
-            totalItems={state.scenes.length}
+            totalItems={filteredScenes.length}
             pageSizeOptions={SCENE_PAGE_SIZES}
             onPageChange={scenePagination.setPage}
             onPageSizeChange={scenePagination.setPageSize}
@@ -178,8 +243,10 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
         </section>
       ) : (
         <section aria-label="Rules" className="space-y-2.5">
-          {state.automations.length === 0 ? (
-            <div className="rk-card p-8 text-center text-xs text-ink-muted">No automation rules yet.</div>
+          {filteredRules.length === 0 ? (
+            <div className="rk-card p-8 text-center text-xs text-ink-muted">
+              {state.automations.length === 0 ? 'No automation rules yet.' : 'No rules matched your filters.'}
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {visibleRules.map((rule) => (
@@ -233,7 +300,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
             page={rulePagination.page}
             pageCount={rulePagination.pageCount}
             pageSize={rulePagination.pageSize}
-            totalItems={state.automations.length}
+            totalItems={filteredRules.length}
             pageSizeOptions={RULE_PAGE_SIZES}
             onPageChange={rulePagination.setPage}
             onPageSizeChange={rulePagination.setPageSize}

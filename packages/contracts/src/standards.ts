@@ -55,6 +55,18 @@ export function extractTraceId(traceparent?: string): string {
   return parts.length >= 2 ? parts[1].slice(0, 8) : traceparent.slice(0, 8);
 }
 
+export function extractFullTraceId(traceparent?: string): string {
+  if (!traceparent) return '';
+  const parts = traceparent.split('-');
+  return parts.length >= 2 && /^[0-9a-f]{32}$/i.test(parts[1]) ? parts[1].toLowerCase() : '';
+}
+
+export function extractSpanId(traceparent?: string): string {
+  if (!traceparent) return '';
+  const parts = traceparent.split('-');
+  return parts.length >= 3 && /^[0-9a-f]{16}$/i.test(parts[2]) ? parts[2].toLowerCase() : '';
+}
+
 /** RFC 9457 Problem Details */
 export interface ProblemDetail {
   type: string;
@@ -94,6 +106,7 @@ export function createProblem(
 
 /** RFC 6455 WebSocket Wire Envelopes */
 export const WS_CLIENT_ACTIONS = [
+  'workspace:select',
   'home:select',
   'core:select',
   'core:add',
