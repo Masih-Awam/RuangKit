@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: timescale/timescaledb:2.18.2-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ruangkit}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-ruangkit}
+    volumes:
+      - ruangkit_pg_data:/var/lib/postgresql/data
+    networks:
+      - ruangkit_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-ruangkit} -d ${POSTGRES_DB:-ruangkit}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  ruangkit_pg_data:
+
+networks:
+  ruangkit_internal:
+    driver: bridge
