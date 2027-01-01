@@ -151,9 +151,16 @@ export class WorkspaceRuntimeUseCases {
     this.automationCooldowns.delete(`${userId}:${ruleId}`);
   }
 
+  private readonly pendingTuyaTimers = new Set<ReturnType<typeof setTimeout>>();
+
   shutdownAutomationRuntime(): void {
     this.scheduler.stop();
     this.automationCooldowns.clear();
+    for (const timer of this.pendingTuyaTimers) {
+      clearTimeout(timer);
+    }
+    this.pendingTuyaTimers.clear();
+    this.tuyaReconcileKeys.clear();
   }
 
   allowAutomationRun(userId: string, ruleId: string): boolean {
@@ -729,23 +736,26 @@ export class WorkspaceRuntimeUseCases {
       this.tuyaReconcileKeys.add(key);
       const schedule = (index: number) => {
         const timer = setTimeout(async () => {
-          const current = await this.workspaceRepo.get(userId);
-          const stillPending = Boolean(current && listPendingTuyaCommands(current, pending.coreId)
-            .some((entry) => entry.commandId === pending.commandId));
-          if (!stillPending) {
-            this.tuyaReconcileKeys.delete(key);
-            return;
+          this.pendingTuyaTimers.delete(timer);
+          try {
+            const current = await this.workspaceRepo.get(userId);
+            const stillPending = Boolean(current && listPendingTuyaCommands(current, pending.coreId)
+              .some((entry) => entry.commandId === pending.commandId));
+            if (!stillPending) {
+              this.tuyaReconcileKeys.delete(key);
+              return;
+            }
+            await this.reconcilePendingTuyaCommands(userId, pending.coreId);
+          } catch {
+            // Bounded best-effort reconciliation; never emit unhandled rejection.
           }
-          void this.reconcilePendingTuyaCommands(userId, pending.coreId)
-            .catch(() => undefined)
-            .finally(() => {
-              if (index + 1 < delays.length) {
-                schedule(index + 1);
-              } else {
-                this.tuyaReconcileKeys.delete(key);
-              }
-            });
+          if (index + 1 < delays.length) {
+            schedule(index + 1);
+          } else {
+            this.tuyaReconcileKeys.delete(key);
+          }
         }, delays[index]);
+        this.pendingTuyaTimers.add(timer);
         timer.unref?.();
       };
       schedule(0);
