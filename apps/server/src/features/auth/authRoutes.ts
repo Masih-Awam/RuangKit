@@ -77,7 +77,7 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
       expiresIn: result.expiresIn,
       jwksUri: result.jwksUri,
       user: result.user,
-      state: workspaceUseCases.getOrCreateWorkspace(result.user.id),
+      state: await workspaceUseCases.getOrCreateWorkspace(result.user.id),
     });
   });
 
@@ -112,7 +112,7 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
       expiresIn: result.expiresIn,
       jwksUri: result.jwksUri,
       user: result.user,
-      state: workspaceUseCases.getOrCreateWorkspace(result.user.id),
+      state: await workspaceUseCases.getOrCreateWorkspace(result.user.id),
     });
   });
 
@@ -146,7 +146,7 @@ export function registerAuthRoutes(app: Express, deps: AuthRouteDeps): void {
     });
     res.setHeader('Cache-Control', 'no-store');
     res.json({ token: result.token, tokenType: result.tokenType, expiresIn: result.expiresIn,
-      jwksUri: result.jwksUri, user: result.user, state: workspaceUseCases.getOrCreateWorkspace(result.user.id) });
+      jwksUri: result.jwksUri, user: result.user, state: await workspaceUseCases.getOrCreateWorkspace(result.user.id) });
   });
 
   app.get('/api/auth/me', async (req: TracedRequest, res: Response) => {
