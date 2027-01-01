@@ -9,6 +9,15 @@ const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
 const REFRESH_TTL_MS = REFRESH_TTL_SECONDS * 1000;
 const DUMMY_PASSWORD_SALT = 'ruangkit-auth-dummy-salt-v1';
 const DUMMY_PASSWORD_HASH = `${DUMMY_PASSWORD_SALT}:${'00'.repeat(64)}`;
+const MAX_CONCURRENT_SCRYPT = 2;
+const MAX_PENDING_SCRYPT = 16;
+
+class ScryptOverloadError extends Error {
+  constructor() {
+    super('Authentication hashing capacity exceeded.');
+    this.name = 'ScryptOverloadError';
+  }
+}
 
 export type AuthOutcome =
   | {
@@ -38,6 +47,8 @@ export class AuthUseCases {
   private readonly sessionRepo: ISessionRepository;
   private readonly jwks: JwksService;
   private readonly allowPublicRegistration: boolean;
+  private activeScrypt = 0;
+  private readonly scryptWaiters: Array<() => void> = [];
 
   constructor(
     userRepo: IUserRepository,
@@ -122,11 +133,27 @@ export class AuthUseCases {
       };
     }
 
+    let passwordHash: string;
+    try {
+      passwordHash = await this.hashPassword(password);
+    } catch (err) {
+      if (err instanceof ScryptOverloadError) {
+        return {
+          ok: false,
+          status: 503,
+          title: 'Service Unavailable',
+          error: 'Authentication service is busy; retry shortly.',
+          slug: 'auth-overloaded',
+        };
+      }
+      throw err;
+    }
+
     const record: StoredUserRecord = {
       id: `usr-${crypto.randomBytes(6).toString('hex')}`,
       name: cleanName,
       email: cleanEmail,
-      passwordHash: await this.hashPassword(password),
+      passwordHash,
       role: 'Member',
     };
 
@@ -183,9 +210,23 @@ export class AuthUseCases {
     }
 
     const stored = await this.userRepo.findByEmail(cleanEmail);
-    const passwordMatches = stored
-      ? await this.verifyPassword(password, stored.passwordHash)
-      : await this.verifyPassword(password, DUMMY_PASSWORD_HASH);
+    let passwordMatches: boolean;
+    try {
+      passwordMatches = stored
+        ? await this.verifyPassword(password, stored.passwordHash)
+        : await this.verifyPassword(password, DUMMY_PASSWORD_HASH);
+    } catch (err) {
+      if (err instanceof ScryptOverloadError) {
+        return {
+          ok: false,
+          status: 503,
+          title: 'Service Unavailable',
+          error: 'Authentication service is busy; retry shortly.',
+          slug: 'auth-overloaded',
+        };
+      }
+      throw err;
+    }
     if (!stored || !passwordMatches) {
       return {
         ok: false,
@@ -312,12 +353,27 @@ export class AuthUseCases {
   }
 
   private async derivePassword(password: string, salt: string): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-      crypto.scrypt(password, salt, 64, { N: 1 << 17, maxmem: 256 * 1024 * 1024 }, (error, key) => {
-        if (error) reject(error);
-        else resolve(key);
+    if (this.activeScrypt >= MAX_CONCURRENT_SCRYPT) {
+      if (this.scryptWaiters.length >= MAX_PENDING_SCRYPT) {
+        throw new ScryptOverloadError();
+      }
+      await new Promise<void>((resolve) => {
+        this.scryptWaiters.push(resolve);
       });
-    });
+    }
+    this.activeScrypt += 1;
+    try {
+      return await new Promise<Buffer>((resolve, reject) => {
+        crypto.scrypt(password, salt, 64, { N: 1 << 17, maxmem: 256 * 1024 * 1024 }, (error, key) => {
+          if (error) reject(error);
+          else resolve(key);
+        });
+      });
+    } finally {
+      this.activeScrypt -= 1;
+      const next = this.scryptWaiters.shift();
+      if (next) next();
+    }
   }
 
   private async hashPassword(password: string): Promise<string> {

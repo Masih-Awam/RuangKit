@@ -187,15 +187,27 @@ export class WebSocketGateway implements IRealtimeHub {
     ws.on('error', () => {});
 
     let messageChain = Promise.resolve();
+    let pendingFrames = 0;
     ws.on('message', (raw) => {
+      if (session.closed || ws.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      session.messageTimes = session.messageTimes.filter((time) => now - time < 10_000);
+      session.messageTimes.push(now);
+      if (session.messageTimes.length > 60) {
+        session.closed = true;
+        ws.close(1008, 'Message rate exceeded');
+        return;
+      }
+      if (pendingFrames >= 32) {
+        session.closed = true;
+        ws.close(1008, 'Too many pending frames');
+        return;
+      }
+      pendingFrames += 1;
       messageChain = messageChain
         .then(async () => {
       if (session.closed || ws.readyState !== WebSocket.OPEN) return;
       try {
-      const now = Date.now();
-      session.messageTimes = session.messageTimes.filter((time) => now - time < 10_000);
-      session.messageTimes.push(now);
-      if (session.messageTimes.length > 60) { ws.close(1008, 'Message rate exceeded'); return; }
       let frame: WsClientFrame;
       let parsed: unknown;
       try {
@@ -362,9 +374,13 @@ export class WebSocketGateway implements IRealtimeHub {
           clientId,
           createProblem(400, 'Invalid Frame', 'WebSocket frame could not be processed.', 'invalid-frame')
         );
+      } finally {
+        pendingFrames = Math.max(0, pendingFrames - 1);
       }
         })
-        .catch(() => {});
+        .catch(() => {
+          pendingFrames = Math.max(0, pendingFrames - 1);
+        });
     });
 
     ws.on('close', () => {
