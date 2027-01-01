@@ -12,7 +12,7 @@ export async function syncWorkspaceCloudMqtt(
   if (!bridge) return;
   const existingBroker = bridge.getPersistedConfig();
   if (existingBroker?.ownerId !== userId) throw new AppError(403, 'Forbidden', 'Cloud MQTT configuration belongs to another account.', 'forbidden');
-  const ownKeys = (registry.listNodesForOwner?.(userId) ?? registry.listNodes())
+  const ownKeys = ((await registry.listNodesForOwner?.(userId)) ?? registry.listNodes())
     .map((node) => node.coreKey).filter((key): key is string => Boolean(key));
   if (requestedKey && !ownKeys.includes(requestedKey)) throw new AppError(404, 'Not Found', 'Core node not found.', 'core-not-found');
   for (const key of requestedKey ? [requestedKey] : ownKeys) {
