@@ -7,8 +7,8 @@
 
 | Artifact | Source / Workflow | Registry / Asset Placeholder (Unpublished) | Notes |
 | --- | --- | --- | --- |
-| Cloud Backend + Compiled Web UI | `Dockerfile` via `.github/workflows/release-server.yml` (`workflow_dispatch`) | `ghcr.io/farismnrr/ruangkit-server:<version_tag>` (`@sha256:<digest>`) | Non-root `node` (`node:26-alpine`), compiled `apps/web/dist` + `apps/server/dist` + `packages/contracts/dist`, `npm prune --omit=dev`, includes `scripts/pg-backup.mjs` & `scripts/migrate-sqlite-to-pg.mjs`. |
-| RuangKitCore Container | `ruangkit-core/Dockerfile` via `.github/workflows/release-server.yml` | `ghcr.io/farismnrr/ruangkit-core:<version_tag>` (`@sha256:<digest>`) | Static musl Rust binary, non-root `65532:65532`, `/app/ruangkit-core healthcheck`. |
+| Cloud Backend + Compiled Web UI | `Dockerfile` via `.github/workflows/release-server.yml` (`workflow_dispatch`) | `ghcr.io/farismnrr/ruangkit-server:<version_tag>` (`@sha256:<digest>`) | Non-root `node` (`node:26-alpine`), `apk upgrade`, `postgresql17-client`, compiled `apps/web/dist` + `apps/server/dist` + `packages/contracts/dist`, `npm prune --omit=dev`, includes `scripts/pg-backup.mjs` & `scripts/migrate-sqlite-to-pg.mjs`. |
+| RuangKitCore + Sidecars (`core` profile) | `ruangkit-core/Dockerfile` (`runtime`, `mosquitto`, `zigbee2mqtt`) via `.github/workflows/release-server.yml` | `ghcr.io/farismnrr/ruangkit-{core,mosquitto,zigbee2mqtt}:<version_tag>` | Static musl Rust binary (`65532:65532`, `/app/ruangkit-core healthcheck`) + patched Mosquitto 2.1.4 + Zigbee2MQTT 2.14.4 (`ws@8.23.4`). |
 | RuangKitCore Native Binaries | `.github/workflows/release-core.yml` (`workflow_dispatch`) | GitHub Release `<version_tag>` + `.sha256` + Ed25519 signature | Signed with `CORE_SIGNING_KEY` secret. |
 | PostgreSQL + TimescaleDB | Upstream pinned image | `timescale/timescaledb:2.18.2-pg17` | Private bridge network only (`docker-compose.prod.yml`). |
 | Artifact Compose | `docker-compose.prod.yml` | Included in release / ops bundle | Image-only (`no build:`), `read_only: true`, `no-new-privileges:true`. |
@@ -45,20 +45,24 @@
 1. **Publish Candidate (Owner Approval Required):**
    - Dispatch `.github/workflows/release-server.yml` (`ref: dev`, `version_tag: vX.Y.Z-rc.1`, `publish_ghcr: true`) and `.github/workflows/release-core.yml` if native Core binaries are needed. Record the output image digests.
 2. **Pull & Configure (No Source Checkout):**
-   - Pull `docker-compose.prod.yml` and set `.env` with:
-     - `RUANGKIT_SERVER_IMAGE=ghcr.io/farismnrr/ruangkit-server@sha256:<digest>`
-     - `POSTGRES_PASSWORD=<strong-password>`
+   - Extract the release ops bundle (`ruangkit-ops-<version_tag>.tar.gz` after verifying `sha256sum -c ruangkit-ops-<version_tag>.tar.gz.sha256`) and create `.env` with:
+     - `RUANGKIT_SERVER_IMAGE=ghcr.io/farismnrr/ruangkit-server@sha256:<digest>` (and `RUANGKIT_CORE_IMAGE`, `RUANGKIT_MOSQUITTO_IMAGE`, `RUANGKIT_ZIGBEE2MQTT_IMAGE` if using `--profile core`)
+     - `POSTGRES_PASSWORD=<openssl rand -hex 24>` (URL-safe hex/alphanumeric; avoid `@`, `:`, `/`, `?`, `#`)
      - `RUANGKIT_SECRET_KEY=<openssl rand -base64 32>` (back up separately!)
-     - `PUBLIC_BASE_URL=https://ruangkit.local.test` (production enforces HTTPS `PUBLIC_BASE_URL`; for local E2E, terminate TLS via a local reverse proxy such as Caddy/Nginx forwarding to `127.0.0.1:3000` with `TRUSTED_PROXY=loopback` so `Secure; HttpOnly; SameSite=Lax` refresh cookies work without weakening production checks)
-     - `PG_SSL_MODE=disable` (only when using the private `ruangkit_internal` compose network; for external PG set `PG_SSL_MODE=verify-full` + `PG_SSL_CA_PATH`, and never put `ssl*` parameters in `DATABASE_URL`).
+     - `PUBLIC_BASE_URL=https://ruangkit.local.test` (production enforces HTTPS `PUBLIC_BASE_URL`; for local E2E, terminate TLS via a reverse proxy forwarding to `server:3000` or `127.0.0.1:3000` with `TRUSTED_PROXY=172.16.0.0/12,127.0.0.1` so `Secure; HttpOnly; SameSite=Lax` refresh cookies work without weakening production checks)
+     - `PG_SSL_MODE=disable` (only on the private `ruangkit_internal` compose network; for external PG set `PG_SSL_MODE=verify-full` + `PG_SSL_CA_PATH`, and never put `ssl*` parameters in `DATABASE_URL`).
 3. **Start & Verify:**
-   - `docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d`
+   - `docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d` (add `--profile core` for Core + Mosquitto + Zigbee2MQTT)
    - Verify `curl -fsS http://127.0.0.1:3000/api/ready` returns `{"status":"ready",...}`.
-4. **Backup & Staged Restore (Inside Image CLI):**
-   - Backup: `docker compose -f docker-compose.prod.yml exec -T server node scripts/pg-backup.mjs backup --database-url "$DATABASE_URL" --out-dir /tmp/backups`
-   - Staged Restore: `docker compose -f docker-compose.prod.yml exec -T server node scripts/pg-backup.mjs restore --dump /tmp/backups/<file>.dump --staged-url "$STAGED_DATABASE_URL" --live-url "$DATABASE_URL"`
+4. **Backup & Staged Restore (Persistent `./backups:/backups` Mount):**
+   - Backup (while running or stopped):
+     `docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint node server scripts/pg-backup.mjs backup --database-url "$DATABASE_URL" --out-dir /backups`
+   - Staged Restore (stop `server` before mutating live DB):
+     `docker compose -f docker-compose.prod.yml stop server`
+     `docker compose -f docker-compose.prod.yml run --rm -T --no-deps --entrypoint node server scripts/pg-backup.mjs restore --dump /backups/<file>.dump --staged-url "$STAGED_DATABASE_URL" --live-url "$DATABASE_URL"`
+     `docker compose -f docker-compose.prod.yml up -d server`
 5. **Rollback:**
-   - Stop `server`, restore the pre-upgrade `.dump` into a clean DB via `pg-backup.mjs restore`, pin `RUANGKIT_SERVER_IMAGE` back to the prior `@sha256:<digest>`, and run `docker compose -f docker-compose.prod.yml up -d`.
+   - Run `docker compose -f docker-compose.prod.yml stop server`, restore the pre-upgrade `.dump` into a clean DB using the `run --rm ... pg-backup.mjs restore` command above, pin `RUANGKIT_SERVER_IMAGE` back to the prior `@sha256:<digest>`, and run `docker compose -f docker-compose.prod.yml up -d server`.
 
 ## 5. Incident Troubleshooting
 

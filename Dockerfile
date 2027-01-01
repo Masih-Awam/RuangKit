@@ -24,6 +24,14 @@ RUN npm run build:contracts \
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
+# Install PostgreSQL 17 client tools (pg_dump / pg_restore) for artifact-only backup/restore,
+# upgrade Alpine base packages, and remove unused npm/corepack from the runtime image.
+RUN apk upgrade --no-cache \
+  && apk add --no-cache postgresql17-client \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+  && mkdir -p /backups \
+  && chown node:node /backups
+
 ENV NODE_ENV=production
 ENV PORT=3000
 
@@ -40,6 +48,6 @@ USER node
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/api/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 ENTRYPOINT ["node", "apps/server/dist/server.js"]
