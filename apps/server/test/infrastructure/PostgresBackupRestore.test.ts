@@ -121,7 +121,7 @@ describe.skipIf(!TEST_DATABASE_URL || !TEST_PG_CONTAINER)('PostgreSQL native pg_
     expect(parsed.ok).toBe(true);
     expect(parsed.usersCount).toBe(1);
     expect(parsed.workspacesCount).toBe(1);
-    expect(parsed.schemaVersion).toBe(4);
+    expect(parsed.schemaVersion).toBe(5);
 
     const stagedDb = new PostgresDatabase(resolvePostgresConfig({ DATABASE_URL: buildDbUrl(stagedDbName) }));
     try {
