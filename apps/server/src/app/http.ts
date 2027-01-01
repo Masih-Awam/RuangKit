@@ -40,8 +40,8 @@ export function isSameOriginRequest(
   }
   try {
     const candidateOrigin = new URL(candidate).origin;
-    if (publicBaseUrl) {
-      return candidateOrigin === new URL(publicBaseUrl).origin;
+    if (publicBaseUrl && candidateOrigin === new URL(publicBaseUrl).origin) {
+      return true;
     }
     if (allowedOrigins.includes(candidateOrigin)) {
       return true;
