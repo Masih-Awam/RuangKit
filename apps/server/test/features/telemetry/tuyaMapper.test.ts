@@ -630,4 +630,24 @@ describe('Tuya Local/Cloud canonical identity mapping', () => {
     expect(updated.category).toBe('switches');
     expect(updated.capabilities).toEqual([]);
   });
+
+  it('CP08: preserves previous tuyaCategory when an incoming snapshot omits category', () => {
+    const base = makeBaseState();
+    const withCategory = upsertTuyaCloudDevices(
+      base,
+      [{ id: 'a36d8e212f67a0ea2dbgnl', name: 'IR AC Rumah', category: 'wnykq', online: true, status: [] }],
+      () => false,
+      undefined,
+      'core-a'
+    );
+    const omittedCategory = upsertTuyaCloudDevices(
+      withCategory,
+      [{ id: 'a36d8e212f67a0ea2dbgnl', name: 'IR AC Rumah', online: true, status: [] } as never],
+      () => false,
+      undefined,
+      'core-a'
+    );
+    const updated = omittedCategory.devices.find((d) => d.tuyaDeviceId === 'a36d8e212f67a0ea2dbgnl')!;
+    expect(updated.tuyaCategory).toBe('wnykq');
+  });
 });
