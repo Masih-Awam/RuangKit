@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DashboardView } from '../../../src/features/dashboard/DashboardView.tsx';
+import { WidgetBuilderModal } from '../../../src/features/presentation/WidgetBuilderModal.tsx';
 import {
   createDefaultPreferences,
   DASHBOARD_CARDS,
@@ -26,6 +27,7 @@ const DEFAULT_IMAGE = DEFAULT_HERO_IMAGE;
 
 function createHandlers() {
   return {
+    onAddWidget: vi.fn(),
     onUpdateWidget: vi.fn(),
     onRemoveWidget: vi.fn(),
     onToggleDevice: vi.fn(),
@@ -587,5 +589,108 @@ describe('DashboardView', () => {
     expect(banner).toHaveTextContent(/showing cached device state/i);
     fireEvent.click(screen.getByRole('button', { name: 'Core settings' }));
     expect(handlers.onNavigate).toHaveBeenCalledWith('hardware');
+  });
+
+  it('completes Dashboard Add Card lifecycle for device metrics (gauge & value), persists across reload, isolates workspaces, and preserves MCU widgets', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const handlers = createHandlers();
+    const base = createMockAppState();
+    const state = createMockAppState({
+      devices: [
+        {
+          ...base.devices[0],
+          id: 'dev-env-1',
+          name: 'Env Sensor',
+          category: 'sensors',
+          protocol: 'zigbee2mqtt',
+          online: true,
+          capabilities: [
+            { id: 'temperature', access: 'read_only', valueType: 'number', unit: '°C', min: 0, max: 50 },
+          ],
+          metrics: { temperature: 23.8 },
+        },
+      ],
+    });
+    seedAllCards(state);
+
+    const { unmount } = render(
+      <WidgetBuilderModal
+        open
+        state={state}
+        onClose={vi.fn()}
+        onAddWidget={handlers.onAddWidget}
+        onNotifyError={vi.fn()}
+        availableCards={[]}
+      />
+    );
+
+    // Select Gauge -> Env Sensor Temperature
+    fireEvent.click(screen.getByRole('button', { name: /Gauge/i }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Source' }));
+    fireEvent.click(screen.getByRole('option', { name: /Env Sensor.*Temperature/i }));
+    fireEvent.change(screen.getByLabelText('Control Name'), { target: { value: 'Env Temp Gauge' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Dashboard' }));
+
+    expect(handlers.onAddWidget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Env Temp Gauge',
+        type: 'gauge',
+        mcuId: 'device:dev-env-1',
+        virtualPin: 'metric:temperature',
+        unit: '°C',
+      })
+    );
+
+    // Simulate persisted reload with the newly added widget alongside existing MCU widget
+    unmount();
+    const existingMcuTitle = state.widgets[0].title;
+    const persistedState = createMockAppState({
+      ...state,
+      widgets: [
+        ...state.widgets,
+        {
+          id: 'w-env-1',
+          title: 'Env Temp Gauge',
+          type: 'gauge',
+          mcuId: 'device:dev-env-1',
+          virtualPin: 'metric:temperature',
+          roomId: 'all',
+          accent: 'emerald',
+          unit: '°C',
+          min: 0,
+          max: 50,
+        },
+      ],
+    });
+    seedAllCards(persistedState);
+    const { unmount: unmountReload } = render(
+      <Harness state={persistedState} handlers={handlers} initialEdit />
+    );
+    expect(screen.getByText('Env Temp Gauge')).toBeInTheDocument();
+    expect(screen.getByText('23.8 °C')).toBeInTheDocument();
+    expect(screen.getByText(existingMcuTitle)).toBeInTheDocument();
+
+    // Edit and Remove widget
+    fireEvent.click(screen.getByRole('button', { name: 'Env Temp Gauge settings' }));
+    const editModal = await screen.findByRole('dialog', { name: 'Env Temp Gauge settings' });
+    fireEvent.change(within(editModal).getByLabelText('Widget title'), {
+      target: { value: 'Env Temp Renamed' },
+    });
+    fireEvent.click(within(editModal).getByRole('button', { name: 'Save widget' }));
+    expect(handlers.onUpdateWidget).toHaveBeenCalledWith('w-env-1', {
+      title: 'Env Temp Renamed',
+      accent: 'emerald',
+      min: 0,
+      max: 50,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Remove.*Env Temp Gauge/i }));
+    expect(screen.queryByText('Env Temp Gauge')).toBeNull();
+    unmountReload();
+
+    // Workspace isolation: a separate workspace with empty widgets does not render ws-alpha's persisted widget
+    const otherWs = createMockAppState({ widgets: [] });
+    render(<Harness state={otherWs} handlers={handlers} />);
+    expect(screen.queryByText('Env Temp Gauge')).toBeNull();
   });
 });

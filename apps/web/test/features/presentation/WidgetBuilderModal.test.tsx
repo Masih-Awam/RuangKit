@@ -295,4 +295,65 @@ describe('WidgetBuilderModal bounded catalog', () => {
       })
     );
   });
+
+  it('prevents excluded authoritative capabilities from re-entering via raw metrics, avoids unit inference when omitted, and supports value widget selection', () => {
+    const onAddWidget = vi.fn();
+    const base = createMockAppState();
+    const state = createMockAppState({
+      devices: [
+        {
+          ...base.devices[0],
+          id: 'dev-mixed-1',
+          name: 'Mixed Sensor',
+          category: 'sensors',
+          protocol: 'zigbee2mqtt',
+          online: true,
+          capabilities: [
+            { id: 'secret_write', access: 'write_only', valueType: 'number', unit: 'W' },
+            { id: 'power_switch', access: 'read_write', valueType: 'boolean' },
+            { id: 'custom_count', access: 'read_only', valueType: 'integer' },
+          ],
+          metrics: {
+            secret_write: 99,
+            power_switch: 1,
+            custom_count: 7,
+          } as unknown as NonNullable<typeof base.devices[0]['metrics']>,
+        },
+      ],
+    });
+
+    render(
+      <WidgetBuilderModal
+        open
+        state={state}
+        onClose={vi.fn()}
+        onAddWidget={onAddWidget}
+        onNotifyError={vi.fn()}
+        availableCards={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Value Readout/i }));
+    const sourceSelect = screen.getByRole('combobox', { name: 'Source' });
+    fireEvent.click(sourceSelect);
+    const optionTexts = screen.getAllByRole('option').map((el) => el.textContent ?? '').join(' | ');
+    expect(optionTexts).not.toContain('secret_write');
+    expect(optionTexts).not.toContain('Secret Write');
+    expect(optionTexts).not.toContain('power_switch');
+    expect(optionTexts).not.toContain('Power Switch');
+
+    const countOpt = screen.getByRole('option', { name: /Mixed Sensor.*Custom Count/i });
+    fireEvent.click(countOpt);
+    fireEvent.change(screen.getByLabelText('Control Name'), { target: { value: 'Count Value' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Dashboard' }));
+
+    expect(onAddWidget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'value',
+        mcuId: 'device:dev-mixed-1',
+        virtualPin: 'metric:custom_count',
+        unit: undefined,
+      })
+    );
+  });
 });

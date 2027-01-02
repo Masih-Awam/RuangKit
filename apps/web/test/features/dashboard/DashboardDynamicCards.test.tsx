@@ -172,5 +172,126 @@ describe('DashboardDynamicCards', () => {
       />
     );
     expect(screen.getByText('Source unavailable')).toBeInTheDocument();
+
+    // Removed metric (not in capabilities or metrics) -> Source unavailable
+    rerender(
+      <DashboardWidgetCard
+        widget={widget}
+        state={createMockAppState({
+          devices: [
+            {
+              ...base.devices[0],
+              id: 'dev-sensor-1',
+              name: 'Living Room Sensor',
+              online: true,
+              capabilities: [],
+              metrics: {},
+            },
+          ],
+        })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Source unavailable')).toBeInTheDocument();
+
+    // Incompatible capability (write_only) -> Incompatible
+    rerender(
+      <DashboardWidgetCard
+        widget={widget}
+        state={createMockAppState({
+          devices: [
+            {
+              ...base.devices[0],
+              id: 'dev-sensor-1',
+              name: 'Living Room Sensor',
+              online: true,
+              capabilities: [{ id: 'temperature', access: 'write_only', valueType: 'number', unit: '°C' }],
+              metrics: { temperature: 24.5 },
+            },
+          ],
+        })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Incompatible')).toBeInTheDocument();
+    expect(screen.getByText('--')).toBeInTheDocument();
+
+    // Invalid NaN metric value -> '--'
+    rerender(
+      <DashboardWidgetCard
+        widget={widget}
+        state={createMockAppState({
+          devices: [
+            {
+              ...base.devices[0],
+              id: 'dev-sensor-1',
+              name: 'Living Room Sensor',
+              online: true,
+              capabilities: [{ id: 'temperature', access: 'read_only', valueType: 'number', unit: '°C' }],
+              metrics: { temperature: Number.NaN },
+            },
+          ],
+        })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('--')).toBeInTheDocument();
+
+    // Offline local device -> Offline badge
+    rerender(
+      <DashboardWidgetCard
+        widget={widget}
+        state={createMockAppState({
+          devices: [
+            {
+              ...base.devices[0],
+              id: 'dev-sensor-1',
+              name: 'Living Room Sensor',
+              online: false,
+              capabilities: [{ id: 'temperature', access: 'read_only', valueType: 'number', unit: '°C' }],
+              metrics: { temperature: 21.0 },
+            },
+          ],
+        })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Offline')).toBeInTheDocument();
+
+    // Cached Tuya Cloud observation -> Cached: Online (never treated as live)
+    rerender(
+      <DashboardWidgetCard
+        widget={widget}
+        state={createMockAppState({
+          devices: [
+            {
+              ...base.devices[0],
+              id: 'dev-sensor-1',
+              name: 'Cloud Sensor',
+              protocol: 'tuya_cloud',
+              tuyaDeviceId: 'tc-1',
+              tuyaMode: 'cloud',
+              online: true,
+              lastSeen: '2027-01-02T10:00:00.000Z',
+              capabilities: [{ id: 'temperature', access: 'read_only', valueType: 'number', unit: '°C' }],
+              metrics: { temperature: 22.3 },
+            },
+          ],
+        })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Cached: Online')).toBeInTheDocument();
+    expect(screen.getByText('22.3 °C')).toBeInTheDocument();
   });
 });

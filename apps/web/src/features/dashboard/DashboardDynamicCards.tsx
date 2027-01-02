@@ -18,6 +18,7 @@ import type {
 import { deviceSupportsPower } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { resolveDeviceMetricValue } from '../../shared/utils/deviceMetricHelpers.ts';
+import { getDeviceConnectivity } from '../../shared/utils/deviceConnectivity.ts';
 import {
   getAccentStyle,
   getButtonPinValue,
@@ -53,16 +54,17 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
     ? state.devices.find((item) => item.id === widget.mcuId.slice('device:'.length))
     : undefined;
   const deviceMetric = isDeviceMetric
-    ? resolveDeviceMetricValue(deviceSource, widget.virtualPin.slice('metric:'.length))
+    ? resolveDeviceMetricValue(deviceSource, widget.virtualPin.slice('metric:'.length), widget.type)
     : undefined;
+  const deviceConnectivity = isDeviceMetric && deviceSource ? getDeviceConnectivity(deviceSource) : undefined;
 
   const mcu = isDeviceMetric
     ? undefined
     : state.microcontrollers.find((item) => item.id === widget.mcuId);
   const pin: VirtualPin | undefined = mcu?.pins.find((item) => item.pin === widget.virtualPin);
   const val = isDeviceMetric ? deviceMetric?.value : pin?.value;
-  const sourceAvailable = isDeviceMetric ? Boolean(deviceSource) : Boolean(mcu && pin);
-  const sourceOnline = isDeviceMetric ? Boolean(deviceSource?.online) : Boolean(mcu?.online);
+  const sourceAvailable = isDeviceMetric ? Boolean(deviceSource && deviceMetric?.available) : Boolean(mcu && pin);
+  const sourceOnline = isDeviceMetric ? Boolean(deviceSource?.online && !deviceConnectivity?.isCached) : Boolean(mcu?.online);
   const resolvedUnit = isDeviceMetric
     ? widget.unit ?? deviceMetric?.unit ?? ''
     : widget.unit ?? pin?.unit ?? '';
@@ -111,6 +113,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
       (widget.type === 'toggle' || widget.type === 'slider' || widget.type === 'button') &&
       !(canToggle || canSlide || canPush)
   );
+  const sourceIncompatible = isDeviceMetric ? Boolean(deviceMetric?.incompatible) : incompatibleControl;
   return (
     <div className="rk-card h-full w-full p-4 flex flex-col justify-between gap-2.5 overflow-hidden">
       <div className="flex items-center justify-between gap-2.5 min-w-0">
@@ -131,13 +134,17 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
                 <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-error-bg text-error text-[9px] font-semibold">
                   Source unavailable
                 </span>
+              ) : sourceIncompatible ? (
+                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-secondary text-ink-muted text-[9px] font-semibold">
+                  {pin?.direction === 'input' ? 'Read-only' : 'Incompatible'}
+                </span>
+              ) : isDeviceMetric && deviceConnectivity?.isCached ? (
+                <span className={`shrink-0 px-1.5 py-0.5 rounded-full text-[9px] font-semibold ${deviceConnectivity.badgeClass}`}>
+                  {deviceConnectivity.label}
+                </span>
               ) : !sourceOnline ? (
                 <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-warning-bg text-warning text-[9px] font-semibold">
                   Offline
-                </span>
-              ) : incompatibleControl ? (
-                <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-secondary text-ink-muted text-[9px] font-semibold">
-                  {pin?.direction === 'input' ? 'Read-only' : 'Incompatible'}
                 </span>
               ) : null}
             </div>

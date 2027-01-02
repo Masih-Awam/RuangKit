@@ -173,9 +173,10 @@ export function getCompatibleWidgetSources(
       const caps = authoritativeCapabilities(device);
       if (caps) {
         for (const cap of caps) {
-          if (cap.access === 'write_only') continue;
-          if (cap.valueType !== 'number' && cap.valueType !== 'integer') continue;
           seenKeys.add(cap.id);
+          const isProperty = cap.kind === undefined || cap.kind === 'property';
+          if (!isProperty || cap.access === 'write_only') continue;
+          if (cap.valueType !== 'number' && cap.valueType !== 'integer') continue;
           const meta = formatDeviceMetricMeta(cap.id);
           sources.push({
             mcuId: `device:${device.id}`,
@@ -185,7 +186,7 @@ export function getCompatibleWidgetSources(
             label: meta.label,
             dataType: cap.valueType === 'integer' ? 'integer' : 'float',
             direction: 'input',
-            unit: cap.unit ?? meta.unit,
+            unit: cap.unit,
             min: cap.min,
             max: cap.max,
             capabilityLabel: 'Device sensor · Number',

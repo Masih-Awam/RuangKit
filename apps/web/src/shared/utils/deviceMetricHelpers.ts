@@ -1,4 +1,4 @@
-import { authoritativeCapabilities, type Device } from '@ruangkit/contracts';
+import { authoritativeCapabilities, type Device, type WidgetType } from '@ruangkit/contracts';
 
 const DEFAULT_METRIC_UNITS: Record<string, { label: string; unit?: string }> = {
   temperature: { label: 'Temperature', unit: '°C' },
@@ -23,22 +23,84 @@ export function formatDeviceMetricMeta(key: string): { label: string; unit?: str
   return { label: key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) };
 }
 
+export interface ResolvedDeviceMetric {
+  available: boolean;
+  incompatible?: boolean;
+  value: number | string | boolean | undefined;
+  unit?: string;
+  min?: number;
+  max?: number;
+}
+
 export function resolveDeviceMetricValue(
   device: Device | undefined,
-  metricKey: string
-): { value: number | string | boolean | undefined; unit?: string; min?: number; max?: number } {
-  if (!device) return { value: undefined };
+  metricKey: string,
+  widgetType?: WidgetType
+): ResolvedDeviceMetric {
+  if (!device) {
+    return { available: false, value: undefined };
+  }
   const caps = authoritativeCapabilities(device);
-  const cap = caps?.find((c) => c.id === metricKey);
   const rawVal = device.metrics?.[metricKey as keyof NonNullable<Device['metrics']>];
-  const value =
-    typeof rawVal === 'number' || typeof rawVal === 'string' || typeof rawVal === 'boolean'
-      ? rawVal
-      : undefined;
+
+  if (caps) {
+    const cap = caps.find((c) => c.id === metricKey);
+    if (!cap) {
+      // If device has authoritative capabilities and metricKey is not in caps nor in raw metrics, it is unavailable.
+      if (rawVal === undefined) {
+        return { available: false, value: undefined };
+      }
+      // Unlisted legacy metric on a device with caps: validate finite number/boolean/string without inferring units.
+      const validRaw =
+        typeof rawVal === 'number'
+          ? Number.isFinite(rawVal)
+          : typeof rawVal === 'string' || typeof rawVal === 'boolean';
+      if (widgetType === 'gauge' && (typeof rawVal !== 'number' || !Number.isFinite(rawVal))) {
+        return { available: true, incompatible: true, value: undefined };
+      }
+      return { available: true, value: validRaw ? rawVal : undefined };
+    }
+
+    const isProperty = cap.kind === undefined || cap.kind === 'property';
+    const isReadable = cap.access !== 'write_only';
+    const isNumericCap = cap.valueType === 'number' || cap.valueType === 'integer';
+    if (!isProperty || !isReadable || (widgetType === 'gauge' && !isNumericCap)) {
+      return {
+        available: true,
+        incompatible: true,
+        value: undefined,
+        unit: cap.unit,
+        min: cap.min,
+        max: cap.max,
+      };
+    }
+
+    const validValue =
+      typeof rawVal === 'number'
+        ? Number.isFinite(rawVal)
+        : typeof rawVal === 'string' || typeof rawVal === 'boolean';
+    return {
+      available: true,
+      value: validValue ? rawVal : undefined,
+      unit: cap.unit,
+      min: cap.min,
+      max: cap.max,
+    };
+  }
+
+  if (rawVal === undefined) {
+    return { available: false, value: undefined };
+  }
+  if (widgetType === 'gauge' && (typeof rawVal !== 'number' || !Number.isFinite(rawVal))) {
+    return { available: true, incompatible: true, value: undefined };
+  }
+  const validLegacy =
+    typeof rawVal === 'number'
+      ? Number.isFinite(rawVal)
+      : typeof rawVal === 'string' || typeof rawVal === 'boolean';
   return {
-    value,
-    unit: cap?.unit ?? formatDeviceMetricMeta(metricKey).unit,
-    min: cap?.min,
-    max: cap?.max,
+    available: true,
+    value: validLegacy ? rawVal : undefined,
+    unit: formatDeviceMetricMeta(metricKey).unit,
   };
 }
