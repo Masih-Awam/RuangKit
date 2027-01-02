@@ -32,6 +32,28 @@ export interface ResolvedDeviceMetric {
   max?: number;
 }
 
+function isRuntimeValueCompatible(
+  rawVal: unknown,
+  valueType?: string,
+  widgetType?: WidgetType
+): boolean {
+  if (widgetType === 'gauge') {
+    return typeof rawVal === 'number' && Number.isFinite(rawVal);
+  }
+  if (valueType === 'number' || valueType === 'integer') {
+    return typeof rawVal === 'number' && Number.isFinite(rawVal);
+  }
+  if (valueType === 'boolean') {
+    return typeof rawVal === 'boolean';
+  }
+  if (valueType === 'string' || valueType === 'enum') {
+    return typeof rawVal === 'string';
+  }
+  return typeof rawVal === 'number'
+    ? Number.isFinite(rawVal)
+    : typeof rawVal === 'string' || typeof rawVal === 'boolean';
+}
+
 export function resolveDeviceMetricValue(
   device: Device | undefined,
   metricKey: string,
@@ -51,14 +73,17 @@ export function resolveDeviceMetricValue(
         return { available: false, value: undefined };
       }
       // Unlisted legacy metric on a device with caps: validate finite number/boolean/string without inferring units.
-      const validRaw =
-        typeof rawVal === 'number'
-          ? Number.isFinite(rawVal)
-          : typeof rawVal === 'string' || typeof rawVal === 'boolean';
       if (widgetType === 'gauge' && (typeof rawVal !== 'number' || !Number.isFinite(rawVal))) {
-        return { available: true, incompatible: true, value: undefined };
+        return {
+          available: true,
+          incompatible: typeof rawVal !== 'number' ? true : undefined,
+          value: undefined,
+        };
       }
-      return { available: true, value: validRaw ? rawVal : undefined };
+      return {
+        available: true,
+        value: isRuntimeValueCompatible(rawVal, undefined, widgetType) ? rawVal : undefined,
+      };
     }
 
     const isProperty = cap.kind === undefined || cap.kind === 'property';
@@ -75,13 +100,15 @@ export function resolveDeviceMetricValue(
       };
     }
 
-    const validValue =
-      typeof rawVal === 'number'
-        ? Number.isFinite(rawVal)
-        : typeof rawVal === 'string' || typeof rawVal === 'boolean';
+    const compatible = rawVal === undefined || isRuntimeValueCompatible(rawVal, cap.valueType, widgetType);
+    const typeMismatch =
+      rawVal !== undefined &&
+      !compatible &&
+      !(typeof rawVal === 'number' && !Number.isFinite(rawVal));
     return {
       available: true,
-      value: validValue ? rawVal : undefined,
+      incompatible: typeMismatch ? true : undefined,
+      value: rawVal !== undefined && compatible ? rawVal : undefined,
       unit: cap.unit,
       min: cap.min,
       max: cap.max,
@@ -92,15 +119,15 @@ export function resolveDeviceMetricValue(
     return { available: false, value: undefined };
   }
   if (widgetType === 'gauge' && (typeof rawVal !== 'number' || !Number.isFinite(rawVal))) {
-    return { available: true, incompatible: true, value: undefined };
+    return {
+      available: true,
+      incompatible: typeof rawVal !== 'number' ? true : undefined,
+      value: undefined,
+    };
   }
-  const validLegacy =
-    typeof rawVal === 'number'
-      ? Number.isFinite(rawVal)
-      : typeof rawVal === 'string' || typeof rawVal === 'boolean';
   return {
     available: true,
-    value: validLegacy ? rawVal : undefined,
+    value: isRuntimeValueCompatible(rawVal, undefined, widgetType) ? rawVal : undefined,
     unit: formatDeviceMetricMeta(metricKey).unit,
   };
 }

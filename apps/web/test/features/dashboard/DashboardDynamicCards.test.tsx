@@ -8,6 +8,7 @@ import {
   DashboardSceneCard,
   DashboardWidgetCard,
 } from '../../../src/features/dashboard/DashboardDynamicCards.tsx';
+import { resolveDeviceMetricValue } from '../../../src/shared/utils/deviceMetricHelpers.ts';
 
 describe('DashboardDynamicCards', () => {
   it('opens the widget settings modal through a compact edit action instead of inline form', () => {
@@ -293,5 +294,111 @@ describe('DashboardDynamicCards', () => {
     );
     expect(screen.getByText('Cached: Online')).toBeInTheDocument();
     expect(screen.getByText('22.3 °C')).toBeInTheDocument();
+  });
+
+  it('enforces runtime value compatibility for finite numbers, strings, booleans, NaN, and Infinity', () => {
+    const base = createMockAppState();
+    const makeDevice = (
+      capabilities: Device['capabilities'],
+      metrics: Record<string, unknown>
+    ): Device => ({
+      ...base.devices[0],
+      id: 'dev-runtime-1',
+      name: 'Runtime Sensor',
+      online: true,
+      capabilities,
+      metrics: metrics as Device['metrics'],
+    });
+
+    const numCaps: Device['capabilities'] = [
+      { id: 'temperature', access: 'read_only', valueType: 'number', unit: '°C', min: 0, max: 50 },
+    ];
+    expect(resolveDeviceMetricValue(makeDevice(numCaps, { temperature: 24.5 }), 'temperature', 'gauge')).toMatchObject({
+      available: true,
+      incompatible: undefined,
+      value: 24.5,
+      unit: '°C',
+    });
+    expect(resolveDeviceMetricValue(makeDevice(numCaps, { temperature: '24.5' }), 'temperature', 'gauge')).toMatchObject({
+      available: true,
+      incompatible: true,
+      value: undefined,
+    });
+    expect(resolveDeviceMetricValue(makeDevice(numCaps, { temperature: true }), 'temperature', 'gauge')).toMatchObject({
+      available: true,
+      incompatible: true,
+      value: undefined,
+    });
+    expect(resolveDeviceMetricValue(makeDevice(numCaps, { temperature: Number.NaN }), 'temperature', 'gauge')).toMatchObject({
+      available: true,
+      value: undefined,
+    });
+    expect(
+      resolveDeviceMetricValue(makeDevice(numCaps, { temperature: Number.POSITIVE_INFINITY }), 'temperature', 'gauge')
+    ).toMatchObject({
+      available: true,
+      value: undefined,
+    });
+
+    // Value widget supports matching string/boolean capabilities, while rejecting mismatched types.
+    const strCaps: Device['capabilities'] = [{ id: 'mode', access: 'read_only', valueType: 'string' }];
+    const boolCaps: Device['capabilities'] = [{ id: 'alarm', access: 'read_only', valueType: 'boolean' }];
+    expect(resolveDeviceMetricValue(makeDevice(strCaps, { mode: 'eco' }), 'mode', 'value').value).toBe('eco');
+    expect(resolveDeviceMetricValue(makeDevice(boolCaps, { alarm: true }), 'alarm', 'value').value).toBe(true);
+    expect(resolveDeviceMetricValue(makeDevice(numCaps, { temperature: '24.5' }), 'temperature', 'value')).toMatchObject({
+      available: true,
+      incompatible: true,
+      value: undefined,
+    });
+
+    // Gauge card must not render misleading numeric readings for string/boolean/Infinity on a numeric capability.
+    const gaugeWidget: DashboardWidget = {
+      id: 'wgt-runtime-1',
+      title: 'Runtime Gauge',
+      type: 'gauge',
+      mcuId: 'device:dev-runtime-1',
+      virtualPin: 'metric:temperature',
+      roomId: 'all',
+      accent: 'emerald',
+      unit: '°C',
+      min: 0,
+      max: 50,
+    };
+    const { rerender } = render(
+      <DashboardWidgetCard
+        widget={gaugeWidget}
+        state={createMockAppState({ devices: [makeDevice(numCaps, { temperature: '24.5' })] })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Incompatible')).toBeInTheDocument();
+    expect(screen.getByText('--')).toBeInTheDocument();
+    expect(screen.queryByText('24.5 °C')).toBeNull();
+
+    rerender(
+      <DashboardWidgetCard
+        widget={gaugeWidget}
+        state={createMockAppState({ devices: [makeDevice(numCaps, { temperature: true })] })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Incompatible')).toBeInTheDocument();
+    expect(screen.getByText('--')).toBeInTheDocument();
+
+    rerender(
+      <DashboardWidgetCard
+        widget={gaugeWidget}
+        state={createMockAppState({ devices: [makeDevice(numCaps, { temperature: Number.POSITIVE_INFINITY })] })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('--')).toBeInTheDocument();
+    expect(screen.queryByText('Infinity °C')).toBeNull();
   });
 });
