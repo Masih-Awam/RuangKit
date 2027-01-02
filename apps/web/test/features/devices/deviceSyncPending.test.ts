@@ -61,7 +61,7 @@ describe('deviceSyncPending', () => {
     expect(singleHook.current.cloudSyncing).toBe(true);
   });
 
-  it('blocks triggerCloudSync and triggerCloudRefresh on cloudGuardBlocked and cooldown, and prevents same-tick duplicate dispatch', () => {
+  it('blocks triggerCloudSync and triggerCloudRefresh on exhausted budget, exhaustedCode, and cooldown, and prevents same-tick duplicate dispatch', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2027-01-02T11:00:00.000Z'));
     const base = createMockAppState();
@@ -73,6 +73,83 @@ describe('deviceSyncPending', () => {
       localDevicesOnline: 0,
       discoveredLan: [],
     };
+    const onSyncCloud = vi.fn(() => '00-trace-1');
+    const onRefreshCloudDevice = vi.fn(() => '00-trace-2');
+    const device = { ...base.devices[0], id: 'dev-cloud-1', coreId: base.cores[0].id };
+
+    // 1. Exhausted daily budget (budget.exhausted: true) blocks sync & refresh
+    const exhaustedBudgetState = createMockAppState({
+      activeCoreId: base.cores[0].id,
+      cores: [
+        {
+          ...base.cores[0],
+          status: 'connected',
+          tuyaStatus: {
+            ...baseTuya,
+            requestUsage: {
+              manualOnly: true,
+              localEstimate: true,
+              note: 'budget exhausted',
+              budget: { dailyLimit: 100, used: 100, remaining: 0, exhausted: true },
+              refreshCooldownSeconds: 5,
+            },
+          },
+        },
+      ],
+    });
+    const { result: budgetHook } = renderHook(() =>
+      useCloudActionPending({
+        state: exhaustedBudgetState,
+        wsStatus: 'open',
+        commandResult: null,
+        onSyncCloud,
+        onRefreshCloudDevice,
+      })
+    );
+    act(() => {
+      budgetHook.current.triggerCloudSync();
+      budgetHook.current.triggerCloudRefresh(device);
+    });
+    expect(onSyncCloud).not.toHaveBeenCalled();
+    expect(onRefreshCloudDevice).not.toHaveBeenCalled();
+
+    // 2. Vendor exhaustedCode blocks sync & refresh
+    const exhaustedCodeState = createMockAppState({
+      activeCoreId: base.cores[0].id,
+      cores: [
+        {
+          ...base.cores[0],
+          status: 'connected',
+          tuyaStatus: {
+            ...baseTuya,
+            requestUsage: {
+              manualOnly: true,
+              localEstimate: true,
+              note: 'exhausted code',
+              exhaustedCode: '28841004',
+              refreshCooldownSeconds: 5,
+            },
+          },
+        },
+      ],
+    });
+    const { result: codeHook } = renderHook(() =>
+      useCloudActionPending({
+        state: exhaustedCodeState,
+        wsStatus: 'open',
+        commandResult: null,
+        onSyncCloud,
+        onRefreshCloudDevice,
+      })
+    );
+    act(() => {
+      codeHook.current.triggerCloudSync();
+      codeHook.current.triggerCloudRefresh(device);
+    });
+    expect(onSyncCloud).not.toHaveBeenCalled();
+    expect(onRefreshCloudDevice).not.toHaveBeenCalled();
+
+    // 3. Cooldown window blocks sync & refresh
     const cooldownState = createMockAppState({
       activeCoreId: base.cores[0].id,
       cores: [
@@ -92,13 +169,29 @@ describe('deviceSyncPending', () => {
         },
       ],
     });
-    const onSyncCloud = vi.fn(() => '00-trace-1');
-    const onRefreshCloudDevice = vi.fn(() => '00-trace-2');
-    const device = { ...base.devices[0], id: 'dev-cloud-1', coreId: base.cores[0].id };
+    const cooldownHookState = createMockAppState({
+      activeCoreId: base.cores[0].id,
+      cores: [
+        {
+          ...base.cores[0],
+          status: 'connected',
+          tuyaStatus: {
+            ...baseTuya,
+            requestUsage: {
+              manualOnly: true,
+              localEstimate: true,
+              note: 'cooldown',
+              lastRefreshAt: '2027-01-02T10:59:58.000Z',
+              refreshCooldownSeconds: 5,
+            },
+          },
+        },
+      ],
+    });
 
     const { result: cooldownHook } = renderHook(() =>
       useCloudActionPending({
-        state: cooldownState,
+        state: cooldownHookState,
         wsStatus: 'open',
         commandResult: null,
         onSyncCloud,
