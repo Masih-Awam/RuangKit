@@ -697,4 +697,55 @@ describe('HardwareHubView pagination and bounded preview', () => {
     expect(screen.getAllByText('Unknown')).toHaveLength(2);
     expect(screen.queryByText('Offline')).toBeNull();
   });
+
+  it('links tabpanels via aria-controls/aria-labelledby and reflects active hub status on switch (#60)', () => {
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [
+        createMockCoreNode({ id: 'core-1', name: 'Hub Alpha', status: 'connected' }),
+        createMockCoreNode({ id: 'core-2', name: 'Hub Beta', status: 'disconnected', error: 'Peer offline' }),
+      ],
+    });
+    const { rerender } = render(
+      <HardwareHubView
+        state={state}
+        onUpdateVirtualPin={vi.fn()}
+        onPublishMqtt={vi.fn()}
+        onAddCore={vi.fn()}
+        onConfigureCore={vi.fn()}
+        onSyncCore={vi.fn()}
+        onClearCoreLogs={vi.fn()}
+        onInspectCoreDb={vi.fn(async () => null)}
+        onRunCoreConsole={vi.fn(async () => null)}
+        onStartPermitJoin={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+
+    const overviewTab = screen.getByRole('tab', { name: 'Overview' });
+    const panel = screen.getByRole('tabpanel');
+    expect(overviewTab).toHaveAttribute('aria-controls', panel.id);
+    expect(panel).toHaveAttribute('aria-labelledby', overviewTab.id);
+    expect(screen.getByText('Hub Alpha')).toBeInTheDocument();
+    expect(screen.getAllByText('Connected').length).toBeGreaterThan(0);
+
+    rerender(
+      <HardwareHubView
+        state={{ ...state, activeCoreId: 'core-2' }}
+        onUpdateVirtualPin={vi.fn()}
+        onPublishMqtt={vi.fn()}
+        onAddCore={vi.fn()}
+        onConfigureCore={vi.fn()}
+        onSyncCore={vi.fn()}
+        onClearCoreLogs={vi.fn()}
+        onInspectCoreDb={vi.fn(async () => null)}
+        onRunCoreConsole={vi.fn(async () => null)}
+        onStartPermitJoin={vi.fn()}
+        onNotifyError={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Hub Beta')).toBeInTheDocument();
+    expect(screen.getAllByText('Disconnected').length).toBeGreaterThan(0);
+    expect(screen.getByText('Peer offline')).toBeInTheDocument();
+  });
 });

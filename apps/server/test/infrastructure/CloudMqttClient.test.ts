@@ -337,8 +337,14 @@ describe('server/infrastructure/CloudMqttClient', () => {
     // valid empty packets marks presence
     fake2.emit('message', 'ruangkit/v1/cores/ghost_core/telemetry', Buffer.from(JSON.stringify({ packets: [] })));
     expect(bridge2.getStatus().connectedCoreKeys).toContain('ghost_core');
-    // close invalidates readiness/presence/status
+    // close invalidates readiness/presence/status and increments connectGeneration against late subscribe callbacks
+    let delayedSubCb: ((err: Error | null) => void) | undefined;
+    fake2.subscribeImpl = (_t, _o, cb) => {
+      delayedSubCb = cb;
+    };
+    fake2.emit('connect');
     bridge2.close();
+    delayedSubCb?.(null);
     expect(bridge2.getStatus().status).toBe('disconnected');
     expect(bridge2.getStatus().connectedCoreKeys).not.toContain('ghost_core');
     connectSpy2.mockRestore();

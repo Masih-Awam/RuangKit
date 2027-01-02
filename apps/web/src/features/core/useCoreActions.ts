@@ -11,10 +11,17 @@ export interface CoreActionDeps {
   send: (action: WsClientAction, data?: Record<string, unknown>) => string | undefined;
   tokenRef: { current: string | null };
   handleUnauthorized: () => void;
+  recoverSession?: () => Promise<string | null>;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
 }
 
-export function useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }: CoreActionDeps) {
+export function useCoreActions({
+  send,
+  tokenRef,
+  handleUnauthorized,
+  recoverSession,
+  pushToast,
+}: CoreActionDeps) {
   const inspectCoreDb = useCallback(
     async (
       coreId: string,
@@ -30,7 +37,24 @@ export function useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }
         if (signal?.aborted) return null;
         if (err instanceof ApiProblemError) {
           if (err.problem.status === 401) {
-            if (current === tokenRef.current) handleUnauthorized();
+            if (current === tokenRef.current) {
+              if (recoverSession) {
+                const nextToken = await recoverSession();
+                if (nextToken && !signal?.aborted) {
+                  try {
+                    return await inspectCoreDbRequest(nextToken, coreId, table, limit, signal);
+                  } catch (retryErr) {
+                    if (signal?.aborted) return null;
+                    if (retryErr instanceof ApiProblemError && retryErr.problem.status === 401) {
+                      handleUnauthorized();
+                      return null;
+                    }
+                  }
+                }
+              } else {
+                handleUnauthorized();
+              }
+            }
             return null;
           }
           const slug = err.problem.type?.split('/').pop();
@@ -51,7 +75,7 @@ export function useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }
         return null;
       }
     },
-    [handleUnauthorized, pushToast, tokenRef]
+    [handleUnauthorized, pushToast, recoverSession, tokenRef]
   );
 
   const runCoreConsole = useCallback(
@@ -68,7 +92,14 @@ export function useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }
         if (signal?.aborted) return null;
         if (err instanceof ApiProblemError) {
           if (err.problem.status === 401) {
-            if (current === tokenRef.current) handleUnauthorized();
+            if (current === tokenRef.current) {
+              // Refresh session for subsequent actions, but never replay non-idempotent console commands.
+              if (recoverSession) {
+                await recoverSession();
+              } else {
+                handleUnauthorized();
+              }
+            }
             return null;
           }
           const slug = err.problem.type?.split('/').pop();
@@ -89,7 +120,7 @@ export function useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }
         return null;
       }
     },
-    [handleUnauthorized, pushToast, tokenRef]
+    [handleUnauthorized, pushToast, recoverSession, tokenRef]
   );
 
   return {

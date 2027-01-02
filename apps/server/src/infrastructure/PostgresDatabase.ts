@@ -1,5 +1,6 @@
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import { redactDatabaseUrl, type PostgresPoolConfig } from './PostgresConfig.ts';
+import { sanitizeDiagnosticText } from './observability/redaction.ts';
 
 export interface SqlMigration {
   version: number;
@@ -26,7 +27,10 @@ export class PostgresDatabase {
       ...(config.searchPath ? { options: `-c search_path=${config.searchPath},public` } : {}),
     });
     this.pool.on('error', (err) => {
-      console.error('[pg-pool] Unexpected idle client error:', err.message);
+      console.error(
+        '[pg-pool] Unexpected idle client error:',
+        sanitizeDiagnosticText(err.message, 300)
+      );
     });
   }
 
@@ -50,7 +54,10 @@ export class PostgresDatabase {
       } catch (rollbackError) {
         console.error(
           '[pg-tx] Rollback failed:',
-          rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+          sanitizeDiagnosticText(
+            rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+            300
+          )
         );
       }
       throw error;
@@ -108,9 +115,10 @@ export class PostgresDatabase {
         } catch (err) {
           await client.query('ROLLBACK');
           throw new Error(
-            `Migration ${migration.version} (${migration.name}) failed on ${redactDatabaseUrl(this.config.connectionString)}: ${
-              err instanceof Error ? err.message : String(err)
-            }`
+            `Migration ${migration.version} (${migration.name}) failed on ${redactDatabaseUrl(this.config.connectionString)}: ${sanitizeDiagnosticText(
+              err instanceof Error ? err.message : String(err),
+              300
+            )}`
           );
         }
       }

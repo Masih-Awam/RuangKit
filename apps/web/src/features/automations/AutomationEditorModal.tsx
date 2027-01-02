@@ -159,7 +159,7 @@ export const AutomationEditorModal: React.FC<AutomationEditorModalProps> = ({
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-ink">{rule ? 'Edit rule' : 'New rule'}</h2>
           <button type="button" onClick={onClose} aria-label="Close rule editor"
-            className="w-7 h-7 rounded-full text-ink-muted hover:text-ink flex items-center justify-center">
+            className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>

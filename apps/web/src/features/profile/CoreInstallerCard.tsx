@@ -166,6 +166,19 @@ export const CoreInstallerCard: React.FC<{ defaultExpanded?: boolean }> = ({ def
           <div
             role="tablist"
             aria-label="Target operating system"
+            onKeyDown={(e) => {
+              const order = ['windows', 'darwin', 'linux'] as const;
+              const idx = order.indexOf(selectedOS);
+              let nextIdx = -1;
+              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = order.length - 1;
+              if (nextIdx >= 0) {
+                e.preventDefault();
+                setSelectedOS(order[nextIdx]);
+              }
+            }}
             className="inline-flex items-center rounded-full bg-secondary p-1 gap-0.5 max-w-full overflow-x-auto no-scrollbar"
           >
             {(
@@ -179,9 +192,12 @@ export const CoreInstallerCard: React.FC<{ defaultExpanded?: boolean }> = ({ def
               return (
                 <button
                   key={tab.id}
+                  id={`installer-os-tab-${tab.id}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls="installer-os-panel"
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setSelectedOS(tab.id)}
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${
                     active

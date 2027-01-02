@@ -300,9 +300,12 @@ describe('src/store/useRuangKitStore', () => {
     });
     expect(mockState.sendCommandSpy).toHaveBeenCalledWith('workspace:reset', {});
 
-    // onUnauthorized clears session
-    act(() => {
+    // onUnauthorized clears session when refresh fails
+    mockState.refreshRequestSpy.mockRejectedValueOnce(new Error('expired'));
+    await act(async () => {
       mockState.wsCallbacks!.onUnauthorized();
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(result.current.user).toBeNull();
 
@@ -480,6 +483,46 @@ describe('src/store/useRuangKitStore', () => {
       title: 'Server Error',
       traceId: 'abcd1234',
     });
+  });
+
+  it('recovers from 401 via single-flight refresh without replaying non-idempotent commands, and signs out if refresh fails (#33)', async () => {
+    const baseState = { activeCoreId: 'c1', cores: [] } as unknown as AppState;
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-initial',
+      user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
+      state: baseState,
+    });
+    const { result } = renderHook(() => useRuangKitStore());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(result.current.token).toBe('jwt-initial');
+
+    // Simulate expired access token with valid refresh cookie on WS 401 + concurrent 401
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-refreshed',
+      user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
+      state: baseState,
+    });
+    const callsBefore = mockState.sendCommandSpy.mock.calls.length;
+    await act(async () => {
+      mockState.wsCallbacks?.onUnauthorized();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.token).toBe('jwt-refreshed');
+    expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-refreshed');
+    expect(mockState.sendCommandSpy.mock.calls.length).toBe(callsBefore);
+    expect(result.current.toasts.some((t) => t.title === 'Session ended')).toBe(false);
+
+    // If refresh fails (revoked/expired refresh cookie), genuinely sign out
+    mockState.refreshRequestSpy.mockRejectedValueOnce(new Error('Refresh revoked'));
+    await act(async () => {
+      mockState.wsCallbacks?.onUnauthorized();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.token).toBeNull();
+    expect(result.current.user).toBeNull();
+    expect(result.current.toasts[0]?.title).toBe('Session ended');
   });
 
 });

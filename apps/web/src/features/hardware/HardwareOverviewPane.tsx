@@ -122,12 +122,14 @@ export const HardwareOverviewPane: React.FC<HardwareOverviewPaneProps> = ({
   onOpenObservability,
   onOpenHardwareTab,
 }) => {
-  const health = formatHubHealth(state.coreStatus.status);
+  const coreStatusValue = activeCore?.status ?? state.coreStatus.status;
+  const coreError = activeCore?.error ?? state.coreStatus.error;
+  const health = formatHubHealth(coreStatusValue);
   const tuyaLocalOnline = activeCore?.tuyaStatus?.localDevicesOnline ?? state.coreStatus.tuyaLocalOnline;
   const tuyaCloudConfigured = activeCore?.tuyaStatus?.clientIdSet ?? state.tuyaStatus?.clientIdSet;
   const tuyaCloudStatus = activeCore?.tuyaStatus?.cloudStatus ?? state.tuyaStatus?.cloudStatus;
   const zigbeeOnline = activeCore?.zigbeeOnline ?? state.coreStatus.zigbeeOnline;
-  const showDiagnosticsActions = !activeCore || state.coreStatus.status !== 'connected';
+  const showDiagnosticsActions = !activeCore || coreStatusValue !== 'connected';
 
   const integrations = [
     {
@@ -176,7 +178,7 @@ export const HardwareOverviewPane: React.FC<HardwareOverviewPaneProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {activeCore && state.coreStatus.status === 'connected' && (
+            {activeCore && coreStatusValue === 'connected' && (
               <button
                 type="button"
                 onClick={() => onSyncCore(activeCore.id)}
@@ -204,7 +206,7 @@ export const HardwareOverviewPane: React.FC<HardwareOverviewPaneProps> = ({
               <p className="text-xs text-ink-muted mt-0.5">
                 {!activeCore
                   ? 'Install RuangKitCore and configure transport in Settings → Connections.'
-                  : state.coreStatus.error || 'Verify connection settings in Settings → Connections or inspect App logs in Observability.'}
+                  : coreError || 'Verify connection settings in Settings → Connections or inspect App logs in Observability.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

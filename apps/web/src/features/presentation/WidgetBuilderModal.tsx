@@ -393,13 +393,30 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Card categories">
+            <div
+              className="flex flex-wrap gap-1.5"
+              role="tablist"
+              aria-label="Card categories"
+              onKeyDown={(e) => {
+                const idx = WIDGET_CATALOG_CATEGORIES.findIndex((c) => c.id === category);
+                let nextIdx = -1;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % WIDGET_CATALOG_CATEGORIES.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + WIDGET_CATALOG_CATEGORIES.length) % WIDGET_CATALOG_CATEGORIES.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = WIDGET_CATALOG_CATEGORIES.length - 1;
+                if (nextIdx >= 0) {
+                  e.preventDefault();
+                  setCategory(WIDGET_CATALOG_CATEGORIES[nextIdx]!.id);
+                }
+              }}
+            >
               {WIDGET_CATALOG_CATEGORIES.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   role="tab"
                   aria-selected={category === item.id}
+                  tabIndex={category === item.id ? 0 : -1}
                   onClick={() => setCategory(item.id)}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                     category === item.id

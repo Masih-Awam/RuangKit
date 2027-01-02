@@ -46,9 +46,11 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
   const [tab, setTab] = useState<'rules' | 'scenes'>('rules');
   const [searchQuery, setSearchQuery] = useState('');
   const [ruleFilter, setRuleFilter] = useState<'all' | 'enabled' | 'disabled' | 'issues'>('all');
+  const [triggerFilter, setTriggerFilter] = useState<'all' | 'device' | 'schedule'>('all');
   const [createChoice, setCreateChoice] = useState(false);
   const [ruleModal, setRuleModal] = useState<{ open: boolean; rule?: AutomationRule | null }>({ open: false });
   const [sceneModal, setSceneModal] = useState<{ open: boolean; scene?: Scene | null }>({ open: false });
+  const tabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredScenes = useMemo(
@@ -68,13 +70,15 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
         if (ruleFilter === 'enabled' && !rule.enabled) return false;
         if (ruleFilter === 'disabled' && rule.enabled) return false;
         if (ruleFilter === 'issues' && !describeRuleIssue(state, rule)) return false;
+        if (triggerFilter === 'schedule' && rule.trigger.type !== 'schedule') return false;
+        if (triggerFilter === 'device' && rule.trigger.type === 'schedule') return false;
         if (!normalizedQuery) return true;
         return (
           rule.name.toLowerCase().includes(normalizedQuery) ||
           describeRuleSummary(state, rule).toLowerCase().includes(normalizedQuery)
         );
       }),
-    [normalizedQuery, ruleFilter, state]
+    [normalizedQuery, ruleFilter, state, triggerFilter]
   );
 
   const scenePagination = usePagination({
@@ -99,13 +103,17 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
     if (window.confirm(`Delete ${label}? This action cannot be undone.`)) action();
   };
 
-  const tabButton = (value: 'rules' | 'scenes', label: string) => (
+  const tabButton = (value: 'rules' | 'scenes', label: string, index: number) => (
     <button
+      ref={(el) => { tabRefs.current[index] = el; }}
       type="button"
+      id={`automations-tab-${value}`}
       onClick={() => { setTab(value); setCreateChoice(false); }}
       role="tab"
       aria-label={`${label} tab`}
       aria-selected={tab === value}
+      aria-controls={`automations-panel-${value}`}
+      tabIndex={tab === value ? 0 : -1}
       className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors ${
         tab === value ? 'bg-primary text-on-primary' : 'bg-surface text-ink-muted rk-pill-shadow'
       }`}
@@ -119,9 +127,27 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[22px] font-semibold text-ink tracking-[-0.015em]">Automations</h1>
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1" role="tablist" aria-label="Automation views">
-            {tabButton('rules', 'Rules')}
-            {tabButton('scenes', 'Scenes')}
+          <div
+            className="flex items-center gap-1"
+            role="tablist"
+            aria-label="Automation views"
+            onKeyDown={(e) => {
+              const order = ['rules', 'scenes'] as const;
+              const idx = order.indexOf(tab);
+              let nextIdx = -1;
+              if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') nextIdx = (idx + 1) % order.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = order.length - 1;
+              if (nextIdx >= 0) {
+                e.preventDefault();
+                setTab(order[nextIdx]);
+                setCreateChoice(false);
+                tabRefs.current[nextIdx]?.focus();
+              }
+            }}
+          >
+            {tabButton('rules', 'Rules', 0)}
+            {tabButton('scenes', 'Scenes', 1)}
           </div>
           <button
             type="button"
@@ -152,22 +178,39 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           />
         </div>
         {tab === 'rules' && (
-          <Select
-            ariaLabel="Filter rules"
-            variant="pill"
-            value={ruleFilter}
-            onChange={(next) => {
-              setRuleFilter(next as typeof ruleFilter);
-              rulePagination.resetPage();
-            }}
-            options={[
-              { value: 'all', label: 'All rules' },
-              { value: 'enabled', label: 'Enabled' },
-              { value: 'disabled', label: 'Disabled' },
-              { value: 'issues', label: 'Has issue' },
-            ]}
-            className="border border-border"
-          />
+          <>
+            <Select
+              ariaLabel="Filter rules"
+              variant="pill"
+              value={ruleFilter}
+              onChange={(next) => {
+                setRuleFilter(next as typeof ruleFilter);
+                rulePagination.resetPage();
+              }}
+              options={[
+                { value: 'all', label: 'All rules' },
+                { value: 'enabled', label: 'Enabled' },
+                { value: 'disabled', label: 'Disabled' },
+                { value: 'issues', label: 'Has issue' },
+              ]}
+              className="border border-border"
+            />
+            <Select
+              ariaLabel="Filter by trigger"
+              variant="pill"
+              value={triggerFilter}
+              onChange={(next) => {
+                setTriggerFilter(next as typeof triggerFilter);
+                rulePagination.resetPage();
+              }}
+              options={[
+                { value: 'all', label: 'All triggers' },
+                { value: 'device', label: 'Device / sensor' },
+                { value: 'schedule', label: 'Schedule' },
+              ]}
+              className="border border-border"
+            />
+          </>
         )}
       </div>
 
@@ -191,7 +234,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       )}
 
       {tab === 'scenes' ? (
-        <section aria-label="Scenes" className="space-y-2.5">
+        <section
+          role="tabpanel"
+          id="automations-panel-scenes"
+          aria-labelledby="automations-tab-scenes"
+          aria-label="Scenes"
+          className="space-y-2.5"
+        >
           {filteredScenes.length === 0 ? (
             <div className="rk-card p-6 text-center text-xs text-ink-muted">
               {state.scenes.length === 0 ? 'No scenes created yet.' : 'No scenes matched your search.'}
@@ -245,7 +294,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           />
         </section>
       ) : (
-        <section aria-label="Rules" className="space-y-2.5">
+        <section
+          role="tabpanel"
+          id="automations-panel-rules"
+          aria-labelledby="automations-tab-rules"
+          aria-label="Rules"
+          className="space-y-2.5"
+        >
           {filteredRules.length === 0 ? (
             <div className="rk-card p-8 text-center text-xs text-ink-muted">
               {state.automations.length === 0 ? 'No automation rules yet.' : 'No rules matched your filters.'}

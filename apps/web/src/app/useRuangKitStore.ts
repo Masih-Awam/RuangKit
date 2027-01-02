@@ -140,6 +140,26 @@ export function useRuangKitStore() {
     pushToast({ tone: 'warning', title: 'Session ended', message: 'Please sign in again.' });
   }, [pushToast]);
 
+  const recoverSessionOrSignOut = useCallback(async (): Promise<string | null> => {
+    const requestSequence = authRequestSequenceRef.current;
+    try {
+      sessionRestorePromise ??= refreshRequest().finally(() => {
+        sessionRestorePromise = undefined;
+      });
+      const res = await sessionRestorePromise;
+      if (requestSequence !== authRequestSequenceRef.current) return null;
+      setToken(res.token);
+      setUser(res.user);
+      setState(res.state);
+      return res.token;
+    } catch {
+      if (requestSequence === authRequestSequenceRef.current) {
+        handleUnauthorized();
+      }
+      return null;
+    }
+  }, [handleUnauthorized]);
+
   useEffect(() => {
     if (!token) return;
     const requestSequence = authRequestSequenceRef.current;
@@ -236,14 +256,16 @@ export function useRuangKitStore() {
           traceId: problem.traceId,
         });
       },
-      onUnauthorized: handleUnauthorized,
+      onUnauthorized: () => {
+        void recoverSessionOrSignOut();
+      },
     });
     wsClientRef.current = client;
     return () => {
       client.disconnect();
       wsClientRef.current = null;
     };
-  }, [handleUnauthorized, pushToast]);
+  }, [pushToast, recoverSessionOrSignOut]);
 
   useEffect(() => {
     const client = wsClientRef.current;
@@ -395,7 +417,13 @@ export function useRuangKitStore() {
   // single token, websocket and toast lifecycle.
   const actions = {
     ...useWorkspaceActions(send),
-    ...useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }),
+    ...useCoreActions({
+      send,
+      tokenRef,
+      handleUnauthorized,
+      recoverSession: recoverSessionOrSignOut,
+      pushToast,
+    }),
     ...useDeviceActions(send),
     ...useDashboardActions(send),
     ...useAutomationActions(send),

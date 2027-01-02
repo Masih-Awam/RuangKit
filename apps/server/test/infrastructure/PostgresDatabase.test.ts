@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PostgresDatabase, type SqlMigration } from '../../src/infrastructure/PostgresDatabase.ts';
 import { redactDatabaseUrl, resolvePostgresConfig } from '../../src/infrastructure/PostgresConfig.ts';
 import { ALL_MIGRATIONS } from '../../src/infrastructure/migrations/index.ts';
@@ -17,6 +17,25 @@ describe('PostgresConfig', () => {
     expect(redacted).not.toContain('supersecret');
     expect(redacted).not.toContain('ruangkit:supersecret');
     expect(redacted).toContain('***');
+  });
+
+  it('sanitizes secret tokens from idle pool error logs', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const pgDb = new PostgresDatabase(
+      resolvePostgresConfig({ DATABASE_URL: 'postgresql://ruangkit:pw@127.0.0.1:5432/ruangkit' })
+    );
+    try {
+      const pool = (pgDb as unknown as { pool: { emit: (ev: string, err: Error) => void } }).pool;
+      pool.emit('error', new Error('connection failed with Bearer tok_secret_12345 and password=mysecretpass'));
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const logged = String(errSpy.mock.calls[0]?.[1] ?? '');
+      expect(logged).not.toContain('tok_secret_12345');
+      expect(logged).not.toContain('mysecretpass');
+      expect(logged).toContain('[REDACTED]');
+    } finally {
+      errSpy.mockRestore();
+      await pgDb.close();
+    }
   });
 });
 

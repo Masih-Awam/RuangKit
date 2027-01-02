@@ -145,10 +145,12 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           return (
             <button
               key={tab.id}
+              id={`hubs-tab-${tab.id}`}
               ref={(el) => { topTabRefs.current[idx] = el; }}
               type="button"
               role="tab"
               aria-selected={active}
+              aria-controls={`hubs-panel-${tab.id}`}
               tabIndex={active ? 0 : -1}
               onClick={() => hub.setSubTab(tab.id)}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -166,6 +168,7 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
 
       {/* TAB 1: Overview (Default) */}
       {hub.subTab === 'overview' && (
+        <div role="tabpanel" id="hubs-panel-overview" aria-labelledby="hubs-tab-overview">
         <HardwareOverviewPane
           state={state}
           activeCore={hub.activeCore}
@@ -177,11 +180,12 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
           onOpenObservability={onOpenObservability}
           onOpenHardwareTab={() => hub.setSubTab('hardware')}
         />
+        </div>
       )}
 
       {/* TAB 4: Advanced Diagnostics (MQTT Live, Core Logs, Database, Console) */}
       {hub.subTab === 'advanced' && (
-        <div className="space-y-4">
+        <div role="tabpanel" id="hubs-panel-advanced" aria-labelledby="hubs-tab-advanced" className="space-y-4">
           <div className="rk-card p-4 flex flex-wrap items-center justify-between gap-3">
             <div
               className="inline-flex rounded-full bg-secondary p-0.5 flex-wrap"
@@ -216,10 +220,12 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
               ).map((pane, idx) => (
                 <button
                   key={pane.id}
+                  id={`hubs-adv-tab-${pane.id}`}
                   ref={(el) => { advTabRefs.current[idx] = el; }}
                   type="button"
                   role="tab"
                   aria-selected={hub.corePane === pane.id}
+                  aria-controls={`hubs-adv-panel-${pane.id}`}
                   tabIndex={hub.corePane === pane.id ? 0 : -1}
                   onClick={async () => {
                     hub.setCorePane(pane.id);
@@ -585,7 +591,8 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
 
       {/* TAB 2: Hardware Nodes & Virtual Pins */}
       {hub.subTab === 'hardware' && (
-        hub.scopedMcus.length === 0 ? (
+        <div role="tabpanel" id="hubs-panel-hardware" aria-labelledby="hubs-tab-hardware">
+        {hub.scopedMcus.length === 0 ? (
           <div className="rk-card p-8 text-center space-y-3">
             <div className="text-sm font-semibold text-ink">No hardware nodes registered yet</div>
             <p className="text-xs text-ink-muted max-w-md mx-auto">
@@ -709,17 +716,20 @@ export const HardwareHubView: React.FC<HardwareHubViewProps> = ({
             )}
           </div>
         </div>
-        )
+        )}
+        </div>
       )}
 
       {/* TAB 3: Spatial Floorplan Map */}
       {hub.subTab === 'map' && (
+        <div role="tabpanel" id="hubs-panel-map" aria-labelledby="hubs-tab-map">
         <HardwareMapPane
           state={state}
           scopedMcus={hub.scopedMcus}
           selectedMapEntity={hub.selectedMapEntity}
           onSelectMapEntity={hub.setSelectedMapEntity}
         />
+        </div>
       )}
     </div>
   );
