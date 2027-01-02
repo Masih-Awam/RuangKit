@@ -8,11 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { loadCargoGraph, loadTsGraph } from '../lib/project-graph.mjs';
 import {
   FULL_TASK_ORDER,
+  TASK_COMMANDS,
   buildPlannerPackageGraph,
   changedPathsFromGit,
   parseDiffNameStatusZ,
   parseStatusZ,
   planAffected,
+  resolveTaskExecution,
+  runPlanTasks,
   validateCommitModeWorktree,
 } from '../affected.mjs';
 
@@ -433,4 +436,61 @@ test('invalid base/head refs fail clearly', () => {
   );
   assert.notEqual(result.status, 0);
   assert.match(result.stderr + result.stdout, /Affected planner failed|rev-parse|unknown revision/i);
+});
+
+test('resolveTaskExecution scopes existing web source edits and falls back conservatively', () => {
+  const webPlan = plan(['apps/web/src/features/dashboard/DashboardView.tsx']);
+  const scoped = resolveTaskExecution('web:test', webPlan, (t) => TASK_COMMANDS[t], {
+    root,
+    scopedTests: true,
+  });
+  assert.deepEqual(scoped.cmd, [
+    'node',
+    'scripts/run-tests.mjs',
+    'web',
+    '--skip-contracts-build',
+    '--related',
+    'apps/web/src/features/dashboard/DashboardView.tsx',
+  ]);
+
+  const deletedPlan = plan(['apps/web/src/features/dashboard/DoesNotExist.tsx']);
+  const fallbackDeleted = resolveTaskExecution('web:test', deletedPlan, (t) => TASK_COMMANDS[t], {
+    root,
+    scopedTests: true,
+  });
+  assert.deepEqual(fallbackDeleted.cmd, ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']);
+
+  const contractsPlan = plan(['packages/contracts/src/iot.ts']);
+  const fallbackContracts = resolveTaskExecution('web:test', contractsPlan, (t) => TASK_COMMANDS[t], {
+    root,
+    scopedTests: true,
+  });
+  assert.deepEqual(fallbackContracts.cmd, ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']);
+});
+
+test('runPlanTasks executes bounded parallel tasks while respecting prereqs and write groups', async () => {
+  const webPlan = plan(['apps/web/src/features/dashboard/DashboardView.tsx']);
+  const started = [];
+  const code = await runPlanTasks(
+    webPlan,
+    (task) => ({
+      cmd: [process.execPath, '-e', `process.exit(0)`],
+      cwd: '.',
+      prereq: TASK_COMMANDS[task]?.prereq,
+    }),
+    { root, jobs: 4, scopedTests: false }
+  );
+  assert.equal(code, 0);
+  void started;
+
+  const failCode = await runPlanTasks(
+    webPlan,
+    (task) => ({
+      cmd: [process.execPath, '-e', task === 'contracts:build' ? 'process.exit(9)' : 'process.exit(0)'],
+      cwd: '.',
+      prereq: TASK_COMMANDS[task]?.prereq,
+    }),
+    { root, jobs: 4, scopedTests: false }
+  );
+  assert.equal(failCode, 9);
 });

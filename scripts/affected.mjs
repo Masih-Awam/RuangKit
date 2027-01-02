@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveTaskExecution, runPlanTasks } from './lib/affected-runner.mjs';
 import {
   loadCargoGraph,
   loadTsGraph,
@@ -605,7 +606,16 @@ function taskCommand(task, cargoTasks) {
 
 
 function parseArgs(argv) {
-  const options = { base: null, head: null, local: false, dryRun: false, run: false, root: process.cwd() };
+  const options = {
+    base: null,
+    head: null,
+    local: false,
+    dryRun: false,
+    run: false,
+    scopedTests: false,
+    jobs: 1,
+    root: process.cwd(),
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--base' || arg === '--head' || arg === '--root') {
@@ -613,9 +623,19 @@ function parseArgs(argv) {
       if (!value) throw new Error(`${arg} requires a value`);
       options[arg.slice(2)] = value;
       index += 1;
+    } else if (arg === '--jobs' || arg === '-j') {
+      const value = argv[index + 1];
+      if (!value || !/^[1-9]\d*$/.test(value)) throw new Error(`${arg} requires a positive integer`);
+      options.jobs = Number(value);
+      index += 1;
+    } else if (arg.startsWith('--jobs=')) {
+      const value = arg.slice('--jobs='.length);
+      if (!value || !/^[1-9]\d*$/.test(value)) throw new Error('--jobs= requires a positive integer');
+      options.jobs = Number(value);
     } else if (arg === '--local') options.local = true;
     else if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--run') options.run = true;
+    else if (arg === '--scoped-tests') options.scopedTests = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
   if (options.base || options.head) {
@@ -661,6 +681,8 @@ function truncate(text, limit = 300) {
   return value.length > limit ? `${value.slice(0, limit)}…` : value;
 }
 
+export { resolveTaskExecution, runPlanTasks };
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   let options;
@@ -698,20 +720,7 @@ if (isMain) {
     }
   }
   if (options.run) {
-    for (const task of plan.tasks) {
-      const def = taskCommand(task, cargoTasks);
-      if (!def) continue;
-      console.log(`RUN ${task}: ${def.cmd.join(' ')}`);
-      const result = spawnSync(def.cmd[0], def.cmd.slice(1), {
-        cwd: path.resolve(options.root, def.cwd),
-        stdio: 'inherit',
-        env: process.env,
-      });
-      if (result.error) {
-        console.error(`Failed to start ${task}: ${result.error.message}`);
-        process.exit(1);
-      }
-      if (result.status !== 0) process.exit(result.status ?? 1);
-    }
+    const exitCode = await runPlanTasks(plan, (task) => taskCommand(task, cargoTasks), options);
+    if (exitCode !== 0) process.exit(exitCode);
   }
 }
