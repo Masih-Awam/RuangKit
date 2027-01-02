@@ -243,7 +243,7 @@ describe('ProvisionModal Tuya Local flow', () => {
     expect(screen.getByText('Enter a valid IPv4 address.')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Device IP'), { target: { value: '192.168.1.22' } });
-    fireEvent.click(screen.getByText(/Use saved Local Key from Core inventory/i));
+    fireEvent.click(screen.getByText(/Use saved key/i));
     expect(screen.queryByLabelText('Local Key')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
     expect(props.onConnectTuyaLocal).toHaveBeenCalledWith({
@@ -555,8 +555,8 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     const props = baseProps(state);
     const { rerender } = render(<ProvisionModal {...props} />);
 
-    // Open Scan options and pass explicit subnet + opt-in forceScan
-    fireEvent.click(screen.getByText(/Scan options/i));
+    // Open Advanced / Manual Setup and pass explicit subnet + opt-in forceScan
+    fireEvent.click(screen.getByText(/Advanced \/ Manual Setup/i));
     fireEvent.change(screen.getByLabelText('Subnet override (optional)'), {
       target: { value: '10.10.1.0/24' },
     });
@@ -626,7 +626,7 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     expect(screen.getByText('Saved key')).toBeInTheDocument();
     fireEvent.click(screen.getByText('IR AC Rumah').closest('button')!);
     expect(screen.getByLabelText('Local device name')).toHaveValue('IR AC Rumah');
-    expect(screen.getByRole('checkbox', { name: /Use saved Local Key from Core inventory/i })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Use saved key/i })).toBeChecked();
   });
 
   it('scopes Saved Local Key matching strictly to the selected Core', () => {
@@ -744,9 +744,9 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     const { rerender } = render(<ProvisionModal {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
 
-    // F01: Both header X and footer Close are disabled while scan/mutation is pending
+    // F01: Single header Close button is disabled while scan/mutation is pending (no duplicate footer Close)
     const closeButtons = screen.getAllByRole('button', { name: 'Close' });
-    expect(closeButtons).toHaveLength(2);
+    expect(closeButtons).toHaveLength(1);
     for (const btn of closeButtons) {
       expect(btn).toBeDisabled();
       fireEvent.click(btn);
@@ -764,14 +764,14 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
     fireEvent.click(screen.getByText('IR AC Rumah').closest('button')!);
     expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('a36d8e212f67a0ea2dbgnl');
     expect(screen.getByLabelText('Local device name')).toHaveValue('IR AC Rumah');
-    expect(screen.getByRole('checkbox', { name: /Use saved Local Key from Core inventory/i })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Use saved key/i })).toBeChecked();
 
     // Switch to ID-less candidate -> clears stale ID, auto-filled name, and auto-set Saved key
     fireEvent.click(screen.getByText('10.10.1.99 (TCP 6668 open)').closest('button')!);
     expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('');
     expect(screen.getByLabelText('Device IP')).toHaveValue('10.10.1.99');
     expect(screen.getByLabelText('Local device name')).toHaveValue('');
-    expect(screen.getByRole('checkbox', { name: /Use saved Local Key from Core inventory/i })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Use saved key/i })).not.toBeChecked();
 
     // Intentional user name is preserved when switching candidates, but Core switch clears candidate ID/IP
     fireEvent.change(screen.getByLabelText('Local device name'), { target: { value: 'Custom Name' } });

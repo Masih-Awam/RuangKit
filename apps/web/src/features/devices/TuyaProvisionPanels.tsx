@@ -55,6 +55,7 @@ export interface TuyaLocalPanelProps {
   setLocalIp: (value: string) => void;
   localVersion: TuyaLocalVersion;
   setLocalVersion: (value: TuyaLocalVersion) => void;
+  hasManualFieldError?: boolean;
   importCloudKey: boolean;
   setImportCloudKey: (value: boolean) => void;
   irProfile?: string;
@@ -89,6 +90,7 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   setLocalIp,
   localVersion,
   setLocalVersion,
+  hasManualFieldError = false,
   importCloudKey,
   setImportCloudKey,
   irProfile = '',
@@ -104,6 +106,8 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   onSubmit,
 }) => {
   const [discoveryQuery, setDiscoveryQuery] = useState('');
+  const [irInfoOpen, setIrInfoOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const normalizedQuery = discoveryQuery.trim().toLowerCase();
   const filteredLan = useMemo(() => {
     if (!normalizedQuery) return discoveredLan;
@@ -115,20 +119,21 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   }, [discoveredLan, normalizedQuery]);
   const visibleLan = filteredLan.slice(0, MAX_DISCOVERED_CHOICES);
   const selectedMatch = localDeviceId.trim() ? inventoryMatches[localDeviceId.trim()] : undefined;
+  const isAdvancedOpen = advancedOpen || (discoveryShown && discoveredLan.length === 0) || hasManualFieldError;
 
   return (
   <form onSubmit={onSubmit} className="space-y-3" noValidate>
     <div className="flex items-center justify-between gap-2">
       <p className="text-[11px] text-ink-muted">
-        Scan your LAN for nearby Tuya devices, or expand Advanced for manual setup.
+        Scan LAN for nearby devices or open Advanced below.
       </p>
       <button
         type="button"
         onClick={onDiscover}
         disabled={pending}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-[11px] font-semibold disabled:opacity-50 shrink-0"
+        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold disabled:opacity-50 shrink-0"
       >
-        <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+        <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
         {scanning ? 'Scanning…' : 'Scan LAN'}
       </button>
     </div>
@@ -237,48 +242,50 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
 
       {cloudConfigured ? (
         <div className="rounded-2xl bg-surface-subtle border border-border px-3.5 py-2.5 space-y-2">
-          <label className="flex items-start gap-2 text-[11px] text-ink cursor-pointer">
-            <input
-              type="checkbox"
-              checked={importCloudKey}
-              onChange={(e) => setImportCloudKey(e.target.checked)}
-              className="mt-0.5 accent-accent"
-            />
-            <span className="flex-1">
-              <span className="font-semibold inline-flex items-center gap-1">
-                <KeyRound className="w-3 h-3 text-accent" />
-                Use saved Local Key from Core inventory
-              </span>
-              <span className="block text-[10px] text-ink-muted mt-0.5">
-                {selectedMatch?.hasCloudKey
-                  ? 'Matched in Core Cloud inventory — Core will decrypt the stored key locally without exposing it.'
-                  : 'Core will look up a matching saved key by Device ID if synced; uncheck to enter manually.'}
-              </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-ink inline-flex items-center gap-1">
+              <KeyRound className="w-3 h-3 text-accent" />
+              Local Key
             </span>
-          </label>
-          {!importCloudKey && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={importCloudKey}
+                onChange={(e) => setImportCloudKey(e.target.checked)}
+                className="accent-accent"
+              />
+              Use saved key
+            </label>
+          </div>
+          {importCloudKey ? (
+            <p className="text-[11px] text-ink-muted">
+              {selectedMatch?.hasCloudKey
+                ? 'Matched in Core inventory (decrypted locally).'
+                : 'Core looks up saved key by Device ID; uncheck to enter manually.'}
+            </p>
+          ) : (
             <input
               type="password"
               aria-label="Local Key"
               value={localKey}
               onChange={(e) => setLocalKey(e.target.value)}
-              placeholder="Enter 16-character Local Key"
+              placeholder="16-character Local Key"
               className={`${FIELD_CLS} bg-surface`}
             />
           )}
         </div>
       ) : (
-        <div className="space-y-1.5">
+        <div className="space-y-1">
           <input
             type="password"
             aria-label="Local Key"
             value={localKey}
             onChange={(e) => setLocalKey(e.target.value)}
-            placeholder="Local key (16 characters)"
+            placeholder="Local Key (16 characters)"
             className={FIELD_CLS}
           />
-          <p className="text-[10px] text-ink-muted px-1">
-            No Tuya Cloud inventory linked on this Core. Enter the device&apos;s Local Key manually.
+          <p className="text-[11px] text-ink-muted px-1">
+            Enter the 16-character Local Key manually.
           </p>
         </div>
       )}
@@ -287,7 +294,14 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
         <div className="rounded-2xl bg-surface-subtle border border-border px-3.5 py-2.5 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-ink">IR Profile (optional)</span>
-            <span className="text-[10px] text-ink-muted">Explicit assignment</span>
+            <button
+              type="button"
+              aria-expanded={irInfoOpen}
+              onClick={() => setIrInfoOpen((prev) => !prev)}
+              className="text-[11px] font-medium text-ink-muted hover:text-ink underline underline-offset-2"
+            >
+              {irInfoOpen ? 'Hide details' : 'DP 201/202 info'}
+            </button>
           </div>
           <Select
             ariaLabel="Tuya Local IR Profile"
@@ -298,19 +312,19 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
               { value: '', label: 'None — standard Tuya Local device' },
               {
                 value: TUYA_IR_PROFILE_WIFI_SYSTEM,
-                label: 'Wi-Fi Smart IR (DP 201/202 · wifi_system_dp201_202_v1)',
+                label: 'Wi-Fi Smart IR',
               },
             ]}
             className="bg-surface border-border text-xs"
           />
-          <p className="text-[10px] text-ink-muted">
-            Select only for verified Tuya Wi-Fi Smart IR blasters (DP 201/202). Connecting verifies
-            LAN reachability only; it does not probe or verify IR blaster hardware.
-          </p>
+          {(irProfile === TUYA_IR_PROFILE_WIFI_SYSTEM || irInfoOpen) && (
+            <p className="text-[11px] text-ink-muted">
+              Requires a verified DP 201/202 blaster (<code className="font-mono">{TUYA_IR_PROFILE_WIFI_SYSTEM}</code>). LAN connect does not verify IR hardware.
+            </p>
+          )}
           {selectedMatch?.category === 'climate' && irProfile !== TUYA_IR_PROFILE_WIFI_SYSTEM && (
-            <p className="text-[10px] text-accent">
-              Cloud inventory classifies this device as <code className="font-mono">climate</code>.
-              Select Wi-Fi Smart IR above only if this physical device is a DP 201/202 IR blaster.
+            <p className="text-[11px] text-accent">
+              Inventory category is <code className="font-mono">climate</code>; select Wi-Fi Smart IR only for a DP 201/202 blaster.
             </p>
           )}
         </div>
@@ -318,11 +332,12 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
     </div>
 
     <details
-      open={discoveryShown && discoveredLan.length === 0 ? true : undefined}
+      open={isAdvancedOpen ? true : undefined}
+      onToggle={(e) => setAdvancedOpen((e.currentTarget as HTMLDetailsElement).open)}
       className="rounded-2xl bg-surface-subtle border border-border px-3.5 py-2.5"
     >
       <summary className="cursor-pointer text-[11px] font-semibold text-ink-muted hover:text-ink select-none">
-        Advanced / Manual Setup &amp; Scan options
+        Advanced / Manual Setup
       </summary>
       <div className="mt-2.5 space-y-2">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
