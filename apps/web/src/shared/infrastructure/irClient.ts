@@ -206,6 +206,21 @@ export function cancelTuyaCloudIrOperationRequest(
   );
 }
 
+export function remediateTuyaCloudIrOperationRequest(
+  token: string,
+  coreId: string,
+  operationId: string,
+  signal?: AbortSignal
+) {
+  return irJsonRequest<{ operation: TuyaCloudIrOperation | null }>(
+    token,
+    'POST',
+    cloudIrUrl(coreId, `operations/${encodeURIComponent(operationId)}/remediate`),
+    {},
+    signal
+  );
+}
+
 export function previewCopyTuyaIrLibraryRequest(
   token: string,
   payload: {

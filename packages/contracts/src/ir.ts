@@ -229,6 +229,7 @@ export interface TuyaCloudIrRemote {
   brandName: string;
   remoteIndex: number;
   isDiy: boolean;
+  remoteKind?: 'preset' | 'diy' | 'unknown';
   singleAir?: boolean | null;
   duplicatePower?: boolean | null;
   keysFetchedAt?: string | null;

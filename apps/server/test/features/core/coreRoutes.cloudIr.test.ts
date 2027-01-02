@@ -71,6 +71,34 @@ describe('coreRoutes Cloud IR & Local IR Copy', () => {
       undefined,
       expect.any(String)
     );
+
+    await fetch(`${base}/api/cores/core-1/tuya/cloud/ir/operations/cirop_1/remediate`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin' },
+    });
+    expect(tuyaCloudRequest).toHaveBeenCalledWith(
+      'POST',
+      '/api/v1/tuya/cloud/ir/operations/cirop_1/remediate',
+      {},
+      expect.any(String)
+    );
+  });
+
+  it('rejects cross-Core Local IR copy when target Core is not owned', async () => {
+    const tuyaIrRequest = vi.fn();
+    const base = await start(vi.fn(), tuyaIrRequest);
+    const res = await fetch(`${base}/api/tuya/ir/copy`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourceCoreId: 'core-1',
+        targetCoreId: 'core-unauthorized',
+        sourceDeviceId: 'd_1',
+        targetDeviceId: 'd_2',
+      }),
+    });
+    expect(res.status).toBe(404);
+    expect(tuyaIrRequest).not.toHaveBeenCalled();
   });
 
   it('orchestrates cross-Core Local IR copy server-side via export -> import', async () => {

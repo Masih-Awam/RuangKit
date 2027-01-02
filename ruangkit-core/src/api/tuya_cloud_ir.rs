@@ -263,6 +263,7 @@ async fn run_refresh_remotes(
                 brand_name: &r.brand_name,
                 remote_index: r.remote_index,
                 is_diy: r.resolved_is_diy(),
+                remote_kind: r.remote_kind(),
             })
             .collect();
         registry::replace_cloud_ir_remotes(&mut db, device_id, &handle.identity, &records, &now)
@@ -617,21 +618,80 @@ pub(crate) async fn send_command(
             }
         }
     };
+    if remote.remote_kind == "unknown" {
+        return problem_typed(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Unsupported remote classification",
+            "Remote classification is unknown; verify remote type before sending commands",
+            &trace.traceparent,
+            "TUYA_IR_UNSUPPORTED",
+            "validate",
+            false,
+        );
+    }
     let send_res = if let Some(ac) = body.get("acCommand").and_then(Value::as_object) {
-        if remote.is_diy || remote.category_id != 5 {
+        if remote.remote_kind != "preset" || remote.category_id != 5 {
             return bad_request(
                 "Preset AC commands are only supported on preset AC remotes (category_id=5)",
                 &trace.traceparent,
             );
         }
-        let scene = ac.contains_key("power")
-            && (ac.contains_key("mode") || ac.contains_key("temp") || ac.contains_key("wind"));
+        if remote.keys_fetched_at.is_none() {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Remote keys not loaded",
+                "Load remote keys before sending AC commands so capability flags are verified",
+                &trace.traceparent,
+                "TUYA_IR_KEYS_REQUIRED",
+                "validate",
+                false,
+            );
+        }
+        let Some(power) = ac
+            .get("power")
+            .and_then(Value::as_i64)
+            .filter(|v| matches!(v, 0 | 1))
+        else {
+            return bad_request("acCommand.power must be 0 or 1", &trace.traceparent);
+        };
+        let has_scene_fields =
+            ac.contains_key("mode") || ac.contains_key("temp") || ac.contains_key("wind");
+        if remote.single_air == Some(true) && has_scene_fields {
+            return problem_typed(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Unsupported multi-key AC scene",
+                "This remote reports single_air=true and does not support multi-key AC scene commands",
+                &trace.traceparent,
+                "TUYA_IR_UNSUPPORTED",
+                "validate",
+                false,
+            );
+        }
+        if let Some(mode) = ac.get("mode").and_then(Value::as_i64) {
+            if !(0..=4).contains(&mode) {
+                return bad_request("acCommand.mode must be between 0 and 4", &trace.traceparent);
+            }
+        }
+        if let Some(temp) = ac.get("temp").and_then(Value::as_i64) {
+            if !(16..=30).contains(&temp) {
+                return bad_request(
+                    "acCommand.temp must be between 16 and 30",
+                    &trace.traceparent,
+                );
+            }
+        }
+        if let Some(wind) = ac.get("wind").and_then(Value::as_i64) {
+            if !(0..=3).contains(&wind) {
+                return bad_request("acCommand.wind must be between 0 and 3", &trace.traceparent);
+            }
+        }
+        let scene = power == 1 && has_scene_fields;
         let payload = Value::Object(ac.clone());
         handle
             .client
             .send_ir_ac_command(&native_id, &remote_id, &payload, scene)
             .await
-    } else if remote.is_diy {
+    } else if remote.remote_kind == "diy" {
         let Some(key_id) = body.get("keyId").and_then(Value::as_str) else {
             return bad_request(
                 "keyId is required for DIY Cloud IR send",
@@ -658,26 +718,47 @@ pub(crate) async fn send_command(
             .send_ir_learning_code(&native_id, &remote_id, &payload)
             .await
     } else {
-        let key = body.get("key").and_then(Value::as_str).unwrap_or("");
-        let key_id = body.get("keyId").and_then(Value::as_i64);
-        let standard = body
-            .get("standardKey")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        if key.is_empty() && key_id.is_none() {
+        if remote.keys_fetched_at.is_none() {
+            return problem_typed(
+                StatusCode::CONFLICT,
+                "Remote keys not loaded",
+                "Load remote keys before sending preset key commands",
+                &trace.traceparent,
+                "TUYA_IR_KEYS_REQUIRED",
+                "validate",
+                false,
+            );
+        }
+        let req_key = body.get("key").and_then(Value::as_str).unwrap_or("");
+        let req_key_id = body.get("keyId").and_then(Value::as_i64);
+        if req_key.is_empty() && req_key_id.is_none() {
             return bad_request(
                 "key or keyId is required for preset IR send",
                 &trace.traceparent,
             );
         }
-        let payload = if standard {
-            json!({ "category_id": remote.category_id, "key": key, "key_id": key_id })
+        let cached_keys = {
+            let db = state.db.lock().await;
+            registry::list_cloud_ir_keys(&db, device_id, &remote_id).unwrap_or_default()
+        };
+        let Some(matched) = cached_keys.iter().find(|k| {
+            (!req_key.is_empty() && k.key == req_key)
+                || req_key_id.is_some_and(|id| k.key_id == id.to_string())
+        }) else {
+            return bad_request(
+                "Requested key is not in this remote's verified key list",
+                &trace.traceparent,
+            );
+        };
+        let parsed_key_id = matched.key_id.parse::<i64>().ok();
+        let payload = if matched.standard_key {
+            json!({ "category_id": remote.category_id, "key": matched.key, "key_id": parsed_key_id })
         } else {
-            json!({ "raw_key": key, "key_id": key_id })
+            json!({ "raw_key": matched.key, "key_id": parsed_key_id })
         };
         handle
             .client
-            .send_ir_preset_key(&native_id, &remote_id, &payload, !standard)
+            .send_ir_preset_key(&native_id, &remote_id, &payload, !matched.standard_key)
             .await
     };
     let _ = flush_usage(&state).await;

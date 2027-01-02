@@ -133,6 +133,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/tuya/cloud/ir/operations/{id}",
             delete(tuya_cloud_ir_learn::cancel_operation),
         )
+        .route(
+            "/api/v1/tuya/cloud/ir/operations/{id}/remediate",
+            post(tuya_cloud_ir_learn::remediate_operation),
+        )
         .route("/api/v1/tuya/discover", post(discover))
         .route("/api/v1/tuya/connect", post(connect))
         .route("/api/v1/tuya/dps", post(tuya_dps))

@@ -121,11 +121,12 @@ function coreIrPath(raw: string): string {
 async function requireOwnedCore(
   req: TracedRequest,
   res: Response,
-  deps: CoreRouteDeps
+  deps: CoreRouteDeps,
+  coreIdOverride?: string
 ): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
   const access = await resolveWorkspaceAccess(req, res, deps);
   if (!access) return null;
-  const coreId = String(req.params.coreId || '').trim();
+  const coreId = String(coreIdOverride ?? req.params.coreId ?? '').trim();
   if (!coreId || (await deps.coreRegistry.getOwnerId(coreId)) !== access.workspaceId) {
     sendProblem(req, res, 404, 'Core Not Found', 'Core node not found.', 'core-not-found');
     return null;
@@ -177,9 +178,10 @@ function coreCloudPath(raw: string): string {
 async function requireOwnedCoreAdmin(
   req: TracedRequest,
   res: Response,
-  deps: CoreRouteDeps
+  deps: CoreRouteDeps,
+  coreIdOverride?: string
 ): Promise<{ coreId: string; client: NonNullable<ReturnType<CoreRouteDeps['coreRegistry']['getClient']>> } | null> {
-  return requireOwnedCore(req, res, deps);
+  return requireOwnedCore(req, res, deps, coreIdOverride);
 }
 
 function registerCloudProxy(
@@ -423,8 +425,7 @@ export function registerTuyaIrRoutes(app: Express, deps: CoreRouteDeps): void {
           res.status(400).json({ error: 'sourceCoreId, targetCoreId, sourceDeviceId, and targetDeviceId are required' });
           return;
         }
-        traced.params = { ...traced.params, coreId: sourceCoreId };
-        const sourceOwned = await requireOwnedCore(traced, res, deps);
+        const sourceOwned = await requireOwnedCoreAdmin(traced, res, deps, sourceCoreId);
         if (!sourceOwned) return;
         if (sourceCoreId === targetCoreId) {
           const sameResult = await sourceOwned.client.tuyaIrRequest(
@@ -436,8 +437,7 @@ export function registerTuyaIrRoutes(app: Express, deps: CoreRouteDeps): void {
           res.status(sameResult.status).json(sameResult.data);
           return;
         }
-        traced.params = { ...traced.params, coreId: targetCoreId };
-        const targetOwned = await requireOwnedCore(traced, res, deps);
+        const targetOwned = await requireOwnedCoreAdmin(traced, res, deps, targetCoreId);
         if (!targetOwned) return;
         const exported = await sourceOwned.client.tuyaIrRequest(
           'POST',
@@ -600,5 +600,13 @@ export function registerTuyaCloudRoutes(app: Express, deps: CoreRouteDeps): void
     '/api/cores/:coreId/tuya/cloud/ir/operations/:opId',
     (r) => `/api/v1/tuya/cloud/ir/operations/${req(r, 'opId')}`,
     () => undefined
+  );
+  registerCloudProxy(
+    app,
+    deps,
+    'POST',
+    '/api/cores/:coreId/tuya/cloud/ir/operations/:opId/remediate',
+    (r) => `/api/v1/tuya/cloud/ir/operations/${req(r, 'opId')}/remediate`,
+    () => ({})
   );
 }

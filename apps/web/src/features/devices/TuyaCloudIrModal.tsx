@@ -322,7 +322,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                         {formatCloudCategory(rem.categoryId)}
                         {rem.brandName ? ` · ${rem.brandName}` : ''}
                         {' · '}
-                        {rem.isDiy ? 'DIY' : 'Preset'}
+                        {rem.remoteKind === 'unknown' ? 'Unverified' : rem.isDiy ? 'DIY' : 'Preset'}
                         {rem.stale ? ' · Stale' : ''}
                       </div>
                       {(duplicateNames.get(rem.remoteName) ?? 0) > 1 && (
@@ -366,7 +366,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                   {formatCloudCategory(selectedRemote.categoryId)}
                   {selectedRemote.brandName ? ` · ${selectedRemote.brandName}` : ''}
                   {' · '}
-                  {selectedRemote.isDiy ? 'DIY Remote' : 'Vendor Preset'}
+                  {selectedRemote.remoteKind === 'unknown' ? 'Unverified Remote Type' : selectedRemote.isDiy ? 'DIY Remote' : 'Vendor Preset'}
                   {' · '}
                   <span className="font-mono">{selectedRemote.remoteId}</span>
                 </div>

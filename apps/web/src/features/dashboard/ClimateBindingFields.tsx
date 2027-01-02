@@ -130,12 +130,15 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
 
   const mapCloudRemotes = (rows: TuyaCloudIrRemote[]) =>
     rows.map((r) => {
-      const eligible = !r.isDiy && r.categoryId === 5;
-      const reason = r.isDiy
-        ? 'DIY Cloud remote lacks verified AC controls.'
-        : r.categoryId !== 5
-          ? 'Not an AC remote.'
-          : undefined;
+      const isUnknown = r.remoteKind === 'unknown';
+      const eligible = !isUnknown && !r.isDiy && r.categoryId === 5;
+      const reason = isUnknown
+        ? 'Unverified remote type; refresh keys or verify in Devices.'
+        : r.isDiy
+          ? 'DIY Cloud remote lacks verified AC controls.'
+          : r.categoryId !== 5
+            ? 'Not an AC remote.'
+            : undefined;
       return {
         id: r.remoteId,
         name: r.remoteName,
@@ -143,7 +146,7 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
         reason,
         source: 'cloud' as const,
         categoryId: r.categoryId,
-        subtitle: `${r.brandName ? `${r.brandName} · ` : ''}${r.isDiy ? 'Cloud DIY' : 'Cloud Preset'}`,
+        subtitle: `${r.brandName ? `${r.brandName} · ` : ''}${isUnknown ? 'Unverified' : r.isDiy ? 'Cloud DIY' : 'Cloud Preset'}`,
       };
     });
 

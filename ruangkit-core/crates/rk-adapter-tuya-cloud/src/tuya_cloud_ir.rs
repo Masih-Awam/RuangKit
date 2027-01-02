@@ -25,11 +25,21 @@ pub struct TuyaCloudIrRemote {
 }
 
 impl TuyaCloudIrRemote {
-    /// Authoritative preset vs DIY classification: explicit `is_diy` if provided,
-    /// otherwise DIY when both `brand_id == 0` and `remote_index == 0`.
+    /// Authoritative remote classification:
+    /// - explicit `is_diy` if provided by vendor
+    /// - `preset` when non-zero `brand_id` and `remote_index` are present
+    /// - `unknown` otherwise (never guess DIY without vendor proof)
+    pub fn remote_kind(&self) -> &'static str {
+        match self.is_diy {
+            Some(true) => "diy",
+            Some(false) => "preset",
+            None if self.brand_id > 0 && self.remote_index > 0 => "preset",
+            None => "unknown",
+        }
+    }
+
     pub fn resolved_is_diy(&self) -> bool {
-        self.is_diy
-            .unwrap_or(self.brand_id == 0 && self.remote_index == 0)
+        self.remote_kind() == "diy"
     }
 }
 
@@ -87,10 +97,12 @@ impl TuyaCloudClient {
         }
         let rows: Vec<TuyaCloudIrRemote> =
             serde_json::from_value(result).map_err(|_| TuyaCloudError::Response)?;
+        if rows.len() > 500 {
+            return Err(TuyaCloudError::Response);
+        }
         Ok(rows
             .into_iter()
             .filter(|r| !r.remote_id.is_empty())
-            .take(500)
             .collect())
     }
 
@@ -205,7 +217,11 @@ impl TuyaCloudClient {
             .pointer("/result/learning_time")
             .and_then(Value::as_i64)
             .or_else(|| envelope.get("result").and_then(Value::as_i64))
-            .or_else(|| envelope.get("t").and_then(Value::as_i64));
+            .or_else(|| envelope.get("t").and_then(Value::as_i64))
+            .filter(|ts| *ts > 0);
+        if learning && learning_time.is_none() {
+            return Err(TuyaCloudError::Response);
+        }
         Ok(learning_time)
     }
 
@@ -280,8 +296,11 @@ impl TuyaCloudClient {
             }
             return Err(TuyaCloudError::Response);
         };
-        let mut out = Vec::with_capacity(items.len().min(256));
-        for item in items.iter().take(256) {
+        if items.len() > 256 {
+            return Err(TuyaCloudError::Response);
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
             let id = item
                 .get("id")
                 .or_else(|| item.get("learn_id"))

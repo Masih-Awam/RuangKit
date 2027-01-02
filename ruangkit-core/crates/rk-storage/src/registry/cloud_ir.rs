@@ -17,6 +17,7 @@ pub struct CloudIrRemoteView {
     pub brand_name: String,
     pub remote_index: i64,
     pub is_diy: bool,
+    pub remote_kind: String,
     pub single_air: Option<bool>,
     pub duplicate_power: Option<bool>,
     pub keys_fetched_at: Option<String>,
@@ -69,6 +70,7 @@ pub struct CloudIrRemoteRecord<'a> {
     pub brand_name: &'a str,
     pub remote_index: i64,
     pub is_diy: bool,
+    pub remote_kind: &'a str,
 }
 
 pub struct CloudIrKeyRecord<'a> {
@@ -87,7 +89,7 @@ pub fn list_cloud_ir_remotes(
 ) -> Result<Vec<CloudIrRemoteView>, String> {
     let mut stmt = db
         .prepare(
-            "SELECT device_id,remote_id,remote_name,category_id,brand_id,brand_name,remote_index,is_diy,single_air,duplicate_power,keys_fetched_at,stale,fetched_at,updated_at \
+            "SELECT device_id,remote_id,remote_name,category_id,brand_id,brand_name,remote_index,is_diy,remote_kind,single_air,duplicate_power,keys_fetched_at,stale,fetched_at,updated_at \
              FROM tuya_cloud_ir_remotes WHERE device_id=?1 AND config_identity=?2 ORDER BY remote_name COLLATE NOCASE, remote_id",
         )
         .map_err(|e| e.to_string())?;
@@ -102,12 +104,13 @@ pub fn list_cloud_ir_remotes(
                 brand_name: row.get(5)?,
                 remote_index: row.get(6)?,
                 is_diy: row.get::<_, i64>(7)? != 0,
-                single_air: row.get::<_, Option<i64>>(8)?.map(|v| v != 0),
-                duplicate_power: row.get::<_, Option<i64>>(9)?.map(|v| v != 0),
-                keys_fetched_at: row.get(10)?,
-                stale: row.get::<_, i64>(11)? != 0,
-                fetched_at: row.get(12)?,
-                updated_at: row.get(13)?,
+                remote_kind: row.get(8)?,
+                single_air: row.get::<_, Option<i64>>(9)?.map(|v| v != 0),
+                duplicate_power: row.get::<_, Option<i64>>(10)?.map(|v| v != 0),
+                keys_fetched_at: row.get(11)?,
+                stale: row.get::<_, i64>(12)? != 0,
+                fetched_at: row.get(13)?,
+                updated_at: row.get(14)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -122,7 +125,7 @@ pub fn get_cloud_ir_remote(
     remote_id: &str,
 ) -> Result<Option<CloudIrRemoteView>, String> {
     db.query_row(
-        "SELECT device_id,remote_id,remote_name,category_id,brand_id,brand_name,remote_index,is_diy,single_air,duplicate_power,keys_fetched_at,stale,fetched_at,updated_at \
+        "SELECT device_id,remote_id,remote_name,category_id,brand_id,brand_name,remote_index,is_diy,remote_kind,single_air,duplicate_power,keys_fetched_at,stale,fetched_at,updated_at \
          FROM tuya_cloud_ir_remotes WHERE device_id=?1 AND config_identity=?2 AND remote_id=?3",
         params![device_id, config_identity, remote_id],
         |row| {
@@ -135,12 +138,13 @@ pub fn get_cloud_ir_remote(
                 brand_name: row.get(5)?,
                 remote_index: row.get(6)?,
                 is_diy: row.get::<_, i64>(7)? != 0,
-                single_air: row.get::<_, Option<i64>>(8)?.map(|v| v != 0),
-                duplicate_power: row.get::<_, Option<i64>>(9)?.map(|v| v != 0),
-                keys_fetched_at: row.get(10)?,
-                stale: row.get::<_, i64>(11)? != 0,
-                fetched_at: row.get(12)?,
-                updated_at: row.get(13)?,
+                remote_kind: row.get(8)?,
+                single_air: row.get::<_, Option<i64>>(9)?.map(|v| v != 0),
+                duplicate_power: row.get::<_, Option<i64>>(10)?.map(|v| v != 0),
+                keys_fetched_at: row.get(11)?,
+                stale: row.get::<_, i64>(12)? != 0,
+                fetched_at: row.get(13)?,
+                updated_at: row.get(14)?,
             })
         },
     )
@@ -160,12 +164,12 @@ pub fn replace_cloud_ir_remotes(
     for item in remotes {
         keep.insert(item.remote_id.to_owned());
         tx.execute(
-            "INSERT INTO tuya_cloud_ir_remotes(device_id,remote_id,config_identity,remote_name,category_id,brand_id,brand_name,remote_index,is_diy,stale,fetched_at,updated_at) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10,?10) \
+            "INSERT INTO tuya_cloud_ir_remotes(device_id,remote_id,config_identity,remote_name,category_id,brand_id,brand_name,remote_index,is_diy,remote_kind,stale,fetched_at,updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?11) \
              ON CONFLICT(device_id,remote_id) DO UPDATE SET \
              config_identity=excluded.config_identity,remote_name=excluded.remote_name,category_id=excluded.category_id,\
              brand_id=excluded.brand_id,brand_name=excluded.brand_name,remote_index=excluded.remote_index,\
-             is_diy=excluded.is_diy,stale=0,fetched_at=excluded.fetched_at,updated_at=excluded.updated_at",
+             is_diy=excluded.is_diy,remote_kind=excluded.remote_kind,stale=0,fetched_at=excluded.fetched_at,updated_at=excluded.updated_at",
             params![
                 device_id,
                 item.remote_id,
@@ -176,6 +180,7 @@ pub fn replace_cloud_ir_remotes(
                 item.brand_name,
                 item.remote_index,
                 if item.is_diy { 1 } else { 0 },
+                item.remote_kind,
                 now,
             ],
         )
@@ -397,12 +402,95 @@ pub fn active_cloud_ir_operation(
     device_id: &str,
 ) -> Result<Option<String>, String> {
     db.query_row(
-        "SELECT id FROM tuya_cloud_ir_operations WHERE device_id=?1 AND state IN ('waiting','captured') LIMIT 1",
+        "SELECT id FROM tuya_cloud_ir_operations WHERE device_id=?1 AND (state IN ('arming','waiting','captured','saving') OR cleanup_required != 0) LIMIT 1",
         params![device_id],
         |row| row.get(0),
     )
     .optional()
     .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reserve_cloud_ir_operation(
+    db: &mut Connection,
+    id: &str,
+    device_id: &str,
+    config_identity: &str,
+    remote_id: Option<&str>,
+    remote_name: &str,
+    category_id: i64,
+    key_name: &str,
+    climate_state_json: Option<&str>,
+    request_id: &str,
+    now: &str,
+    deadline_at: &str,
+) -> Result<(), String> {
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let busy: Option<String> = tx
+        .query_row(
+            "SELECT id FROM tuya_cloud_ir_operations WHERE device_id=?1 AND (state IN ('arming','waiting','captured','saving') OR cleanup_required != 0) LIMIT 1",
+            params![device_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if busy.is_some() {
+        return Err("TUYA_IR_SESSION_BUSY".into());
+    }
+    tx.execute(
+        "INSERT INTO tuya_cloud_ir_operations(id,device_id,config_identity,remote_id,remote_name,category_id,key_name,climate_state_json,state,cleanup_required,request_id,created_at,updated_at,deadline_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'arming',0,?9,?10,?10,?11)",
+        params![
+            id,
+            device_id,
+            config_identity,
+            remote_id,
+            remote_name,
+            category_id,
+            key_name,
+            climate_state_json,
+            request_id,
+            now,
+            deadline_at,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub fn mark_cloud_ir_operation_armed(
+    db: &Connection,
+    op_id: &str,
+    learning_time: i64,
+    now: &str,
+) -> Result<(), String> {
+    db.execute(
+        "UPDATE tuya_cloud_ir_operations SET state='waiting', learning_time=?1, cleanup_required=1, updated_at=?2 WHERE id=?3",
+        params![learning_time, now, op_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn try_begin_cloud_ir_save(db: &Connection, op_id: &str, now: &str) -> Result<bool, String> {
+    let changed = db
+        .execute(
+            "UPDATE tuya_cloud_ir_operations SET state='saving', updated_at=?1 WHERE id=?2 AND state='captured'",
+            params![now, op_id],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(changed == 1)
+}
+
+pub fn delete_cloud_ir_operation(db: &Connection, op_id: &str) -> Result<(), String> {
+    db.execute(
+        "DELETE FROM tuya_cloud_ir_operations WHERE id=?1",
+        params![op_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

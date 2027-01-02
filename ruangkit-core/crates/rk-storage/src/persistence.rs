@@ -139,6 +139,11 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
             "TEXT NOT NULL DEFAULT ''",
         ),
         (
+            "tuya_cloud_ir_remotes",
+            "remote_kind",
+            "TEXT NOT NULL DEFAULT 'unknown'",
+        ),
+        (
             "tuya_ir_operations",
             "timeout_seconds",
             "INTEGER NOT NULL DEFAULT 30",
@@ -501,6 +506,7 @@ CREATE TABLE IF NOT EXISTS tuya_cloud_ir_remotes(
   brand_name TEXT NOT NULL DEFAULT '',
   remote_index INTEGER NOT NULL DEFAULT 0,
   is_diy INTEGER NOT NULL DEFAULT 0,
+  remote_kind TEXT NOT NULL DEFAULT 'unknown',
   single_air INTEGER,
   duplicate_power INTEGER,
   keys_fetched_at TEXT,
@@ -543,6 +549,7 @@ CREATE TABLE IF NOT EXISTS tuya_cloud_ir_operations(
   deadline_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tuya_cloud_ir_ops_device ON tuya_cloud_ir_operations(device_id, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tuya_cloud_ir_active_op ON tuya_cloud_ir_operations(device_id) WHERE state IN ('arming','waiting','captured','saving') OR cleanup_required != 0;
 "#;
 
 #[cfg(test)]

@@ -16,9 +16,10 @@ fn cloud_ir_remote_classification_is_authoritative() {
         operator_id: None,
         is_diy: None,
     };
+    assert_eq!(preset.remote_kind(), "preset");
     assert!(!preset.resolved_is_diy());
 
-    let diy = TuyaCloudIrRemote {
+    let ambiguous = TuyaCloudIrRemote {
         remote_id: "r2".into(),
         remote_name: "Custom Fan".into(),
         category_id: 11,
@@ -29,13 +30,15 @@ fn cloud_ir_remote_classification_is_authoritative() {
         operator_id: None,
         is_diy: None,
     };
-    assert!(diy.resolved_is_diy());
+    assert_eq!(ambiguous.remote_kind(), "unknown");
+    assert!(!ambiguous.resolved_is_diy());
 
-    let explicit_override = TuyaCloudIrRemote {
+    let explicit_diy = TuyaCloudIrRemote {
         is_diy: Some(true),
-        ..preset
+        ..ambiguous
     };
-    assert!(explicit_override.resolved_is_diy());
+    assert_eq!(explicit_diy.remote_kind(), "diy");
+    assert!(explicit_diy.resolved_is_diy());
 }
 
 #[test]
@@ -57,6 +60,7 @@ fn cloud_ir_cache_stores_duplicate_names_and_hides_raw_secrets() {
             brand_name: "DaiKin",
             remote_index: 10502,
             is_diy: false,
+            remote_kind: "preset",
         },
         CloudIrRemoteRecord {
             remote_id: "rem_2",
@@ -66,6 +70,7 @@ fn cloud_ir_cache_stores_duplicate_names_and_hides_raw_secrets() {
             brand_name: "LG",
             remote_index: 2001,
             is_diy: false,
+            remote_kind: "preset",
         },
         CloudIrRemoteRecord {
             remote_id: "rem_3",
@@ -75,6 +80,7 @@ fn cloud_ir_cache_stores_duplicate_names_and_hides_raw_secrets() {
             brand_name: "",
             remote_index: 0,
             is_diy: true,
+            remote_kind: "diy",
         },
     ];
     registry::replace_cloud_ir_remotes(
@@ -120,8 +126,8 @@ fn cloud_ir_cache_stores_duplicate_names_and_hides_raw_secrets() {
     let json_str = serde_json::to_string(&key_views).unwrap();
     assert!(!json_str.contains("SECRET_RAW_VENDOR_PAYLOAD"));
 
-    registry::insert_cloud_ir_operation(
-        &db,
+    registry::reserve_cloud_ir_operation(
+        &mut db,
         "cirop_1",
         "d_cloudhub0000000000000001",
         "cfg-1",
@@ -130,12 +136,28 @@ fn cloud_ir_cache_stores_duplicate_names_and_hides_raw_secrets() {
         11,
         "Power",
         None,
-        Some(1700000000000),
         "req-1",
         now,
         "2027-01-02T06:01:00Z",
     )
     .unwrap();
+    // CIR06: concurrent start while active must fail atomically
+    let concurrent = registry::reserve_cloud_ir_operation(
+        &mut db,
+        "cirop_2",
+        "d_cloudhub0000000000000001",
+        "cfg-1",
+        None,
+        "DIY Fan",
+        11,
+        "Power",
+        None,
+        "req-2",
+        now,
+        "2027-01-02T06:01:00Z",
+    );
+    assert_eq!(concurrent.unwrap_err(), "TUYA_IR_SESSION_BUSY");
+    registry::mark_cloud_ir_operation_armed(&db, "cirop_1", 1700000000000, now).unwrap();
     registry::update_cloud_ir_operation_state(
         &db,
         "cirop_1",
@@ -147,6 +169,9 @@ fn cloud_ir_cache_stores_duplicate_names_and_hides_raw_secrets() {
         now,
     )
     .unwrap();
+    // CIR13: atomic save transition allows only one caller
+    assert!(registry::try_begin_cloud_ir_save(&db, "cirop_1", now).unwrap());
+    assert!(!registry::try_begin_cloud_ir_save(&db, "cirop_1", now).unwrap());
     let ops =
         registry::list_cloud_ir_operations(&db, "d_cloudhub0000000000000001", "cfg-1").unwrap();
     assert_eq!(ops.len(), 1);
@@ -225,4 +250,59 @@ fn local_ir_copy_preserves_source_and_handles_conflicts() {
     // Source remains unchanged
     let src_remotes = registry::list_ir_remotes(&db, "d_local1000000000000000001").unwrap();
     assert_eq!(src_remotes.len(), 1);
+}
+
+#[tokio::test]
+async fn cloud_ir_client_rejects_oversized_inventory_and_missing_learning_time() {
+    use secrecy::SecretString;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body = if req.contains("/v1.0/token") {
+                r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#.to_owned()
+            } else if req.contains("/remotes") {
+                let items: Vec<String> = (0..501)
+                    .map(|i| format!(r#"{{"remote_id":"r{i}","remote_name":"R{i}","category_id":2,"brand_id":1,"brand_name":"B","remote_index":1}}"#))
+                    .collect();
+                format!(r#"{{"success":true,"result":[{}]}}"#, items.join(","))
+            } else {
+                // Missing learning_time and envelope t
+                r#"{"success":true,"result":{}}"#.to_owned()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let client = crate::tuya_cloud::TuyaCloudClient::with_loopback_base_url(
+        "cid".into(),
+        SecretString::new("sec".into()),
+        format!("http://{addr}"),
+    )
+    .unwrap();
+    // CIR11: >500 remotes must error instead of truncating silently
+    let inv = client.list_ir_remotes("hub1").await;
+    assert!(matches!(
+        inv,
+        Err(crate::tuya_cloud::TuyaCloudError::Response)
+    ));
+    // CIR12: learning-state without timestamp must fail
+    let arm = client.set_ir_learning_state("hub1", true).await;
+    assert!(matches!(
+        arm,
+        Err(crate::tuya_cloud::TuyaCloudError::Response)
+    ));
+    server.abort();
 }
