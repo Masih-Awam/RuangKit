@@ -274,4 +274,41 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
+
+  it('enforces unified 15-minute stale-cache threshold across Grid and List views', () => {
+    vi.useFakeTimers();
+    const now = new Date('2027-01-02T11:00:00.000Z');
+    vi.setSystemTime(now);
+    const freshIso = new Date(now.getTime() - (15 * 60 * 1000 - 1)).toISOString();
+    const staleIso = new Date(now.getTime() - (15 * 60 * 1000 + 1)).toISOString();
+
+    renderDevices([
+      makeDevice(1, {
+        id: 'cloud-fresh',
+        name: 'Cloud Fresh',
+        protocol: 'tuya_cloud',
+        tuyaDeviceId: 'tc-fresh',
+        tuyaMode: 'cloud',
+        online: true,
+        lastSeen: freshIso,
+      }),
+      makeDevice(2, {
+        id: 'cloud-stale',
+        name: 'Cloud Stale',
+        protocol: 'tuya_cloud',
+        tuyaDeviceId: 'tc-stale',
+        tuyaMode: 'cloud',
+        online: true,
+        lastSeen: staleIso,
+      }),
+    ]);
+
+    // Grid view: exactly 1 'Stale cache' badge (for Cloud Stale only)
+    expect(screen.getAllByText('Stale cache')).toHaveLength(1);
+
+    // List view: also exactly 1 'Stale cache' badge
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    expect(screen.getAllByText('Stale cache')).toHaveLength(1);
+    vi.useRealTimers();
+  });
 });

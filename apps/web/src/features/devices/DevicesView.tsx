@@ -33,6 +33,7 @@ import {
   type ConnectTuyaLocalEditPayload,
   type EditPendingState,
 } from './deviceEditHelpers.ts';
+import { isTimestampStale } from '../../shared/utils/deviceConnectivity.ts';
 import {
   DEVICE_CATEGORIES,
   formatAdapterBadge,
@@ -472,9 +473,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId) &&
               (!device.tuyaCanonicalCoreId || device.tuyaCanonicalCoreId === (device.coreId || state.activeCoreId))
             );
-            const observedMs = device.lastSeen ? Date.parse(device.lastSeen) : NaN;
-            const cloudStale = isTuya && device.tuyaMode === 'cloud' &&
-              Number.isFinite(observedMs) && Date.now() - observedMs > 5 * 60 * 1000;
+            const cloudStale = isTuya && device.tuyaMode === 'cloud' && isTimestampStale(device.lastSeen);
             const refreshPending = Boolean(cloudRefreshFlags[device.id]);
             const connectivity = getDeviceConnectivity(device);
             const detailsOpen = Boolean(expandedDetails[device.id]);

@@ -2,6 +2,7 @@ import React from 'react';
 import { Trash2 } from 'lucide-react';
 import { deviceSupportsPower, type Device } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
+import { isTimestampStale } from '../../shared/utils/deviceConnectivity.ts';
 import {
   formatAdapterBadge,
   getCloudIrAvailability,
@@ -54,9 +55,7 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
         /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId) &&
         (!device.tuyaCanonicalCoreId || device.tuyaCanonicalCoreId === (device.coreId || activeCoreId))
       );
-      const observedMs = device.lastSeen ? Date.parse(device.lastSeen) : NaN;
-      const cloudStale =
-        isTuyaCloud && Number.isFinite(observedMs) && Date.now() - observedMs > 5 * 60 * 1000;
+      const cloudStale = isTuyaCloud && isTimestampStale(device.lastSeen);
       const refreshPending = Boolean(cloudRefreshPending[device.id]);
       const iconActive = isIr ? device.online : device.isOn;
 
