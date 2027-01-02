@@ -496,21 +496,40 @@ describe('src/store/useRuangKitStore', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(result.current.token).toBe('jwt-initial');
 
-    // Simulate expired access token with valid refresh cookie on WS 401 + concurrent 401
-    mockState.refreshRequestSpy.mockResolvedValueOnce({
-      token: 'jwt-refreshed',
-      user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
-      state: baseState,
+    // Simulate Add Core with expired access token + concurrent 401s (WS 401 + REST 401)
+    let resolveRefresh!: (v: AuthResponse) => void;
+    mockState.refreshRequestSpy.mockImplementationOnce(
+      () => new Promise<AuthResponse>((resolve) => { resolveRefresh = resolve; })
+    );
+    mockState.inspectCoreDbSpy
+      .mockRejectedValueOnce(new ApiProblemError({ type: 't', title: 'Unauthorized', status: 401, detail: 'expired' }))
+      .mockResolvedValueOnce({ dbPath: '', sizeBytes: 0, tables: [], activeTable: 'core_logs', rows: [] });
+
+    act(() => {
+      result.current.actions.addCore({ name: 'Home', transportMode: 'http', url: 'https://core.test', token: 'tok' });
     });
-    const callsBefore = mockState.sendCommandSpy.mock.calls.length;
-    await act(async () => {
+    const callsAfterAddCore = mockState.sendCommandSpy.mock.calls.length;
+    const refreshCallsBefore = mockState.refreshRequestSpy.mock.calls.length;
+
+    let dbPromise!: Promise<unknown>;
+    act(() => {
       mockState.wsCallbacks?.onUnauthorized();
-      await Promise.resolve();
-      await Promise.resolve();
+      dbPromise = result.current.actions.inspectCoreDb('c1');
+    });
+    expect(mockState.refreshRequestSpy.mock.calls.length - refreshCallsBefore).toBe(1);
+
+    await act(async () => {
+      resolveRefresh({
+        token: 'jwt-refreshed',
+        user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
+        state: baseState,
+      });
+      await dbPromise;
     });
     expect(result.current.token).toBe('jwt-refreshed');
     expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-refreshed');
-    expect(mockState.sendCommandSpy.mock.calls.length).toBe(callsBefore);
+    expect(mockState.sendCommandSpy.mock.calls.length).toBe(callsAfterAddCore);
+    expect(mockState.inspectCoreDbSpy).toHaveBeenLastCalledWith('jwt-refreshed', 'c1', 'core_logs', 25, undefined);
     expect(result.current.toasts.some((t) => t.title === 'Session ended')).toBe(false);
 
     // If refresh fails (revoked/expired refresh cookie), genuinely sign out
