@@ -152,15 +152,18 @@ Shared SQLite/realtime/registry/MQTT infrastructure stays centralized.
 npm ci                           # verified plain command (no --ignore-scripts)
 npm run lint | lint:web | lint:server
 npm run build | build:web | build:server
-npm test                         # aggregate 4 Vitest projects incl. Core contract
+npm test                         # aggregate 3 default Vitest projects (web, server, contracts); excludes integration
 npm run test:web                 # no Cargo/server/Vite build
+npm run test:web -- --related <path>  # scoped Vitest run for changed source/test files
 npm run test:server
 npm run test:contracts
 npm run test:integration         # builds/finds verified Core binary
+npm run test:pg                  # Postgres integration repositories (isolated DB)
 npm run test:coverage
-npm run check:lines | check:boundaries
+npm run check:lines | check:boundaries | check:theme
 npm run test:scripts
 npm run affected -- --local --dry-run
+npm run affected:fast            # bounded parallel (--jobs 4) + --scoped-tests (conservative full fallback on contracts/global/deleted paths)
 npm run affected -- --base <ref> --head <ref> --dry-run   # --run executes
 node scripts/core-provenance.mjs digest|build|verify ...
 node scripts/core-provenance.mjs build --root . --profile debug --artifact-dir <new-dir>
