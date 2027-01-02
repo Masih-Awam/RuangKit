@@ -49,7 +49,7 @@ import {
 import { DevicesIrModalHost } from './DevicesIrModalHost.tsx';
 import type { WsConnectionStatus } from '../../shared/infrastructure/wsClient.ts';
 import {
-  isCoreOnlineForCloudAction,
+  getDeviceCloudRefreshGuard,
   useCloudActionPending,
 } from './deviceSyncPending.ts';
 
@@ -132,11 +132,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [levelDrafts, setLevelDrafts] = useState<Record<string, number>>({});
   const {
     cloudSyncing,
-    cloudRefreshPending,
     cloudRefreshFlags,
     cloudUsage,
     cloudGuardBlocked,
-    cloudCooldown,
     activeCoreAvailability,
     triggerCloudRefresh,
     triggerCloudSync,
@@ -449,8 +447,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           activeCoreId={state.activeCoreId}
           token={token}
           cloudRefreshPending={cloudRefreshFlags}
-          cloudGuardBlocked={cloudGuardBlocked || wsStatus !== 'open' || !activeCoreAvailability.online}
-          cloudCooldown={cloudCooldown}
+          getCloudRefreshGuard={(device) => getDeviceCloudRefreshGuard(state, device, wsStatus)}
           getIcon={getIcon}
           onToggleDevice={onToggleDevice}
           onDeleteDevice={onDeleteDevice}
@@ -477,7 +474,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             const observedMs = device.lastSeen ? Date.parse(device.lastSeen) : NaN;
             const cloudStale = isTuya && device.tuyaMode === 'cloud' &&
               Number.isFinite(observedMs) && Date.now() - observedMs > 5 * 60 * 1000;
-            const refreshPending = Boolean(cloudRefreshPending[device.id]);
+            const refreshPending = Boolean(cloudRefreshFlags[device.id]);
             const connectivity = getDeviceConnectivity(device);
             const detailsOpen = Boolean(expandedDetails[device.id]);
             const menuOpen = openMenuDeviceId === device.id;
@@ -611,26 +608,24 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                         {cloudIrInfo.supported ? 'Open Cloud IR' : 'Cloud IR'}
                       </button>
                     )}
-                    {cloudCanRefresh && onRefreshCloudDevice && (
-                      <button
-                        type="button"
-                        disabled={!token || refreshPending || cloudGuardBlocked || cloudCooldown || wsStatus !== 'open' || !isCoreOnlineForCloudAction(state, device.coreId).online}
-                        onClick={() => triggerCloudRefresh(device)}
-                        aria-label={`Refresh Cloud ${device.name}`}
-                        title={
-                          wsStatus !== 'open'
-                            ? 'Server connection is not ready'
-                            : !isCoreOnlineForCloudAction(state, device.coreId).online
-                              ? isCoreOnlineForCloudAction(state, device.coreId).reason
-                              : cloudGuardBlocked || cloudCooldown
-                                ? 'Manual Cloud refresh cooldown/budget/rate guard active'
-                                : 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'
-                        }
-                        className="px-2.5 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-[10px] font-semibold text-ink disabled:opacity-50"
-                      >
-                        {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
-                      </button>
-                    )}
+                    {cloudCanRefresh && onRefreshCloudDevice && (() => {
+                      const refreshGuard = getDeviceCloudRefreshGuard(state, device, wsStatus);
+                      return (
+                        <button
+                          type="button"
+                          disabled={!token || refreshPending || refreshGuard.blocked}
+                          onClick={() => triggerCloudRefresh(device)}
+                          aria-label={`Refresh Cloud ${device.name}`}
+                          title={
+                            refreshGuard.reason ||
+                            'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'
+                          }
+                          className="px-2.5 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-[10px] font-semibold text-ink disabled:opacity-50"
+                        >
+                          {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
+                        </button>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0 relative">

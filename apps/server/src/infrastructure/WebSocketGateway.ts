@@ -13,6 +13,7 @@ import {
   type WsServerFrame,
 } from '@ruangkit/contracts';
 import { recordContextSpan, runWithTraceContext } from './observability/ObservabilityContext.ts';
+import { sanitizeDiagnosticText } from './observability/redaction.ts';
 import type { AppState, AuthUser, MqttPacketLog } from '@ruangkit/contracts';
 import { hasUnsafeJsonShape } from '../app/http.ts';
 import type { AuthUseCases } from '../features/auth/AuthUseCases.ts';
@@ -416,10 +417,13 @@ export class WebSocketGateway implements IRealtimeHub {
             err instanceof AppError &&
             (err.status < 500 || err.slug === 'upstream-core-error' || err.slug === 'core-client-error');
           if (detailed && err instanceof AppError) {
+            const safeDetail = err.status >= 500
+              ? sanitizeDiagnosticText(err.detail, 300)
+              : err.detail;
             const problem = createProblem(
               err.status,
               err.title,
-              err.detail,
+              safeDetail,
               err.slug,
               `/ws#${action}`,
               traceparent,

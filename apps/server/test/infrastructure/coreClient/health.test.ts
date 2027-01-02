@@ -13,6 +13,7 @@ import {
   isCloudMqttHeartbeatStale,
   validateIncomingCoreIdentity,
 } from '../../../src/infrastructure/coreClient/health.ts';
+import { summarizeUpstreamError } from '../../../src/infrastructure/coreClient/http.ts';
 
 describe('server/infrastructure/coreClient/health', () => {
   afterEach(() => {
@@ -413,5 +414,64 @@ describe('server/infrastructure/coreClient/health', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     await probePromise;
     expect(clientTimeout.getStatus().status).toBe('disconnected');
+  });
+
+  it('F21-F22: sanitizes actionable upstream errors and verifies hybrid HTTP/MQTT availability transitions', async () => {
+    // F21: HTML proxy body is never leaked; tokens/query secrets in JSON problem details are redacted
+    const htmlSummary = summarizeUpstreamError(
+      { status: 502, headers: new Headers({ 'content-type': 'text/html' }) },
+      '<html><body><h1>502 Bad Gateway</h1><p>10.0.0.42:8080 secret=abc</p></body></html>',
+      {}
+    );
+    expect(htmlSummary.isHtmlProxyError).toBe(true);
+    expect(htmlSummary.detail).not.toContain('10.0.0.42');
+    expect(htmlSummary.detail).not.toContain('<html>');
+
+    const jsonSummary = summarizeUpstreamError(
+      { status: 502, headers: new Headers({ 'content-type': 'application/json' }) },
+      '{"detail":"Failed calling https://core.local/api?token=supersecret with Bearer my-jwt-token"}',
+      { detail: 'Failed calling https://core.local/api?token=supersecret with Bearer my-jwt-token' }
+    );
+    expect(jsonSummary.isHtmlProxyError).toBe(false);
+    expect(jsonSummary.detail).not.toContain('supersecret');
+    expect(jsonSummary.detail).not.toContain('my-jwt-token');
+    expect(jsonSummary.detail).toContain('[REDACTED]');
+
+    // F22: Hybrid HTTP/MQTT availability: HTTP failure sets disconnected; MQTT heartbeat recovers connected; stale MQTT + HTTP failure stays disconnected
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const hybrid = new RuangKitCoreClient({
+      id: 'c-hybrid',
+      allowLoopbackForTest: true,
+    });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ coreKey: 'key_hyb', version: '1.3.0', devices: [] }), { status: 200 })
+    );
+    await hybrid.configure({
+      url: 'http://127.0.0.1:18088',
+      token: 'tok',
+      coreKey: 'key_hyb',
+      transportMode: 'hybrid',
+    });
+    expect(hybrid.getStatus().status).toBe('connected');
+
+    fetchSpy.mockRejectedValueOnce(new TypeError('connect ECONNREFUSED'));
+    await hybrid.checkHealth({ intervalMs: 0, timeoutMs: 3_000 });
+    expect(hybrid.getStatus().status).toBe('disconnected');
+
+    // Valid MQTT heartbeat restores hybrid connectivity while HTTP origin remains unreachable
+    hybrid.ingestCloudMqttState({
+      coreKey: 'key_hyb',
+      online: true,
+      timestamp: new Date().toISOString(),
+    });
+    expect(hybrid.getStatus().status).toBe('connected');
+
+    // MQTT offline marks hybrid disconnected
+    hybrid.ingestCloudMqttState({
+      coreKey: 'key_hyb',
+      online: false,
+      timestamp: new Date().toISOString(),
+    });
+    expect(hybrid.getStatus().status).toBe('disconnected');
   });
 });
