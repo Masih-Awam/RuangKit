@@ -187,7 +187,7 @@ describe('src/components/views/DevicesView', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Manage Local IR for AC Unit' }));
     expect(await screen.findByRole('dialog', { name: 'Tuya Local IR' })).toBeInTheDocument();
-    expect(screen.getByText(/independent from Tuya Cloud/)).toBeInTheDocument();
+    expect(screen.getByText(/Learned remotes are stored locally on your Core/)).toBeInTheDocument();
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
     expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('deviceId=d_0123456789abcdef01234567');
     expect(String(fetchSpy.mock.calls[0]?.[0])).not.toContain('ty-ac');

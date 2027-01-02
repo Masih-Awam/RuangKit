@@ -24,6 +24,9 @@ describe('server/infrastructure/envConfig', () => {
     vi.stubEnv('BOOTSTRAP_ADMIN_NAME', 'First Admin');
     vi.stubEnv('BOOTSTRAP_ADMIN_EMAIL', 'admin@example.com');
     vi.stubEnv('BOOTSTRAP_ADMIN_PASSWORD', 'bootstrap-secret');
+    vi.stubEnv('PUBLIC_BASE_URL', '');
+    vi.stubEnv('ALLOWED_ORIGINS', '');
+    vi.stubEnv('TRUSTED_PROXY', 'false');
     expect(loadServerEnv()).toEqual({
       port: 4567,
       cloudMqttUrl: 'mqtt://broker.hivemq.com:1883',

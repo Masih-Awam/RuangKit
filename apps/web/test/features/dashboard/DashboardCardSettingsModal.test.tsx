@@ -226,7 +226,7 @@ describe('DashboardCardSettingsModal', () => {
     fireEvent.click(localBtn);
 
     expect(await screen.findByText(/No learned IR remotes on Tuya bgnl yet/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Open Devices to Learn IR' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Devices to Setup IR' }));
     expect(onOpenDevices).toHaveBeenCalledTimes(1);
   });
 
