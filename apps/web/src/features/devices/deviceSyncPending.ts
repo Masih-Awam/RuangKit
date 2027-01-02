@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Device, TuyaCloudRequestUsage } from '@ruangkit/contracts';
 import type { WsConnectionStatus } from '../../shared/infrastructure/wsClient.ts';
 
@@ -51,12 +51,25 @@ export function isCoreOnlineForCloudAction(
 
 export function getCoreCloudUsage(state: AppState, coreId?: string): TuyaCloudRequestUsage | undefined {
   const cores = Array.isArray(state.cores) ? state.cores : [];
-  const targetId = coreId?.trim() || state.activeCoreId?.trim();
-  const targetCore = targetId ? cores.find((c) => c.id === targetId) : cores[0];
-  if (targetCore?.tuyaStatus?.requestUsage) {
+  const explicitId = coreId?.trim();
+  const activeId = state.activeCoreId?.trim();
+  const targetId = explicitId || activeId;
+
+  if (!targetId) {
+    if (cores.length === 1) {
+      return cores[0]?.tuyaStatus?.requestUsage ?? state.tuyaStatus?.requestUsage;
+    }
+    return undefined;
+  }
+
+  const targetCore = cores.find((c) => c.id === targetId);
+  if (!targetCore) {
+    return undefined;
+  }
+  if (targetCore.tuyaStatus?.requestUsage) {
     return targetCore.tuyaStatus.requestUsage;
   }
-  if (!coreId?.trim() || coreId.trim() === state.activeCoreId?.trim()) {
+  if (!explicitId || explicitId === activeId) {
     return state.tuyaStatus?.requestUsage;
   }
   return undefined;
@@ -127,12 +140,22 @@ export function useCloudActionPending(params: {
   const { state, wsStatus, commandResult, onSyncCloud, onRefreshCloudDevice } = params;
   const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, PendingCommandRef>>({});
   const [cloudSyncPending, setCloudSyncPending] = useState<PendingCommandRef | null>(null);
+  const syncInFlightRef = useRef(false);
+  const refreshInFlightRef = useRef<Set<string>>(new Set());
   const cloudSyncing = Boolean(cloudSyncPending);
   const cloudRefreshFlags = useMemo(() => toPendingFlags(cloudRefreshPending), [cloudRefreshPending]);
 
   const activeCoreAvailability = isCoreOnlineForCloudAction(state, state.activeCoreId);
   const cloudUsage = getCoreCloudUsage(state, state.activeCoreId);
   const cloudGuardBlocked = isCloudUsageGuardBlocked(cloudUsage);
+
+  useEffect(() => {
+    syncInFlightRef.current = Boolean(cloudSyncPending);
+  }, [cloudSyncPending]);
+
+  useEffect(() => {
+    refreshInFlightRef.current = new Set(Object.keys(cloudRefreshPending));
+  }, [cloudRefreshPending]);
 
   // Correlated terminal response cleanup (F16, F20)
   useEffect(() => {
@@ -215,7 +238,7 @@ export function useCloudActionPending(params: {
   }, [cloudRefreshPending, cloudSyncPending]);
 
   const triggerCloudRefresh = (device: Device) => {
-    if (!onRefreshCloudDevice || cloudRefreshPending[device.id]) return;
+    if (!onRefreshCloudDevice || cloudRefreshPending[device.id] || refreshInFlightRef.current.has(device.id)) return;
     if (getDeviceCloudRefreshGuard(state, device, wsStatus).blocked) return;
     const prevSeq = commandResult?.seq ?? 0;
     let traceparent: string | void;
@@ -225,6 +248,7 @@ export function useCloudActionPending(params: {
       return;
     }
     if (typeof traceparent !== 'string' || !traceparent.trim()) return;
+    refreshInFlightRef.current.add(device.id);
     setCloudRefreshPending((prev) => ({
       ...prev,
       [device.id]: {
@@ -237,8 +261,9 @@ export function useCloudActionPending(params: {
   };
 
   const triggerCloudSync = () => {
-    if (!onSyncCloud || cloudSyncPending) return;
+    if (!onSyncCloud || cloudSyncPending || syncInFlightRef.current) return;
     if (wsStatus !== 'open' || !activeCoreAvailability.online) return;
+    if (cloudGuardBlocked || isCloudUsageCooldown(cloudUsage)) return;
     const prevSeq = commandResult?.seq ?? 0;
     let traceparent: string | void;
     try {
@@ -247,6 +272,7 @@ export function useCloudActionPending(params: {
       return;
     }
     if (typeof traceparent !== 'string' || !traceparent.trim()) return;
+    syncInFlightRef.current = true;
     setCloudSyncPending({
       traceparent,
       prevSeq,
