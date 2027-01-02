@@ -10,19 +10,20 @@ continues to use local, file-based SQLite (`CORE_DB_PATH`).
   default: `/app/data/ruangkit-core.db`).
 - All Core database writes happen in place on local persistent storage.
 
-## Deployment Constraint: One Instance Per Database
+## Deployment Constraint: One Instance Per Core SQLite Database
 
-Run **exactly one backend process** per SQLite database file and **exactly one
-Core process** per Core database file. SQLite WAL mode, `busy_timeout`, and
-in-process queues protect local concurrency, but they do not provide
-multi-replica coordination across processes, hosts, or shared network volumes.
-Do not run multiple replicas against the same database file.
+Run **exactly one Core process** per Core SQLite database file (and **one legacy
+backend process** when reading/migrating a pre-PostgreSQL `ruangkit.db`). SQLite
+WAL mode, `busy_timeout`, and in-process queues protect local concurrency, but
+they do not provide multi-replica coordination across processes, hosts, or
+shared network volumes. Do not run multiple replicas against the same SQLite
+database file.
 
-Mount the database directory on persistent storage so data survives restarts and
-container redeployments:
+Mount the Core database directory on persistent storage so data survives
+restarts and container redeployments:
 
-- Backend: mount persistent storage at `data/` (or the parent of the configured
-  `RUANGKIT_DB_PATH`). Backups and upgrades must preserve that directory.
+- Legacy backend migration source: keep `data/ruangkit.db` (or `RUANGKIT_DB_PATH`)
+  read-only/stopped while running `scripts/migrate-sqlite-to-postgres.mjs`.
 - Core (Docker Compose): the `core_data` named volume is mounted at `/app/data`
   by `ruangkit-core/docker-compose.yml` and must not be removed during upgrades.
 - Core (native install): keep the platform data directory created by the
