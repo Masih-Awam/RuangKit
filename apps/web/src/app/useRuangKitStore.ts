@@ -50,6 +50,7 @@ export function useRuangKitStore() {
 
   const commandResultSeqRef = useRef(0);
   const authRequestSequenceRef = useRef(0);
+  const prevCoreStatusRef = useRef<Map<string, AppState['cores'][number]['status']> | null>(null);
   const toastTimersRef = useRef(new Map<string, number>());
 
   const wsClientRef = useRef<RuangKitWsClient | null>(null);
@@ -157,6 +158,32 @@ export function useRuangKitStore() {
     const client = new RuangKitWsClient({
       onStatus: setWsStatus,
       onState: (nextState) => {
+        const cores = Array.isArray(nextState.cores) ? nextState.cores : [];
+        const prevMap = prevCoreStatusRef.current;
+        const nextMap = new Map(cores.map((c) => [c.id, c.status]));
+        if (prevMap === null) {
+          if (cores.length > 0) {
+            prevCoreStatusRef.current = nextMap;
+          }
+        } else {
+          for (const core of cores) {
+            const prev = prevMap.get(core.id);
+            if (prev === 'connected' && (core.status === 'disconnected' || core.status === 'error')) {
+              pushToast({
+                tone: 'error',
+                title: 'Core offline',
+                message: `${core.name} is ${core.status === 'error' ? 'unreachable (auth/identity error)' : 'offline'}${core.error ? `: ${core.error}` : '.'}`,
+              });
+            } else if ((prev === 'disconnected' || prev === 'error') && core.status === 'connected') {
+              pushToast({
+                tone: 'success',
+                title: 'Core reconnected',
+                message: `${core.name} is back online.`,
+              });
+            }
+          }
+          prevCoreStatusRef.current = nextMap;
+        }
         setState(nextState);
       },
       onCommandOk: (action, traceparent) => {

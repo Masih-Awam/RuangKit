@@ -31,6 +31,13 @@ import {
 import { createPinnedPublicDispatcher, isValidCoreKey, validateCoreUrl, validateResolvedPublicHost, validateTuyaLocalIp } from './envConfig.ts';
 import { CoreClientBase } from './coreClient/base.ts';
 import {
+  CORE_HEALTH_INTERVAL_MS,
+  CORE_HEALTH_TIMEOUT_MS,
+  CORE_MQTT_HEARTBEAT_TTL_MS,
+  runCoreHealthProbe,
+  validateIncomingCoreIdentity,
+} from './coreClient/health.ts';
+import {
   DEFAULT_MQTT_STATUS,
   DEFAULT_TUYA_STATUS,
   CoreHttpTransportError,
@@ -38,8 +45,16 @@ import {
 } from './coreClient/http.ts';
 export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreClient {
   private applySnapshotMetadata(data: CoreStateSnapshot, latencyMs?: number, heartbeatIso?: string): void {
-    if (data.coreKey?.trim() && isValidCoreKey(data.coreKey)) {
-      this.coreKey = data.coreKey.trim();
+    const incomingKey = data.coreKey?.trim();
+    if (incomingKey && isValidCoreKey(incomingKey)) {
+      try {
+        const adopted = validateIncomingCoreIdentity(this.coreKey, incomingKey);
+        if (adopted) this.coreKey = adopted;
+      } catch (err) {
+        this.probeGen += 1;
+        this.emitStatus({ status: 'error', error: 'Core identity mismatch: responding Core does not match registered Core Key.' });
+        throw err;
+      }
     }
     if (data.cloudMqttStatus) {
       this.cloudMqttStatus = data.cloudMqttStatus;
@@ -67,6 +82,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       localDevicesOnline: data.tuyaLocalOnline ?? 0,
       discoveredLan: Array.isArray(data.discoveredLan) ? data.discoveredLan : [],
     };
+    this.lastVerifiedAtMs = Date.now();
     this.emitStatus({
       status: 'connected',
       version: data.version,
@@ -258,6 +274,8 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     }
     this.httpBaseUrl = check.httpUrl;
     this.token = token;
+    this.probeGen += 1;
+    this.lastVerifiedAtMs = 0;
     this.emitStatus({
       status: 'connecting',
       urlSet: true,
@@ -282,84 +300,28 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     }
   }
 
-  disconnect(): void {
-    this.httpBaseUrl = null;
-    this.token = null;
-    this.emitStatus({
-      status: 'unconfigured',
-      urlSet: false,
-      urlDisplay: undefined,
-      tokenSet: false,
-      tuyaLocalOnline: 0,
-      zigbeeOnline: false,
-      error: undefined,
-    });
-  }
-
-  private async request<T>(
-    method: string,
-    path: string,
-    traceparent: string,
-    body?: unknown,
-    timeoutMs = 10_000
-  ): Promise<{ data: T; latencyMs: number; status: number }> {
-    if (!this.httpBaseUrl || !this.token) {
-      throw new AppError(
-        400,
-        'Core HTTP Unavailable',
-        `Core "${this.name}" is linked via Cloud MQTT (${this.coreKey || 'no URL'}).`,
-        'core-unconfigured',
-        { coreId: 'Direct HTTP URL required for DB/Console tools.' }
-      );
-    }
-    return performCoreHttpRequest<T>({
-      baseUrl: this.httpBaseUrl,
+  async checkHealth(opts?: { intervalMs?: number; timeoutMs?: number; mqttTtlMs?: number }): Promise<void> {
+    if (this.activeHealthCheck) return this.activeHealthCheck;
+    const gen = this.probeGen;
+    const run = runCoreHealthProbe({
+      httpBaseUrl: this.httpBaseUrl,
       token: this.token,
       name: this.name,
       allowLoopbackForTest: this.allowLoopbackForTest,
-      method,
-      path,
-      traceparent,
-      body,
-      timeoutMs,
+      transportMode: this.transportMode,
+      status: this.status,
+      lastVerifiedAtMs: this.lastVerifiedAtMs,
+      intervalMs: opts?.intervalMs ?? CORE_HEALTH_INTERVAL_MS,
+      timeoutMs: opts?.timeoutMs ?? CORE_HEALTH_TIMEOUT_MS,
+      mqttTtlMs: opts?.mqttTtlMs ?? CORE_MQTT_HEARTBEAT_TTL_MS,
+      isCurrentGen: () => this.probeGen === gen,
+      onSuccess: (data, latencyMs) => this.applySnapshotMetadata(data, latencyMs),
+      onStatusChange: (patch) => this.emitStatus(patch),
+    }).finally(() => {
+      if (this.activeHealthCheck === run) this.activeHealthCheck = null;
     });
-  }
-
-  private async requestWithCloudFallback<T>(opts: {
-    method: string;
-    path: string;
-    traceparent: string;
-    body?: unknown;
-    timeoutMs?: number;
-    cloudAction: string;
-    cloudPayload: Record<string, unknown>;
-    fallbackData: T;
-    allowCloudFallback?: boolean;
-  }): Promise<{ data: T; latencyMs: number; viaFallback: boolean }> {
-    try {
-      const res = await this.request<T>(
-        opts.method,
-        opts.path,
-        opts.traceparent,
-        opts.body,
-        opts.timeoutMs
-      );
-      return { ...res, viaFallback: false };
-    } catch (err) {
-      if (
-        opts.allowCloudFallback !== false &&
-        err instanceof CoreHttpTransportError &&
-        this.canFallbackViaCloudMqtt()
-      ) {
-        await this.dispatchCloudCommand(
-          opts.cloudAction,
-          opts.cloudPayload,
-          opts.traceparent
-        );
-        return { data: opts.fallbackData, latencyMs: 0, viaFallback: true };
-      }
-      throw err;
-    }
+    this.activeHealthCheck = run;
+    return run;
   }
 
   async syncState(traceparent = createTraceparent()): Promise<CoreStateSnapshot> {

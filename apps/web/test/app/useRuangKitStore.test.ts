@@ -388,4 +388,47 @@ describe('src/store/useRuangKitStore', () => {
     expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(1);
   });
 
+  it('emits deduplicated Core disconnect and recovery toasts without initial hydration spam', async () => {
+    const connectedState = {
+      activeCoreId: 'c1',
+      cores: [{ id: 'c1', name: 'Orange Pi Core', status: 'connected' }],
+    } as unknown as AppState;
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-active',
+      user: { id: 'u1', name: 'Current', email: 'a@b.c', role: 'Member' },
+      state: connectedState,
+    });
+    const { result } = renderHook(() => useRuangKitStore());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    // Initial hydration of an already-connected Core produces zero toasts.
+    act(() => {
+      mockState.wsCallbacks?.onState?.(connectedState);
+    });
+    expect(result.current.toasts).toHaveLength(0);
+
+    // Transition connected -> disconnected emits one Core offline toast.
+    const offlineState: AppState = {
+      ...connectedState,
+      cores: [{ ...connectedState.cores[0], status: 'disconnected', error: 'Timeout' }],
+    };
+    act(() => {
+      mockState.wsCallbacks?.onState?.(offlineState);
+    });
+    expect(result.current.toasts).toHaveLength(1);
+    expect(result.current.toasts[0]?.title).toBe('Core offline');
+
+    // Repeated offline snapshot does not duplicate the toast.
+    act(() => {
+      mockState.wsCallbacks?.onState?.(offlineState);
+    });
+    expect(result.current.toasts).toHaveLength(1);
+
+    // Recovery disconnected -> connected emits Core reconnected toast.
+    act(() => {
+      mockState.wsCallbacks?.onState?.(connectedState);
+    });
+    expect(result.current.toasts[0]?.title).toBe('Core reconnected');
+  });
+
 });

@@ -128,8 +128,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   };
 
+  const activeCore = state.cores.find((c) => c.id === state.activeCoreId) ?? state.cores[0];
+  const activeCoreUnavailable =
+    Boolean(activeCore) && (activeCore.status === 'disconnected' || activeCore.status === 'error');
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 pb-24 sm:gap-4 md:pb-6 rk-animate-in">
+      {activeCoreUnavailable && activeCore && (
+        <div
+          role="status"
+          data-testid="dashboard-core-offline-banner"
+          className="rounded-2xl border border-error-border bg-error-bg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-error"
+        >
+          <span>
+            <strong>{activeCore.name}</strong> is {activeCore.status === 'error' ? 'unavailable' : 'offline'} — showing cached device state.
+          </span>
+          <button
+            type="button"
+            onClick={() => onNavigate('hardware')}
+            className="px-3 py-1 rounded-full bg-surface text-ink font-semibold text-[11px] hover:bg-surface-subtle shrink-0"
+          >
+            Core settings
+          </button>
+        </div>
+      )}
       {layout.saveError && (
         <p
           role="alert"

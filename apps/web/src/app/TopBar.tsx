@@ -227,10 +227,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span className="hidden lg:inline max-w-[120px] truncate">{coreLabel}</span>
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                !activeCore
+                !activeCore || activeCore.status === 'unconfigured'
                   ? 'bg-ink-subtle'
                   : activeCore.status === 'connected'
                   ? 'bg-accent'
+                  : activeCore.status === 'connecting'
+                  ? 'bg-warning-solid'
                   : 'bg-error-solid'
               }`}
             />
@@ -271,12 +273,26 @@ export const TopBar: React.FC<TopBarProps> = ({
                       <div className="min-w-0">
                         <div className="text-xs font-semibold truncate">{core.name}</div>
                         <div className="text-[10px] text-ink-muted truncate font-mono">
-                          {core.urlDisplay || core.status}
+                          {core.status === 'connected'
+                            ? core.urlDisplay || 'Online'
+                            : core.status === 'disconnected'
+                              ? 'Offline'
+                              : core.status === 'error'
+                                ? 'Auth / Identity error'
+                                : core.status === 'connecting'
+                                  ? 'Connecting'
+                                  : 'Unconfigured'}
                         </div>
                       </div>
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
-                          core.status === 'connected' ? 'bg-accent' : 'bg-error-solid'
+                          core.status === 'connected'
+                            ? 'bg-accent'
+                            : core.status === 'connecting'
+                              ? 'bg-warning-solid'
+                              : core.status === 'unconfigured'
+                                ? 'bg-ink-subtle'
+                                : 'bg-error-solid'
                         }`}
                       />
                     </button>

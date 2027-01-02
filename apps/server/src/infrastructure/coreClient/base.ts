@@ -35,6 +35,7 @@ import {
   CoreHttpTransportError,
   performCoreHttpRequest,
 } from './http.ts';
+import { classifyCoreRequestFailure } from './health.ts';
 
 export interface RuangKitCoreClientOptions {
   id?: string;
@@ -64,6 +65,9 @@ export abstract class CoreClientBase {
   protected cloudMqtt?: ICloudMqttBridge;
   protected readonly allowLoopbackForTest: boolean;
   protected readonly resolvePublicHost: (host: string) => Promise<void>;
+  protected probeGen = 0;
+  protected lastVerifiedAtMs = 0;
+  protected activeHealthCheck: Promise<void> | null = null;
 
   protected status: CoreConnectionState = {
     status: 'unconfigured',
@@ -257,5 +261,108 @@ export abstract class CoreClientBase {
       );
     }
     await this.cloudMqtt.publishCoreCommand(this.coreKey, action, payload, traceparent, this.ownerId);
+  }
+
+  disconnect(): void {
+    this.probeGen += 1;
+    this.lastVerifiedAtMs = 0;
+    this.activeHealthCheck = null;
+    this.httpBaseUrl = null;
+    this.token = null;
+    this.emitStatus({
+      status: 'unconfigured',
+      urlSet: false,
+      urlDisplay: undefined,
+      tokenSet: false,
+      tuyaLocalOnline: 0,
+      zigbeeOnline: false,
+      error: undefined,
+    });
+  }
+
+  protected async request<T>(
+    method: string,
+    path: string,
+    traceparent: string,
+    body?: unknown,
+    timeoutMs = 10_000
+  ): Promise<{ data: T; latencyMs: number; status: number }> {
+    if (!this.httpBaseUrl || !this.token) {
+      throw new AppError(
+        400,
+        'Core HTTP Unavailable',
+        `Core "${this.name}" is linked via Cloud MQTT (${this.coreKey || 'no URL'}).`,
+        'core-unconfigured',
+        { coreId: 'Direct HTTP URL required for DB/Console tools.' }
+      );
+    }
+    const gen = this.probeGen;
+    try {
+      const res = await performCoreHttpRequest<T>({
+        baseUrl: this.httpBaseUrl,
+        token: this.token,
+        name: this.name,
+        allowLoopbackForTest: this.allowLoopbackForTest,
+        method,
+        path,
+        traceparent,
+        body,
+        timeoutMs,
+      });
+      if (this.probeGen === gen) {
+        this.lastVerifiedAtMs = Date.now();
+        if (this.status.status !== 'connected') {
+          this.emitStatus({ status: 'connected', latencyMs: res.latencyMs, lastHeartbeatIso: nowIso(), error: undefined });
+        } else {
+          this.status = { ...this.status, lastHeartbeatIso: nowIso(), latencyMs: res.latencyMs };
+        }
+      }
+      return res;
+    } catch (err) {
+      if (this.probeGen === gen) {
+        const failure = classifyCoreRequestFailure(err);
+        if (failure && !(err instanceof CoreHttpTransportError && this.canFallbackViaCloudMqtt())) {
+          this.emitStatus(failure);
+        }
+      }
+      throw err;
+    }
+  }
+
+  protected async requestWithCloudFallback<T>(opts: {
+    method: string;
+    path: string;
+    traceparent: string;
+    body?: unknown;
+    timeoutMs?: number;
+    cloudAction: string;
+    cloudPayload: Record<string, unknown>;
+    fallbackData: T;
+    allowCloudFallback?: boolean;
+  }): Promise<{ data: T; latencyMs: number; viaFallback: boolean }> {
+    try {
+      const res = await this.request<T>(
+        opts.method,
+        opts.path,
+        opts.traceparent,
+        opts.body,
+        opts.timeoutMs
+      );
+      return { ...res, viaFallback: false };
+    } catch (err) {
+      if (
+        opts.allowCloudFallback !== false &&
+        err instanceof CoreHttpTransportError &&
+        this.canFallbackViaCloudMqtt()
+      ) {
+        await this.dispatchCloudCommand(
+          opts.cloudAction,
+          opts.cloudPayload,
+          opts.traceparent
+        );
+        return { data: opts.fallbackData, latencyMs: 0, viaFallback: true };
+      }
+      throw err;
+    }
   }
 }
