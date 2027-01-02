@@ -254,7 +254,22 @@ pub fn parse_library_bytes(bytes: &[u8]) -> Result<IrLibraryDocument, IrTransfer
     let mut total_commands = 0usize;
     let mut total_decoded = 0usize;
     for remote_value in remotes_value {
-        let remote = object_with_fields(remote_value, &["name", "commands"], "IR library remote")?;
+        let remote = object_with_fields(
+            remote_value,
+            &["name", "remoteType", "commands"],
+            "IR library remote",
+        )?;
+        let remote_type = match remote.get("remoteType") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) if crate::registry::valid_remote_type(value) => {
+                Some(value.clone())
+            }
+            Some(_) => {
+                return Err(IrTransferError::invalid_format(
+                    "IR remoteType must be 'generic' or 'ac'",
+                ))
+            }
+        };
         let name = required_string(remote, "name", "IR library remote")?;
         if !crate::registry::valid_ir_name(name) {
             return Err(IrTransferError::invalid_format("IR remote name is invalid"));
@@ -290,6 +305,7 @@ pub fn parse_library_bytes(bytes: &[u8]) -> Result<IrLibraryDocument, IrTransfer
                     "encodingFormat",
                     "rawCode",
                     "head",
+                    "climateState",
                 ],
                 "IR library command",
             )?;
@@ -344,16 +360,30 @@ pub fn parse_library_bytes(bytes: &[u8]) -> Result<IrLibraryDocument, IrTransfer
                     ))
                 }
             };
+            let climate_state = match command.get("climateState") {
+                None | Some(Value::Null) => None,
+                Some(value) => {
+                    let parsed: crate::registry::ClimateIrState =
+                        serde_json::from_value(value.clone()).map_err(|_| {
+                            IrTransferError::invalid_format("IR climateState is invalid")
+                        })?;
+                    let (canonical, _, _) = crate::registry::canonicalize_climate_state(&parsed)
+                        .map_err(IrTransferError::invalid_format)?;
+                    Some(canonical)
+                }
+            };
             commands.push(IrTransferCommand {
                 command_name: command_name.to_owned(),
                 profile: profile.to_owned(),
                 encoding_format: encoding.to_owned(),
                 raw_code: raw_code.to_owned(),
                 head,
+                climate_state,
             });
         }
         remotes.push(IrTransferRemote {
             name: name.to_owned(),
+            remote_type,
             commands,
         });
     }
@@ -385,10 +415,23 @@ pub fn build_library_document(exported_at: String, remotes: &[IrTransferRemote])
                     if let Some(head) = &command.head {
                         object.insert("head".into(), Value::String(head.clone()));
                     }
+                    if let Some(climate_state) = &command.climate_state {
+                        if let Ok(val) = serde_json::to_value(climate_state) {
+                            object.insert("climateState".into(), val);
+                        }
+                    }
                     Value::Object(object)
                 })
                 .collect();
-            serde_json::json!({"name": remote.name, "commands": commands})
+            let mut remote_obj = Map::new();
+            remote_obj.insert("name".into(), Value::String(remote.name.clone()));
+            if let Some(remote_type) = &remote.remote_type {
+                if remote_type != "generic" {
+                    remote_obj.insert("remoteType".into(), Value::String(remote_type.clone()));
+                }
+            }
+            remote_obj.insert("commands".into(), Value::Array(commands));
+            Value::Object(remote_obj)
         })
         .collect();
     serde_json::json!({

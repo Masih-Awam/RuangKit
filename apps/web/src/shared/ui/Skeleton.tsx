@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { X } from 'lucide-react';
+import { ModalDialog } from './ModalDialog.tsx';
 
 export const Skeleton: React.FC<{ className?: string; style?: React.CSSProperties }> = ({
   className = '',
@@ -212,89 +213,15 @@ export const RouteSkeleton: React.FC<{ variant?: SkeletonVariant }> = ({
   }
 };
 
-function useDialogDismiss(onClose: () => void, enabled = true) {
-  const onCloseRef = useRef(onClose);
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!enabled) return;
-    const dialogNode = dialogRef.current;
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const initialFocus =
-      dialogNode?.querySelector<HTMLElement>('[data-dialog-focus]') ??
-      dialogNode?.querySelector<HTMLElement>('button:not([disabled])');
-    initialFocus?.focus();
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== 'Tab' || !dialogNode) return;
-      const items = Array.from(
-        dialogNode.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        )
-      );
-      if (items.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement;
-      if (!dialogNode.contains(active)) {
-        event.preventDefault();
-        first.focus();
-      } else if (event.shiftKey && active === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      const active = document.activeElement;
-      if (
-        previousFocus?.isConnected &&
-        (!active || active === document.body || (dialogNode && dialogNode.contains(active)))
-      ) {
-        previousFocus.focus();
-      }
-    };
-  }, [enabled]);
-
-  return dialogRef;
-}
-
 export const ModalSkeleton: React.FC<{ label?: string; onClose: () => void }> = ({
   label = 'Loading dialog',
   onClose,
-}) => {
-  const dialogRef = useDialogDismiss(onClose);
-  return (
+}) => (
+  <ModalDialog open onClose={onClose} ariaLabel={label} ariaBusy>
     <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      aria-busy="true"
-      aria-label={label}
       data-loading-shape="modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay backdrop-blur-xs p-3 sm:p-4"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+      className="w-full max-w-md space-y-4 rounded-[24px] border border-border bg-surface p-5 shadow-modal sm:rounded-[26px] sm:p-6"
     >
-      <div className="w-full max-w-md space-y-4 rounded-[24px] border border-border bg-surface p-5 shadow-modal sm:rounded-[26px] sm:p-6">
         <div className="flex items-center justify-between gap-3">
           <div aria-hidden="true" className="flex items-center gap-2.5">
             <Skeleton className="h-9 w-9 rounded-full" />
@@ -328,9 +255,8 @@ export const ModalSkeleton: React.FC<{ label?: string; onClose: () => void }> = 
           </div>
         </div>
       </div>
-    </div>
-  );
-};
+  </ModalDialog>
+);
 
 export const LazyChunkError: React.FC<{
   label: string;
@@ -339,7 +265,6 @@ export const LazyChunkError: React.FC<{
   closeLabel?: string;
   modal?: boolean;
 }> = ({ label, onClose, onReload, closeLabel = 'Close', modal = true }) => {
-  const dialogRef = useDialogDismiss(onClose, modal);
   const reload = onReload ?? (() => window.location.reload());
 
   if (!modal) {
@@ -370,16 +295,7 @@ export const LazyChunkError: React.FC<{
   }
 
   return (
-    <div
-      ref={dialogRef}
-      role="alertdialog"
-      aria-modal="true"
-      aria-label={label}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4 backdrop-blur-xs"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <ModalDialog open role="alertdialog" onClose={onClose} ariaLabel={label}>
       <div className="w-full max-w-sm space-y-3 rounded-2xl border border-border bg-surface p-5 text-center shadow-modal">
         <p className="text-sm font-semibold text-ink">{label}</p>
         <p className="text-xs text-ink-muted">
@@ -403,7 +319,7 @@ export const LazyChunkError: React.FC<{
           </button>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };
 

@@ -1,7 +1,10 @@
 //! Transactional IR learn operation state, idempotency, terminal guards and
 //! cleanup remediation metadata.
 
-use super::ir::{ensure_active_device, opaque_id, valid_ir_name};
+use super::ir::{
+    canonicalize_climate_state, create_ir_remote_with_type, ensure_active_device, opaque_id,
+    upsert_ir_code_with_climate, valid_ir_name, ClimateIrState,
+};
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +16,8 @@ pub struct IrOperationView {
     pub remote_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climate_state: Option<ClimateIrState>,
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
@@ -27,14 +32,19 @@ pub struct IrOperationView {
 }
 
 const OPERATION_COLUMNS: &str =
-    "id,device_id,remote_name,command_name,state,error_code,cleanup_required,created_at,updated_at,deadline_at,request_id,timeout_seconds,overwrite";
+    "id,device_id,remote_name,command_name,state,error_code,cleanup_required,created_at,updated_at,deadline_at,request_id,timeout_seconds,overwrite,climate_state_json";
 
 fn operation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IrOperationView> {
+    let climate_json: Option<String> = row.get(13)?;
+    let climate_state = climate_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<ClimateIrState>(raw).ok());
     Ok(IrOperationView {
         id: row.get(0)?,
         device_id: row.get(1)?,
         remote_name: row.get(2)?,
         command_name: row.get(3)?,
+        climate_state,
         state: row.get(4)?,
         error_code: row.get(5)?,
         cleanup_required: row.get::<_, i64>(6)? != 0,
@@ -111,10 +121,37 @@ pub fn create_ir_operation_with_request(
     overwrite: bool,
     request_id: Option<&str>,
 ) -> Result<IrOperationView, String> {
+    create_ir_operation_with_climate(
+        db,
+        device_id,
+        remote_name,
+        command_name,
+        timeout_secs,
+        overwrite,
+        request_id,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_ir_operation_with_climate(
+    db: &Connection,
+    device_id: &str,
+    remote_name: &str,
+    command_name: &str,
+    timeout_secs: u64,
+    overwrite: bool,
+    request_id: Option<&str>,
+    climate_state: Option<&ClimateIrState>,
+) -> Result<IrOperationView, String> {
     ensure_active_device(db, device_id)?;
     if !valid_ir_name(remote_name) || !valid_ir_name(command_name) {
         return Err("Invalid IR remote or command name".into());
     }
+    let climate_json = match climate_state {
+        Some(state) => Some(canonicalize_climate_state(state)?.2),
+        None => None,
+    };
     let timeout_secs = timeout_secs.clamp(5, 120);
     let request_id = match request_id.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) if valid_ir_request_id(value) => value.to_owned(),
@@ -157,7 +194,7 @@ pub fn create_ir_operation_with_request(
     let now = crate::time_util::format_iso_millis(created);
     let deadline_at = crate::time_util::format_iso_millis(deadline);
     let inserted = db.execute(
-        "INSERT INTO tuya_ir_operations(id,device_id,remote_name,command_name,state,error_code,cleanup_required,overwrite,request_id,timeout_seconds,created_at,updated_at,deadline_at) VALUES(?1,?2,?3,?4,'queued',NULL,0,?5,?6,?7,?8,?8,?9)",
+        "INSERT INTO tuya_ir_operations(id,device_id,remote_name,command_name,state,error_code,cleanup_required,overwrite,request_id,timeout_seconds,created_at,updated_at,deadline_at,climate_state_json) VALUES(?1,?2,?3,?4,'queued',NULL,0,?5,?6,?7,?8,?8,?9,?10)",
         params![
             id,
             device_id,
@@ -167,7 +204,8 @@ pub fn create_ir_operation_with_request(
             request_id,
             timeout_secs as i64,
             now,
-            deadline_at
+            deadline_at,
+            climate_json
         ],
     );
     if let Err(error) = inserted {
@@ -365,9 +403,18 @@ pub fn complete_ir_learn(
             .map_err(|error| error.to_string())?
         {
             Some(id) => get_ir_remote(db, &id)?.ok_or_else(|| "IR remote not found".to_owned())?,
-            None => create_ir_remote(db, &operation.device_id, &operation.remote_name)?,
+            None => create_ir_remote_with_type(
+                db,
+                &operation.device_id,
+                &operation.remote_name,
+                if operation.climate_state.is_some() {
+                    "ac"
+                } else {
+                    "generic"
+                },
+            )?,
         };
-        upsert_ir_code(
+        upsert_ir_code_with_climate(
             db,
             &remote.id,
             &command_name,
@@ -376,6 +423,7 @@ pub fn complete_ir_learn(
             head,
             profile,
             overwrite != 0,
+            operation.climate_state.as_ref(),
         )
     })();
     match result {

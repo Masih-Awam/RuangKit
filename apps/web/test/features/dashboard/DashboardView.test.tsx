@@ -201,7 +201,7 @@ async function setHeroPhoto(url: string) {
   const input = within(dialog).getByLabelText('Custom hero image URL');
   fireEvent.change(input, { target: { value: url } });
   fireEvent.submit(input.closest('form')!);
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Apply Photo' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Apply Settings' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 }
 
@@ -273,13 +273,11 @@ describe('DashboardView', () => {
     expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute('src', DEFAULT_IMAGE);
     expect(screen.getByRole('button', { name: 'Remove Relay Switch' })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle climate power' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Pause climate' }));
-    expect(handlers.onToggleThermostat).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Decrease target temperature' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Increase target temperature' }));
-    expect(handlers.onAdjustThermostat).toHaveBeenCalledWith(-1);
-    expect(handlers.onAdjustThermostat).toHaveBeenCalledWith(1);
+    expect(screen.getByText('Unconfigured')).toBeInTheDocument();
+    expect(screen.getByText('--°C')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Configure Climate' })[0]).toBeEnabled();
+    expect(handlers.onToggleThermostat).not.toHaveBeenCalled();
+    expect(handlers.onAdjustThermostat).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Energy details' }));
     fireEvent.click(screen.getByRole('button', { name: 'View power consumption' }));
@@ -341,7 +339,7 @@ describe('DashboardView', () => {
     const applyInput = within(applyDialog).getByLabelText('Custom hero image URL');
     fireEvent.change(applyInput, { target: { value: '/assets/hero-draft.jpg' } });
     fireEvent.submit(applyInput.closest('form')!);
-    fireEvent.click(within(applyDialog).getByRole('button', { name: 'Apply Photo' }));
+    fireEvent.click(within(applyDialog).getByRole('button', { name: 'Apply Settings' }));
     expect(screen.getByAltText('RuangKit smart living space')).toHaveAttribute(
       'src',
       '/assets/hero-draft.jpg'
@@ -385,7 +383,7 @@ describe('DashboardView', () => {
     expect(container.querySelectorAll('.react-resizable-handle')).toHaveLength(22);
     expect(container.querySelectorAll('[inert]')).toHaveLength(22);
 
-    expect(screen.getByRole('button', { name: 'Toggle climate power' })).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: 'Configure Climate' })[0]).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Open Energy details' })).toBeNull();
     const metricContent = container.querySelector(
       '[data-dashboard-card="indoor_climate"] [inert]'
@@ -394,7 +392,7 @@ describe('DashboardView', () => {
     expect(screen.getByRole('switch', { name: 'Relay Switch' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Activate Relay Button' })).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle climate power' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Configure Climate' })[0]);
     fireEvent.click(screen.getByRole('switch', { name: 'Relay Switch' }));
     fireEvent.click(screen.getByRole('button', { name: 'Activate Relay Button' }));
     expect(handlers.onToggleThermostat).not.toHaveBeenCalled();
@@ -414,7 +412,7 @@ describe('DashboardView', () => {
     };
     rerender(<Harness state={updatedState} handlers={handlers} initialEdit />);
     expect(container.querySelector('[data-dashboard-card="air_co2"]')).toBeNull();
-    expect(screen.getByText('27°C')).toBeInTheDocument();
+    expect(screen.getByText(/26(\.0)?°C/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Remove Relay Switch' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Edit Relay Switch' })).toBeNull();
   });

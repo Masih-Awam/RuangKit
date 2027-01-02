@@ -1,14 +1,6 @@
 import type { AppState } from '@ruangkit/contracts';
+import { getDeviceConnectivity, isTimestampStale } from '../../shared/utils/deviceConnectivity.ts';
 import { calculateActiveWatts, calculateEnergySummary } from '../../shared/utils/iotHelpers.ts';
-
-const STALE_THRESHOLD_MS = 15 * 60 * 1000;
-
-function isTimestampStale(iso: string | undefined): boolean {
-  if (!iso) return false;
-  const parsed = Date.parse(iso);
-  if (!Number.isFinite(parsed)) return false;
-  return Date.now() - parsed > STALE_THRESHOLD_MS;
-}
 
 export function buildDashboardModel(state: AppState, selectedRoomId: string) {
   const visibleDevices =

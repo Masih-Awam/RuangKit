@@ -179,10 +179,10 @@ describe('ProvisionModal Tuya Local flow', () => {
       />
     );
     expect(screen.getByRole('status')).toHaveTextContent(/Scan complete/i);
-    expect(screen.getByText('lan-1')).toBeInTheDocument();
+    expect(screen.getByText('Tuya Device (lan-1)')).toBeInTheDocument();
     expect(screen.getByText(/192\.168\.1\.50 · v3\.4/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('lan-1').closest('button')!);
+    fireEvent.click(screen.getByText('Tuya Device (lan-1)').closest('button')!);
     expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('lan-1');
     expect(screen.getByLabelText('Device IP')).toHaveValue('192.168.1.50');
     expect(screen.getByRole('combobox', { name: 'Protocol Version' })).toHaveTextContent('v3.4');
@@ -211,7 +211,7 @@ describe('ProvisionModal Tuya Local flow', () => {
         commandResult={{ seq: 2, action: 'tuya:local:connect', traceparent: 'tp-connect', ok: true }}
       />
     );
-    expect(screen.getByRole('status')).toHaveTextContent(/Connected Hall Plug/i);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('supports manual entry when discovery finds nothing and exposes explicit optional cloud-key import', () => {
@@ -234,7 +234,7 @@ describe('ProvisionModal Tuya Local flow', () => {
         commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: 'tp-discover', ok: true }}
       />
     );
-    expect(screen.getByText(/No Tuya Local devices returned/i)).toBeInTheDocument();
+    expect(screen.getByText(/No Tuya Local devices found on LAN/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Tuya Device ID'), { target: { value: 'manual-1' } });
     fireEvent.change(screen.getByLabelText('Local Key'), { target: { value: 'k' } });
@@ -243,8 +243,8 @@ describe('ProvisionModal Tuya Local flow', () => {
     expect(screen.getByText('Enter a valid IPv4 address.')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Device IP'), { target: { value: '192.168.1.22' } });
-    fireEvent.click(screen.getByText(/Import local key from Tuya Cloud/i));
-    expect(screen.getByLabelText('Local Key')).toBeDisabled();
+    fireEvent.click(screen.getByText(/Use saved Local Key from Core inventory/i));
+    expect(screen.queryByLabelText('Local Key')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Connect Local Device' }));
     expect(props.onConnectTuyaLocal).toHaveBeenCalledWith({
       coreId: 'core-1',
@@ -463,7 +463,7 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
         }}
       />
     );
-    expect(screen.getByRole('status')).toHaveTextContent('Added Hall Sensor.');
+    expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('passes explicit power contract and level key without inventing command mapping', () => {
@@ -577,8 +577,212 @@ describe('ProvisionModal Zigbee and MQTT flows', () => {
         commandResult={{ seq: 1, ok: true, action: 'tuya:local:discover', traceparent: 'tp-discover' }}
       />
     );
-    expect(screen.queryByText('lan-c1')).toBeNull();
+    expect(screen.queryByText('Tuya Device (lan-c1)')).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent('Scan complete: 0 devices found.');
-    expect(screen.getByText(/Scanned: 192\.168\.10\.0\/24/)).toBeInTheDocument();
+    expect(screen.getByText(/Scanned subnets: 192\.168\.10\.0\/24/)).toBeInTheDocument();
+  });
+
+  it('matches discovered Tuya Local IDs against Core Cloud inventory for name and saved Local Key default', () => {
+    const core = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core 1',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: true,
+        discoveredLan: [{ id: 'a36d8e212f67a0ea2dbgnl', ip: '10.10.1.88', version: '3.3' }],
+      },
+    });
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [core],
+      tuyaStatus: core.tuyaStatus,
+      devices: [
+        {
+          id: 'cloud-ir-1',
+          name: 'IR AC Rumah',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_cloud',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T19:00:00Z',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+          tuyaMode: 'cloud',
+          coreId: 'core-1',
+        },
+      ],
+    });
+    const props = baseProps(state);
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: 'tp-discover', ok: true }}
+      />
+    );
+    expect(screen.getByText('IR AC Rumah')).toBeInTheDocument();
+    expect(screen.getByText('Saved key')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('IR AC Rumah').closest('button')!);
+    expect(screen.getByLabelText('Local device name')).toHaveValue('IR AC Rumah');
+    expect(screen.getByRole('checkbox', { name: /Use saved Local Key from Core inventory/i })).toBeChecked();
+  });
+
+  it('scopes Saved Local Key matching strictly to the selected Core', () => {
+    const core1 = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core One',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: true,
+        discoveredLan: [],
+      },
+    });
+    const core2 = createMockCoreNode({
+      id: 'core-2',
+      name: 'Core Two',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: true,
+        discoveredLan: [{ id: 'a36d8e212f67a0ea2dbgnl', ip: '10.10.1.88', version: '3.3' }],
+      },
+    });
+    const state = createMockAppState({
+      activeCoreId: 'core-2',
+      cores: [core1, core2],
+      tuyaStatus: core2.tuyaStatus,
+      devices: [
+        {
+          id: 'cloud-ir-core1',
+          name: 'IR AC Rumah',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_cloud',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T19:00:00Z',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+          tuyaMode: 'cloud',
+          coreId: 'core-1',
+        },
+        {
+          id: 'cloud-ir-unscoped',
+          name: 'Legacy Unscoped IR',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_cloud',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T19:00:00Z',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+          tuyaMode: 'cloud',
+        },
+      ],
+    });
+    const props = baseProps(state);
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: 'tp-discover', ok: true }}
+      />
+    );
+    expect(screen.getByText('Tuya Device (2dbgnl)')).toBeInTheDocument();
+    expect(screen.queryByText('IR AC Rumah')).toBeNull();
+    expect(screen.queryByText('Legacy Unscoped IR')).toBeNull();
+    expect(screen.queryByText('Saved key')).toBeNull();
+  });
+
+  it('disables header X and footer Close while pending (F01) and clears stale candidate state on switch or Core change (F02)', () => {
+    const core1 = createMockCoreNode({
+      id: 'core-1',
+      name: 'Core One',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: true,
+        discoveredLan: [
+          { id: 'a36d8e212f67a0ea2dbgnl', ip: '10.10.1.88', version: '3.3' },
+          { id: '', ip: '10.10.1.99', version: '3.4', identityConfidence: 'open_port_only_unverified' },
+        ],
+      },
+    });
+    const core2 = createMockCoreNode({
+      id: 'core-2',
+      name: 'Core Two',
+      tuyaStatus: {
+        ...createMockCoreNode().tuyaStatus,
+        clientIdSet: false,
+        discoveredLan: [],
+      },
+    });
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [core1, core2],
+      tuyaStatus: core1.tuyaStatus,
+      devices: [
+        {
+          id: 'cloud-ir-core1',
+          name: 'IR AC Rumah',
+          roomId: 'room-1',
+          category: 'climate',
+          protocol: 'tuya_cloud',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: '2027-01-01T19:00:00Z',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+          tuyaMode: 'cloud',
+          coreId: 'core-1',
+        },
+      ],
+    });
+    const props = baseProps(state);
+    const { rerender } = render(<ProvisionModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+
+    // F01: Both header X and footer Close are disabled while scan/mutation is pending
+    const closeButtons = screen.getAllByRole('button', { name: 'Close' });
+    expect(closeButtons).toHaveLength(2);
+    for (const btn of closeButtons) {
+      expect(btn).toBeDisabled();
+      fireEvent.click(btn);
+    }
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: 'tp-discover', ok: true }}
+      />
+    );
+
+    // Select matched candidate -> auto-fills ID, IP, name, and Saved key
+    fireEvent.click(screen.getByText('IR AC Rumah').closest('button')!);
+    expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('a36d8e212f67a0ea2dbgnl');
+    expect(screen.getByLabelText('Local device name')).toHaveValue('IR AC Rumah');
+    expect(screen.getByRole('checkbox', { name: /Use saved Local Key from Core inventory/i })).toBeChecked();
+
+    // Switch to ID-less candidate -> clears stale ID, auto-filled name, and auto-set Saved key
+    fireEvent.click(screen.getByText('10.10.1.99 (TCP 6668 open)').closest('button')!);
+    expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('');
+    expect(screen.getByLabelText('Device IP')).toHaveValue('10.10.1.99');
+    expect(screen.getByLabelText('Local device name')).toHaveValue('');
+    expect(screen.getByRole('checkbox', { name: /Use saved Local Key from Core inventory/i })).not.toBeChecked();
+
+    // Intentional user name is preserved when switching candidates, but Core switch clears candidate ID/IP
+    fireEvent.change(screen.getByLabelText('Local device name'), { target: { value: 'Custom Name' } });
+    fireEvent.click(screen.getByText('IR AC Rumah').closest('button')!);
+    expect(screen.getByLabelText('Local device name')).toHaveValue('Custom Name');
+    expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('a36d8e212f67a0ea2dbgnl');
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Core' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Core Two' }));
+    expect(screen.getByLabelText('Tuya Device ID')).toHaveValue('');
+    expect(screen.getByLabelText('Device IP')).toHaveValue('');
+    expect(screen.getByLabelText('Local device name')).toHaveValue('Custom Name');
   });
 });

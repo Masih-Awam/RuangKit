@@ -36,7 +36,7 @@ describe('TuyaProvisionPanels', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
     expect(onDiscover).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByText('lan-1').closest('button')!);
+    fireEvent.click(screen.getByText('Tuya Device (lan-1)').closest('button')!);
     expect(onSelectDiscovered).toHaveBeenCalledWith({
       id: 'lan-1',
       ip: '192.168.1.50',
@@ -133,13 +133,13 @@ describe('TuyaLocalPanel discovery search and bounds', () => {
         onSubmit={vi.fn()}
       />
     );
-    expect(screen.getAllByRole('button', { name: /^lan-\d+/ })).toHaveLength(32);
+    expect(screen.getAllByRole('button', { name: /Tuya Device \(/ })).toHaveLength(32);
     expect(screen.getByText(/Showing first 32 of 100 discovered devices/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Search discovered devices'), {
       target: { value: 'lan-100' },
     });
-    expect(screen.getAllByRole('button', { name: /^lan-\d+/ })).toHaveLength(1);
-    fireEvent.click(screen.getByText('lan-100').closest('button')!);
+    expect(screen.getAllByRole('button', { name: /Tuya Device \(/ })).toHaveLength(1);
+    fireEvent.click(screen.getByText('Tuya Device (an-100)').closest('button')!);
     expect(onSelectDiscovered).toHaveBeenCalledWith(discoveredLan[99]);
     fireEvent.change(screen.getByLabelText('Search discovered devices'), {
       target: { value: 'missing' },

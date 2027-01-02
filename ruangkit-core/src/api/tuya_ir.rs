@@ -6,8 +6,11 @@
 use crate::api::auth::{AuthContext, TraceContext};
 use crate::api::util::{now_iso, problem_typed};
 use crate::domain::{CommandRequest, CommandStatus};
-use crate::registry::{self, ir_capability_id, IrCodeView, IrOperationView, IrRemoteView};
-use crate::runtime::ir::{cancel_operation, remediate_operation, start_learn};
+use crate::registry::{
+    self, canonicalize_climate_state, ir_capability_id, ClimateIrState, IrCodeView,
+    IrOperationView, IrRemoteView,
+};
+use crate::runtime::ir::{cancel_operation, remediate_operation, start_learn_with_climate};
 use crate::tuya_ir::{
     parse_learned_report, IR_ENCODING_WIFI_SYSTEM_BASE64, IR_PROFILE_WIFI_SYSTEM,
 };
@@ -76,11 +79,39 @@ pub(crate) async fn learn(
             )
         }
     };
+    let climate_state = match body.get("climateState") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let parsed: ClimateIrState = match serde_json::from_value(value.clone()) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    return bad_request(
+                        "climateState must be a valid AC state object",
+                        &traceparent,
+                        "TUYA_INVALID_REQUEST",
+                    )
+                }
+            };
+            match canonicalize_climate_state(&parsed) {
+                Ok((canonical, _, _)) => Some(canonical),
+                Err(error) => {
+                    return bad_request(&error, &traceparent, "TUYA_INVALID_REQUEST");
+                }
+            }
+        }
+    };
     if let Err(response) = ensure_local_ir_capable(&state, device_id, &traceparent).await {
         return response;
     }
-    match start_learn(
-        state, device_id, remote, command, timeout, overwrite, request_id,
+    match start_learn_with_climate(
+        state,
+        device_id,
+        remote,
+        command,
+        timeout,
+        overwrite,
+        request_id,
+        climate_state,
     )
     .await
     {
@@ -226,11 +257,22 @@ pub(crate) async fn create_remote(
             "TUYA_INVALID_REQUEST",
         );
     };
+    let remote_type = match body.get("remoteType") {
+        None | Some(Value::Null) => "generic",
+        Some(Value::String(value)) if registry::valid_remote_type(value) => value.as_str(),
+        Some(_) => {
+            return bad_request(
+                "remoteType must be 'generic' or 'ac'",
+                &traceparent,
+                "TUYA_INVALID_REQUEST",
+            )
+        }
+    };
     if let Err(response) = ensure_local_ir_capable(&state, device_id, &traceparent).await {
         return response;
     }
     let db = state.db.lock().await;
-    match registry::create_ir_remote(&db, device_id, name) {
+    match registry::create_ir_remote_with_type(&db, device_id, name, remote_type) {
         Ok(remote) => {
             drop(db);
             emit_library_event(&state, device_id).await;

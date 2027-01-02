@@ -506,6 +506,8 @@ export default function App() {
                   selectedRoomId={selectedRoomId}
                   customizeMode={customizeMode}
                   layout={dashboardLayout}
+                  token={token}
+                  onConfigureClimate={handleStartDashboardEdit}
                   onUpdateWidget={actions.updateWidget}
                   onRemoveWidget={actions.removeWidget}
                   onToggleDevice={actions.toggleDevice}
