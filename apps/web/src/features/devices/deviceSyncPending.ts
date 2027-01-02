@@ -19,20 +19,37 @@ export interface CommandResultMatch {
   problem?: { detail?: string; title?: string };
 }
 
+export function resolveTargetCore(
+  state: AppState,
+  coreId?: string
+): { target?: AppState['cores'][number]; reason?: string } {
+  const cores = Array.isArray(state.cores) ? state.cores : [];
+  if (cores.length === 0) {
+    return { reason: 'Add a Core first to sync Tuya Cloud.' };
+  }
+  const explicitId = coreId?.trim();
+  const activeId = state.activeCoreId?.trim();
+  const targetId = explicitId || activeId;
+  if (!targetId) {
+    if (cores.length === 1) {
+      return { target: cores[0] };
+    }
+    return { reason: 'Select a target Core before syncing Tuya Cloud.' };
+  }
+  const target = cores.find((c) => c.id === targetId);
+  if (!target) {
+    return { reason: 'Target Core is unavailable or removed.' };
+  }
+  return { target };
+}
+
 export function isCoreOnlineForCloudAction(
   state: AppState,
   coreId?: string
-): { online: boolean; reason?: string } {
-  const cores = Array.isArray(state.cores) ? state.cores : [];
-  if (cores.length === 0) {
-    return { online: false, reason: 'Add a Core first to sync Tuya Cloud.' };
-  }
-  const explicitId = coreId?.trim() || state.activeCoreId?.trim();
-  const target = explicitId
-    ? cores.find((c) => c.id === explicitId)
-    : cores[0];
+): { online: boolean; reason?: string; core?: AppState['cores'][number] } {
+  const { target, reason } = resolveTargetCore(state, coreId);
   if (!target) {
-    return { online: false, reason: 'Target Core is unavailable or removed.' };
+    return { online: false, reason };
   }
   if (target.status !== 'connected') {
     const label =
@@ -44,31 +61,22 @@ export function isCoreOnlineForCloudAction(
     return {
       online: false,
       reason: `${target.name || 'Core'} is ${label}. Restore Core connectivity before syncing.`,
+      core: target,
     };
   }
-  return { online: true };
+  return { online: true, core: target };
 }
 
 export function getCoreCloudUsage(state: AppState, coreId?: string): TuyaCloudRequestUsage | undefined {
-  const cores = Array.isArray(state.cores) ? state.cores : [];
+  const { target } = resolveTargetCore(state, coreId);
+  if (!target) {
+    return undefined;
+  }
+  if (target.tuyaStatus?.requestUsage) {
+    return target.tuyaStatus.requestUsage;
+  }
   const explicitId = coreId?.trim();
   const activeId = state.activeCoreId?.trim();
-  const targetId = explicitId || activeId;
-
-  if (!targetId) {
-    if (cores.length === 1) {
-      return cores[0]?.tuyaStatus?.requestUsage ?? state.tuyaStatus?.requestUsage;
-    }
-    return undefined;
-  }
-
-  const targetCore = cores.find((c) => c.id === targetId);
-  if (!targetCore) {
-    return undefined;
-  }
-  if (targetCore.tuyaStatus?.requestUsage) {
-    return targetCore.tuyaStatus.requestUsage;
-  }
   if (!explicitId || explicitId === activeId) {
     return state.tuyaStatus?.requestUsage;
   }
@@ -240,6 +248,8 @@ export function useCloudActionPending(params: {
   const triggerCloudRefresh = (device: Device) => {
     if (!onRefreshCloudDevice || cloudRefreshPending[device.id] || refreshInFlightRef.current.has(device.id)) return;
     if (getDeviceCloudRefreshGuard(state, device, wsStatus).blocked) return;
+    const { target } = resolveTargetCore(state, device.coreId);
+    if (!target) return;
     const prevSeq = commandResult?.seq ?? 0;
     let traceparent: string | void;
     try {
@@ -254,7 +264,7 @@ export function useCloudActionPending(params: {
       [device.id]: {
         traceparent,
         prevSeq,
-        coreId: device.coreId || state.activeCoreId || undefined,
+        coreId: target.id,
         deadlineAt: Date.now() + CLOUD_ACTION_TIMEOUT_MS,
       },
     }));
@@ -262,12 +272,13 @@ export function useCloudActionPending(params: {
 
   const triggerCloudSync = () => {
     if (!onSyncCloud || cloudSyncPending || syncInFlightRef.current) return;
-    if (wsStatus !== 'open' || !activeCoreAvailability.online) return;
+    if (wsStatus !== 'open' || !activeCoreAvailability.online || !activeCoreAvailability.core) return;
     if (cloudGuardBlocked || isCloudUsageCooldown(cloudUsage)) return;
+    const targetCoreId = activeCoreAvailability.core.id;
     const prevSeq = commandResult?.seq ?? 0;
     let traceparent: string | void;
     try {
-      traceparent = onSyncCloud();
+      traceparent = onSyncCloud(targetCoreId);
     } catch {
       return;
     }
@@ -276,7 +287,7 @@ export function useCloudActionPending(params: {
     setCloudSyncPending({
       traceparent,
       prevSeq,
-      coreId: state.activeCoreId || undefined,
+      coreId: targetCoreId,
       deadlineAt: Date.now() + CLOUD_ACTION_TIMEOUT_MS,
     });
   };
