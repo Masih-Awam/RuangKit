@@ -118,13 +118,23 @@ export async function connectWorkspaceTuyaLocal(
   const localKey = typeof data.localKey === 'string' ? data.localKey.trim() : '';
   const ip = typeof data.ip === 'string' ? data.ip.trim() : undefined;
   const version = (typeof data.version === 'string' ? data.version : '3.3') as TuyaLocalVersion;
+  const existingDevice = state.devices.find(
+    (d) => d.coreId === core.id && d.protocol === 'tuya_local' && d.tuyaDeviceId === deviceId
+  );
   const dpIndex = Number.isInteger(Number(data.dpIndex)) && Number(data.dpIndex) >= 1
     ? Number(data.dpIndex)
-    : undefined;
-  const dpCode = typeof data.dpCode === 'string' && data.dpCode.trim() ? data.dpCode.trim() : undefined;
-  const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
-  const roomId = typeof data.roomId === 'string' ? data.roomId : state.rooms[0]?.id;
-  const category = (data.category as DeviceCategory) || 'switches';
+    : existingDevice?.tuyaLocalDpIndex;
+  const dpCode = typeof data.dpCode === 'string' && data.dpCode.trim()
+    ? data.dpCode.trim()
+    : existingDevice?.tuyaDpCode;
+  const explicitName = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
+  const name = explicitName ?? existingDevice?.name;
+  const roomId = typeof data.roomId === 'string' && data.roomId.trim()
+    ? data.roomId.trim()
+    : (existingDevice?.roomId ?? state.rooms[0]?.id);
+  const category = (typeof data.category === 'string' && data.category.trim()
+    ? (data.category.trim() as DeviceCategory)
+    : undefined) ?? existingDevice?.category ?? 'switches';
   if (!deviceId) throw validationError('Tuya Device ID required.', { deviceId: 'Device ID required.' });
   const localTombstone = deviceRemovalKey({
     coreId: core.id, protocol: 'tuya_local', tuyaMode: 'local', tuyaDeviceId: deviceId,
@@ -141,7 +151,7 @@ export async function connectWorkspaceTuyaLocal(
   const productId = typeof data.productId === 'string' && data.productId.trim() ? data.productId.trim() : undefined;
   const firmware = typeof data.firmware === 'string' && data.firmware.trim() ? data.firmware.trim() : undefined;
   const profileId = typeof data.profileId === 'string' && data.profileId.trim() ? data.profileId.trim() : undefined;
-  const connected = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name, roomId, category, ...(dpIndex !== undefined ? { dpIndex } : {}), ...(dpCode ? { dpCode } : {}), importCloudKey, irProfile, productKey, productId, firmware, profileId }, traceparent);
+  const connected = await core.connectTuyaLocal({ deviceId, localKey, ip, version, name: explicitName, roomId, category, ...(dpIndex !== undefined ? { dpIndex } : {}), ...(dpCode ? { dpCode } : {}), importCloudKey, irProfile, productKey, productId, firmware, profileId }, traceparent);
   // Connect succeeded on Core; only now clear the matching tombstone before projection.
   const candidateState = wasTombstoned && explicitReconnect
     ? clearRemovedBinding({
@@ -156,6 +166,8 @@ export async function connectWorkspaceTuyaLocal(
     { coreId: core.id, deviceId, dps, online: true, receivedAtIso: nowIso() },
     {
       name, roomId, category, ip, version,
+      ...(dpIndex !== undefined ? { dpIndex } : {}),
+      ...(dpCode ? { dpCode } : {}),
       ...(connected.canonicalDeviceId ? { canonicalDeviceId: connected.canonicalDeviceId } : {}),
       canonicalCoreId: core.id,
       ...(irProfile ? { irProfile } : {}),

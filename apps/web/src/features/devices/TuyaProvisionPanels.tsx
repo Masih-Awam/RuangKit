@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Cpu, KeyRound, RefreshCw } from 'lucide-react';
 import {
+  TUYA_IR_PROFILE_WIFI_SYSTEM,
   TUYA_LOCAL_VERSIONS,
   TUYA_REGIONS,
   type DeviceCategory,
@@ -56,6 +57,8 @@ export interface TuyaLocalPanelProps {
   setLocalVersion: (value: TuyaLocalVersion) => void;
   importCloudKey: boolean;
   setImportCloudKey: (value: boolean) => void;
+  irProfile?: string;
+  setIrProfile?: (value: string) => void;
   name: string;
   setName: (value: string) => void;
   pending: boolean;
@@ -88,6 +91,8 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
   setLocalVersion,
   importCloudKey,
   setImportCloudKey,
+  irProfile = '',
+  setIrProfile,
   name,
   setName,
   pending,
@@ -275,6 +280,39 @@ export const TuyaLocalPanel: React.FC<TuyaLocalPanelProps> = ({
           <p className="text-[10px] text-ink-muted px-1">
             No Tuya Cloud inventory linked on this Core. Enter the device&apos;s Local Key manually.
           </p>
+        </div>
+      )}
+
+      {setIrProfile && (
+        <div className="rounded-2xl bg-surface-subtle border border-border px-3.5 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-ink">IR Profile (optional)</span>
+            <span className="text-[10px] text-ink-muted">Explicit assignment</span>
+          </div>
+          <Select
+            ariaLabel="Tuya Local IR Profile"
+            variant="compact"
+            value={irProfile}
+            onChange={setIrProfile}
+            options={[
+              { value: '', label: 'None — standard Tuya Local device' },
+              {
+                value: TUYA_IR_PROFILE_WIFI_SYSTEM,
+                label: 'Wi-Fi Smart IR (DP 201/202 · wifi_system_dp201_202_v1)',
+              },
+            ]}
+            className="bg-surface border-border text-xs"
+          />
+          <p className="text-[10px] text-ink-muted">
+            Select only for verified Tuya Wi-Fi Smart IR blasters (DP 201/202). Connecting verifies
+            LAN reachability only; it does not probe or verify IR blaster hardware.
+          </p>
+          {selectedMatch?.category === 'climate' && irProfile !== TUYA_IR_PROFILE_WIFI_SYSTEM && (
+            <p className="text-[10px] text-accent">
+              Cloud inventory classifies this device as <code className="font-mono">climate</code>.
+              Select Wi-Fi Smart IR above only if this physical device is a DP 201/202 IR blaster.
+            </p>
+          )}
         </div>
       )}
     </div>

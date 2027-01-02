@@ -114,3 +114,32 @@ export function tuyaCloudGuard(usage: AppState['tuyaStatus']['requestUsage']): {
   return { blocked: true, reason: parts.join(' · ') || 'Cloud request guard active.' };
 }
 
+export interface TuyaInventoryMatchEntry {
+  name: string;
+  category: AppState['devices'][number]['category'];
+  hasCloudKey: boolean;
+  alreadyLocal: boolean;
+}
+
+export function buildTuyaInventoryMatches(
+  devices: readonly AppState['devices'][number][],
+  resolvedCoreId: string
+): Record<string, TuyaInventoryMatchEntry> {
+  const matches: Record<string, TuyaInventoryMatchEntry> = {};
+  for (const device of devices) {
+    if (!device.tuyaDeviceId) continue;
+    if (resolvedCoreId && (device.coreId ?? device.tuyaCanonicalCoreId) !== resolvedCoreId) continue;
+    const isCloud = device.protocol === 'tuya_cloud' || device.tuyaMode === 'cloud';
+    const isLocal = device.protocol === 'tuya_local' || device.tuyaMode === 'local';
+    const prev = matches[device.tuyaDeviceId];
+    matches[device.tuyaDeviceId] = {
+      name: isCloud || !prev ? device.name : prev.name,
+      category: isCloud || !prev ? device.category : prev.category,
+      hasCloudKey: Boolean(prev?.hasCloudKey || isCloud),
+      alreadyLocal: Boolean(prev?.alreadyLocal || isLocal),
+    };
+  }
+  return matches;
+}
+
+

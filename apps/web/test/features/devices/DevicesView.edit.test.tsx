@@ -177,4 +177,99 @@ describe('DevicesView - reachable edit dialog and capability-scoped controls', (
   function onSetLevelCalls(fn: ReturnType<typeof vi.fn>): unknown[][] {
     return fn.mock.calls as unknown[][];
   }
+
+  it('configures IR profile in-place on online Tuya Local device without localKey and blocks offline/clearing', async () => {
+    const onEditDevice = vi.fn(() => TRACE);
+    const onConnectTuyaLocal = vi.fn(() => '00-33333333333333333333333333333333-4444444444444444-01');
+    const onlineLocal = dev({
+      id: 'd-local',
+      name: '10.10.1.88',
+      roomId: 'room-1',
+      category: 'switches',
+      protocol: 'tuya_local',
+      online: true,
+      tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+      tuyaMode: 'local',
+      tuyaLocalIp: '10.10.1.88',
+      tuyaLocalVersion: '3.3',
+      tuyaLocalDpIndex: 1,
+      tuyaDpCode: 'switch_1',
+      coreId: 'core-1',
+    });
+    const offlineLocal = dev({
+      ...onlineLocal,
+      id: 'd-offline',
+      name: 'Offline Tuya',
+      online: false,
+    });
+    const configuredLocal = dev({
+      ...onlineLocal,
+      id: 'd-configured',
+      name: 'Configured IR',
+      tuyaIrProfile: 'wifi_system_dp201_202_v1',
+    });
+
+    const props = {
+      state: createMockAppState({ devices: [onlineLocal, offlineLocal, configuredLocal] }),
+      selectedRoomId: 'all' as const,
+      onToggleDevice: vi.fn(),
+      onSetDeviceLevel: vi.fn(),
+      onToggleFavorite: vi.fn(),
+      onDeleteDevice: vi.fn(),
+      onEditDevice,
+      onConnectTuyaLocal,
+      onToggleGroup: vi.fn(),
+      onOpenProvision: vi.fn(),
+    };
+    const { rerender } = render(<DevicesView {...props} commandResult={null} />);
+
+    // Offline device: IR Profile selector is disabled, name/room still editable.
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Offline Tuya' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit Offline Tuya' }));
+    expect(screen.getByRole('combobox', { name: 'Tuya Local IR Profile' })).toBeDisabled();
+    expect(screen.getByText(/Device is offline on LAN/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Already configured device: IR Profile selector is locked against unsupported clearing.
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Configured IR' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit Configured IR' }));
+    expect(screen.getByRole('combobox', { name: 'Tuya Local IR Profile' })).toBeDisabled();
+    expect(screen.getByText(/cannot be cleared in-place/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Online unconfigured device: enabling Wi-Fi Smart IR dispatches tuya:local:connect without localKey.
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for 10.10.1.88' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit 10.10.1.88' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Tuya Local IR Profile' }));
+    fireEvent.click(screen.getByRole('option', { name: /Wi-Fi Smart IR/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(onEditDevice).not.toHaveBeenCalled();
+    expect(onConnectTuyaLocal).toHaveBeenCalledWith({
+      coreId: 'core-1',
+      deviceId: 'a36d8e212f67a0ea2dbgnl',
+      ip: '10.10.1.88',
+      version: '3.3',
+      name: '10.10.1.88',
+      roomId: 'room-1',
+      category: 'switches',
+      dpIndex: 1,
+      dpCode: 'switch_1',
+      irProfile: 'wifi_system_dp201_202_v1',
+    });
+    expect(screen.getByRole('dialog', { name: 'Edit device' })).toBeInTheDocument();
+
+    rerender(
+      <DevicesView
+        {...props}
+        commandResult={{
+          seq: 1,
+          action: 'tuya:local:connect',
+          traceparent: '00-33333333333333333333333333333333-4444444444444444-01',
+          ok: true,
+        }}
+      />
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit device' })).toBeNull());
+  });
 });

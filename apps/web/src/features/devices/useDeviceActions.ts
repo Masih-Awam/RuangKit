@@ -81,7 +81,12 @@ export function useDeviceActions(
         ip?: string;
         version: TuyaLocalVersion;
         name?: string;
+        roomId?: string;
+        category?: DeviceCategory;
+        dpIndex?: number;
+        dpCode?: string;
         importCloudKey?: boolean;
+        irProfile?: string;
         forceReimport?: true;
       }) => send('tuya:local:connect', payload),
       [send]
