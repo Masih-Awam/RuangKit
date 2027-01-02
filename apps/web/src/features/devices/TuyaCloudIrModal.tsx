@@ -153,7 +153,12 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
         deviceId: canonicalId,
         ...(selectedRemote.isDiy
           ? { keyId: item.keyId }
-          : { key: item.key, keyId: Number(item.keyId) || undefined, standardKey: item.standardKey }),
+          : {
+              selectedKeyId: item.keyId,
+              key: item.key,
+              ...(item.vendorKeyId !== undefined ? { keyId: item.vendorKeyId } : {}),
+              standardKey: item.standardKey,
+            }),
       });
       setSendStatus(`Command "${item.keyName || item.key}" accepted by Tuya Cloud (no physical feedback).`);
     } catch (err) {

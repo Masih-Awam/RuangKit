@@ -29,7 +29,7 @@ describe('ProvisionModal Tuya Local IR profile selection', () => {
     const props = baseProps();
     render(<ProvisionModal {...props} />);
 
-    fireEvent.click(screen.getByText('Advanced / Manual Setup & Scan options'));
+    fireEvent.click(screen.getByText('Advanced / Manual Setup'));
     fireEvent.change(screen.getByLabelText('Tuya Device ID'), { target: { value: 'a36d8e212f67a0ea2dbgnl' } });
     fireEvent.change(screen.getByLabelText('Local Key'), { target: { value: '0123456789abcdef' } });
     fireEvent.change(screen.getByLabelText('Device IP'), { target: { value: '10.10.1.88' } });
@@ -45,7 +45,12 @@ describe('ProvisionModal Tuya Local IR profile selection', () => {
     const props = baseProps();
     render(<ProvisionModal {...props} />);
 
-    fireEvent.click(screen.getByText('Advanced / Manual Setup & Scan options'));
+    // UX65-A05: Default label is human-readable without internal profile ID; DP 201/202 details available via info disclosure.
+    expect(screen.queryByText(/wifi_system_dp201_202_v1/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'DP 201/202 info' }));
+    expect(screen.getByText(/wifi_system_dp201_202_v1/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Advanced / Manual Setup'));
     fireEvent.change(screen.getByLabelText('Tuya Device ID'), { target: { value: 'a36d8e212f67a0ea2dbgnl' } });
     fireEvent.change(screen.getByLabelText('Local Key'), { target: { value: '0123456789abcdef' } });
     fireEvent.change(screen.getByLabelText('Device IP'), { target: { value: '10.10.1.88' } });

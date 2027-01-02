@@ -105,6 +105,7 @@ fn cloud_ir_cache_stores_duplicate_names_and_hides_raw_secrets() {
 
     let keys = vec![CloudIrKeyRecord {
         key_id: "k1",
+        vendor_key_id: None,
         key_code: "Power",
         key_name: "On/Off",
         standard_key: false,
@@ -416,4 +417,315 @@ async fn cloud_ir_cir14_and_cir16_arm_cancel_restart_and_cleanup_recovery() {
             .all(|o| !o.cleanup_required)
     );
     server.abort();
+}
+
+#[test]
+fn cloud_ir_cir17_to_cir25_preset_key_identity_migration_and_send() {
+    use super::super::tuya_cloud_ir_keys::{normalize_preset_keys, select_preset_key_and_payload};
+    use crate::tuya_cloud::TuyaCloudIrKey;
+    use axum::http::StatusCode;
+
+    // 1. Official category-5 AC fixture: 5 distinct commands sharing key_id=0, plus absent key_id.
+    let ac_keys = vec![
+        TuyaCloudIrKey {
+            key: "F".into(),
+            key_id: Some(0),
+            key_name: "Fan".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "M".into(),
+            key_id: Some(0),
+            key_name: "Mode".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "PowerOff".into(),
+            key_id: Some(0),
+            key_name: "Power Off".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "PowerOn".into(),
+            key_id: Some(0),
+            key_name: "Power On".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "T".into(),
+            key_id: Some(0),
+            key_name: "Temp".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "Swing".into(),
+            key_id: None,
+            key_name: "Swing".into(),
+            standard_key: false,
+        },
+    ];
+    let norm1 = normalize_preset_keys(&ac_keys).unwrap();
+    assert_eq!(norm1.len(), 6);
+    let ids1: std::collections::HashSet<&str> =
+        norm1.iter().map(|k| k.internal_id.as_str()).collect();
+    assert_eq!(ids1.len(), 6, "all 6 keys must have distinct internal IDs");
+
+    // Reordered + renamed display labels must yield identical internal IDs (CIR-18).
+    let reordered = vec![
+        TuyaCloudIrKey {
+            key: "PowerOff".into(),
+            key_id: Some(0),
+            key_name: "Turn Off".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "F".into(),
+            key_id: Some(0),
+            key_name: "Fan Speed".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "F".into(),
+            key_id: Some(0),
+            key_name: "Fan Speed".into(),
+            standard_key: true,
+        }, // exact duplicate coalesced
+    ];
+    let norm2 = normalize_preset_keys(&reordered).unwrap();
+    assert_eq!(norm2.len(), 2);
+    assert_eq!(norm2[0].internal_id, norm1[2].internal_id);
+    assert_eq!(norm2[1].internal_id, norm1[0].internal_id);
+
+    // Conflicting duplicate (same code+id, different key_name) fails before DB write (CIR-23).
+    let conflicting = vec![
+        TuyaCloudIrKey {
+            key: "F".into(),
+            key_id: Some(0),
+            key_name: "Fan A".into(),
+            standard_key: true,
+        },
+        TuyaCloudIrKey {
+            key: "F".into(),
+            key_id: Some(0),
+            key_name: "Fan B".into(),
+            standard_key: true,
+        },
+    ];
+    assert!(normalize_preset_keys(&conflicting).is_err());
+
+    // 2. SQLite persistence & RC4 migration integrity (CIR-19).
+    let dir = std::env::temp_dir().join(format!("rk_cir19_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("core.db");
+    let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    let mut db = crate::persistence::open_with_secrets(&db_path, &secrets).unwrap();
+    db.execute(
+        "INSERT INTO devices(id,name,type,availability,revision,state_json,created_at,updated_at) VALUES('d_cloudhub_cir17','Cloud Blaster','ir','online',1,'{}','2027-01-02T00:00:00Z','2027-01-02T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    registry::replace_cloud_ir_remotes(
+        &mut db,
+        "d_cloudhub_cir17",
+        "cfg-1",
+        &[CloudIrRemoteRecord {
+            remote_id: "rem_ac5",
+            remote_name: "AC 5",
+            category_id: 5,
+            brand_id: 10,
+            brand_name: "Daikin",
+            remote_index: 100,
+            is_diy: false,
+            remote_kind: "preset",
+        }],
+        "2027-01-02T00:00:00Z",
+    )
+    .unwrap();
+    // Seed a legacy RC4 row (numeric key_id, vendor_key_id=None) first to verify safe replacement & preservation across unrelated remotes.
+    let legacy_records: Vec<CloudIrKeyRecord<'_>> = norm1
+        .iter()
+        .map(|k| CloudIrKeyRecord {
+            key_id: &k.internal_id,
+            vendor_key_id: k.vendor_key_id,
+            key_code: &k.key_code,
+            key_name: &k.key_name,
+            standard_key: k.standard_key,
+            opaque_code: "",
+            climate_state_json: None,
+        })
+        .collect();
+    registry::replace_cloud_ir_keys(
+        &mut db,
+        "d_cloudhub_cir17",
+        "rem_ac5",
+        Some(false),
+        Some(false),
+        &legacy_records,
+        "2027-01-02T00:00:00Z",
+    )
+    .unwrap();
+    drop(db);
+
+    // Reopen DB & verify integrity + foreign_key_check + persisted rows.
+    let db = crate::persistence::open_with_secrets(&db_path, &secrets).unwrap();
+    let integrity: String = db
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    let fk_count: i64 = db
+        .prepare("PRAGMA foreign_key_check;")
+        .unwrap()
+        .query_map([], |_| Ok(1))
+        .unwrap()
+        .count() as i64;
+    assert_eq!(fk_count, 0);
+
+    let cached = registry::list_cloud_ir_keys(&db, "d_cloudhub_cir17", "rem_ac5").unwrap();
+    assert_eq!(cached.len(), 6);
+    let power_off = cached.iter().find(|k| k.key == "PowerOff").unwrap();
+    assert_eq!(power_off.vendor_key_id, Some(0));
+    let swing = cached.iter().find(|k| k.key == "Swing").unwrap();
+    assert_eq!(swing.vendor_key_id, None);
+
+    // 3. Deterministic command selection & payload assertions (CIR-20, CIR-22).
+    let (is_raw, payload) = select_preset_key_and_payload(
+        &serde_json::json!({ "selectedKeyId": power_off.key_id, "key": "PowerOff", "keyId": 0, "standardKey": true }),
+        &cached,
+        5,
+        "00-trace-1",
+    ).unwrap();
+    assert!(!is_raw);
+    assert_eq!(
+        payload,
+        serde_json::json!({ "category_id": 5, "key": "PowerOff", "key_id": 0 })
+    );
+
+    // Absent vendor key_id omits key_id from payload (never invents 0).
+    let (is_raw_swing, swing_payload) = select_preset_key_and_payload(
+        &serde_json::json!({ "selectedKeyId": swing.key_id }),
+        &cached,
+        5,
+        "00-trace-2",
+    )
+    .unwrap();
+    assert!(is_raw_swing);
+    assert_eq!(swing_payload, serde_json::json!({ "raw_key": "Swing" }));
+
+    // Ambiguous legacy selector { keyId: 0 } fails closed with 409 Conflict.
+    let err_ambig =
+        select_preset_key_and_payload(&serde_json::json!({ "keyId": 0 }), &cached, 5, "00-trace-3")
+            .unwrap_err();
+    assert_eq!(err_ambig.status(), StatusCode::CONFLICT);
+
+    // Contradictory selectors fail closed with 409 Conflict.
+    let err_conflict = select_preset_key_and_payload(
+        &serde_json::json!({ "selectedKeyId": power_off.key_id, "key": "PowerOn" }),
+        &cached,
+        5,
+        "00-trace-4",
+    )
+    .unwrap_err();
+    assert_eq!(err_conflict.status(), StatusCode::CONFLICT);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cloud_ir_rc4_migration_and_mixed_version_compat() {
+    use super::super::tuya_cloud_ir_keys::select_preset_key_and_payload;
+    use rusqlite::Connection;
+
+    let dir = std::env::temp_dir().join(format!("rk_rc4_mig_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("core.db");
+
+    // Seed an RC4-era tuya_cloud_ir_keys table WITHOUT vendor_key_id column.
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "CREATE TABLE devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, availability TEXT NOT NULL, revision INTEGER NOT NULL, state_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+         CREATE TABLE tuya_cloud_ir_remotes(device_id TEXT NOT NULL, remote_id TEXT NOT NULL, config_identity TEXT NOT NULL, remote_name TEXT NOT NULL, category_id INTEGER NOT NULL DEFAULT 0, brand_id INTEGER NOT NULL DEFAULT 0, brand_name TEXT NOT NULL DEFAULT '', remote_index INTEGER NOT NULL DEFAULT 0, is_diy INTEGER NOT NULL DEFAULT 0, remote_kind TEXT NOT NULL DEFAULT 'unknown', single_air INTEGER, duplicate_power INTEGER, keys_fetched_at TEXT, stale INTEGER NOT NULL DEFAULT 0, fetched_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, remote_id));
+         CREATE TABLE tuya_cloud_ir_keys(device_id TEXT NOT NULL, remote_id TEXT NOT NULL, key_id TEXT NOT NULL, key_code TEXT NOT NULL, key_name TEXT NOT NULL, standard_key INTEGER NOT NULL DEFAULT 1, opaque_code TEXT NOT NULL DEFAULT '', climate_state_json TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, remote_id, key_id));
+         INSERT INTO devices VALUES('d_rc4','Hub','ir','online',1,'{}','2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_remotes VALUES('d_rc4','rem_tv','cfg-1','TV',2,1,'Sony',10,0,'preset',0,0,'2027-01-01T00:00:00Z',0,'2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_remotes VALUES('d_rc4','rem_diy','cfg-1','DIY Fan',11,0,'',0,1,'diy',NULL,NULL,'2027-01-01T00:00:00Z',0,'2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_keys VALUES('d_rc4','rem_tv','101','CH+','Channel Up',1,'',NULL,'2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_keys VALUES('d_rc4','rem_diy','diy_learn_1','Power','Power',0,'OPAQUE_DIY_BASE64',NULL,'2027-01-01T00:00:00Z');",
+    ).unwrap();
+    drop(raw);
+
+    // Reopen twice via persistence::open_with_secrets -> non-destructive migration adds vendor_key_id,
+    // preserves both preset and DIY records, and keeps integrity + foreign-key checks clean.
+    let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    {
+        let db1 = crate::persistence::open_with_secrets(&db_path, &secrets).unwrap();
+        let integrity: String = db1
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_count: usize = db1
+            .prepare("PRAGMA foreign_key_check;")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(fk_count, 0);
+    }
+
+    let db = crate::persistence::open_with_secrets(&db_path, &secrets).unwrap();
+    let integrity: String = db
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    let fk_count: usize = db
+        .prepare("PRAGMA foreign_key_check;")
+        .unwrap()
+        .query_map([], |_| Ok(()))
+        .unwrap()
+        .count();
+    assert_eq!(fk_count, 0);
+
+    let keys = registry::list_cloud_ir_keys(&db, "d_rc4", "rem_tv").unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].key_id, "101");
+    assert_eq!(keys[0].vendor_key_id, None);
+
+    let diy_keys = registry::list_cloud_ir_keys(&db, "d_rc4", "rem_diy").unwrap();
+    assert_eq!(diy_keys.len(), 1);
+    assert_eq!(diy_keys[0].key_id, "diy_learn_1");
+    assert_eq!(diy_keys[0].vendor_key_id, None);
+    assert!(!serde_json::to_string(&diy_keys)
+        .unwrap()
+        .contains("OPAQUE_DIY_BASE64"));
+    assert_eq!(
+        registry::lookup_cloud_ir_diy_code(&db, "d_rc4", "rem_diy", "diy_learn_1").unwrap(),
+        Some(("Power".to_owned(), "OPAQUE_DIY_BASE64".to_owned()))
+    );
+
+    // Both legacy App ({ key, keyId }) and new App ({ selectedKeyId, key, keyId }) work against RC4 rows.
+    let (_, p1) = select_preset_key_and_payload(
+        &serde_json::json!({ "key": "CH+", "keyId": 101 }),
+        &keys,
+        2,
+        "00-t1",
+    )
+    .unwrap();
+    assert_eq!(
+        p1,
+        serde_json::json!({ "category_id": 2, "key": "CH+", "key_id": 101 })
+    );
+    let (_, p2) = select_preset_key_and_payload(
+        &serde_json::json!({ "selectedKeyId": "101", "key": "CH+" }),
+        &keys,
+        2,
+        "00-t2",
+    )
+    .unwrap();
+    assert_eq!(
+        p2,
+        serde_json::json!({ "category_id": 2, "key": "CH+", "key_id": 101 })
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

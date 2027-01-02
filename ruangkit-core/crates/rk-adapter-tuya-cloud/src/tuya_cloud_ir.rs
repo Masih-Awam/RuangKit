@@ -48,7 +48,7 @@ pub struct TuyaCloudIrKey {
     #[serde(default)]
     pub key: String,
     #[serde(default)]
-    pub key_id: i64,
+    pub key_id: Option<i64>,
     #[serde(default)]
     pub key_name: String,
     #[serde(default)]

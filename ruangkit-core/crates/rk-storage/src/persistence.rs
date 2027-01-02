@@ -133,6 +133,7 @@ pub fn migrate_schema(db: &mut Connection) -> rusqlite::Result<()> {
         ("command_journal", "error_stage", "TEXT"),
         ("command_journal", "error_kind", "TEXT"),
         ("command_journal", "dispatch_generation", "INTEGER"),
+        ("tuya_cloud_ir_keys", "vendor_key_id", "INTEGER"),
         (
             "tuya_ir_operations",
             "request_id",
@@ -520,6 +521,7 @@ CREATE TABLE IF NOT EXISTS tuya_cloud_ir_keys(
   device_id TEXT NOT NULL,
   remote_id TEXT NOT NULL,
   key_id TEXT NOT NULL,
+  vendor_key_id INTEGER,
   key_code TEXT NOT NULL,
   key_name TEXT NOT NULL,
   standard_key INTEGER NOT NULL DEFAULT 1,

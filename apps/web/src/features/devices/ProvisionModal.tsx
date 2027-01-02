@@ -527,14 +527,6 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         </div>
 
         <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-3.5">
-          {onRestoreDevice && (
-            <RemovedDevicesPanel
-              removedKeys={state.removedDeviceKeys}
-              removedBindings={state.removedDeviceBindings}
-              commandResult={commandResult}
-              onRestore={onRestoreDevice}
-            />
-          )}
           <div className="grid grid-cols-2 gap-2">
             {CHOICES.map((choice) => {
               const Icon = choice.icon;
@@ -638,6 +630,10 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               setLocalIp={setLocalIp}
               localVersion={localVersion}
               setLocalVersion={setLocalVersion}
+              hasManualFieldError={
+                Boolean(error) &&
+                (!localDeviceId.trim() || (Boolean(localIp.trim()) && !isValidIPv4(localIp.trim())))
+              }
               importCloudKey={importCloudKey}
               setImportCloudKey={(next) => {
                 autoImportKeyRef.current = false;
@@ -773,17 +769,16 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               {submission.message}
             </p>
           )}
-        </div>
 
-        <div className="px-5 sm:px-6 py-3.5 shrink-0 border-t border-border bg-surface flex justify-end">
-          <button
-            type="button"
-            disabled={pending}
-            onClick={onClose}
-            className="px-4 py-2 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-xs font-semibold disabled:opacity-50"
-          >
-            Close
-          </button>
+          {onRestoreDevice && (
+            <RemovedDevicesPanel
+              removedKeys={state.removedDeviceKeys}
+              removedBindings={state.removedDeviceBindings}
+              cores={state.cores}
+              commandResult={commandResult}
+              onRestore={onRestoreDevice}
+            />
+          )}
         </div>
       </div>
     </ModalDialog>

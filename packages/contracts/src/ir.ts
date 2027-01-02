@@ -249,6 +249,7 @@ export interface TuyaCloudIrKey {
   deviceId: string;
   remoteId: string;
   keyId: string;
+  vendorKeyId?: number;
   key: string;
   keyName: string;
   standardKey: boolean;

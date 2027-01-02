@@ -32,6 +32,8 @@ pub struct CloudIrKeyView {
     pub device_id: String,
     pub remote_id: String,
     pub key_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_key_id: Option<i64>,
     pub key: String,
     pub key_name: String,
     pub standard_key: bool,
@@ -75,6 +77,7 @@ pub struct CloudIrRemoteRecord<'a> {
 
 pub struct CloudIrKeyRecord<'a> {
     pub key_id: &'a str,
+    pub vendor_key_id: Option<i64>,
     pub key_code: &'a str,
     pub key_name: &'a str,
     pub standard_key: bool,
@@ -228,13 +231,13 @@ pub fn list_cloud_ir_keys(
 ) -> Result<Vec<CloudIrKeyView>, String> {
     let mut stmt = db
         .prepare(
-            "SELECT device_id,remote_id,key_id,key_code,key_name,standard_key,climate_state_json,updated_at \
+            "SELECT device_id,remote_id,key_id,vendor_key_id,key_code,key_name,standard_key,climate_state_json,updated_at \
              FROM tuya_cloud_ir_keys WHERE device_id=?1 AND remote_id=?2 ORDER BY key_name COLLATE NOCASE, key_id",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![device_id, remote_id], |row| {
-            let climate_json: Option<String> = row.get(6)?;
+            let climate_json: Option<String> = row.get(7)?;
             let climate_state = climate_json
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<ClimateIrState>(raw).ok());
@@ -242,11 +245,12 @@ pub fn list_cloud_ir_keys(
                 device_id: row.get(0)?,
                 remote_id: row.get(1)?,
                 key_id: row.get(2)?,
-                key: row.get(3)?,
-                key_name: row.get(4)?,
-                standard_key: row.get::<_, i64>(5)? != 0,
+                vendor_key_id: row.get(3)?,
+                key: row.get(4)?,
+                key_name: row.get(5)?,
+                standard_key: row.get::<_, i64>(6)? != 0,
                 climate_state,
-                updated_at: row.get(7)?,
+                updated_at: row.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -297,12 +301,13 @@ pub fn replace_cloud_ir_keys(
     .map_err(|e| e.to_string())?;
     for item in keys {
         tx.execute(
-            "INSERT INTO tuya_cloud_ir_keys(device_id,remote_id,key_id,key_code,key_name,standard_key,opaque_code,climate_state_json,updated_at) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO tuya_cloud_ir_keys(device_id,remote_id,key_id,vendor_key_id,key_code,key_name,standard_key,opaque_code,climate_state_json,updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![
                 device_id,
                 remote_id,
                 item.key_id,
+                item.vendor_key_id,
                 item.key_code,
                 item.key_name,
                 if item.standard_key { 1 } else { 0 },

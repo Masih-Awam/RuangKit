@@ -11,16 +11,25 @@ const key = deviceRemovalKey({ coreId: 'core-1', protocol: 'tuya_cloud', tuyaMod
 describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('requires explicit confirmation, correlates ack by traceparent, and keeps removed status on rejection', () => {
+  it('renders nothing for empty list, stays collapsed by default, and requires explicit confirmation with trace correlation', () => {
     const onRestore = vi.fn(() => TRACE);
+    const { container } = render(<RemovedDevicesPanel removedKeys={[]} onRestore={onRestore} commandResult={null} />);
+    expect(container.firstChild).toBeNull();
+
     const { rerender } = render(
       <RemovedDevicesPanel removedKeys={[key]} onRestore={onRestore} commandResult={null} />
     );
-    expect(screen.getByLabelText('Removed devices')).toHaveTextContent('tuya_cloud');
-    expect(screen.getByText(/does not unpair or reset the physical device/)).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: /Removed devices \(1\)/i });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByLabelText('Removed devices')).toHaveTextContent('Tuya Cloud');
     expect(onRestore).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    expect(screen.getByText(/without resetting the physical device/)).toBeInTheDocument();
     expect(onRestore).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
     expect(onRestore).toHaveBeenCalledWith({ key, forceReimport: true, commandTopic: null });
@@ -45,6 +54,12 @@ describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('No cached Core inventory found.');
     expect(screen.getByLabelText('Removed devices')).toBeInTheDocument();
 
+    // Error auto-expands, and clicking Hide collapses cleanly while keeping error discoverable.
+    fireEvent.click(screen.getByRole('button', { name: /Removed devices \(1\)/i }));
+    expect(screen.getByRole('button', { name: /Removed devices \(1\)/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText(/Error · Manage/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Removed devices \(1\)/i }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
     rerender(
@@ -61,6 +76,7 @@ describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
     vi.useFakeTimers();
     const onRestore = vi.fn(() => TRACE);
     render(<RemovedDevicesPanel removedKeys={[key]} onRestore={onRestore} commandResult={null} />);
+    fireEvent.click(screen.getByRole('button', { name: /Removed devices \(1\)/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
     expect(onRestore).toHaveBeenCalledTimes(1);
@@ -89,6 +105,7 @@ describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
         commandResult={null}
       />
     );
+    fireEvent.click(screen.getByRole('button', { name: /Removed devices \(1\)/i }));
     expect(screen.getByText(/User Renamed Sensor/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
@@ -99,6 +116,7 @@ describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
     const legacyKey = JSON.stringify(['core-1', 'mqtt', '', 'home/legacy/data']);
     const onRestore = vi.fn(() => TRACE);
     render(<RemovedDevicesPanel removedKeys={[legacyKey]} onRestore={onRestore} commandResult={null} />);
+    fireEvent.click(screen.getByRole('button', { name: /Removed devices \(1\)/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     fireEvent.change(screen.getByLabelText('Restore command topic for home/legacy/data'), { target: { value: 'home/legacy/custom' } });
     fireEvent.change(screen.getByLabelText('Restore power key for home/legacy/data'), { target: { value: 'relay' } });
