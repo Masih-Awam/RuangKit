@@ -225,7 +225,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   );
   const pagination = usePagination({
     totalItems: filtered.length,
-    initialPageSize: 12,
+    initialPageSize: 24,
     pageSizeOptions: DEVICE_PAGE_SIZES,
   });
   const visibleDevices = pagination.slicePage(filtered);
@@ -359,7 +359,10 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               type="button"
               aria-label="Grid view"
               aria-pressed={viewMode === 'grid'}
-              onClick={() => setViewMode('grid')}
+              onClick={() => {
+                setViewMode('grid');
+                if (pagination.pageSize === 50) pagination.setPageSize(24);
+              }}
               className={`p-1.5 rounded-full transition-colors ${
                 viewMode === 'grid' ? 'bg-selected text-accent' : 'text-ink-muted hover:text-ink'
               }`}
@@ -372,7 +375,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               aria-pressed={viewMode === 'list'}
               onClick={() => {
                 setViewMode('list');
-                if (pagination.pageSize === 12) pagination.setPageSize(50);
+                if (pagination.pageSize === 24) pagination.setPageSize(50);
               }}
               className={`p-1.5 rounded-full transition-colors ${
                 viewMode === 'list' ? 'bg-selected text-accent' : 'text-ink-muted hover:text-ink'
