@@ -218,7 +218,12 @@ export function useCloudActionPending(params: {
     if (!onRefreshCloudDevice || cloudRefreshPending[device.id]) return;
     if (getDeviceCloudRefreshGuard(state, device, wsStatus).blocked) return;
     const prevSeq = commandResult?.seq ?? 0;
-    const traceparent = onRefreshCloudDevice(device.id);
+    let traceparent: string | void;
+    try {
+      traceparent = onRefreshCloudDevice(device.id);
+    } catch {
+      return;
+    }
     if (typeof traceparent !== 'string' || !traceparent.trim()) return;
     setCloudRefreshPending((prev) => ({
       ...prev,
@@ -235,7 +240,12 @@ export function useCloudActionPending(params: {
     if (!onSyncCloud || cloudSyncPending) return;
     if (wsStatus !== 'open' || !activeCoreAvailability.online) return;
     const prevSeq = commandResult?.seq ?? 0;
-    const traceparent = onSyncCloud();
+    let traceparent: string | void;
+    try {
+      traceparent = onSyncCloud();
+    } catch {
+      return;
+    }
     if (typeof traceparent !== 'string' || !traceparent.trim()) return;
     setCloudSyncPending({
       traceparent,

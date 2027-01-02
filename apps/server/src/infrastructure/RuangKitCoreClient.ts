@@ -114,6 +114,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       return undefined;
     }
     if (!envelope.online) {
+      this.lastMqttHeartbeatIso = undefined;
       this.probeGen += 1;
       this.emitStatus({
         status: 'disconnected',
@@ -122,15 +123,17 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       });
       return undefined;
     }
+    const heartbeatAt = envelope.timestamp || nowIso();
+    this.lastMqttHeartbeatIso = heartbeatAt;
     if (envelope.snapshot) {
       this.probeGen += 1;
-      this.applySnapshotMetadata(envelope.snapshot, undefined, envelope.timestamp || nowIso());
+      this.applySnapshotMetadata(envelope.snapshot, undefined, heartbeatAt);
       return envelope.snapshot;
     }
     this.probeGen += 1;
     this.emitStatus({
       status: 'connected',
-      lastHeartbeatIso: envelope.timestamp || nowIso(),
+      lastHeartbeatIso: heartbeatAt,
       error: undefined,
     });
     return undefined;
@@ -140,6 +143,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     const nextStatus: CoreConnectionState['status'] = online ? 'connected' : 'disconnected';
     const nextError = online ? undefined : 'Core offline on Cloud MQTT Broker.';
     const now = nowIso();
+    this.lastMqttHeartbeatIso = online ? now : undefined;
     if (this.status.status === nextStatus && this.status.error === nextError) {
       this.status = {
         ...this.status,
@@ -330,6 +334,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       timeoutMs: opts?.timeoutMs ?? CORE_HEALTH_TIMEOUT_MS,
       mqttTtlMs: opts?.mqttTtlMs ?? CORE_MQTT_HEARTBEAT_TTL_MS,
       isCurrentGen: () => this.probeGen === gen && probeSeq >= this.latestStatusSeq,
+      isHybridMqttHealthy: () => this.isHybridMqttHealthy(opts?.mqttTtlMs ?? CORE_MQTT_HEARTBEAT_TTL_MS),
       onSuccess: (data, latencyMs) => this.applySnapshotMetadata(data, latencyMs),
       onStatusChange: (patch) => this.emitStatus(patch, probeSeq),
     }).finally(() => {

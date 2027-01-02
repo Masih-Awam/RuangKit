@@ -31,6 +31,24 @@ export function sanitizeDiagnosticText(raw: string, maxChars = MAX_DIAGNOSTIC_ME
 }
 
 /**
+ * Redact private IPv4 addresses and internal/local hostnames in addition to
+ * credentials/tokens before sending actionable upstream error details to clients.
+ */
+export function sanitizeClientErrorDetail(raw: string, maxChars = 300): string {
+  const base = sanitizeDiagnosticText(raw, MAX_DIAGNOSTIC_MESSAGE_CHARS);
+  const scrubbed = base
+    .replace(
+      /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?\b/g,
+      '[REDACTED_PRIVATE_HOST]'
+    )
+    .replace(
+      /\b[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:local|internal|lan|home\.arpa)(?::\d+)?\b/gi,
+      '[REDACTED_PRIVATE_HOST]'
+    );
+  return scrubbed.length > maxChars ? `${scrubbed.slice(0, maxChars)}…` : scrubbed;
+}
+
+/**
  * Normalize a raw URL path into a low-cardinality route template by replacing
  * dynamic ID segments (UUIDs, long hex/alphanumeric IDs, numeric IDs) with `:id`.
  */

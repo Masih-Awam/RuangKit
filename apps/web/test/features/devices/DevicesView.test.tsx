@@ -705,6 +705,13 @@ describe('DevicesView pending-state cleanup and Core connectivity gating', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Refresh Cloud Plug Core 1' }));
     expect(screen.getByRole('button', { name: 'Refresh Cloud Plug Core 1' })).toHaveTextContent('Refresh Cloud');
 
+    // F20: Synchronous dispatch exception does NOT create an orphan pending lock
+    onRefreshCloudDevice.mockImplementationOnce(() => {
+      throw new Error('sync dispatch failed');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Cloud Plug Core 1' }));
+    expect(screen.getByRole('button', { name: 'Refresh Cloud Plug Core 1' })).toHaveTextContent('Refresh Cloud');
+
     // F16 & F18: Start refresh on Plug Core 1 at t=0 (deadline t=20s)
     nextTp = 'tp-c1-first';
     fireEvent.click(screen.getByRole('button', { name: 'Refresh Cloud Plug Core 1' }));
@@ -712,7 +719,7 @@ describe('DevicesView pending-state cleanup and Core connectivity gating', () =>
 
     // Duplicate click while pending is ignored
     fireEvent.click(screen.getByRole('button', { name: 'Refresh Cloud Plug Core 1' }));
-    expect(onRefreshCloudDevice).toHaveBeenCalledTimes(2); // 1 empty-tp + 1 valid
+    expect(onRefreshCloudDevice).toHaveBeenCalledTimes(3); // 1 empty-tp + 1 throw + 1 valid
 
     // Uncorrelated global lastRefreshAt timestamp update MUST NOT clear Plug Core 1 pending
     rerender(

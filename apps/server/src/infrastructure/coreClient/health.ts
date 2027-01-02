@@ -104,6 +104,7 @@ export async function runCoreHealthProbe(ctx: {
   timeoutMs: number;
   mqttTtlMs: number;
   isCurrentGen: () => boolean;
+  isHybridMqttHealthy?: () => boolean;
   onSuccess: (data: CoreStateSnapshot, latencyMs: number) => void;
   onStatusChange: (patch: Partial<CoreConnectionState>) => void;
 }): Promise<void> {
@@ -148,6 +149,9 @@ export async function runCoreHealthProbe(ctx: {
   } catch (err) {
     if (!ctx.isCurrentGen()) return;
     const failure = classifyHealthProbeFailure(err);
+    if (failure.status === 'disconnected' && ctx.isHybridMqttHealthy?.()) {
+      return;
+    }
     if (ctx.status.status !== failure.status || ctx.status.error !== failure.error) {
       ctx.onStatusChange({ ...failure, lastHeartbeatIso: ctx.status.lastHeartbeatIso || nowIso() });
     }

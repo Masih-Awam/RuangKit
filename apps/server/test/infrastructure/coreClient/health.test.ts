@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError, badGatewayError } from '../../../src/domain/errors.ts';
 import { CoreHttpTransportError } from '../../../src/infrastructure/coreClient/http.ts';
-import type { ICoreRepository } from '../../../src/domain/ports.ts';
+import type { ICloudMqttBridge, ICoreRepository } from '../../../src/domain/ports.ts';
 import { RuangKitCoreClient } from '../../../src/infrastructure/RuangKitCoreClient.ts';
 import { RuangKitCoreRegistry } from '../../../src/infrastructure/RuangKitCoreRegistry.ts';
 import {
@@ -417,7 +417,7 @@ describe('server/infrastructure/coreClient/health', () => {
   });
 
   it('F21-F22: sanitizes actionable upstream errors and verifies hybrid HTTP/MQTT availability transitions', async () => {
-    // F21: HTML proxy body is never leaked; tokens/query secrets in JSON problem details are redacted
+    // F21: HTML proxy body is never leaked; tokens/query secrets and private hosts/IPs are redacted
     const htmlSummary = summarizeUpstreamError(
       { status: 502, headers: new Headers({ 'content-type': 'text/html' }) },
       '<html><body><h1>502 Bad Gateway</h1><p>10.0.0.42:8080 secret=abc</p></body></html>',
@@ -429,18 +429,35 @@ describe('server/infrastructure/coreClient/health', () => {
 
     const jsonSummary = summarizeUpstreamError(
       { status: 502, headers: new Headers({ 'content-type': 'application/json' }) },
-      '{"detail":"Failed calling https://core.local/api?token=supersecret with Bearer my-jwt-token"}',
-      { detail: 'Failed calling https://core.local/api?token=supersecret with Bearer my-jwt-token' }
+      '{"detail":"Failed calling https://192.168.1.50:8080/api?token=supersecret or orangepi.local with Bearer my-jwt-token"}',
+      { detail: 'Failed calling https://192.168.1.50:8080/api?token=supersecret or orangepi.local with Bearer my-jwt-token' }
     );
     expect(jsonSummary.isHtmlProxyError).toBe(false);
     expect(jsonSummary.detail).not.toContain('supersecret');
     expect(jsonSummary.detail).not.toContain('my-jwt-token');
+    expect(jsonSummary.detail).not.toContain('192.168.1.50');
+    expect(jsonSummary.detail).not.toContain('orangepi.local');
+    expect(jsonSummary.detail).toContain('[REDACTED_PRIVATE_HOST]');
     expect(jsonSummary.detail).toContain('[REDACTED]');
 
-    // F22: Hybrid HTTP/MQTT availability: HTTP failure sets disconnected; MQTT heartbeat recovers connected; stale MQTT + HTTP failure stays disconnected
+    // F22: Hybrid HTTP/MQTT availability: repeated HTTP probe failures keep connected while Cloud MQTT is healthy
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const mockBridge = {
+      getStatus: () => ({
+        status: 'connected' as const,
+        brokerUrl: 'mqtts://broker.test',
+        usernameSet: true,
+        clientGroup: 'g1',
+        useSharedSub: true,
+        connectedCoreKeys: ['key_hyb'],
+        messageCount: 1,
+      }),
+      publishCoreCommand: vi.fn(async () => undefined),
+    };
     const hybrid = new RuangKitCoreClient({
       id: 'c-hybrid',
+      ownerId: 'u1',
+      cloudMqtt: mockBridge as unknown as ICloudMqttBridge,
       allowLoopbackForTest: true,
     });
     fetchSpy.mockResolvedValueOnce(
@@ -454,19 +471,21 @@ describe('server/infrastructure/coreClient/health', () => {
     });
     expect(hybrid.getStatus().status).toBe('connected');
 
-    fetchSpy.mockRejectedValueOnce(new TypeError('connect ECONNREFUSED'));
-    await hybrid.checkHealth({ intervalMs: 0, timeoutMs: 3_000 });
-    expect(hybrid.getStatus().status).toBe('disconnected');
-
-    // Valid MQTT heartbeat restores hybrid connectivity while HTTP origin remains unreachable
+    // Valid MQTT heartbeat arrives; repeated HTTP probe failures do NOT drop hybrid Core offline
     hybrid.ingestCloudMqttState({
       coreKey: 'key_hyb',
       online: true,
       timestamp: new Date().toISOString(),
     });
+    fetchSpy.mockRejectedValueOnce(new TypeError('connect ECONNREFUSED'));
+    await hybrid.checkHealth({ intervalMs: 0, timeoutMs: 3_000 });
     expect(hybrid.getStatus().status).toBe('connected');
 
-    // MQTT offline marks hybrid disconnected
+    fetchSpy.mockRejectedValueOnce(new TypeError('connect ECONNREFUSED'));
+    await hybrid.checkHealth({ intervalMs: 0, timeoutMs: 3_000 });
+    expect(hybrid.getStatus().status).toBe('connected');
+
+    // Once MQTT goes offline, HTTP probe failure marks hybrid Core disconnected
     hybrid.ingestCloudMqttState({
       coreKey: 'key_hyb',
       online: false,

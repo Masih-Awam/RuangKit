@@ -35,7 +35,7 @@ import {
   CoreHttpTransportError,
   performCoreHttpRequest,
 } from './http.ts';
-import { classifyCoreRequestFailure } from './health.ts';
+import { classifyCoreRequestFailure, isCloudMqttHeartbeatStale } from './health.ts';
 
 export interface RuangKitCoreClientOptions {
   id?: string;
@@ -69,6 +69,7 @@ export abstract class CoreClientBase {
   protected statusSeq = 0;
   protected latestStatusSeq = 0;
   protected lastVerifiedAtMs = 0;
+  protected lastMqttHeartbeatIso?: string;
   protected activeHealthCheck: Promise<void> | null = null;
   protected identityMismatch = false;
 
@@ -245,6 +246,14 @@ export abstract class CoreClientBase {
     return !this.httpBaseUrl || this.transportMode === 'cloud-mqtt';
   }
 
+  protected isHybridMqttHealthy(mqttTtlMs: number): boolean {
+    return (
+      this.transportMode === 'hybrid' &&
+      this.canFallbackViaCloudMqtt() &&
+      !isCloudMqttHeartbeatStale(this.lastMqttHeartbeatIso, mqttTtlMs)
+    );
+  }
+
   protected canFallbackViaCloudMqtt(): boolean {
     if (this.transportMode === 'http' || !this.ownerId) return false;
     return Boolean(
@@ -273,6 +282,7 @@ export abstract class CoreClientBase {
   disconnect(): void {
     this.probeGen += 1;
     this.lastVerifiedAtMs = 0;
+    this.lastMqttHeartbeatIso = undefined;
     this.activeHealthCheck = null;
     this.identityMismatch = false;
     this.httpBaseUrl = null;
