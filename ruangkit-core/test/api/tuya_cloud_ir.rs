@@ -630,3 +630,65 @@ fn cloud_ir_cir17_to_cir25_preset_key_identity_migration_and_send() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cloud_ir_rc4_migration_and_mixed_version_compat() {
+    use super::super::tuya_cloud_ir_keys::select_preset_key_and_payload;
+    use rusqlite::Connection;
+
+    let dir = std::env::temp_dir().join(format!("rk_rc4_mig_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("core.db");
+
+    // Seed an RC4-era tuya_cloud_ir_keys table WITHOUT vendor_key_id column.
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "CREATE TABLE devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, availability TEXT NOT NULL, revision INTEGER NOT NULL, state_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+         CREATE TABLE tuya_cloud_ir_remotes(device_id TEXT NOT NULL, remote_id TEXT NOT NULL, config_identity TEXT NOT NULL, remote_name TEXT NOT NULL, category_id INTEGER NOT NULL DEFAULT 0, brand_id INTEGER NOT NULL DEFAULT 0, brand_name TEXT NOT NULL DEFAULT '', remote_index INTEGER NOT NULL DEFAULT 0, is_diy INTEGER NOT NULL DEFAULT 0, remote_kind TEXT NOT NULL DEFAULT 'unknown', single_air INTEGER, duplicate_power INTEGER, keys_fetched_at TEXT, stale INTEGER NOT NULL DEFAULT 0, fetched_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, remote_id));
+         CREATE TABLE tuya_cloud_ir_keys(device_id TEXT NOT NULL, remote_id TEXT NOT NULL, key_id TEXT NOT NULL, key_code TEXT NOT NULL, key_name TEXT NOT NULL, standard_key INTEGER NOT NULL DEFAULT 1, opaque_code TEXT NOT NULL DEFAULT '', climate_state_json TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, remote_id, key_id));
+         INSERT INTO devices VALUES('d_rc4','Hub','ir','online',1,'{}','2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_remotes VALUES('d_rc4','rem_tv','cfg-1','TV',2,1,'Sony',10,0,'preset',0,0,'2027-01-01T00:00:00Z',0,'2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_keys VALUES('d_rc4','rem_tv','101','CH+','Channel Up',1,'',NULL,'2027-01-01T00:00:00Z');",
+    ).unwrap();
+    drop(raw);
+
+    // Reopen via persistence::open_with_secrets -> non-destructive migration adds vendor_key_id.
+    let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    let db = crate::persistence::open_with_secrets(&db_path, &secrets).unwrap();
+    let integrity: String = db
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+
+    let keys = registry::list_cloud_ir_keys(&db, "d_rc4", "rem_tv").unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].key_id, "101");
+    assert_eq!(keys[0].vendor_key_id, None);
+
+    // Both legacy App ({ key, keyId }) and new App ({ selectedKeyId, key, keyId }) work against RC4 rows.
+    let (_, p1) = select_preset_key_and_payload(
+        &serde_json::json!({ "key": "CH+", "keyId": 101 }),
+        &keys,
+        2,
+        "00-t1",
+    )
+    .unwrap();
+    assert_eq!(
+        p1,
+        serde_json::json!({ "category_id": 2, "key": "CH+", "key_id": 101 })
+    );
+    let (_, p2) = select_preset_key_and_payload(
+        &serde_json::json!({ "selectedKeyId": "101", "key": "CH+" }),
+        &keys,
+        2,
+        "00-t2",
+    )
+    .unwrap();
+    assert_eq!(
+        p2,
+        serde_json::json!({ "category_id": 2, "key": "CH+", "key_id": 101 })
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

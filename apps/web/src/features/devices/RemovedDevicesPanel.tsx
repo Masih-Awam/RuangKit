@@ -80,7 +80,7 @@ export const RemovedDevicesPanel: React.FC<RemovedDevicesPanelProps> = ({
     .map((key) => ({ key, parsed: parseDeviceRemovalKey(key), binding: removedBindings[key] }))
     .filter((entry) => entry.parsed !== null);
 
-  const isOpen = expanded || Boolean(pending) || Boolean(error);
+  const isOpen = expanded || Boolean(pending);
 
   const submitRestore = (key: string, binding?: RemovedDeviceBinding) => {
     const cfg = legacyConfig[key] ?? { topic: '', powerKey: '', levelKey: '' };
@@ -120,7 +120,7 @@ export const RemovedDevicesPanel: React.FC<RemovedDevicesPanelProps> = ({
           <span className="truncate">Removed devices ({removedKeys.length})</span>
         </span>
         <span className="text-[11px] font-medium text-ink-muted shrink-0">
-          {pending ? 'Restoring…' : isOpen ? 'Hide' : 'Manage'}
+          {pending ? 'Restoring…' : isOpen ? 'Hide' : error ? 'Error · Manage' : 'Manage'}
         </span>
       </button>
 

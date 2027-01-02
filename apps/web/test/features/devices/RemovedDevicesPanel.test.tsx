@@ -54,6 +54,12 @@ describe('web/devices/RemovedDevicesPanel - explicit reimport', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('No cached Core inventory found.');
     expect(screen.getByLabelText('Removed devices')).toBeInTheDocument();
 
+    // Error auto-expands, and clicking Hide collapses cleanly while keeping error discoverable.
+    fireEvent.click(screen.getByRole('button', { name: /Removed devices \(1\)/i }));
+    expect(screen.getByRole('button', { name: /Removed devices \(1\)/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText(/Error · Manage/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Removed devices \(1\)/i }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
     rerender(
