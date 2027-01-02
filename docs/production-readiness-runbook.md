@@ -28,7 +28,8 @@
 | Surface | Access Level | Notes |
 | --- | --- | --- |
 | `GET /.well-known/jwks.json`, `GET /api/auth/jwks.json` | Public | `Cache-Control: no-cache, no-store, must-revalidate` |
-| `POST /api/auth/register`, `login`, `refresh`, `logout` | Public + Same-Origin CSRF | `isSameOriginRequest` checks `Sec-Fetch-Site` + `Origin`/`Referer` against `PUBLIC_BASE_URL` / `ALLOWED_ORIGINS`; `ALLOW_PUBLIC_REGISTRATION=false` disables public signup (`403`). |
+| `GET /api/auth/status` | Public | Returns Nexus SSO mode (`nexus_device`), `issuer` (`https://masihawam.com/oidc`), and `clientId`. |
+| `POST /api/auth/device/start`, `device/status`, `device/cancel`, `refresh`, `logout` | Public + Same-Origin CSRF | `isSameOriginRequest` checks `Sec-Fetch-Site` + `Origin`/`Referer` against `PUBLIC_BASE_URL` / `ALLOWED_ORIGINS`. Legacy `POST /api/auth/register` and `POST /api/auth/login` return `410 Gone` (`retired-flow`). |
 | `GET /api/health`, `GET /api/ready` | Public | `/api/health` = liveness (`200`); `/api/ready` = coalesced DB + signing + `!shuttingDown` (`200`/`503`). |
 | `GET /api/installer/core/*` | Public (20/60s/IP) | Path-traversal guarded (`realpathSync` inside `distDir`). |
 | `GET /api/auth/me`, `GET /api/v1/history/*`, `PUT /api/v1/history/selection` | Authenticated (`Member` or `Administrator`) | Owner-scoped by verified DB user ID. |
@@ -40,7 +41,7 @@
 
 | Component | Limit / Default | Behavior on Limit |
 | --- | --- | --- |
-| Auth `login`/`register` rate limit | 10 req / 60s per IP & email; Map cap 4096 | `429` + `Retry-After: 60` |
+| Auth `device/start` rate limit | 10 req / 60s per IP; Map cap 4096 | `429` + `Retry-After: 60` |
 | Auth `refresh` / `logout` rate limit | `refresh`: 20/60s/IP; `logout`: 60/60s/IP | `429` + `Retry-After: 60` |
 | `scrypt` (`N=2^17`, 256 MiB maxmem) | 2 active, 16 pending | `503 auth-overloaded` + `Retry-After: 2` |
 | Express JSON body | 512 KiB; max depth 24; no `__proto__`/`constructor`/`prototype` | `413` / `400` |
@@ -83,7 +84,7 @@
 
 - **DB Down**: `/api/ready` returns `503` (`database: unavailable`). Restore PG; `/api/ready` recovers to `200`.
 - **Core / Cloud Broker Offline**: `/api/ready` stays `200`; Workspace/Hardware UI reports `disconnected`/`error`.
-- **Revoked Session / Replay**: Replay revokes only that refresh family + its access sessions and closes its WS sockets (`1008`). Re-login via `/api/auth/login`.
+- **Revoked Session / Replay**: Replay revokes only that refresh family + its access sessions and closes its WS sockets (`1008`). Re-login via Nexus SSO (`POST /api/auth/device/start`).
 - **Failed Migration**: Startup closes pool/listeners and exits `1`. Restore backup before retrying.
 - **Partial-Hour Crash Loss**: Only completed UTC hours flush (`flushCompletedHours`); in-progress hour buckets are not fabricated.
 
