@@ -18,11 +18,22 @@ export const DEFAULT_VITEST_PROJECTS = ['web', 'server', 'contracts'];
 export function parseRunArgs(argv) {
   const selected = [];
   const extraVitestArgs = [];
+  const relatedFiles = [];
+  const testFiles = [];
   let coverage = false;
+  let skipContractsBuild = false;
+  let changedRef;
+  let hasChanged = false;
+  let maxWorkers;
+
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--coverage') {
       coverage = true;
+      continue;
+    }
+    if (arg === '--skip-contracts-build') {
+      skipContractsBuild = true;
       continue;
     }
     if (arg === '--reporter') {
@@ -39,16 +50,96 @@ export function parseRunArgs(argv) {
       extraVitestArgs.push(arg);
       continue;
     }
+    if (arg === '--changed') {
+      hasChanged = true;
+      const next = argv[index + 1];
+      if (next && !next.startsWith('-') && !VITEST_PROJECTS.includes(next)) {
+        changedRef = next;
+        index += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith('--changed=')) {
+      const value = arg.slice('--changed='.length);
+      if (!value) throw new Error('--changed= requires a non-empty ref');
+      hasChanged = true;
+      changedRef = value;
+      continue;
+    }
+    if (arg === '--related') {
+      const value = argv[index + 1];
+      if (!value || value.startsWith('-')) {
+        throw new Error('--related requires a file path');
+      }
+      relatedFiles.push(value);
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--related=')) {
+      const value = arg.slice('--related='.length);
+      if (!value) throw new Error('--related requires a file path');
+      relatedFiles.push(value);
+      continue;
+    }
+    if (arg === '--file') {
+      const value = argv[index + 1];
+      if (!value || value.startsWith('-')) {
+        throw new Error('--file requires a test file path');
+      }
+      testFiles.push(value);
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--file=')) {
+      const value = arg.slice('--file='.length);
+      if (!value) throw new Error('--file requires a test file path');
+      testFiles.push(value);
+      continue;
+    }
+    if (arg === '--max-workers' || arg === '--maxWorkers') {
+      const value = argv[index + 1];
+      if (!value || !/^[1-9]\d*$/.test(value)) {
+        throw new Error(`${arg} requires a positive integer`);
+      }
+      maxWorkers = value;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--max-workers=') || arg.startsWith('--maxWorkers=')) {
+      const value = arg.split('=')[1];
+      if (!value || !/^[1-9]\d*$/.test(value)) {
+        throw new Error(`${arg.split('=')[0]} requires a positive integer`);
+      }
+      maxWorkers = value;
+      continue;
+    }
     if (arg.startsWith('-')) {
-      throw new Error(`Unsupported test wrapper argument: ${arg}. Supported: --coverage, --reporter <value>, and Vitest project names (${VITEST_PROJECTS.join(', ')}).`);
+      throw new Error(
+        `Unsupported test wrapper argument: ${arg}. Supported: --coverage, --reporter <value>, --changed [ref], --related <path>, --file <path>, --max-workers <n>, --skip-contracts-build, and Vitest project names (${VITEST_PROJECTS.join(', ')}).`
+      );
     }
     if (!VITEST_PROJECTS.includes(arg)) {
       throw new Error(`Unknown Vitest project: ${arg}. Expected one of: ${VITEST_PROJECTS.join(', ')}`);
     }
     selected.push(arg);
   }
+  if (hasChanged && relatedFiles.length > 0) {
+    throw new Error('--changed cannot be combined with --related');
+  }
+  if (relatedFiles.length > 0 && testFiles.length > 0) {
+    throw new Error('--related cannot be combined with --file');
+  }
+  if (hasChanged) {
+    extraVitestArgs.push(changedRef ? `--changed=${changedRef}` : '--changed');
+  }
+  if (maxWorkers) {
+    extraVitestArgs.push('--maxWorkers', maxWorkers);
+  }
   return {
     coverage,
+    skipContractsBuild,
+    relatedFiles,
+    testFiles,
     extraVitestArgs,
     selected: selected.length > 0 ? [...new Set(selected)] : DEFAULT_VITEST_PROJECTS,
   };
@@ -118,8 +209,10 @@ export function runTests(root, argv, options = {}) {
   }
   const tsc = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
   try {
-    console.log('[test] Building @ruangkit/contracts...');
-    run(tsc, ['-b', 'packages/contracts/tsconfig.json', '--pretty', 'false'], { cwd: root });
+    if (!parsed.skipContractsBuild) {
+      console.log('[test] Building @ruangkit/contracts...');
+      run(tsc, ['-b', 'packages/contracts/tsconfig.json', '--pretty', 'false'], { cwd: root });
+    }
     let env = {};
     if (parsed.selected.includes('integration')) {
       console.log('[test] Preparing integration Core binary...');
@@ -131,10 +224,16 @@ export function runTests(root, argv, options = {}) {
       '.bin',
       process.platform === 'win32' ? 'vitest.cmd' : 'vitest'
     );
-    const vitestArgs = ['run'];
+    const vitestArgs =
+      parsed.relatedFiles.length > 0
+        ? ['related', ...parsed.relatedFiles, '--run']
+        : ['run'];
     for (const project of parsed.selected) vitestArgs.push('--project', project);
     if (parsed.coverage) vitestArgs.push('--coverage');
     vitestArgs.push(...parsed.extraVitestArgs);
+    if (parsed.testFiles.length > 0) {
+      vitestArgs.push(...parsed.testFiles);
+    }
     console.log(`[test] Running Vitest for projects: ${parsed.selected.join(', ')}...`);
     const command = options.vitestCommand || vitest;
     const result = spawnSync(command, vitestArgs, {
