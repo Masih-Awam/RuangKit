@@ -364,6 +364,8 @@ export function applyTuyaLocalDataToState(
     category?: DeviceCategory;
     ip?: string;
     version?: TuyaLocalVersion;
+    dpIndex?: number;
+    dpCode?: string;
     canonicalDeviceId?: string;
     canonicalCoreId?: string;
     irProfile?: string;
@@ -464,6 +466,8 @@ export function applyTuyaLocalDataToState(
       capabilities: canonicalDeviceId ? sanitizeCapabilities(meta?.capabilities) : [],
       tuyaLocalIp: meta?.ip,
       tuyaLocalVersion: meta?.version ?? '3.3',
+      ...(meta?.dpIndex !== undefined ? { tuyaLocalDpIndex: meta.dpIndex } : {}),
+      ...(meta?.dpCode ? { tuyaDpCode: meta.dpCode } : {}),
       tuyaLocalKeySet: true,
       coreId,
       coreManaged: true,
@@ -502,6 +506,8 @@ export function applyTuyaLocalDataToState(
       wattage: parsed.wattage ?? prev.wattage,
       tuyaLocalIp: meta?.ip ?? prev.tuyaLocalIp,
       tuyaLocalVersion: meta?.version ?? prev.tuyaLocalVersion,
+      ...(meta?.dpIndex !== undefined ? { tuyaLocalDpIndex: meta.dpIndex } : prev.tuyaLocalDpIndex !== undefined ? { tuyaLocalDpIndex: prev.tuyaLocalDpIndex } : {}),
+      ...(meta?.dpCode ? { tuyaDpCode: meta.dpCode } : prev.tuyaDpCode ? { tuyaDpCode: prev.tuyaDpCode } : {}),
       tuyaLocalKeySet: true,
       coreId,
       coreManaged: true,

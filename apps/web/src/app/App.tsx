@@ -528,6 +528,7 @@ export default function App() {
                   onToggleFavorite={actions.toggleFavoriteDevice}
                   onDeleteDevice={actions.deleteDevice}
                   onEditDevice={actions.updateDevice}
+                  onConnectTuyaLocal={actions.connectTuyaLocal}
                   onToggleGroup={actions.toggleGroup}
                   onRefreshCloudDevice={actions.refreshCloudDevice}
                   onSyncCloud={actions.syncCloud}

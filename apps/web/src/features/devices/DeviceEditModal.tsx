@@ -1,7 +1,8 @@
 import React from 'react';
-import type { Device, Room } from '@ruangkit/contracts';
+import { TUYA_IR_PROFILE_WIFI_SYSTEM, type Device, type Room } from '@ruangkit/contracts';
 import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import { Select } from '../../shared/ui/Select';
+import { getTuyaLocalIrEditAvailability } from './deviceEditHelpers.ts';
 
 interface DeviceEditModalProps {
   device: Device | null;
@@ -10,6 +11,8 @@ interface DeviceEditModalProps {
   setEditName: (value: string) => void;
   editRoomId: string;
   setEditRoomId: (value: string) => void;
+  editIrProfile?: string;
+  setEditIrProfile?: (value: string) => void;
   editError: string;
   pending: boolean;
   onClose: () => void;
@@ -23,12 +26,15 @@ export const DeviceEditModal: React.FC<DeviceEditModalProps> = ({
   setEditName,
   editRoomId,
   setEditRoomId,
+  editIrProfile = '',
+  setEditIrProfile,
   editError,
   pending,
   onClose,
   onSave,
 }) => {
   if (!device) return null;
+  const irAvailability = getTuyaLocalIrEditAvailability(device);
   return (
     <ModalDialog open closeDisabled={pending} onClose={onClose} ariaLabel="Edit device">
       <div className="bg-surface rounded-[24px] sm:rounded-[26px] border border-border shadow-modal w-full max-w-md p-5 sm:p-6 space-y-4">
@@ -66,6 +72,30 @@ export const DeviceEditModal: React.FC<DeviceEditModalProps> = ({
             className="bg-surface border-border text-sm"
           />
         </div>
+        {irAvailability.isTuyaLocal && setEditIrProfile && (
+          <div className="block text-xs text-ink-muted space-y-1">
+            <span>Tuya Local IR Profile</span>
+            <Select
+              ariaLabel="Tuya Local IR Profile"
+              variant="compact"
+              value={editIrProfile}
+              disabled={pending || !irAvailability.canConfigureIrProfile}
+              onChange={setEditIrProfile}
+              options={[
+                { value: '', label: 'None — standard Tuya Local device' },
+                {
+                  value: TUYA_IR_PROFILE_WIFI_SYSTEM,
+                  label: 'Wi-Fi Smart IR (DP 201/202 · wifi_system_dp201_202_v1)',
+                },
+              ]}
+              className="bg-surface border-border text-sm"
+            />
+            <p className="text-[11px] text-ink-muted leading-snug">
+              {irAvailability.unavailableReason ??
+                `Uses stored Local Key and verifies LAN reachability only (${device.tuyaLocalIp} · v${device.tuyaLocalVersion ?? '3.3'}). Does not probe or verify IR blaster hardware; canonical ID and learned IR data are preserved.`}
+            </p>
+          </div>
+        )}
         {editError && (
           <p role="alert" className="text-xs text-error">
             {editError}

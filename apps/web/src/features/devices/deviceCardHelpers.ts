@@ -2,6 +2,7 @@ import {
   authoritativeCapabilities,
   TUYA_IR_PROFILE_WIFI_SYSTEM,
   type Device,
+  type DeviceCategory,
 } from '@ruangkit/contracts';
 import {
   getDeviceConnectivity,
@@ -86,3 +87,23 @@ export function matchesConnectivityFilter(
   if (filter === 'cached') return conn.isCached;
   return conn.kind === filter;
 }
+
+export type AdapterFilter = 'all' | 'tuya-local' | 'tuya-cloud' | 'zigbee' | 'mqtt';
+
+export function matchesAdapter(device: Device, adapter: AdapterFilter): boolean {
+  if (adapter === 'all') return true;
+  if (adapter === 'tuya-local') return device.protocol === 'tuya_local' || (Boolean(device.tuyaDeviceId) && device.tuyaMode !== 'cloud');
+  if (adapter === 'tuya-cloud') return device.protocol === 'tuya_cloud' || (Boolean(device.tuyaDeviceId) && device.tuyaMode === 'cloud');
+  if (adapter === 'zigbee') return device.protocol === 'zigbee2mqtt';
+  return device.protocol === adapter;
+}
+
+export const DEVICE_CATEGORIES: Array<{ id: 'all' | DeviceCategory; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'lighting', label: 'Lighting' },
+  { id: 'blinds', label: 'Blinds' },
+  { id: 'climate', label: 'Climate' },
+  { id: 'switches', label: 'Switches' },
+  { id: 'meters', label: 'Meters' },
+  { id: 'sensors', label: 'Sensors' },
+];

@@ -395,6 +395,8 @@ const WS_ACTION_DESCRIPTIONS: Record<
         version: { type: 'string', enum: [...TUYA_LOCAL_VERSIONS] },
         dpIndex: { type: 'integer', minimum: 1 },
         dpCode: { type: 'string' },
+        importCloudKey: { type: 'boolean' },
+        irProfile: { type: 'string' },
         name: { type: 'string' },
         roomId: { type: 'string' },
       },

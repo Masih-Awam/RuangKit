@@ -93,4 +93,61 @@ describe('server/application/WorkspaceTuyaCommands - manual Cloud policy', () =>
       .rejects.toMatchObject({ status: 403 });
     db.close();
   });
+
+  it('preserves existing room, category, DP configuration, canonical identity and IR profile on tuya:local:connect reconnect', async () => {
+    const core = makeMockCoreClient();
+    core.connectTuyaLocal = vi.fn(async (cfg) => ({
+      deviceId: cfg.deviceId,
+      canonicalDeviceId: 'd_local000000000000000001',
+      dps: { '1': true },
+      capabilities: [],
+    }));
+    const { uc, db } = setupWorkspace([core]);
+    await uc.getOrCreateWorkspace('u1');
+
+    // Initial enrollment in room-2 with climate category and DP configuration.
+    await uc.executeCommand('u1', 'tuya:local:connect', {
+      deviceId: 'a36d8e212f67a0ea2dbgnl',
+      localKey: '0123456789abcdef',
+      ip: '10.10.1.88',
+      version: '3.3',
+      name: 'Tuya bgnl',
+      roomId: 'room-2',
+      category: 'climate',
+      dpIndex: 2,
+      dpCode: 'temp_set',
+    });
+
+    // In-place reconnect setting irProfile without roomId/category/dpIndex/dpCode/localKey.
+    vi.mocked(core.connectTuyaLocal).mockClear();
+    await uc.executeCommand('u1', 'tuya:local:connect', {
+      deviceId: 'a36d8e212f67a0ea2dbgnl',
+      ip: '10.10.1.88',
+      version: '3.3',
+      irProfile: 'wifi_system_dp201_202_v1',
+    });
+
+    expect(core.connectTuyaLocal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deviceId: 'a36d8e212f67a0ea2dbgnl',
+        localKey: '',
+        ip: '10.10.1.88',
+        roomId: 'room-2',
+        category: 'climate',
+        dpIndex: 2,
+        dpCode: 'temp_set',
+        irProfile: 'wifi_system_dp201_202_v1',
+      }),
+      expect.any(String)
+    );
+    const state = await uc.getOrCreateWorkspace('u1');
+    const updated = state.devices.find((d) => d.tuyaDeviceId === 'a36d8e212f67a0ea2dbgnl')!;
+    expect(updated.roomId).toBe('room-2');
+    expect(updated.category).toBe('climate');
+    expect(updated.name).toBe('Tuya bgnl');
+    expect(updated.tuyaCanonicalDeviceId).toBe('d_local000000000000000001');
+    expect(updated.tuyaIrProfile).toBe('wifi_system_dp201_202_v1');
+    expect(updated.tuyaIrCapable).toBe(true);
+    db.close();
+  });
 });

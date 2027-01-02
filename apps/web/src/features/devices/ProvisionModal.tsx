@@ -13,6 +13,7 @@ import { TuyaCloudPanel, TuyaLocalPanel } from './TuyaProvisionPanels.tsx';
 import { RemovedDevicesPanel } from './RemovedDevicesPanel.tsx';
 import { MqttProvisionForm } from './MqttProvisionForm.tsx';
 import {
+  buildTuyaInventoryMatches,
   DISCOVERY_TIMEOUT_MS,
   formatDiscoveryOutcome,
   getCorePrerequisite,
@@ -59,6 +60,7 @@ interface ProvisionModalProps {
     version: TuyaLocalVersion;
     name?: string;
     importCloudKey?: boolean;
+    irProfile?: string;
     forceReimport?: true;
   }) => string | undefined;
   onConfigureTuyaCloud: (payload: {
@@ -120,6 +122,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [localIp, setLocalIp] = useState('');
   const [localVersion, setLocalVersion] = useState<TuyaLocalVersion>('3.3');
   const [importCloudKey, setImportCloudKey] = useState(false);
+  const [irProfile, setIrProfile] = useState('');
   const [discoveryShown, setDiscoveryShown] = useState(false);
   const [discoverySubnet, setDiscoverySubnet] = useState('');
   const [discoveryForceScan, setDiscoveryForceScan] = useState(false);
@@ -162,6 +165,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       setLocalIp('');
       setLocalVersion('3.3');
       setImportCloudKey(false);
+      setIrProfile('');
       setDiscoveryShown(false);
       setCloudRegion(state.tuyaStatus?.region ?? 'sg');
       setCloudClientId('');
@@ -237,6 +241,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     setLocalDeviceId('');
     setLocalIp('');
     setLocalVersion('3.3');
+    setIrProfile('');
     if (autoFilledNameRef.current !== null && name === autoFilledNameRef.current) {
       setName('');
     }
@@ -262,26 +267,10 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       device.protocol === 'tuya_cloud' &&
       (!resolvedCoreId || device.coreId === resolvedCoreId || !device.coreId)
   ).length;
-  const tuyaInventoryMatches = useMemo(() => {
-    const matches: Record<
-      string,
-      { name: string; category: DeviceCategory; hasCloudKey: boolean; alreadyLocal: boolean }
-    > = {};
-    for (const device of state.devices) {
-      if (!device.tuyaDeviceId) continue;
-      if (resolvedCoreId && (device.coreId ?? device.tuyaCanonicalCoreId) !== resolvedCoreId) continue;
-      const isCloud = device.protocol === 'tuya_cloud' || device.tuyaMode === 'cloud';
-      const isLocal = device.protocol === 'tuya_local' || device.tuyaMode === 'local';
-      const prev = matches[device.tuyaDeviceId];
-      matches[device.tuyaDeviceId] = {
-        name: isCloud || !prev ? device.name : prev.name,
-        category: isCloud || !prev ? device.category : prev.category,
-        hasCloudKey: Boolean(prev?.hasCloudKey || isCloud),
-        alreadyLocal: Boolean(prev?.alreadyLocal || isLocal),
-      };
-    }
-    return matches;
-  }, [resolvedCoreId, state.devices]);
+  const tuyaInventoryMatches = useMemo(
+    () => buildTuyaInventoryMatches(state.devices, resolvedCoreId),
+    [resolvedCoreId, state.devices]
+  );
 
   useEffect(() => {
     if (!open || submission.kind !== 'pending' || !commandResult) return;
@@ -439,6 +428,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       ...(cleanIp ? { ip: cleanIp } : {}),
       version: localVersion,
       ...(name.trim() ? { name: name.trim() } : {}),
+      ...(irProfile ? { irProfile } : {}),
       ...(removedLocalPending && confirmLocalReimport ? { forceReimport: true as const } : {}),
     });
     startPending('tuya:local:connect', traceparent, { deviceId: cleanId, name: name.trim() });
@@ -649,6 +639,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                 autoImportKeyRef.current = false;
                 setImportCloudKey(next);
               }}
+              irProfile={irProfile}
+              setIrProfile={setIrProfile}
               name={name}
               setName={setName}
               pending={pending}

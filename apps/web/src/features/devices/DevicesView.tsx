@@ -16,7 +16,13 @@ import {
   Wind,
 } from 'lucide-react';
 import { Select } from '../../shared/ui/Select';
-import { AppState, Device, DeviceCategory, deviceSupportsPower, deviceSupportsLevel } from '@ruangkit/contracts';
+import {
+  AppState,
+  Device,
+  DeviceCategory,
+  deviceSupportsPower,
+  deviceSupportsLevel,
+} from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { LazyChunkError, ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
 import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
@@ -24,12 +30,21 @@ import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { DeviceListView } from './DeviceListView.tsx';
 import { DeviceEditModal } from './DeviceEditModal.tsx';
 import {
+  applyEditCommandResult,
+  submitDeviceEdit,
+  type ConnectTuyaLocalEditPayload,
+  type EditPendingState,
+} from './deviceEditHelpers.ts';
+import {
+  DEVICE_CATEGORIES,
   formatAdapterBadge,
   formatRawTelemetry,
   getDeviceConnectivity,
   getLocalIrAvailability,
   isIrRemoteDevice,
+  matchesAdapter,
   matchesConnectivityFilter,
+  type AdapterFilter,
   type DeviceStatusFilter,
 } from './deviceCardHelpers.ts';
 
@@ -45,6 +60,7 @@ interface DevicesViewProps {
   onToggleFavorite: (deviceId: string) => void;
   onDeleteDevice: (deviceId: string) => void;
   onEditDevice?: (deviceId: string, name?: string, roomId?: string) => string | undefined;
+  onConnectTuyaLocal?: (payload: ConnectTuyaLocalEditPayload) => string | undefined;
   onToggleGroup: (groupId: string) => void;
   onRefreshCloudDevice?: (deviceId: string, force?: boolean) => void;
   onSyncCloud?: () => void;
@@ -60,26 +76,6 @@ interface DevicesViewProps {
 }
 
 const DEVICE_PAGE_SIZES = [12, 24, 50] as const;
-
-type AdapterFilter = 'all' | 'tuya-local' | 'tuya-cloud' | 'zigbee' | 'mqtt';
-
-function matchesAdapter(device: Device, adapter: AdapterFilter): boolean {
-  if (adapter === 'all') return true;
-  if (adapter === 'tuya-local') return device.protocol === 'tuya_local' || (Boolean(device.tuyaDeviceId) && device.tuyaMode !== 'cloud');
-  if (adapter === 'tuya-cloud') return device.protocol === 'tuya_cloud' || (Boolean(device.tuyaDeviceId) && device.tuyaMode === 'cloud');
-  if (adapter === 'zigbee') return device.protocol === 'zigbee2mqtt';
-  return device.protocol === adapter;
-}
-
-const CATEGORIES: Array<{ id: 'all' | DeviceCategory; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'lighting', label: 'Lighting' },
-  { id: 'blinds', label: 'Blinds' },
-  { id: 'climate', label: 'Climate' },
-  { id: 'switches', label: 'Switches' },
-  { id: 'meters', label: 'Meters' },
-  { id: 'sensors', label: 'Sensors' },
-];
 
 function getIcon(cat: DeviceCategory, device?: Device) {
   if (device && isIrRemoteDevice(device)) return Radio;
@@ -107,6 +103,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onToggleFavorite,
   onDeleteDevice,
   onEditDevice,
+  onConnectTuyaLocal,
   onToggleGroup,
   onRefreshCloudDevice,
   onSyncCloud,
@@ -124,8 +121,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editRoomId, setEditRoomId] = useState('');
+  const [editIrProfile, setEditIrProfile] = useState('');
   const [editError, setEditError] = useState('');
-  const [editPending, setEditPending] = useState<{ traceparent: string; prevSeq: number } | null>(null);
+  const [editPending, setEditPending] = useState<EditPendingState | null>(null);
   const [openMenuDeviceId, setOpenMenuDeviceId] = useState<string | null>(null);
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [levelDrafts, setLevelDrafts] = useState<Record<string, number>>({});
@@ -170,17 +168,21 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [cloudRefreshPending, cloudSyncing]);
 
-  // Close the edit dialog only on a matching traceparent-acknowledged save.
+  // Close the edit dialog only when all correlated save commands succeed.
   useEffect(() => {
     if (!editPending || !commandResult) return;
-    if (commandResult.seq <= editPending.prevSeq) return;
-    if (commandResult.action !== 'device:update' || commandResult.traceparent !== editPending.traceparent) return;
+    const outcome = applyEditCommandResult(editPending, commandResult);
+    if (!outcome.matched) return;
+    if (!outcome.allDone) {
+      setEditPending(outcome.nextPending);
+      return;
+    }
     setEditPending(null);
-    if (commandResult.ok) {
+    if (outcome.allOk) {
       setEditingDeviceId(null);
       setEditError('');
     } else {
-      setEditError(commandResult.problem?.detail || commandResult.problem?.title || 'Server rejected the edit. Your draft was kept.');
+      setEditError(outcome.errorMessage);
     }
   }, [commandResult, editPending]);
 
@@ -189,7 +191,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     const timer = window.setTimeout(() => {
       setEditPending(null);
       setEditError('Save unconfirmed (timeout). Your draft was kept; retry when ready.');
-    }, 8_000);
+    }, editPending.timeoutMs);
     return () => window.clearTimeout(timer);
   }, [editPending]);
 
@@ -404,7 +406,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-          {CATEGORIES.map((c) => (
+          {DEVICE_CATEGORIES.map((c) => (
             <button
               key={c.id}
               type="button"
@@ -671,6 +673,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                               setEditingDeviceId(device.id);
                               setEditName(device.name);
                               setEditRoomId(device.roomId);
+                              setEditIrProfile(device.tuyaIrProfile ?? '');
                               setEditError('');
                             }}
                             className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-ink hover:bg-surface-subtle"
@@ -709,6 +712,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         setEditName={setEditName}
         editRoomId={editRoomId}
         setEditRoomId={setEditRoomId}
+        editIrProfile={editIrProfile}
+        setEditIrProfile={setEditIrProfile}
         editError={editError}
         pending={Boolean(editPending)}
         onClose={() => {
@@ -718,17 +723,22 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         }}
         onSave={() => {
           if (!editingDevice) return;
-          if (editName.trim().length < 2) {
-            setEditError('Device name min 2 characters.');
+          const result = submitDeviceEdit({
+            device: editingDevice,
+            editName,
+            editRoomId,
+            editIrProfile,
+            prevSeq: commandResult?.seq ?? 0,
+            onEditDevice,
+            onConnectTuyaLocal,
+          });
+          if (result.closeImmediately) {
+            setEditingDeviceId(null);
+            setEditError('');
             return;
           }
-          const traceparent = onEditDevice?.(editingDevice.id, editName.trim(), editRoomId);
-          if (!traceparent) {
-            setEditError('Unable to submit edit (connection unavailable). Your draft was kept.');
-            return;
-          }
-          setEditError('');
-          setEditPending({ traceparent, prevSeq: commandResult?.seq ?? 0 });
+          setEditError(result.error ?? '');
+          if (result.pending) setEditPending(result.pending);
         }}
       />
       <Pagination

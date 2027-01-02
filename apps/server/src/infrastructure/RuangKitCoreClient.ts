@@ -642,7 +642,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     }
     const body = {
       deviceId: config.deviceId.trim(),
-      localKey: config.localKey.trim(),
+      localKey: config.localKey?.trim() ?? '',
       ip: config.ip?.trim() || undefined,
       version: config.version,
       name: config.name,
