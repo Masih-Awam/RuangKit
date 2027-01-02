@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Pencil, Play, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Pencil, Play, Plus, Sparkles, Trash2 } from 'lucide-react';
 import type { AppState, AutomationRule, Scene } from '@ruangkit/contracts';
 import type { WsCommandResult } from '../../shared/session/commandResult.ts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { Select } from '../../shared/ui/Select.tsx';
+import { SearchInput } from '../../shared/ui/Input.tsx';
 import { describeRuleIssue, describeRuleSummary, describeSceneSummary } from './automationCatalog.ts';
 import { AutomationEditorModal } from './AutomationEditorModal.tsx';
 import { SceneEditorModal } from './SceneEditorModal.tsx';
@@ -162,21 +163,17 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
-          <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              scenePagination.resetPage();
-              rulePagination.resetPage();
-            }}
-            placeholder={tab === 'rules' ? 'Search rules...' : 'Search scenes...'}
-            aria-label="Search automations"
-            className="w-full pl-10 pr-4 py-2 rounded-full bg-surface text-xs text-ink placeholder:text-ink-subtle rk-pill-shadow"
-          />
-        </div>
+        <SearchInput
+          containerClassName="flex-1 min-w-[180px] sm:max-w-xs"
+          value={searchQuery}
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+            scenePagination.resetPage();
+            rulePagination.resetPage();
+          }}
+          placeholder={tab === 'rules' ? 'Search rules...' : 'Search scenes...'}
+          aria-label="Search automations"
+        />
         {tab === 'rules' && (
           <>
             <Select

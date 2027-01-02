@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Filter, Search } from 'lucide-react';
+import { Download, Filter } from 'lucide-react';
 import { createTraceparent, extractTraceId, formatIsoDate, formatIsoTime, type HistoryActivityResponse } from '@ruangkit/contracts';
 import { ActivityBadgeTone, AppState } from '@ruangkit/contracts';
 import { filterActivityLogs, formatCsvLogs } from '../../shared/utils/iotHelpers.ts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { Select } from '../../shared/ui/Select.tsx';
+import { SearchInput } from '../../shared/ui/Input.tsx';
 
 interface ActivityViewProps {
   state: AppState;
@@ -189,21 +190,18 @@ export const ActivityView: React.FC<ActivityViewProps> = ({ state, token, worksp
       </h1>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[160px] w-full sm:w-auto max-w-md">
-          <Search className="w-4 h-4 text-ink-muted absolute left-4 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setServerPage(1);
-              pagination.resetPage();
-            }}
-            placeholder="Search..."
-            aria-label="Search activity"
-            className="w-full pl-11 pr-4 py-2.5 rounded-full bg-surface text-sm text-ink placeholder:text-ink-subtle rk-pill-shadow"
-          />
-        </div>
+        <SearchInput
+          containerClassName="flex-1 min-w-[160px] w-full sm:w-auto max-w-md"
+          type="text"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setServerPage(1);
+            pagination.resetPage();
+          }}
+          placeholder="Search..."
+          aria-label="Search activity"
+        />
 
         <div className="flex items-center gap-2">
           <div className="inline-flex items-center gap-1.5 bg-surface pl-3.5 pr-1 py-1 rounded-full rk-pill-shadow">

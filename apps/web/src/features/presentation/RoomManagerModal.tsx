@@ -3,6 +3,7 @@ import { Layers, Plus, Trash2, X } from 'lucide-react';
 import { AppState, DeviceGroup, Room } from '@ruangkit/contracts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { Select } from '../../shared/ui/Select.tsx';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 
 const ROOM_PAGE_SIZES = [8, 16, 32] as const;
 const GROUP_PAGE_SIZES = [8, 16, 32] as const;
@@ -84,12 +85,7 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
       setGroupError('');
       setDeviceQuery('');
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -140,17 +136,8 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="room-manager-title"
-      onClick={onClose}
-    >
-      <div
-        className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden border border-border"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <ModalDialog open onClose={onClose} ariaLabel="Rooms and Groups">
+      <div className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden border border-border">
         <div className="px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border space-y-3.5">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
@@ -393,6 +380,6 @@ export const RoomManagerModal: React.FC<RoomManagerModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 };

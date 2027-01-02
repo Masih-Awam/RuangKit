@@ -9,13 +9,13 @@ import {
   Plus,
   Power,
   Radio,
-  Search,
   Star,
   Thermometer,
   Trash2,
   Wind,
 } from 'lucide-react';
 import { Select } from '../../shared/ui/Select';
+import { SearchInput } from '../../shared/ui/Input';
 import {
   AppState,
   Device,
@@ -288,20 +288,16 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
       {/* Search + Filters + View Mode (applied before pagination) */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
-            <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                pagination.resetPage();
-              }}
-              placeholder="Search devices..."
-              aria-label="Search devices"
-              className="w-full pl-10 pr-4 py-2 rounded-full bg-surface text-xs text-ink placeholder:text-ink-subtle rk-pill-shadow"
-            />
-          </div>
+          <SearchInput
+            containerClassName="flex-1 min-w-[180px] sm:max-w-xs"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              pagination.resetPage();
+            }}
+            placeholder="Search devices..."
+            aria-label="Search devices"
+          />
 
           <Select
             ariaLabel="Filter by adapter"

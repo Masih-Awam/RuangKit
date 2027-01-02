@@ -7,11 +7,11 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Search,
   Server,
   Terminal,
 } from 'lucide-react';
 import { Select } from '../../shared/ui/Select';
+import { SearchInput } from '../../shared/ui/Input';
 import type {
   CoreNode,
   ObservabilityLogEvent,
@@ -482,17 +482,13 @@ export const ObservabilityView: React.FC<ObservabilityViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
-            <div className="relative min-w-[180px] max-w-xs flex-1">
-              <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search message, route, error..."
-                aria-label="Search logs or traces"
-                className="w-full pl-8 pr-3 py-1.5 rounded-full bg-surface-subtle border border-border text-xs text-ink placeholder:text-ink-subtle focus:outline-none focus:ring-1 focus:ring-focus"
-              />
-            </div>
+            <SearchInput
+              containerClassName="min-w-[180px] max-w-xs flex-1"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search message, route, error..."
+              aria-label="Search logs or traces"
+            />
 
             {subTab === 'logs' && (
               <>

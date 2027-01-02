@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Select } from '../../shared/ui/Select';
+import { ModalDialog } from '../../shared/ui/ModalDialog';
 import {
   Activity,
   ArrowLeft,
@@ -243,12 +244,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
       setRoomId('all');
       setError('');
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || step !== 'configure') return;
@@ -350,17 +346,10 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="widget-builder-title"
-      onClick={onClose}
-    >
+    <ModalDialog open onClose={onClose} ariaLabel={step === 'catalog' ? 'Add Card' : `Configure ${selectedMeta.label}`}>
       <form
         onSubmit={handleSubmit}
         className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-4 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <h2
@@ -676,6 +665,6 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
           )}
         </div>
       </form>
-    </div>
+    </ModalDialog>
   );
 };

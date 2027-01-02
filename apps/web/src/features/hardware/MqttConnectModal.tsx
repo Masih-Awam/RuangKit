@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Cloud, Eye, EyeOff, Lock, Server, User, X } from 'lucide-react';
 import type { ActivityLog, CloudMqttBrokerState } from '@ruangkit/contracts';
 import { validateBrokerUrl } from '../../shared/utils/secureUrls.ts';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import {
   COMMAND_PENDING_TIMEOUT_MS,
   type WsCommandResult,
@@ -215,15 +216,6 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
     });
   }, [activityLogs, cloudMqtt?.error, cloudMqtt?.status, commandResult, open, submitState]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   const submitPayload = (payload: CloudMqttPayload) => {
@@ -287,18 +279,11 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
   const brokerValidation = cloudUrl.trim() ? validateBrokerUrl(cloudUrl) : null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Connect Cloud MQTT Broker"
-      onClick={onClose}
-    >
+    <ModalDialog open onClose={onClose} ariaLabel="Connect Cloud MQTT Broker">
       <form
         onSubmit={handleSubmit}
         noValidate
         className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -536,6 +521,6 @@ export const MqttConnectModal: React.FC<MqttConnectModalProps> = ({
           )}
         </div>
       </form>
-    </div>
+    </ModalDialog>
   );
 };
