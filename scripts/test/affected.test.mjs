@@ -439,8 +439,8 @@ test('invalid base/head refs fail clearly', () => {
 });
 
 test('resolveTaskExecution scopes existing web source edits and falls back conservatively', () => {
-  const webPlan = plan(['apps/web/src/features/dashboard/DashboardView.tsx']);
-  const scoped = resolveTaskExecution('web:test', webPlan, (t) => TASK_COMMANDS[t], {
+  const staticPlan = plan(['apps/web/src/shared/utils/deviceMetricHelpers.ts']);
+  const scoped = resolveTaskExecution('web:test', staticPlan, (t) => TASK_COMMANDS[t], {
     root,
     scopedTests: true,
   });
@@ -450,47 +450,169 @@ test('resolveTaskExecution scopes existing web source edits and falls back conse
     'web',
     '--skip-contracts-build',
     '--related',
-    'apps/web/src/features/dashboard/DashboardView.tsx',
+    'apps/web/src/shared/utils/deviceMetricHelpers.ts',
   ]);
 
+  // Dynamic import() in DashboardView.tsx (React.lazy) triggers conservative full fallback.
+  const lazyPlan = plan(['apps/web/src/features/dashboard/DashboardView.tsx']);
+  assert.deepEqual(
+    resolveTaskExecution('web:test', lazyPlan, (t) => TASK_COMMANDS[t], { root, scopedTests: true }).cmd,
+    ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']
+  );
+
+  // Empty, deleted, renamed, setup/config, dynamic import, and contracts changes all fall back conservatively.
   const deletedPlan = plan(['apps/web/src/features/dashboard/DoesNotExist.tsx']);
-  const fallbackDeleted = resolveTaskExecution('web:test', deletedPlan, (t) => TASK_COMMANDS[t], {
-    root,
-    scopedTests: true,
-  });
-  assert.deepEqual(fallbackDeleted.cmd, ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']);
+  assert.deepEqual(
+    resolveTaskExecution('web:test', deletedPlan, (t) => TASK_COMMANDS[t], { root, scopedTests: true }).cmd,
+    ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']
+  );
+
+  const setupPlan = plan(['apps/web/test/setup.ts']);
+  assert.deepEqual(
+    resolveTaskExecution('web:test', setupPlan, (t) => TASK_COMMANDS[t], { root, scopedTests: true }).cmd,
+    ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']
+  );
+
+  const renamedDecisionPlan = {
+    ...staticPlan,
+    decisions: [{ path: 'apps/web/src/shared/utils/deviceMetricHelpers.ts', status: 'R' }],
+  };
+  assert.deepEqual(
+    resolveTaskExecution('web:test', renamedDecisionPlan, (t) => TASK_COMMANDS[t], { root, scopedTests: true }).cmd,
+    ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-scoped-dyn-'));
+  try {
+    writeFile(tmpDir, 'apps/web/src/dyn.ts', "export const load = () => import('./lazy');\n");
+    const dynPlan = {
+      full: false,
+      selected: new Set(['contracts:build', 'web:test']),
+      decisions: [{ path: 'apps/web/src/dyn.ts', kind: 'ts', package: '@ruangkit/web' }],
+    };
+    assert.deepEqual(
+      resolveTaskExecution('web:test', dynPlan, (t) => TASK_COMMANDS[t], { root: tmpDir, scopedTests: true }).cmd,
+      ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 
   const contractsPlan = plan(['packages/contracts/src/iot.ts']);
-  const fallbackContracts = resolveTaskExecution('web:test', contractsPlan, (t) => TASK_COMMANDS[t], {
-    root,
-    scopedTests: true,
-  });
-  assert.deepEqual(fallbackContracts.cmd, ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']);
+  assert.deepEqual(
+    resolveTaskExecution('web:test', contractsPlan, (t) => TASK_COMMANDS[t], { root, scopedTests: true }).cmd,
+    ['node', 'scripts/run-tests.mjs', 'web', '--skip-contracts-build']
+  );
 });
 
-test('runPlanTasks executes bounded parallel tasks while respecting prereqs and write groups', async () => {
-  const webPlan = plan(['apps/web/src/features/dashboard/DashboardView.tsx']);
-  const started = [];
-  const code = await runPlanTasks(
-    webPlan,
-    (task) => ({
-      cmd: [process.execPath, '-e', `process.exit(0)`],
-      cwd: '.',
-      prereq: TASK_COMMANDS[task]?.prereq,
-    }),
-    { root, jobs: 4, scopedTests: false }
+test('runPlanTasks fails closed on undefined tasks, unresolved prereqs, and dependency cycles', async () => {
+  const undefCode = await runPlanTasks(
+    { tasks: ['does:not:exist'], selected: new Set(['does:not:exist']) },
+    (t) => TASK_COMMANDS[t],
+    { root, jobs: 2, scopedTests: false }
   );
-  assert.equal(code, 0);
-  void started;
+  assert.notEqual(undefCode, 0);
 
-  const failCode = await runPlanTasks(
-    webPlan,
-    (task) => ({
-      cmd: [process.execPath, '-e', task === 'contracts:build' ? 'process.exit(9)' : 'process.exit(0)'],
-      cwd: '.',
-      prereq: TASK_COMMANDS[task]?.prereq,
-    }),
-    { root, jobs: 4, scopedTests: false }
+  const unresolvedCode = await runPlanTasks(
+    { tasks: ['web:test'], selected: new Set(['web:test']) },
+    () => ({ cmd: [process.execPath, '-e', 'process.exit(0)'], cwd: '.', prereq: ['missing:prereq'] }),
+    { root, jobs: 2, scopedTests: false }
   );
-  assert.equal(failCode, 9);
+  assert.notEqual(unresolvedCode, 0);
+
+  const cycleCode = await runPlanTasks(
+    { tasks: ['a', 'b'], selected: new Set(['a', 'b']) },
+    (t) => ({ cmd: [process.execPath, '-e', 'process.exit(0)'], cwd: '.', prereq: [t === 'a' ? 'b' : 'a'] }),
+    { root, jobs: 2, scopedTests: false }
+  );
+  assert.notEqual(cycleCode, 0);
+});
+
+test('runPlanTasks enforces prereq ordering, max concurrent jobs, write-group serialization, and clean child termination', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-sched-'));
+  try {
+    const eventsLog = path.join(tmpDir, 'events.jsonl');
+    const workerScript = path.join(tmpDir, 'worker.mjs');
+    fs.writeFileSync(
+      workerScript,
+      [
+        "import fs from 'node:fs';",
+        "const [log, name, delayMs, exitCode] = process.argv.slice(2);",
+        "fs.appendFileSync(log, JSON.stringify({ event: 'start', name, t: Date.now(), pid: process.pid }) + '\\n');",
+        "setTimeout(() => {",
+        "  fs.appendFileSync(log, JSON.stringify({ event: 'end', name, t: Date.now(), pid: process.pid }) + '\\n');",
+        "  process.exit(Number(exitCode));",
+        "}, Number(delayMs));",
+      ].join('\n')
+    );
+
+    const webPlan = plan(['apps/web/src/features/dashboard/DashboardView.tsx']);
+    // webPlan.tasks = ['repo:lines', 'repo:boundaries', 'contracts:build', 'web:lint', 'web:test', 'web:build']
+    const okCode = await runPlanTasks(
+      webPlan,
+      (task) => ({
+        cmd: [process.execPath, workerScript, eventsLog, task, '60', '0'],
+        cwd: '.',
+        prereq: TASK_COMMANDS[task]?.prereq,
+      }),
+      { root, jobs: 2, scopedTests: false }
+    );
+    assert.equal(okCode, 0);
+
+    const events = fs.readFileSync(eventsLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    let active = 0;
+    let maxActive = 0;
+    const starts = new Map();
+    const ends = new Map();
+    for (const ev of events) {
+      if (ev.event === 'start') {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        starts.set(ev.name, ev.t);
+      } else {
+        active -= 1;
+        ends.set(ev.name, ev.t);
+      }
+    }
+    assert.equal(maxActive, 2, 'must bound concurrency to jobs=2 and actually parallelize >1');
+    // Prereq ordering: contracts:build must finish before web:lint, web:test, web:build start.
+    const cbEnd = ends.get('contracts:build');
+    for (const dependent of ['web:lint', 'web:test', 'web:build']) {
+      assert.ok(starts.get(dependent) >= cbEnd, `${dependent} started before contracts:build ended`);
+    }
+    // Write-group serialization: web:lint and web:build must never overlap.
+    const lintBeforeBuild = ends.get('web:lint') <= starts.get('web:build');
+    const buildBeforeLint = ends.get('web:build') <= starts.get('web:lint');
+    assert.ok(lintBeforeBuild || buildBeforeLint, 'web:lint and web:build overlapped');
+
+    // Failure propagation + orphan-free child termination.
+    const siblingPidFile = path.join(tmpDir, 'sibling.pid');
+    const failScript = path.join(tmpDir, 'sibling.mjs');
+    fs.writeFileSync(
+      failScript,
+      [
+        "import fs from 'node:fs';",
+        "fs.writeFileSync(process.argv[2], String(process.pid));",
+        "setInterval(() => {}, 1000);",
+      ].join('\n')
+    );
+    const t0 = Date.now();
+    const failCode = await runPlanTasks(
+      { tasks: ['slow:sibling', 'fast:fail'], selected: new Set(['slow:sibling', 'fast:fail']) },
+      (task) =>
+        task === 'slow:sibling'
+          ? { cmd: [process.execPath, failScript, siblingPidFile], cwd: '.' }
+          : { cmd: [process.execPath, '-e', 'setTimeout(() => process.exit(9), 100)'], cwd: '.' },
+      { root, jobs: 2, scopedTests: false }
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(failCode, 9);
+    assert.ok(elapsed < 5000, `expected prompt termination, took ${elapsed}ms`);
+    if (fs.existsSync(siblingPidFile)) {
+      const siblingPid = Number(fs.readFileSync(siblingPidFile, 'utf8').trim());
+      assert.throws(() => process.kill(siblingPid, 0), /ESRCH/, 'sibling process must not be orphaned');
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

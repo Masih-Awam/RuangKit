@@ -4,6 +4,7 @@
 // Rust Core binary (reusing RUANGKIT_CORE_BIN when supplied) plus verified
 // content provenance.
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCoreArtifact } from './lib/core-build.mjs';
@@ -199,6 +200,35 @@ function prepareIntegrationBinary(root) {
   };
 }
 
+function newestMtimeMs(dir) {
+  let latest = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      latest = Math.max(latest, newestMtimeMs(full));
+    } else if (entry.isFile()) {
+      latest = Math.max(latest, fs.statSync(full).mtimeMs);
+    }
+  }
+  return latest;
+}
+
+export function assertContractsFresh(root) {
+  const distDir = path.join(root, 'packages', 'contracts', 'dist');
+  const required = ['index.js', 'index.d.ts', 'tsconfig.tsbuildinfo'].map((f) => path.join(distDir, f));
+  for (const file of required) {
+    if (!fs.existsSync(file)) {
+      throw new Error(`--skip-contracts-build rejected: missing ${path.relative(root, file)}. Run npm run build:contracts first.`);
+    }
+  }
+  const outputMinMtime = Math.min(...required.slice(0, 2).map((f) => fs.statSync(f).mtimeMs));
+  const srcMtime = newestMtimeMs(path.join(root, 'packages', 'contracts', 'src'));
+  const cfgMtime = fs.statSync(path.join(root, 'packages', 'contracts', 'tsconfig.json')).mtimeMs;
+  if (outputMinMtime < Math.max(srcMtime, cfgMtime)) {
+    throw new Error('--skip-contracts-build rejected: packages/contracts/dist is stale relative to src/ or tsconfig.json.');
+  }
+}
+
 export function runTests(root, argv, options = {}) {
   let parsed;
   try {
@@ -209,7 +239,9 @@ export function runTests(root, argv, options = {}) {
   }
   const tsc = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
   try {
-    if (!parsed.skipContractsBuild) {
+    if (parsed.skipContractsBuild) {
+      assertContractsFresh(root);
+    } else {
       console.log('[test] Building @ruangkit/contracts...');
       run(tsc, ['-b', 'packages/contracts/tsconfig.json', '--pretty', 'false'], { cwd: root });
     }
