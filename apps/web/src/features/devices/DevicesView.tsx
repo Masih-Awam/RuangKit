@@ -225,7 +225,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   );
   const pagination = usePagination({
     totalItems: filtered.length,
-    initialPageSize: 24,
+    initialPageSize: 12,
     pageSizeOptions: DEVICE_PAGE_SIZES,
   });
   const visibleDevices = pagination.slicePage(filtered);
@@ -362,7 +362,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               onClick={() => {
                 if (viewMode === 'grid') return;
                 setViewMode('grid');
-                pagination.setPageSize(24);
+                pagination.setPageSize(12);
               }}
               className={`p-1.5 rounded-full transition-colors ${
                 viewMode === 'grid' ? 'bg-selected text-accent' : 'text-ink-muted hover:text-ink'

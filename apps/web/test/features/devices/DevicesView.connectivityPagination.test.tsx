@@ -100,30 +100,30 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     expect(screen.queryByText('Unobserved Node')).toBeNull();
   });
 
-  it('preserves 24/page Grid default with 12/24/50 pagination, ARIA26 nav semantics, boundary controls, and clamping on shrink', () => {
+  it('preserves 12/page Grid default with 12/24/50 pagination, ARIA26 nav semantics, boundary controls, and clamping on shrink', () => {
     const fiftyOne = Array.from({ length: 51 }, (_, i) => makeDevice(i + 1));
     const { rerender } = renderDevices(fiftyOne);
 
     const nav = screen.getByRole('navigation', { name: 'Pagination' });
     expect(nav).toBeInTheDocument();
     expect(screen.getByText('51 total')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
-    expect(screen.getByLabelText('Page 1 of 3')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    expect(screen.getByLabelText('Page 1 of 5')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
 
-    // Navigate to last page (3 of 3) and verify boundary disabled state
-    for (let i = 0; i < 2; i += 1) {
+    // Navigate to last page (5 of 5) and verify boundary disabled state
+    for (let i = 0; i < 4; i += 1) {
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     }
-    expect(screen.getByLabelText('Page 3 of 3')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByLabelText('Page 5 of 5')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('Showing 49–51')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
 
-    // Shrink list from 51 -> 25 items while on page 3: clamps cleanly to page 2 of 2
-    const twentyFive = fiftyOne.slice(0, 25);
+    // Shrink list from 51 -> 13 items while on page 5: clamps cleanly to page 2 of 2
+    const thirteen = fiftyOne.slice(0, 13);
     rerender(
       <DevicesView
-        state={createMockAppState({ devices: twentyFive })}
+        state={createMockAppState({ devices: thirteen })}
         selectedRoomId="all"
         onToggleDevice={vi.fn()}
         onSetDeviceLevel={vi.fn()}
@@ -134,31 +134,31 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
       />
     );
     expect(screen.getByLabelText('Page 2 of 2')).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByText('Showing 25–25')).toBeInTheDocument();
+    expect(screen.getByText('Showing 13–13')).toBeInTheDocument();
 
-    // Change page size to 50 -> single page, resets to page 1
+    // Change page size to 24 -> single page, resets to page 1
     fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
-    fireEvent.click(screen.getByRole('option', { name: '50' }));
-    expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: '24' }));
+    expect(screen.getByText('Showing 1–13')).toBeInTheDocument();
   });
 
-  it('applies deterministic Grid->List (50) and List->Grid (24) defaults, preserves active-mode choices, and issues zero REST calls', () => {
+  it('applies deterministic Grid->List (50) and List->Grid (12) defaults, preserves active-mode choices, and issues zero REST calls', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const fiftyFive = Array.from({ length: 55 }, (_, i) => makeDevice(i + 1));
     renderDevices(fiftyFive);
 
-    // Starts in Grid at 24/page
+    // Starts in Grid at 12/page
     expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+
+    // Manually choose 24/page in Grid, then click active Grid button -> preserves 24
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '24' }));
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
     expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
 
-    // Manually choose 12/page in Grid, then click active Grid button -> preserves 12
-    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
-    fireEvent.click(screen.getByRole('option', { name: '12' }));
-    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
-    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
-
-    // Actual transition Grid (12) -> List -> deterministically sets 50/page
+    // Actual transition Grid (24) -> List -> deterministically sets 50/page
     fireEvent.click(screen.getByRole('button', { name: 'List view' }));
     expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText('Showing 1–50')).toBeInTheDocument();
@@ -170,22 +170,19 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     fireEvent.click(screen.getByRole('button', { name: 'List view' }));
     expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
 
-    // Actual transition List (24) -> Grid -> deterministically sets 24/page; also from 12 -> Grid -> 24
-    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
-    fireEvent.click(screen.getByRole('option', { name: '12' }));
-    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    // Actual transition List (24) -> Grid -> deterministically sets 12/page
     fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
     expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
 
-    // Transition Grid (50) -> List -> 50, then List (50) -> Grid -> 24
+    // Transition Grid (50) -> List -> 50, then List (50) -> Grid -> 12
     fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
     fireEvent.click(screen.getByRole('option', { name: '50' }));
     expect(screen.getByText('Showing 1–50')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'List view' }));
     expect(screen.getByText('Showing 1–50')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
-    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
 
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();

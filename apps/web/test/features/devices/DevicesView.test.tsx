@@ -409,27 +409,29 @@ describe('DevicesView pagination, filtering, and group semantics', () => {
     );
     const { container, rerender } = render(renderView(state));
 
-    expect(container.querySelectorAll('.rk-card.rk-card-hover')).toHaveLength(24);
+    expect(container.querySelectorAll('.rk-card.rk-card-hover')).toHaveLength(12);
     expect(screen.getByText('30 total')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
-    expect(screen.getByText('1/2')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    expect(screen.getByText('1/3')).toBeInTheDocument();
     expect(screen.getByText('Paged Device 1')).toBeInTheDocument();
-    expect(screen.queryByText('Paged Device 25')).toBeNull();
+    expect(screen.queryByText('Paged Device 13')).toBeNull();
     expect(screen.getByText('20 nodes')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('switch', { name: 'Toggle All Paged' }));
     expect(onToggleGroup).toHaveBeenCalledWith('grp-all');
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    expect(screen.getByText('2/2')).toBeInTheDocument();
-    expect(screen.getByText('Showing 25–30')).toBeInTheDocument();
-    expect(screen.getByText('Paged Device 25')).toBeInTheDocument();
+    expect(screen.getByText('2/3')).toBeInTheDocument();
+    expect(screen.getByText('Showing 13–24')).toBeInTheDocument();
+    expect(screen.getByText('Paged Device 13')).toBeInTheDocument();
     expect(screen.queryByText('Paged Device 1')).toBeNull();
 
     fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '24' }));
+    expect(screen.getByText('1/2')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+    expect(container.querySelectorAll('.rk-card.rk-card-hover')).toHaveLength(24);
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
     fireEvent.click(screen.getByRole('option', { name: '12' }));
-    expect(screen.getByText('1/3')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
-    expect(container.querySelectorAll('.rk-card.rk-card-hover')).toHaveLength(12);
 
     // Category filter applies before pagination and resets to page 1.
     fireEvent.click(screen.getByRole('button', { name: 'Lighting' }));
