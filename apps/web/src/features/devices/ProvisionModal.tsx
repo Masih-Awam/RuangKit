@@ -372,7 +372,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   };
 
   const applyDiscovered = (device: AppState['tuyaStatus']['discoveredLan'][number]) => {
-    setLocalDeviceId(device.id || '');
+    const nextId = device.id || '';
+    if (nextId !== localDeviceId.trim()) {
+      setIrProfile('');
+    }
+    setLocalDeviceId(nextId);
     setLocalIp(device.ip || '');
     setLocalVersion(device.version || '3.3');
     const match = device.id ? tuyaInventoryMatches[device.id] : undefined;

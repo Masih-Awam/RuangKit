@@ -98,4 +98,30 @@ describe('deviceEditHelpers', () => {
     expect(step2.errorMessage).toContain('Name/room saved, but Tuya Local IR profile update failed');
     expect(step2.errorMessage).toContain('Tuya LAN handshake timed out');
   });
+
+  it('IR12: keeps modal open and preserves failed IR intent when metadata starts but IR connect fails to start', () => {
+    const onEditDevice = vi.fn(() => '00-upd');
+    const onConnectTuyaLocal = vi.fn(() => undefined);
+    const outcome = submitDeviceEdit({
+      device: tuyaLocalDevice(),
+      editName: 'Renamed Tuya',
+      editRoomId: 'room-2',
+      editIrProfile: TUYA_IR_PROFILE_WIFI_SYSTEM,
+      prevSeq: 10,
+      onEditDevice,
+      onConnectTuyaLocal,
+    });
+    expect(outcome.pending?.update).toEqual({ traceparent: '00-upd', done: false });
+    expect(outcome.pending?.connect).toMatchObject({ done: true, ok: false });
+
+    const ack = applyEditCommandResult(outcome.pending!, {
+      seq: 11,
+      action: 'device:update',
+      traceparent: '00-upd',
+      ok: true,
+    });
+    expect(ack.allDone).toBe(true);
+    expect(ack.allOk).toBe(false);
+    expect(ack.errorMessage).toContain('Name/room saved, but Tuya Local IR profile update failed');
+  });
 });

@@ -97,4 +97,41 @@ describe('ProvisionModal Tuya Local IR profile selection', () => {
     fireEvent.click(screen.getByRole('option', { name: /Second Core/i }));
     expect(screen.getByRole('combobox', { name: 'Tuya Local IR Profile' })).toHaveTextContent(/None/i);
   });
+
+  it('IR14: resets irProfile when selecting another discovered LAN device', () => {
+    const core = createMockCoreNode({
+      id: 'core-1',
+      name: 'Main Core',
+      tuyaStatus: {
+        cloudStatus: 'connected',
+        region: 'sg',
+        pulsarStatus: 'connected',
+        clientIdSet: true,
+        localDevicesOnline: 2,
+        discoveredLan: [
+          { id: 'dev-a', ip: '10.10.1.88', version: '3.3', productKey: 'pk-a' },
+          { id: 'dev-b', ip: '10.10.1.89', version: '3.3', productKey: 'pk-b' },
+        ],
+      },
+    });
+    const state = createMockAppState({ activeCoreId: 'core-1', cores: [core], tuyaStatus: core.tuyaStatus });
+    const props = baseProps(state);
+    const { rerender } = render(<ProvisionModal {...props} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    rerender(
+      <ProvisionModal
+        {...props}
+        commandResult={{ seq: 1, action: 'tuya:local:discover', traceparent: '00-disc', ok: true }}
+      />
+    );
+    fireEvent.click(screen.getByText(/10\.10\.1\.88/));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Tuya Local IR Profile' }));
+    fireEvent.click(screen.getByRole('option', { name: /Wi-Fi Smart IR/i }));
+    expect(screen.getByRole('combobox', { name: 'Tuya Local IR Profile' })).toHaveTextContent(/Wi-Fi Smart IR/i);
+
+    // Selecting another discovered device resets irProfile back to None.
+    fireEvent.click(screen.getByText(/10\.10\.1\.89/));
+    expect(screen.getByRole('combobox', { name: 'Tuya Local IR Profile' })).toHaveTextContent(/None/i);
+  });
 });

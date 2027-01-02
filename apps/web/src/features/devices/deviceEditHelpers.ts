@@ -211,9 +211,10 @@ export function submitDeviceEdit(params: {
       })
     : undefined;
   if (irProfileChanged && !connectTrace) {
+    const connectError = 'IR profile update could not be sent (connection unavailable).';
     return {
       error: updateTrace
-        ? 'Name/room update submitted, but IR profile update could not be sent (connection unavailable).'
+        ? `Name/room update submitted, but ${connectError}`
         : 'Unable to submit IR profile update (connection unavailable). Your draft was kept.',
       ...(updateTrace
         ? {
@@ -221,6 +222,7 @@ export function submitDeviceEdit(params: {
               prevSeq,
               timeoutMs: 8_000,
               update: { traceparent: updateTrace, done: false },
+              connect: { traceparent: '', done: true, ok: false, error: connectError },
             },
           }
         : {}),

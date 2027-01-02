@@ -674,6 +674,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                               setEditName(device.name);
                               setEditRoomId(device.roomId);
                               setEditIrProfile(device.tuyaIrProfile ?? '');
+                              setEditPending(null);
                               setEditError('');
                             }}
                             className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-ink hover:bg-surface-subtle"
