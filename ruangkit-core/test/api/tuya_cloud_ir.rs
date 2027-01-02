@@ -649,22 +649,59 @@ fn cloud_ir_rc4_migration_and_mixed_version_compat() {
          CREATE TABLE tuya_cloud_ir_keys(device_id TEXT NOT NULL, remote_id TEXT NOT NULL, key_id TEXT NOT NULL, key_code TEXT NOT NULL, key_name TEXT NOT NULL, standard_key INTEGER NOT NULL DEFAULT 1, opaque_code TEXT NOT NULL DEFAULT '', climate_state_json TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, remote_id, key_id));
          INSERT INTO devices VALUES('d_rc4','Hub','ir','online',1,'{}','2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
          INSERT INTO tuya_cloud_ir_remotes VALUES('d_rc4','rem_tv','cfg-1','TV',2,1,'Sony',10,0,'preset',0,0,'2027-01-01T00:00:00Z',0,'2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
-         INSERT INTO tuya_cloud_ir_keys VALUES('d_rc4','rem_tv','101','CH+','Channel Up',1,'',NULL,'2027-01-01T00:00:00Z');",
+         INSERT INTO tuya_cloud_ir_remotes VALUES('d_rc4','rem_diy','cfg-1','DIY Fan',11,0,'',0,1,'diy',NULL,NULL,'2027-01-01T00:00:00Z',0,'2027-01-01T00:00:00Z','2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_keys VALUES('d_rc4','rem_tv','101','CH+','Channel Up',1,'',NULL,'2027-01-01T00:00:00Z');
+         INSERT INTO tuya_cloud_ir_keys VALUES('d_rc4','rem_diy','diy_learn_1','Power','Power',0,'OPAQUE_DIY_BASE64',NULL,'2027-01-01T00:00:00Z');",
     ).unwrap();
     drop(raw);
 
-    // Reopen via persistence::open_with_secrets -> non-destructive migration adds vendor_key_id.
+    // Reopen twice via persistence::open_with_secrets -> non-destructive migration adds vendor_key_id,
+    // preserves both preset and DIY records, and keeps integrity + foreign-key checks clean.
     let secrets = crate::secret_store::SecretStore::from_environment(true).unwrap();
+    {
+        let db1 = crate::persistence::open_with_secrets(&db_path, &secrets).unwrap();
+        let integrity: String = db1
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_count: usize = db1
+            .prepare("PRAGMA foreign_key_check;")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(fk_count, 0);
+    }
+
     let db = crate::persistence::open_with_secrets(&db_path, &secrets).unwrap();
     let integrity: String = db
         .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
         .unwrap();
     assert_eq!(integrity, "ok");
+    let fk_count: usize = db
+        .prepare("PRAGMA foreign_key_check;")
+        .unwrap()
+        .query_map([], |_| Ok(()))
+        .unwrap()
+        .count();
+    assert_eq!(fk_count, 0);
 
     let keys = registry::list_cloud_ir_keys(&db, "d_rc4", "rem_tv").unwrap();
     assert_eq!(keys.len(), 1);
     assert_eq!(keys[0].key_id, "101");
     assert_eq!(keys[0].vendor_key_id, None);
+
+    let diy_keys = registry::list_cloud_ir_keys(&db, "d_rc4", "rem_diy").unwrap();
+    assert_eq!(diy_keys.len(), 1);
+    assert_eq!(diy_keys[0].key_id, "diy_learn_1");
+    assert_eq!(diy_keys[0].vendor_key_id, None);
+    assert!(!serde_json::to_string(&diy_keys)
+        .unwrap()
+        .contains("OPAQUE_DIY_BASE64"));
+    assert_eq!(
+        registry::lookup_cloud_ir_diy_code(&db, "d_rc4", "rem_diy", "diy_learn_1").unwrap(),
+        Some(("Power".to_owned(), "OPAQUE_DIY_BASE64".to_owned()))
+    );
 
     // Both legacy App ({ key, keyId }) and new App ({ selectedKeyId, key, keyId }) work against RC4 rows.
     let (_, p1) = select_preset_key_and_payload(
