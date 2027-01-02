@@ -213,12 +213,8 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
   if (!open || !device) return null;
 
   return (
-    <ModalDialog
-      open={open}
-      onClose={onClose}
-      ariaLabel="Tuya Cloud IR"
-      className="w-full max-w-2xl rounded-3xl border border-border-subtle bg-surface shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
-    >
+    <ModalDialog open={open} onClose={onClose} ariaLabel="Tuya Cloud IR">
+      <div className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal overflow-hidden">
       <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-border-subtle">
         <div className="flex items-center gap-2.5 min-w-0">
           {view !== 'library' && (
@@ -509,6 +505,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
             }}
           />
         )}
+      </div>
       </div>
     </ModalDialog>
   );

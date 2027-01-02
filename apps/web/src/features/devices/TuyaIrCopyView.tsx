@@ -26,16 +26,19 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
   onBack,
   onCopied,
 }) => {
+  const targetCanonicalId = targetDevice.tuyaCanonicalDeviceId || targetDevice.id;
+  const targetIrProfile =
+    targetDevice.tuyaIrProfile || (targetDevice as { irProfile?: string }).irProfile;
   const sourceBlasters = useMemo(
     () =>
       allDevices.filter(
         (d) =>
-          d.id !== targetDevice.id &&
+          d.tuyaCanonicalDeviceId !== targetCanonicalId &&
           d.tuyaMode === 'local' &&
-          d.tuyaIrProfile === targetDevice.tuyaIrProfile &&
+          (!targetIrProfile || d.tuyaIrProfile === targetIrProfile) &&
           Boolean(d.tuyaCanonicalDeviceId && d.tuyaCanonicalCoreId)
       ),
-    [allDevices, targetDevice.id, targetDevice.tuyaIrProfile]
+    [allDevices, targetCanonicalId, targetIrProfile]
   );
 
   const [sourceKey, setSourceKey] = useState<string>('');
@@ -80,7 +83,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
   }, [selectedSource, token]);
 
   const handlePreview = async () => {
-    if (!selectedSource?.tuyaCanonicalCoreId || !selectedSource.tuyaCanonicalDeviceId || !targetDevice.tuyaCanonicalDeviceId) return;
+    if (!selectedSource?.tuyaCanonicalCoreId || !selectedSource.tuyaCanonicalDeviceId || !targetCanonicalId) return;
     setBusy(true);
     setError(null);
     try {
@@ -88,7 +91,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
         sourceCoreId: selectedSource.tuyaCanonicalCoreId,
         targetCoreId,
         sourceDeviceId: selectedSource.tuyaCanonicalDeviceId,
-        targetDeviceId: targetDevice.tuyaCanonicalDeviceId,
+        targetDeviceId: targetCanonicalId,
         ...(selectedRemoteName !== '__all__' ? { remotes: [selectedRemoteName] } : {}),
         mode,
       });
@@ -102,7 +105,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
   };
 
   const handleCopy = async () => {
-    if (!selectedSource?.tuyaCanonicalCoreId || !selectedSource.tuyaCanonicalDeviceId || !targetDevice.tuyaCanonicalDeviceId) return;
+    if (!selectedSource?.tuyaCanonicalCoreId || !selectedSource.tuyaCanonicalDeviceId || !targetCanonicalId) return;
     setBusy(true);
     setError(null);
     try {
@@ -110,7 +113,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
         sourceCoreId: selectedSource.tuyaCanonicalCoreId,
         targetCoreId,
         sourceDeviceId: selectedSource.tuyaCanonicalDeviceId,
-        targetDeviceId: targetDevice.tuyaCanonicalDeviceId,
+        targetDeviceId: targetCanonicalId,
         ...(selectedRemoteName !== '__all__' ? { remotes: [selectedRemoteName] } : {}),
         mode,
       });
@@ -151,7 +154,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
         <div className="rounded-2xl border border-dashed border-border-subtle p-5 text-center space-y-2">
           <p className="text-xs font-semibold text-ink">No other compatible Local IR blasters found</p>
           <p className="text-[11px] text-ink-muted">
-            Another Local IR blaster with matching profile ({targetDevice.tuyaIrProfile}) is required to copy saved remotes.
+            Another Local IR blaster with matching profile ({targetIrProfile}) is required to copy saved remotes.
           </p>
           <button
             type="button"
