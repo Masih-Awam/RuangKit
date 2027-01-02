@@ -17,6 +17,7 @@ import type {
 } from '@ruangkit/contracts';
 import { deviceSupportsPower } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
+import { resolveDeviceMetricValue } from '../../shared/utils/deviceMetricHelpers.ts';
 import {
   getAccentStyle,
   getButtonPinValue,
@@ -46,11 +47,28 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
   onRemoveWidget,
   onEditWidget,
 }) => {
-  const mcu = state.microcontrollers.find((item) => item.id === widget.mcuId);
+  const isDeviceMetric =
+    widget.mcuId.startsWith('device:') && widget.virtualPin.startsWith('metric:');
+  const deviceSource = isDeviceMetric
+    ? state.devices.find((item) => item.id === widget.mcuId.slice('device:'.length))
+    : undefined;
+  const deviceMetric = isDeviceMetric
+    ? resolveDeviceMetricValue(deviceSource, widget.virtualPin.slice('metric:'.length))
+    : undefined;
+
+  const mcu = isDeviceMetric
+    ? undefined
+    : state.microcontrollers.find((item) => item.id === widget.mcuId);
   const pin: VirtualPin | undefined = mcu?.pins.find((item) => item.pin === widget.virtualPin);
-  const val = pin?.value;
-  const numericMin = widget.min ?? pin?.min ?? 0;
-  const numericMaxCandidate = widget.max ?? pin?.max ?? 100;
+  const val = isDeviceMetric ? deviceMetric?.value : pin?.value;
+  const sourceAvailable = isDeviceMetric ? Boolean(deviceSource) : Boolean(mcu && pin);
+  const sourceOnline = isDeviceMetric ? Boolean(deviceSource?.online) : Boolean(mcu?.online);
+  const resolvedUnit = isDeviceMetric
+    ? widget.unit ?? deviceMetric?.unit ?? ''
+    : widget.unit ?? pin?.unit ?? '';
+  const numericMin = widget.min ?? (isDeviceMetric ? deviceMetric?.min : pin?.min) ?? 0;
+  const numericMaxCandidate =
+    widget.max ?? (isDeviceMetric ? deviceMetric?.max : pin?.max) ?? 100;
   const numericMax = numericMaxCandidate > numericMin ? numericMaxCandidate : numericMin + 1;
   const parsedValue =
     typeof val === 'number'
@@ -109,17 +127,17 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
               <span className="text-xs font-semibold text-ink truncate">
                 {widget.title}
               </span>
-              {!mcu || !pin ? (
+              {!sourceAvailable ? (
                 <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-error-bg text-error text-[9px] font-semibold">
                   Source unavailable
                 </span>
-              ) : !mcu.online ? (
+              ) : !sourceOnline ? (
                 <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-warning-bg text-warning text-[9px] font-semibold">
                   Offline
                 </span>
               ) : incompatibleControl ? (
                 <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-secondary text-ink-muted text-[9px] font-semibold">
-                  {pin.direction === 'input' ? 'Read-only' : 'Incompatible'}
+                  {pin?.direction === 'input' ? 'Read-only' : 'Incompatible'}
                 </span>
               ) : null}
             </div>
@@ -129,7 +147,7 @@ export const DashboardWidgetCard: React.FC<DashboardWidgetCardProps> = ({
                   ? 'ON'
                   : 'OFF'
                 : val !== undefined
-                  ? `${val} ${widget.unit ?? pin?.unit ?? ''}`.trim()
+                  ? `${val} ${resolvedUnit}`.trim()
                   : '--'}
             </div>
           </div>

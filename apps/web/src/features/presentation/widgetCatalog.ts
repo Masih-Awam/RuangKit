@@ -1,4 +1,11 @@
-import type { AppState, Microcontroller, VirtualPin, WidgetType } from '@ruangkit/contracts';
+import {
+  authoritativeCapabilities,
+  type AppState,
+  type Microcontroller,
+  type VirtualPin,
+  type WidgetType,
+} from '@ruangkit/contracts';
+import { formatDeviceMetricMeta } from '../../shared/utils/deviceMetricHelpers.ts';
 
 export type WidgetCatalogCategory = 'all' | 'overview' | 'controls' | 'sensors' | 'shortcuts';
 
@@ -138,7 +145,7 @@ export function formatPinCapability(pin: VirtualPin): string {
 }
 
 export function getCompatibleWidgetSources(
-  state: Pick<AppState, 'microcontrollers'>,
+  state: Pick<AppState, 'microcontrollers'> & Partial<Pick<AppState, 'devices'>>,
   type: WidgetType
 ): CompatibleWidgetSource[] {
   const sources: CompatibleWidgetSource[] = [];
@@ -158,6 +165,50 @@ export function getCompatibleWidgetSources(
         max: pin.max,
         capabilityLabel: formatPinCapability(pin),
       });
+    }
+  }
+  if (type === 'gauge' || type === 'value') {
+    for (const device of state.devices ?? []) {
+      const seenKeys = new Set<string>();
+      const caps = authoritativeCapabilities(device);
+      if (caps) {
+        for (const cap of caps) {
+          if (cap.access === 'write_only') continue;
+          if (cap.valueType !== 'number' && cap.valueType !== 'integer') continue;
+          seenKeys.add(cap.id);
+          const meta = formatDeviceMetricMeta(cap.id);
+          sources.push({
+            mcuId: `device:${device.id}`,
+            mcuName: device.name,
+            online: device.online,
+            pin: `metric:${cap.id}`,
+            label: meta.label,
+            dataType: cap.valueType === 'integer' ? 'integer' : 'float',
+            direction: 'input',
+            unit: cap.unit ?? meta.unit,
+            min: cap.min,
+            max: cap.max,
+            capabilityLabel: 'Device sensor · Number',
+          });
+        }
+      }
+      if (device.metrics) {
+        for (const [key, val] of Object.entries(device.metrics)) {
+          if (seenKeys.has(key) || typeof val !== 'number' || !Number.isFinite(val)) continue;
+          const meta = formatDeviceMetricMeta(key);
+          sources.push({
+            mcuId: `device:${device.id}`,
+            mcuName: device.name,
+            online: device.online,
+            pin: `metric:${key}`,
+            label: meta.label,
+            dataType: 'float',
+            direction: 'input',
+            unit: meta.unit,
+            capabilityLabel: 'Device sensor · Number',
+          });
+        }
+      }
     }
   }
   return sources;

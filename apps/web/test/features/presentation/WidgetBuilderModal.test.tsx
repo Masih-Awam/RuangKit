@@ -246,4 +246,53 @@ describe('WidgetBuilderModal bounded catalog', () => {
     expect(screen.getAllByRole('button', { name: /^Bulk Scene / })).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Bulk Scene 80' })).toBeInTheDocument();
   });
+
+  it('allows selecting supported non-microcontroller device metrics with units for gauge and value widgets', () => {
+    const onAddWidget = vi.fn();
+    const base = createMockAppState();
+    const state = createMockAppState({
+      devices: [
+        {
+          ...base.devices[0],
+          id: 'dev-sensor-1',
+          name: 'Living Room Sensor',
+          category: 'sensors',
+          protocol: 'zigbee2mqtt',
+          online: true,
+          capabilities: [
+            { id: 'temperature', access: 'read_only', valueType: 'number', unit: '°C', min: 0, max: 50 },
+          ],
+          metrics: { temperature: 24.5 },
+        },
+      ],
+    });
+
+    render(
+      <WidgetBuilderModal
+        open
+        state={state}
+        onClose={vi.fn()}
+        onAddWidget={onAddWidget}
+        onNotifyError={vi.fn()}
+        availableCards={[]}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Gauge/i }));
+    const sourceSelect = screen.getByRole('combobox', { name: 'Source' });
+    fireEvent.click(sourceSelect);
+    const deviceOpt = screen.getByRole('option', { name: /Living Room Sensor.*Temperature/i });
+    fireEvent.click(deviceOpt);
+    fireEvent.change(screen.getByLabelText('Control Name'), { target: { value: 'Room Temp' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Dashboard' }));
+
+    expect(onAddWidget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'gauge',
+        mcuId: 'device:dev-sensor-1',
+        virtualPin: 'metric:temperature',
+        unit: '°C',
+      })
+    );
+  });
 });

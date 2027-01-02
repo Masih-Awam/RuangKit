@@ -118,4 +118,59 @@ describe('DashboardDynamicCards', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Toggle Desk Lamp' }));
     expect(onToggleDevice).toHaveBeenCalledWith('d-1', 'Dashboard');
   });
+
+  it('renders non-microcontroller device metric widgets with correct units and offline/unavailable states', () => {
+    const base = createMockAppState();
+    const state = createMockAppState({
+      devices: [
+        {
+          ...base.devices[0],
+          id: 'dev-sensor-1',
+          name: 'Living Room Sensor',
+          online: true,
+          capabilities: [
+            { id: 'temperature', access: 'read_only', valueType: 'number', unit: '°C', min: 0, max: 50 },
+          ],
+          metrics: { temperature: 24.5 },
+        },
+      ],
+    });
+
+    const widget = {
+      id: 'wgt-dev-1',
+      title: 'Room Temp',
+      type: 'gauge' as const,
+      mcuId: 'device:dev-sensor-1',
+      virtualPin: 'metric:temperature',
+      roomId: 'all',
+      accent: 'emerald' as const,
+      unit: '°C',
+      min: 0,
+      max: 50,
+    };
+
+    const { rerender } = render(
+      <DashboardWidgetCard
+        widget={widget}
+        state={state}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('24.5 °C')).toBeInTheDocument();
+    expect(screen.queryByText('Source unavailable')).toBeNull();
+
+    // Missing device -> Source unavailable
+    rerender(
+      <DashboardWidgetCard
+        widget={widget}
+        state={createMockAppState({ devices: [] })}
+        interactive={false}
+        onUpdateVirtualPin={vi.fn()}
+        onRemoveWidget={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Source unavailable')).toBeInTheDocument();
+  });
 });
