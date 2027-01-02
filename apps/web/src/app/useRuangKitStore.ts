@@ -216,8 +216,16 @@ export function useRuangKitStore() {
             problem,
           });
         }
-        const isLocalProblem = problem.errorCode?.startsWith('ws-') === true;
-        const isUpstreamCoreProblem = problem.errorCode === 'upstream-core-error' || problem.errorCode === 'core-client-error';
+        const problemSlug = problem.type?.split('/').pop();
+        const isLocalProblem =
+          problem.errorCode?.startsWith('ws-') === true || problemSlug?.startsWith('ws-') === true;
+        const isUpstreamCoreProblem =
+          problem.errorCode === 'upstream-core-error' ||
+          problem.errorCode === 'core-client-error' ||
+          problem.errorCode === 'core-offline' ||
+          problemSlug === 'upstream-core-error' ||
+          problemSlug === 'core-client-error' ||
+          problemSlug === 'core-offline';
         const is5xx = !isLocalProblem && !isUpstreamCoreProblem && problem.status >= 500;
         pushToast({
           tone: 'error',

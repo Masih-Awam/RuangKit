@@ -66,6 +66,8 @@ export abstract class CoreClientBase {
   protected readonly allowLoopbackForTest: boolean;
   protected readonly resolvePublicHost: (host: string) => Promise<void>;
   protected probeGen = 0;
+  protected statusSeq = 0;
+  protected latestStatusSeq = 0;
   protected lastVerifiedAtMs = 0;
   protected activeHealthCheck: Promise<void> | null = null;
   protected identityMismatch = false;
@@ -220,7 +222,11 @@ export abstract class CoreClientBase {
     this.cachedLogs = [];
   }
 
-  protected emitStatus(patch: Partial<CoreConnectionState>): void {
+  protected emitStatus(patch: Partial<CoreConnectionState>, seq?: number): void {
+    const effectiveSeq = seq ?? ++this.statusSeq;
+    if (effectiveSeq > this.latestStatusSeq) {
+      this.latestStatusSeq = effectiveSeq;
+    }
     this.status = {
       ...this.status,
       transportMode: this.transportMode,
@@ -307,6 +313,7 @@ export abstract class CoreClientBase {
       );
     }
     const gen = this.probeGen;
+    const reqSeq = ++this.statusSeq;
     try {
       const res = await performCoreHttpRequest<T>({
         baseUrl: this.httpBaseUrl,
@@ -319,20 +326,21 @@ export abstract class CoreClientBase {
         body,
         timeoutMs,
       });
-      if (this.probeGen === gen && !this.identityMismatch) {
+      if (this.probeGen === gen && reqSeq >= this.latestStatusSeq && !this.identityMismatch) {
+        this.latestStatusSeq = reqSeq;
         this.lastVerifiedAtMs = Date.now();
         if (this.status.status !== 'connected') {
-          this.emitStatus({ status: 'connected', latencyMs: res.latencyMs, lastHeartbeatIso: nowIso(), error: undefined });
+          this.emitStatus({ status: 'connected', latencyMs: res.latencyMs, lastHeartbeatIso: nowIso(), error: undefined }, reqSeq);
         } else {
           this.status = { ...this.status, lastHeartbeatIso: nowIso(), latencyMs: res.latencyMs };
         }
       }
       return res;
     } catch (err) {
-      if (this.probeGen === gen) {
+      if (this.probeGen === gen && reqSeq >= this.latestStatusSeq) {
         const failure = classifyCoreRequestFailure(err);
         if (failure && !(err instanceof CoreHttpTransportError && this.canFallbackViaCloudMqtt())) {
-          this.emitStatus(failure);
+          this.emitStatus(failure, reqSeq);
         }
       }
       throw err;

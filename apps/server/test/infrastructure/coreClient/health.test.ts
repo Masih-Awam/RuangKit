@@ -344,4 +344,74 @@ describe('server/infrastructure/coreClient/health', () => {
     });
     expect(client.getStatus().status).toBe('connected');
   });
+
+  it('prevents same-generation HTTP response races, rejects stale syncState snapshots, and handles probe timeouts', async () => {
+    vi.useFakeTimers();
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const client = new RuangKitCoreClient({
+      id: 'c-race',
+      coreKey: 'key_race',
+      url: 'http://127.0.0.1:18086',
+      token: 'tok',
+      transportMode: 'http',
+      allowLoopbackForTest: true,
+    });
+
+    // 1. Same-generation race: older slow HTTP command starts before a newer failing command
+    let resolveOlderCmd: ((res: Response) => void) | undefined;
+    fetchSpy.mockReturnValueOnce(new Promise<Response>((r) => { resolveOlderCmd = r; }));
+    const olderCmd = client.sendDeviceCommand('dev-1', 'switch', true);
+
+    fetchSpy.mockRejectedValueOnce(new TypeError('connect ECONNREFUSED'));
+    await expect(client.sendDeviceCommand('dev-1', 'switch', false)).rejects.toThrow();
+    expect(client.getStatus().status).toBe('disconnected');
+
+    // Older same-generation command resolves 200 OK — must NOT overwrite newer 'disconnected' status
+    resolveOlderCmd?.(json({ ok: true }));
+    await olderCmd;
+    expect(client.getStatus().status).toBe('disconnected');
+
+    // 2. Stale syncState: probeGen changes while syncState is in-flight -> rejects instead of returning stale snapshot
+    let resolveSync: ((res: Response) => void) | undefined;
+    fetchSpy.mockReturnValueOnce(new Promise<Response>((r) => { resolveSync = r; }));
+    const inFlightSync = client.syncState();
+    client.disconnect();
+    resolveSync?.(json({ coreKey: 'key_race', version: '1.3.0', devices: [] }));
+    await expect(inFlightSync).rejects.toMatchObject({
+      status: 409,
+      slug: 'stale-core-response',
+    });
+
+    // 3. Actual timeout-based detection test via AbortSignal
+    const clientTimeout = new RuangKitCoreClient({
+      id: 'c-timeout',
+      allowLoopbackForTest: true,
+    });
+    fetchSpy.mockResolvedValueOnce(json({ coreKey: 'key_to', version: '1.3.0', devices: [] }));
+    await clientTimeout.configure({
+      url: 'http://127.0.0.1:18087',
+      token: 'tok',
+      coreKey: 'key_to',
+      transportMode: 'http',
+    });
+    expect(clientTimeout.getStatus().status).toBe('connected');
+
+    fetchSpy.mockImplementationOnce((_input, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const sig = init?.signal as AbortSignal | undefined;
+        sig?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+        });
+      });
+    });
+    const probePromise = clientTimeout.checkHealth({ intervalMs: 0, timeoutMs: 3_000 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await probePromise;
+    expect(clientTimeout.getStatus().status).toBe('disconnected');
+  });
 });

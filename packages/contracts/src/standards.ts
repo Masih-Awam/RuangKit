@@ -81,6 +81,12 @@ export interface ProblemDetail {
   fieldErrors?: Record<string, string>;
 }
 
+const PRESERVE_5XX_DETAIL_SLUGS = new Set([
+  'upstream-core-error',
+  'core-client-error',
+  'core-offline',
+]);
+
 export function createProblem(
   status: number,
   title: string,
@@ -90,14 +96,15 @@ export function createProblem(
   traceparent?: string,
   fieldErrors?: Record<string, string>
 ): ProblemDetail {
+  const preserveDetail =
+    status < 500 || PRESERVE_5XX_DETAIL_SLUGS.has(typeSlug) || typeSlug.startsWith('ws-');
   return {
     type: `https://ruangkit.io/problems/${typeSlug}`,
     title,
     status,
-    detail:
-      status >= 500
-        ? 'Internal service error. Check server logs using Trace ID.'
-        : detail,
+    detail: preserveDetail
+      ? detail
+      : 'Internal service error. Check server logs using Trace ID.',
     ...(instance ? { instance } : {}),
     ...(traceparent ? { traceId: extractTraceId(traceparent) } : {}),
     ...(fieldErrors && Object.keys(fieldErrors).length > 0 ? { fieldErrors } : {}),

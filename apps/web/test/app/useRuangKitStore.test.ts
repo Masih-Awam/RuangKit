@@ -431,4 +431,55 @@ describe('src/store/useRuangKitStore', () => {
     expect(result.current.toasts[0]?.title).toBe('Core reconnected');
   });
 
+  it('preserves actionable 502 Upstream Core Error title and detail instead of masking as Server Error', async () => {
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-active',
+      user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
+      state: { activeCoreId: 'c1', cores: [] } as unknown as AppState,
+    });
+    const { result } = renderHook(() => useRuangKitStore());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    act(() => {
+      mockState.wsCallbacks?.onProblem?.(
+        {
+          type: 'https://ruangkit.io/problems/upstream-core-error',
+          title: 'Upstream Core Error',
+          status: 502,
+          detail: 'Core "Home" HTTP 502 on /api/v1/tuya/cloud/sync: Direct Core HTTP origin is unreachable.',
+          traceId: '9890d784',
+        },
+        '00-9890d784388afb225f4a5aec568c0170-df1cc60eb8ecad8b-01',
+        'tuya:cloud:sync'
+      );
+    });
+
+    expect(result.current.toasts[0]).toMatchObject({
+      tone: 'error',
+      title: 'Upstream Core Error',
+      traceId: '9890d784',
+    });
+    expect(result.current.toasts[0]?.message).toContain('Direct Core HTTP origin is unreachable.');
+
+    // Generic 500 internal-error still masks as Server Error
+    act(() => {
+      mockState.wsCallbacks?.onProblem?.(
+        {
+          type: 'https://ruangkit.io/problems/internal-error',
+          title: 'Server Error',
+          status: 500,
+          detail: 'Internal service error. Check server logs using Trace ID.',
+          traceId: 'abcd1234',
+        },
+        '00-abcd1234388afb225f4a5aec568c0170-df1cc60eb8ecad8b-01',
+        'device:toggle'
+      );
+    });
+    expect(result.current.toasts[0]).toMatchObject({
+      tone: 'error',
+      title: 'Server Error',
+      traceId: 'abcd1234',
+    });
+  });
+
 });

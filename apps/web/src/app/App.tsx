@@ -533,6 +533,7 @@ export default function App() {
                   onRefreshCloudDevice={actions.refreshCloudDevice}
                   onSyncCloud={actions.syncCloud}
                   onOpenProvision={openProvision}
+                  wsStatus={wsStatus}
                   commandResult={commandResult}
                   token={token}
                 />

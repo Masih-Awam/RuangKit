@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Cpu,
   Gauge,
@@ -47,6 +47,11 @@ import {
   type DeviceStatusFilter,
 } from './deviceCardHelpers.ts';
 import { DevicesIrModalHost } from './DevicesIrModalHost.tsx';
+import type { WsConnectionStatus } from '../../shared/infrastructure/wsClient.ts';
+import {
+  isCoreOnlineForCloudAction,
+  useCloudActionPending,
+} from './deviceSyncPending.ts';
 
 interface DevicesViewProps {
   state: AppState;
@@ -58,9 +63,10 @@ interface DevicesViewProps {
   onEditDevice?: (deviceId: string, name?: string, roomId?: string) => string | undefined;
   onConnectTuyaLocal?: (payload: ConnectTuyaLocalEditPayload) => string | undefined;
   onToggleGroup: (groupId: string) => void;
-  onRefreshCloudDevice?: (deviceId: string, force?: boolean) => void;
-  onSyncCloud?: () => void;
+  onRefreshCloudDevice?: (deviceId: string, force?: boolean) => string | void;
+  onSyncCloud?: (coreId?: string) => string | void;
   onOpenProvision: () => void;
+  wsStatus?: WsConnectionStatus;
   commandResult?: {
     seq: number;
     action: string;
@@ -104,6 +110,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   onRefreshCloudDevice,
   onSyncCloud,
   onOpenProvision,
+  wsStatus = 'open',
   commandResult = null,
   token = null,
 }) => {
@@ -123,46 +130,31 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [openMenuDeviceId, setOpenMenuDeviceId] = useState<string | null>(null);
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [levelDrafts, setLevelDrafts] = useState<Record<string, number>>({});
-  const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, boolean>>({});
-  const [cloudSyncing, setCloudSyncing] = useState(false);
-  const lastRefreshSeen = useRef<string | null | undefined>(undefined);
-  const lastSyncSeen = useRef<string | undefined>(undefined);
+  const {
+    cloudSyncing,
+    cloudRefreshPending,
+    cloudRefreshFlags,
+    cloudUsage,
+    cloudGuardBlocked,
+    cloudCooldown,
+    activeCoreAvailability,
+    triggerCloudRefresh,
+    triggerCloudSync,
+  } = useCloudActionPending({
+    state,
+    wsStatus,
+    commandResult,
+    onSyncCloud,
+    onRefreshCloudDevice,
+  });
+
+  useEffect(() => {
+    if (wsStatus !== 'open') {
+      setEditPending(null);
+    }
+  }, [wsStatus]);
   const irDevice = irDeviceId ? state.devices.find((device) => device.id === irDeviceId) ?? null : null;
   const editingDevice = editingDeviceId ? state.devices.find((device) => device.id === editingDeviceId) ?? null : null;
-  const cloudUsage = state.tuyaStatus?.requestUsage;
-  const retryBlocked = Boolean(
-    cloudUsage?.retryAfterUntil && Number.isFinite(Date.parse(cloudUsage.retryAfterUntil)) &&
-    Date.parse(cloudUsage.retryAfterUntil) > Date.now()
-  );
-  const cloudGuardBlocked = Boolean(cloudUsage?.exhaustedCode || cloudUsage?.budget?.exhausted || retryBlocked);
-  const cooldownMs = Math.max(0, (cloudUsage?.refreshCooldownSeconds ?? 5) * 1000);
-  const lastRefreshMs = cloudUsage?.lastRefreshAt ? Date.parse(cloudUsage.lastRefreshAt) : NaN;
-  const cloudCooldown = Number.isFinite(lastRefreshMs) && Date.now() - lastRefreshMs < cooldownMs;
-
-  useEffect(() => {
-    const latest = cloudUsage?.lastRefreshAt ?? null;
-    if (lastRefreshSeen.current !== undefined && lastRefreshSeen.current !== latest) {
-      setCloudRefreshPending({});
-    }
-    lastRefreshSeen.current = latest;
-  }, [cloudUsage?.lastRefreshAt]);
-
-  useEffect(() => {
-    const latest = state.tuyaStatus?.lastSyncIso;
-    if (lastSyncSeen.current !== undefined && lastSyncSeen.current !== latest) {
-      setCloudSyncing(false);
-    }
-    lastSyncSeen.current = latest;
-  }, [state.tuyaStatus?.lastSyncIso]);
-
-  useEffect(() => {
-    if (!cloudSyncing && Object.keys(cloudRefreshPending).length === 0) return;
-    const timer = window.setTimeout(() => {
-      setCloudSyncing(false);
-      setCloudRefreshPending({});
-    }, 20_000);
-    return () => window.clearTimeout(timer);
-  }, [cloudRefreshPending, cloudSyncing]);
 
   // Close the edit dialog only when all correlated save commands succeed.
   useEffect(() => {
@@ -201,18 +193,6 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
     if (typeof draft === 'number' && draft !== device.level) {
       onSetDeviceLevel(device.id, draft);
     }
-  };
-
-  const triggerCloudRefresh = (device: Device) => {
-    if (!onRefreshCloudDevice || cloudRefreshPending[device.id]) return;
-    setCloudRefreshPending((prev) => ({ ...prev, [device.id]: true }));
-    onRefreshCloudDevice(device.id);
-  };
-
-  const triggerCloudSync = () => {
-    if (!onSyncCloud || cloudSyncing) return;
-    setCloudSyncing(true);
-    onSyncCloud();
   };
 
   const deviceById = useMemo(
@@ -267,9 +247,17 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             <button
               type="button"
               onClick={triggerCloudSync}
-              disabled={cloudSyncing || cloudGuardBlocked}
+              disabled={cloudSyncing || cloudGuardBlocked || wsStatus !== 'open' || !activeCoreAvailability.online}
               aria-label="Sync Tuya Cloud"
-              title={cloudGuardBlocked ? 'Cloud manual request guard active; retry after the indicated time or reconfigure Core' : 'Explicit manual Tuya Cloud inventory sync (vendor API request). No automatic polling.'}
+              title={
+                wsStatus !== 'open'
+                  ? 'Server connection is not ready'
+                  : !activeCoreAvailability.online
+                    ? activeCoreAvailability.reason
+                    : cloudGuardBlocked
+                      ? 'Cloud manual request guard active; retry after the indicated time or reconfigure Core'
+                      : 'Explicit manual Tuya Cloud inventory sync (vendor API request). No automatic polling.'
+              }
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-surface text-xs font-semibold text-ink border border-border rk-pill-shadow disabled:opacity-50"
             >
               {cloudSyncing ? 'Syncing Cloud…' : 'Sync Tuya Cloud'}
@@ -460,8 +448,8 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           roomNameById={roomNameById}
           activeCoreId={state.activeCoreId}
           token={token}
-          cloudRefreshPending={cloudRefreshPending}
-          cloudGuardBlocked={cloudGuardBlocked}
+          cloudRefreshPending={cloudRefreshFlags}
+          cloudGuardBlocked={cloudGuardBlocked || wsStatus !== 'open' || !activeCoreAvailability.online}
           cloudCooldown={cloudCooldown}
           getIcon={getIcon}
           onToggleDevice={onToggleDevice}
@@ -626,12 +614,18 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                     {cloudCanRefresh && onRefreshCloudDevice && (
                       <button
                         type="button"
-                        disabled={!token || refreshPending || cloudGuardBlocked || cloudCooldown}
+                        disabled={!token || refreshPending || cloudGuardBlocked || cloudCooldown || wsStatus !== 'open' || !isCoreOnlineForCloudAction(state, device.coreId).online}
                         onClick={() => triggerCloudRefresh(device)}
                         aria-label={`Refresh Cloud ${device.name}`}
-                        title={cloudGuardBlocked || cloudCooldown
-                          ? 'Manual Cloud refresh cooldown/budget/rate guard active'
-                          : 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'}
+                        title={
+                          wsStatus !== 'open'
+                            ? 'Server connection is not ready'
+                            : !isCoreOnlineForCloudAction(state, device.coreId).online
+                              ? isCoreOnlineForCloudAction(state, device.coreId).reason
+                              : cloudGuardBlocked || cloudCooldown
+                                ? 'Manual Cloud refresh cooldown/budget/rate guard active'
+                                : 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'
+                        }
                         className="px-2.5 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-[10px] font-semibold text-ink disabled:opacity-50"
                       >
                         {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}

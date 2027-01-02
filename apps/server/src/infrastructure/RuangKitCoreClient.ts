@@ -317,6 +317,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
   async checkHealth(opts?: { intervalMs?: number; timeoutMs?: number; mqttTtlMs?: number }): Promise<void> {
     if (this.activeHealthCheck) return this.activeHealthCheck;
     const gen = this.probeGen;
+    const probeSeq = ++this.statusSeq;
     const run = runCoreHealthProbe({
       httpBaseUrl: this.httpBaseUrl,
       token: this.token,
@@ -328,9 +329,9 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       intervalMs: opts?.intervalMs ?? CORE_HEALTH_INTERVAL_MS,
       timeoutMs: opts?.timeoutMs ?? CORE_HEALTH_TIMEOUT_MS,
       mqttTtlMs: opts?.mqttTtlMs ?? CORE_MQTT_HEARTBEAT_TTL_MS,
-      isCurrentGen: () => this.probeGen === gen,
+      isCurrentGen: () => this.probeGen === gen && probeSeq >= this.latestStatusSeq,
       onSuccess: (data, latencyMs) => this.applySnapshotMetadata(data, latencyMs),
-      onStatusChange: (patch) => this.emitStatus(patch),
+      onStatusChange: (patch) => this.emitStatus(patch, probeSeq),
     }).finally(() => {
       if (this.activeHealthCheck === run) this.activeHealthCheck = null;
     });
@@ -360,6 +361,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     }
 
     const gen = this.probeGen;
+    const syncSeq = ++this.statusSeq;
     const { data, latencyMs } = await performCoreHttpRequest<CoreStateSnapshot>({
       baseUrl: this.httpBaseUrl!,
       token: this.token!,
@@ -370,8 +372,23 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       traceparent,
       timeoutMs: 10_000,
     });
-    if (this.probeGen === gen) {
-      this.applySnapshotMetadata(data, latencyMs);
+    if (this.probeGen !== gen || syncSeq < this.latestStatusSeq) {
+      throw new AppError(
+        409,
+        'Stale Core Response',
+        'Core state changed while sync was in progress; discarding stale snapshot.',
+        'stale-core-response'
+      );
+    }
+    this.latestStatusSeq = syncSeq;
+    this.applySnapshotMetadata(data, latencyMs);
+    if (this.identityMismatch) {
+      throw new AppError(
+        409,
+        'Core Identity Mismatch',
+        'Responding Core identity does not match registered Core Key.',
+        'core-identity-mismatch'
+      );
     }
     return {
       ...data,

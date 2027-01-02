@@ -33,9 +33,15 @@ export function useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }
             if (current === tokenRef.current) handleUnauthorized();
             return null;
           }
+          const slug = err.problem.type?.split('/').pop();
+          const isUpstream =
+            err.problem.errorCode === 'upstream-core-error' ||
+            err.problem.errorCode === 'core-client-error' ||
+            slug === 'upstream-core-error' ||
+            slug === 'core-client-error';
           pushToast({
             tone: 'error',
-            title: err.problem.status >= 500 ? 'Server Error' : err.problem.title,
+            title: !isUpstream && err.problem.status >= 500 ? 'Server Error' : err.problem.title,
             message: err.problem.detail,
             traceId: err.problem.traceId,
           });
@@ -65,9 +71,15 @@ export function useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }
             if (current === tokenRef.current) handleUnauthorized();
             return null;
           }
+          const slug = err.problem.type?.split('/').pop();
+          const isUpstream =
+            err.problem.errorCode === 'upstream-core-error' ||
+            err.problem.errorCode === 'core-client-error' ||
+            slug === 'upstream-core-error' ||
+            slug === 'core-client-error';
           pushToast({
             tone: 'error',
-            title: err.problem.status >= 500 ? 'Server Error' : err.problem.title,
+            title: !isUpstream && err.problem.status >= 500 ? 'Server Error' : err.problem.title,
             message: err.problem.detail,
             traceId: err.problem.traceId,
           });

@@ -475,3 +475,136 @@ describe('DevicesView pagination, filtering, and group semantics', () => {
     fetchSpy.mockRestore();
   });
 });
+
+describe('DevicesView pending-state cleanup and Core connectivity gating', () => {
+  it('clears Sync Tuya Cloud pending state on command failure, WS disconnect, and per-device Refresh Cloud error', () => {
+    const base = createMockAppState();
+    const state = {
+      ...base,
+      devices: [
+        {
+          id: 'dev-cloud-a',
+          name: 'Cloud Switch A',
+          roomId: 'room-1',
+          category: 'switches' as const,
+          protocol: 'tuya_cloud' as const,
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          wattage: 0,
+          signalStrength: -50,
+          lastSeen: '2026-01-10T10:00:00.000Z',
+          tuyaDeviceId: 'cloud-a',
+          tuyaMode: 'cloud' as const,
+          tuyaSource: 'cloud' as const,
+          coreId: 'core-1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef0123456a',
+          tuyaCanonicalCoreId: 'core-1',
+        },
+        {
+          id: 'dev-cloud-b',
+          name: 'Cloud Switch B',
+          roomId: 'room-1',
+          category: 'switches' as const,
+          protocol: 'tuya_cloud' as const,
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          wattage: 0,
+          signalStrength: -50,
+          lastSeen: '2026-01-10T10:00:00.000Z',
+          tuyaDeviceId: 'cloud-b',
+          tuyaMode: 'cloud' as const,
+          tuyaSource: 'cloud' as const,
+          coreId: 'core-1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef0123456b',
+          tuyaCanonicalCoreId: 'core-1',
+        },
+      ],
+    };
+    const onSyncCloud = vi.fn(() => '00-9890d784388afb225f4a5aec568c0170-df1cc60eb8ecad8b-01');
+    const onRefreshCloudDevice = vi.fn(() => '00-aaaa1111222233334444555566667777-0000000000000001-01');
+
+    const renderView = (
+      nextState = state,
+      wsStatus: 'open' | 'closed' = 'open',
+      commandResult: {
+        seq: number;
+        action: string;
+        traceparent: string;
+        ok: boolean;
+        problem?: { detail?: string; title?: string };
+      } | null = null
+    ) => (
+      <DevicesView
+        state={nextState}
+        selectedRoomId="all"
+        onToggleDevice={vi.fn()}
+        onSetDeviceLevel={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onDeleteDevice={vi.fn()}
+        onToggleGroup={vi.fn()}
+        onRefreshCloudDevice={onRefreshCloudDevice}
+        onSyncCloud={onSyncCloud}
+        onOpenProvision={vi.fn()}
+        wsStatus={wsStatus}
+        commandResult={commandResult}
+        token="test-token"
+      />
+    );
+
+    const { rerender } = render(renderView());
+    const syncBtn = screen.getByRole('button', { name: 'Sync Tuya Cloud' });
+    fireEvent.click(syncBtn);
+    expect(syncBtn).toHaveTextContent('Syncing Cloud…');
+    expect(syncBtn).toBeDisabled();
+
+    // Terminal 502 Upstream Core Error immediately clears the pending lock
+    rerender(
+      renderView(state, 'open', {
+        seq: 1,
+        action: 'tuya:cloud:sync',
+        traceparent: '00-9890d784388afb225f4a5aec568c0170-df1cc60eb8ecad8b-01',
+        ok: false,
+        problem: { title: 'Upstream Core Error', detail: 'Core unreachable' },
+      })
+    );
+    expect(screen.getByRole('button', { name: 'Sync Tuya Cloud' })).toHaveTextContent('Sync Tuya Cloud');
+    expect(screen.getByRole('button', { name: 'Sync Tuya Cloud' })).not.toBeDisabled();
+
+    // WS disconnect clears an active Syncing Cloud lock
+    fireEvent.click(screen.getByRole('button', { name: 'Sync Tuya Cloud' }));
+    expect(screen.getByRole('button', { name: 'Sync Tuya Cloud' })).toHaveTextContent('Syncing Cloud…');
+    rerender(renderView(state, 'closed', null));
+    expect(screen.getByRole('button', { name: 'Sync Tuya Cloud' })).toHaveTextContent('Sync Tuya Cloud');
+    expect(screen.getByRole('button', { name: 'Sync Tuya Cloud' })).toBeDisabled();
+
+    // Per-device Refresh Cloud pending clears only on matching device commandResult
+    rerender(renderView(state, 'open', null));
+    const refreshA = screen.getByRole('button', { name: 'Refresh Cloud Cloud Switch A' });
+    const refreshB = screen.getByRole('button', { name: 'Refresh Cloud Cloud Switch B' });
+    fireEvent.click(refreshA);
+    expect(refreshA).toHaveTextContent('Refreshing…');
+    expect(refreshB).toHaveTextContent('Refresh Cloud');
+
+    rerender(
+      renderView(state, 'open', {
+        seq: 2,
+        action: 'tuya:cloud:refresh',
+        traceparent: '00-aaaa1111222233334444555566667777-0000000000000001-01',
+        ok: false,
+      })
+    );
+    expect(screen.getByRole('button', { name: 'Refresh Cloud Cloud Switch A' })).toHaveTextContent('Refresh Cloud');
+
+    // Offline Core disables Sync Tuya Cloud & Refresh Cloud while preserving cached devices
+    const offlineState = {
+      ...state,
+      cores: [{ ...state.cores[0], status: 'disconnected' as const, error: 'Timeout' }],
+    };
+    rerender(renderView(offlineState, 'open', null));
+    expect(screen.getByText('Cloud Switch A')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sync Tuya Cloud' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Refresh Cloud Cloud Switch A' })).toBeDisabled();
+  });
+});

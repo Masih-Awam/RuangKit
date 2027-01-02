@@ -416,19 +416,17 @@ export class WebSocketGateway implements IRealtimeHub {
             err instanceof AppError &&
             (err.status < 500 || err.slug === 'upstream-core-error' || err.slug === 'core-client-error');
           if (detailed && err instanceof AppError) {
-            this.sendProblem(
-              clientId,
-              createProblem(
-                err.status,
-                err.title,
-                err.detail,
-                err.slug,
-                `/ws#${action}`,
-                traceparent,
-                err.fieldErrors
-              ),
-              traceparent
+            const problem = createProblem(
+              err.status,
+              err.title,
+              err.detail,
+              err.slug,
+              `/ws#${action}`,
+              traceparent,
+              err.fieldErrors
             );
+            problem.errorCode = err.errorCode ?? err.slug;
+            this.sendProblem(clientId, problem, traceparent);
             if (err.status >= 500) {
               this.traceLogger.record({
                 status: err.status,
