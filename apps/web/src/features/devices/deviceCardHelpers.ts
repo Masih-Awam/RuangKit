@@ -5,12 +5,13 @@ import {
   type DeviceCategory,
 } from '@ruangkit/contracts';
 import {
+  formatAdapterBadge,
   getDeviceConnectivity,
   type ConnectivityKind,
   type DeviceConnectivity,
 } from '../../shared/utils/deviceConnectivity.ts';
 
-export { getDeviceConnectivity, type ConnectivityKind, type DeviceConnectivity };
+export { formatAdapterBadge, getDeviceConnectivity, type ConnectivityKind, type DeviceConnectivity };
 
 export function isIrRemoteDevice(device: Device): boolean {
   if (device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM) return true;
@@ -52,6 +53,38 @@ export function getLocalIrAvailability(
   return { isTuyaLocal: true, supported: true };
 }
 
+export function isCloudIrBlaster(device: Device): boolean {
+  return (
+    device.protocol === 'tuya_cloud' &&
+    (device.tuyaCategory === 'wnykq' || device.tuyaCategory === 'hw' || isIrRemoteDevice(device))
+  );
+}
+
+export function getCloudIrAvailability(
+  device: Device,
+  activeCoreId: string
+): { isTuyaCloudIr: boolean; supported: boolean; reason?: string } {
+  const isTuyaCloudIr = isCloudIrBlaster(device);
+  if (!isTuyaCloudIr) return { isTuyaCloudIr: false, supported: false };
+  const canonical = device.tuyaCanonicalDeviceId;
+  const hasCanonical = typeof canonical === 'string' && /^d_[A-Za-z0-9_-]+$/.test(canonical);
+  if (!hasCanonical) {
+    return {
+      isTuyaCloudIr: true,
+      supported: false,
+      reason: 'Cloud IR unavailable: waiting for Core canonical device synchronization',
+    };
+  }
+  if (!device.tuyaCanonicalCoreId || device.tuyaCanonicalCoreId !== (device.coreId || activeCoreId)) {
+    return {
+      isTuyaCloudIr: true,
+      supported: false,
+      reason: 'Cloud IR unavailable: canonical Core owner mismatch',
+    };
+  }
+  return { isTuyaCloudIr: true, supported: true };
+}
+
 export function formatRawTelemetry(device: Device): string {
   const entries = Object.entries(device.metrics ?? {})
     .filter(([, v]) => v !== undefined)
@@ -60,17 +93,6 @@ export function formatRawTelemetry(device: Device): string {
     entries.push(`watt: ${device.wattage}`);
   }
   return entries.length > 0 ? entries.join(' · ') : 'No raw metrics';
-}
-
-export function formatAdapterBadge(device: Device): string {
-  if (device.protocol === 'tuya_cloud' || (device.tuyaDeviceId && device.tuyaMode === 'cloud')) {
-    return 'Cloud';
-  }
-  if (device.protocol === 'tuya_local' || device.tuyaDeviceId) {
-    return 'Local';
-  }
-  if (device.protocol === 'zigbee2mqtt') return 'Zigbee';
-  return device.protocol.toUpperCase();
 }
 
 export type DeviceStatusFilter =

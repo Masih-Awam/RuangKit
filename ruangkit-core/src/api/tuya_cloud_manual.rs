@@ -124,7 +124,10 @@ pub(crate) async fn cloud_refresh_device(
     }
 }
 
-async fn active_identity(state: &AppState, trace: &str) -> Result<(String, i64), Response> {
+pub(super) async fn active_identity(
+    state: &AppState,
+    trace: &str,
+) -> Result<(String, i64), Response> {
     let db = state.db.lock().await;
     let row = db
         .query_row(

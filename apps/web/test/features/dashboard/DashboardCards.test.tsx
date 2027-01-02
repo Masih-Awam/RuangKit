@@ -117,6 +117,7 @@ describe('DashboardCards', () => {
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           coreId: 'core-1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
         },
         {
           id: 'dev-sensor-1',
@@ -162,6 +163,9 @@ describe('DashboardCards', () => {
           roomId: 'room-1',
           category: 'climate',
           protocol: 'zigbee2mqtt',
+          capabilities: [
+            { id: 'target_temperature', kind: 'property', access: 'read_write', valueType: 'number', deviceClass: 'thermostat' },
+          ],
           isOn: false,
           isFavorite: false,
           online: true,

@@ -22,6 +22,8 @@ mod openapi;
 mod state;
 mod tuya;
 mod tuya_cloud;
+mod tuya_cloud_ir;
+mod tuya_cloud_ir_learn;
 mod tuya_cloud_manual;
 mod tuya_cloud_sync;
 mod tuya_ir;
@@ -52,7 +54,8 @@ use tuya_ir::{
     rename_code as ir_rename_code, rename_remote as ir_rename_remote, send_code as ir_send_code,
 };
 use tuya_ir_transfer::{
-    export as ir_export, import as ir_import, import_preview as ir_import_preview,
+    copy as ir_copy, copy_preview as ir_copy_preview, export as ir_export, import as ir_import,
+    import_preview as ir_import_preview,
 };
 use tuya_local::{connect, disconnect, tuya_dps};
 use tuya_local_status::{local_diagnostics, local_status};
@@ -90,6 +93,50 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/tuya/cloud/status", get(cloud_status))
         .route("/api/v1/tuya/cloud/devices", get(cloud_devices))
         .route("/api/v1/tuya/cloud/diagnostics", get(cloud_diagnostics))
+        .route(
+            "/api/v1/tuya/cloud/ir/remotes",
+            get(tuya_cloud_ir::list_remotes),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/remotes/refresh",
+            post(tuya_cloud_ir::refresh_remotes),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/remotes/{id}/keys",
+            get(tuya_cloud_ir::list_keys),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/remotes/{id}/keys/refresh",
+            post(tuya_cloud_ir::refresh_keys),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/remotes/{id}/send",
+            post(tuya_cloud_ir::send_command),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/operations",
+            get(tuya_cloud_ir_learn::list_operations),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/learn/start",
+            post(tuya_cloud_ir_learn::learn_start),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/learn/check",
+            post(tuya_cloud_ir_learn::learn_check),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/learn/save",
+            post(tuya_cloud_ir_learn::learn_save),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/operations/{id}",
+            delete(tuya_cloud_ir_learn::cancel_operation),
+        )
+        .route(
+            "/api/v1/tuya/cloud/ir/operations/{id}/remediate",
+            post(tuya_cloud_ir_learn::remediate_operation),
+        )
         .route("/api/v1/tuya/discover", post(discover))
         .route("/api/v1/tuya/connect", post(connect))
         .route("/api/v1/tuya/dps", post(tuya_dps))
@@ -135,6 +182,8 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/tuya/local/ir/import/preview",
             post(ir_import_preview),
         )
+        .route("/api/v1/tuya/local/ir/copy", post(ir_copy))
+        .route("/api/v1/tuya/local/ir/copy/preview", post(ir_copy_preview))
         .route("/api/v1/zigbee/configure", post(configure))
         .route("/api/v1/zigbee/permit-join", post(permit_join))
         .route("/api/v1/zigbee/command", post(zigbee_command))

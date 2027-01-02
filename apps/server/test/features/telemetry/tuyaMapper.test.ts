@@ -576,4 +576,78 @@ describe('Tuya Local/Cloud canonical identity mapping', () => {
     expect(noOwner.devices.find((d) => d.tuyaSource === 'cloud')?.online).toBe(false);
   });
 
+  it('CP05: projects tuyaCategory onto existing Cloud IR records via Core snapshot without vendor calls', () => {
+    const base = makeBaseState();
+    const existing = {
+      ...base,
+      devices: [
+        {
+          id: 'core-a-tuya-cloud-a36d8e212f67a0ea2dbgnl',
+          name: 'IR AC Rumah',
+          roomId: 'room-1',
+          category: 'switches' as const,
+          protocol: 'tuya_cloud' as const,
+          isOn: false,
+          isFavorite: true,
+          online: true,
+          lastSeen: '2027-01-01T14:39:54.743Z',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+          tuyaMode: 'cloud' as const,
+          tuyaSource: 'cloud' as const,
+          coreId: 'core-a',
+        },
+      ],
+    };
+    const synced = applyCoreSnapshotToState(
+      existing,
+      {
+        version: '1.3.0',
+        uptimeSec: 10,
+        tuyaLocalOnline: 0,
+        discoveredLan: [],
+        tuyaDevices: [],
+        tuyaCloudDevices: [
+          {
+            id: 'a36d8e212f67a0ea2dbgnl',
+            canonicalDeviceId: 'd_d426527d4c82e6134bf426e4',
+            capabilities: [],
+            name: 'IR AC Rumah',
+            category: 'wnykq',
+            online: true,
+            status: [],
+          },
+        ],
+        zigbeeOnline: false,
+        zigbeePermitJoinSeconds: 0,
+        zigbeeDevices: [],
+        logs: [],
+      },
+      undefined,
+      'core-a'
+    );
+    const updated = synced.devices.find((d) => d.tuyaDeviceId === 'a36d8e212f67a0ea2dbgnl')!;
+    expect(updated.tuyaCategory).toBe('wnykq');
+    expect(updated.category).toBe('switches');
+    expect(updated.capabilities).toEqual([]);
+  });
+
+  it('CP08: preserves previous tuyaCategory when an incoming snapshot omits category', () => {
+    const base = makeBaseState();
+    const withCategory = upsertTuyaCloudDevices(
+      base,
+      [{ id: 'a36d8e212f67a0ea2dbgnl', name: 'IR AC Rumah', category: 'wnykq', online: true, status: [] }],
+      () => false,
+      undefined,
+      'core-a'
+    );
+    const omittedCategory = upsertTuyaCloudDevices(
+      withCategory,
+      [{ id: 'a36d8e212f67a0ea2dbgnl', name: 'IR AC Rumah', online: true, status: [] } as never],
+      () => false,
+      undefined,
+      'core-a'
+    );
+    const updated = omittedCategory.devices.find((d) => d.tuyaDeviceId === 'a36d8e212f67a0ea2dbgnl')!;
+    expect(updated.tuyaCategory).toBe('wnykq');
+  });
 });

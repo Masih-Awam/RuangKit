@@ -18,6 +18,7 @@ pub const PRIORITY_ZIGBEE: i64 = 20;
 pub const PRIORITY_GENERIC_MQTT: i64 = 30;
 pub const PRIORITY_TUYA_CLOUD: i64 = 90;
 
+mod cloud_ir;
 mod cloud_usage;
 mod convert;
 mod devices;
@@ -34,6 +35,7 @@ mod spec_store;
 mod sync;
 mod zigbee;
 
+pub use cloud_ir::*;
 pub use cloud_usage::*;
 pub use convert::*;
 pub use devices::*;

@@ -20,7 +20,10 @@ use zeroize::Zeroizing;
 
 #[path = "tuya_cloud_helpers.rs"]
 mod helpers;
+#[path = "tuya_cloud_ir.rs"]
+mod ir;
 use helpers::*;
+pub use ir::*;
 
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_DEVICES: usize = 500;
@@ -34,6 +37,9 @@ pub enum CloudRequestCategory {
     Status,
     Specification,
     Command,
+    IrInventory,
+    IrLearn,
+    IrCommand,
 }
 
 impl CloudRequestCategory {
@@ -44,6 +50,9 @@ impl CloudRequestCategory {
             Self::Status => "status",
             Self::Specification => "specification",
             Self::Command => "command",
+            Self::IrInventory => "ir_inventory",
+            Self::IrLearn => "ir_learn",
+            Self::IrCommand => "ir_command",
         }
     }
 }
@@ -454,7 +463,7 @@ impl TuyaCloudClient {
         Ok(copied)
     }
 
-    async fn request(
+    async fn request_full(
         &self,
         category: CloudRequestCategory,
         method: reqwest::Method,
@@ -504,6 +513,17 @@ impl TuyaCloudClient {
         }
         self.complete(category, CloudRequestEventKind::Succeeded, None)
             .await;
+        Ok(envelope)
+    }
+
+    async fn request(
+        &self,
+        category: CloudRequestCategory,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<Value, TuyaCloudError> {
+        let envelope = self.request_full(category, method, path, body).await?;
         Ok(envelope.get("result").cloned().unwrap_or(Value::Null))
     }
 

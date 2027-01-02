@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cpu,
   Gauge,
@@ -24,8 +24,6 @@ import {
   deviceSupportsLevel,
 } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
-import { LazyChunkError, ModalSkeleton } from '../../shared/ui/Skeleton.tsx';
-import { ErrorBoundary } from '../../app/ErrorBoundary.tsx';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { DeviceListView } from './DeviceListView.tsx';
 import { DeviceEditModal } from './DeviceEditModal.tsx';
@@ -39,6 +37,7 @@ import {
   DEVICE_CATEGORIES,
   formatAdapterBadge,
   formatRawTelemetry,
+  getCloudIrAvailability,
   getDeviceConnectivity,
   getLocalIrAvailability,
   isIrRemoteDevice,
@@ -47,10 +46,7 @@ import {
   type AdapterFilter,
   type DeviceStatusFilter,
 } from './deviceCardHelpers.ts';
-
-const TuyaIrModal = lazy(() =>
-  import('./TuyaIrModal.tsx').then((module) => ({ default: module.TuyaIrModal }))
-);
+import { DevicesIrModalHost } from './DevicesIrModalHost.tsx';
 
 interface DevicesViewProps {
   state: AppState;
@@ -481,6 +477,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
             const isControllable = deviceSupportsPower(device);
             const isIr = isIrRemoteDevice(device);
             const irInfo = getLocalIrAvailability(device, state.activeCoreId);
+            const cloudIrInfo = getCloudIrAvailability(device, state.activeCoreId);
             const isTuya = Boolean(device.tuyaDeviceId);
             const cloudCanRefresh = Boolean(
               isTuya &&
@@ -606,6 +603,24 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                         title={irInfo.supported ? 'Open Local IR remote & learning' : irInfo.reason}
                       >
                         {irInfo.supported ? 'Open IR Remote' : 'Local IR'}
+                      </button>
+                    )}
+                    {cloudIrInfo.isTuyaCloudIr && (
+                      <button
+                        type="button"
+                        disabled={!cloudIrInfo.supported}
+                        onClick={() => {
+                          if (cloudIrInfo.supported) setIrDeviceId(device.id);
+                        }}
+                        aria-label={cloudIrInfo.supported ? `Manage Cloud IR for ${device.name}` : `Cloud IR unavailable for ${device.name}`}
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-semibold transition-colors ${
+                          cloudIrInfo.supported
+                            ? 'bg-primary hover:bg-primary-hover text-on-primary'
+                            : 'bg-disabled text-disabled-ink cursor-not-allowed'
+                        }`}
+                        title={cloudIrInfo.supported ? 'Open Tuya Cloud IR remotes & learning' : cloudIrInfo.reason}
+                      >
+                        {cloudIrInfo.supported ? 'Open Cloud IR' : 'Cloud IR'}
                       </button>
                     )}
                     {cloudCanRefresh && onRefreshCloudDevice && (
@@ -751,36 +766,14 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
         onPageChange={pagination.setPage}
         onPageSizeChange={pagination.setPageSize}
       />
-      {irDevice && (
-        <ErrorBoundary
-          fallback={
-            <LazyChunkError
-              label="Local IR failed to load"
-              onClose={() => setIrDeviceId(null)}
-            />
-          }
-        >
-          <Suspense
-            fallback={
-              <ModalSkeleton label="Loading Local IR" onClose={() => setIrDeviceId(null)} />
-            }
-          >
-            <TuyaIrModal
-              token={token}
-              coreId={irDevice.coreId || state.activeCoreId}
-              device={{
-                id: irDevice.tuyaCanonicalDeviceId || '',
-                name: irDevice.name,
-                coreId: irDevice.tuyaCanonicalCoreId,
-                tuyaMode: irDevice.tuyaMode,
-                irProfile: irDevice.tuyaIrProfile,
-                online: irDevice.online,
-              }}
-              onClose={() => setIrDeviceId(null)}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      )}
+      <DevicesIrModalHost
+        device={irDevice}
+        token={token}
+        activeCoreId={state.activeCoreId}
+        allDevices={state.devices}
+        cores={state.cores}
+        onClose={() => setIrDeviceId(null)}
+      />
     </div>
   );
 };

@@ -72,6 +72,7 @@ describe('DashboardHeroCard IR & recovery', () => {
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           coreId: 'core-1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
         },
       ],
     });
@@ -214,6 +215,7 @@ describe('DashboardHeroCard IR & recovery', () => {
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           coreId: 'core-1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
         },
       ],
     });
@@ -368,6 +370,7 @@ describe('DashboardHeroCard IR & recovery', () => {
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           coreId: 'core-1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
         },
       ],
     });
@@ -511,6 +514,7 @@ describe('DashboardHeroCard IR & recovery', () => {
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           coreId: 'core-1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
         },
       ],
     });

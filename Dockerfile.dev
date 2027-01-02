@@ -1,0 +1,17 @@
+# Persistent development container for RuangKit App (Vite HMR + tsx watch + contracts watch)
+ARG NODE_IMAGE=node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
+
+FROM ${NODE_IMAGE}
+WORKDIR /app
+
+COPY package.json package-lock.json tsconfig.base.json tsconfig.json ./
+COPY packages/contracts/package.json packages/contracts/tsconfig.json ./packages/contracts/
+COPY apps/server/package.json apps/server/tsconfig.json ./apps/server/
+COPY apps/web/package.json apps/web/tsconfig.json ./apps/web/
+
+RUN npm ci
+
+ENV NODE_ENV=development
+EXPOSE 3000
+
+CMD ["node", "scripts/dev-container-supervisor.mjs"]

@@ -318,7 +318,7 @@ export interface IRuangKitCoreClient {
   ): Promise<unknown>;
   verifyTuyaCloud(options: { force?: boolean }, traceparent: string): Promise<unknown>;
   tuyaCloudRequest<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     body: unknown,
     traceparent: string

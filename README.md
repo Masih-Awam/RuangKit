@@ -19,6 +19,20 @@ managed database service. See
 
 ## Development
 
+### Persistent Docker Development Stack (Mandatory for Agent Sessions)
+
+Use `docker-compose.dev.yml` (project `ruangkit-dev`) for persistent FE Vite HMR, BE `tsx watch` reload, shared `@ruangkit/contracts` watch, PostgreSQL/TimescaleDB (`ruangkit_dev_runtime_pg_data`), and automatic Cloudflare Quick Tunnel origin synchronization:
+
+```bash
+npm run dev:docker          # Start/reuse detached stack and print current HTTPS preview URL (pass --build only if Dockerfile.dev/deps change)
+npm run dev:docker:status   # Show service health and current Quick Tunnel URL
+npm run dev:docker:logs     # View container logs (pass service name optionally)
+npm run dev:docker:restart  # Restart targeted service (default: app)
+npm run dev:docker:down     # Stop containers/network while preserving DB volume
+```
+
+Prerequisites: Docker Engine + Compose v2, `.env` (copied from `.env.example` with `POSTGRES_PASSWORD` and `RUANGKIT_SECRET_KEY` set). All persistent dev services use `restart: always`; `postgres` and `app` expose no public host ports and are reached only through the Cloudflare Quick Tunnel. Production builds (`Dockerfile`, `docker-compose.prod.yml`) remain separate.
+
 The repository is an npm workspace (`apps/web`, `apps/server`,
 `packages/contracts`) plus the Cargo workspace in `ruangkit-core/`. See
 [docs/modular-architecture.md](docs/modular-architecture.md) for ownership,

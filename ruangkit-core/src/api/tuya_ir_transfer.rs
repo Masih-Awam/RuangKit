@@ -519,3 +519,96 @@ pub(crate) async fn import_preview(
 ) -> Response {
     run_import(state, trace.traceparent, headers, query, raw, true).await
 }
+
+pub(crate) async fn copy(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<crate::api::auth::AuthContext>,
+    Extension(trace): Extension<TraceContext>,
+    Json(body): Json<Value>,
+) -> Response {
+    run_copy(state, trace.traceparent, body, false).await
+}
+
+pub(crate) async fn copy_preview(
+    State(state): State<AppState>,
+    Extension(_auth): Extension<crate::api::auth::AuthContext>,
+    Extension(trace): Extension<TraceContext>,
+    Json(body): Json<Value>,
+) -> Response {
+    run_copy(state, trace.traceparent, body, true).await
+}
+
+async fn run_copy(state: AppState, trace: String, body: Value, preview_only: bool) -> Response {
+    let Some(object) = body.as_object() else {
+        return bad_request(
+            "Request body must be a JSON object",
+            &trace,
+            "TUYA_INVALID_REQUEST",
+        );
+    };
+    let Some(source_id) = object.get("sourceDeviceId").and_then(Value::as_str) else {
+        return bad_request("sourceDeviceId is required", &trace, "TUYA_INVALID_REQUEST");
+    };
+    let Some(target_id) = object.get("targetDeviceId").and_then(Value::as_str) else {
+        return bad_request("targetDeviceId is required", &trace, "TUYA_INVALID_REQUEST");
+    };
+    if source_id == target_id {
+        return bad_request(
+            "Source and target blasters must differ",
+            &trace,
+            "TUYA_INVALID_REQUEST",
+        );
+    }
+    let mode_str = object
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("reject");
+    let Some(mode) = IrImportMode::parse(mode_str) else {
+        return bad_request(
+            "mode must be reject, skip, or overwrite",
+            &trace,
+            "TUYA_INVALID_REQUEST",
+        );
+    };
+    let remotes = match selection_list(object, "remotes", &trace) {
+        Ok(value) => value,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = ensure_local_ir_capable(&state, source_id, &trace).await {
+        return resp;
+    }
+    if let Err(resp) = ensure_local_ir_capable(&state, target_id, &trace).await {
+        return resp;
+    }
+    let db = state.db.lock().await;
+    let exported = match registry::export_ir_library(&db, source_id, remotes.as_deref(), None) {
+        Ok(list) => list,
+        Err(err) => return import_failure(&err, &trace),
+    };
+    let result = if preview_only {
+        registry::preview_ir_import(&db, target_id, &exported, mode)
+    } else {
+        registry::import_ir_library(&db, target_id, &exported, mode)
+    };
+    match result {
+        Ok(summary) => Json(json!({
+            "ok": true,
+            "preview": preview_only,
+            "sourceDeviceId": source_id,
+            "targetDeviceId": target_id,
+            "mode": mode.as_str(),
+            "createdRemotes": summary.created_remotes,
+            "reusedRemotes": summary.reused_remotes,
+            "createdCommands": summary.created_commands,
+            "updatedCommands": summary.updated_commands,
+            "skippedCommands": summary.skipped_commands,
+            "conflicts": summary.conflicts.iter().map(|c| json!({
+                "remote": c.remote,
+                "command": c.command,
+                "kind": c.kind,
+            })).collect::<Vec<_>>(),
+        }))
+        .into_response(),
+        Err(err) => import_failure(&err, &trace),
+    }
+}

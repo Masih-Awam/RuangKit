@@ -229,13 +229,15 @@ export function upsertTuyaCloudDevices(
       (typeof snap.name === 'string' && snap.name.trim()) ||
       (typeof snap.productName === 'string' && snap.productName.trim()) ||
       `Tuya ${snap.id.slice(-4)}`;
-    const safeCategory = typeof snap.category === 'string' ? snap.category : 'switches';
+    const rawCategory =
+      typeof snap.category === 'string' && snap.category.trim() ? snap.category.trim() : undefined;
+    const nextTuyaCategory = rawCategory ?? prev?.tuyaCategory;
 
     const nextDev: Device = {
       id: nextId,
       name: prev?.name ?? fallbackName,
       roomId: prev?.roomId ?? state.rooms[0]?.id ?? '',
-      category: prev?.category ?? mapTuyaCategory(safeCategory),
+      category: prev?.category ?? mapTuyaCategory(rawCategory ?? 'switches'),
       protocol: 'tuya_cloud',
       isOn: parsed.isOn ?? prev?.isOn ?? false,
       isFavorite: prev?.isFavorite ?? true,
@@ -247,6 +249,7 @@ export function upsertTuyaCloudDevices(
       tuyaDeviceId: snap.id,
       tuyaMode: 'cloud',
       tuyaSource: 'cloud',
+      ...(nextTuyaCategory ? { tuyaCategory: nextTuyaCategory } : {}),
       tuyaIrCapable: false,
       tuyaLocalIp: (typeof snap.ip === 'string' && snap.ip) || prev?.tuyaLocalIp,
       tuyaLocalVersion: prev?.tuyaLocalVersion ?? '3.3',

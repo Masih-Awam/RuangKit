@@ -84,3 +84,15 @@ export function getDeviceConnectivity(device: Device): DeviceConnectivity {
     isCached: false,
   };
 }
+
+export function formatAdapterBadge(device: Device): string {
+  if (device.protocol === 'tuya_cloud' || (device.tuyaDeviceId && device.tuyaMode === 'cloud')) {
+    return 'Cloud';
+  }
+  if (device.protocol === 'tuya_local' || device.tuyaDeviceId) {
+    return 'Local';
+  }
+  if (device.protocol === 'zigbee2mqtt') return 'Zigbee';
+  return device.protocol.toUpperCase();
+}
+
