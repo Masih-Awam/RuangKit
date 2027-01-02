@@ -111,4 +111,37 @@ describe('ModalDialog', () => {
     expect(document.activeElement).toBe(last);
     expect(document.activeElement).not.toBe(hiddenInput);
   });
+
+  it('excludes CSS display:none and inert ancestors from focus trap and falls back to dialog container when empty', () => {
+    render(
+      <ModalDialog open onClose={vi.fn()} ariaLabel="Ancestor guard dialog">
+        <div>
+          <button type="button">Visible</button>
+          <div style={{ display: 'none' }}>
+            <button type="button">Hidden by CSS</button>
+          </div>
+          <div inert>
+            <button type="button">Inert button</button>
+          </div>
+        </div>
+      </ModalDialog>
+    );
+
+    const visible = screen.getByRole('button', { name: 'Visible' });
+    expect(document.activeElement).toBe(visible);
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(visible);
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(visible);
+
+    render(
+      <ModalDialog open onClose={vi.fn()} ariaLabel="Empty focus dialog">
+        <p>Read only content</p>
+      </ModalDialog>
+    );
+    const emptyDialog = screen.getByRole('dialog', { name: 'Empty focus dialog' });
+    expect(document.activeElement).toBe(emptyDialog);
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(emptyDialog);
+  });
 });

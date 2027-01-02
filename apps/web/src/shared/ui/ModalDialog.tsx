@@ -26,16 +26,21 @@ function acquireBodyScrollLock() {
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
-function isVisibleFocusable(el: HTMLElement): boolean {
+function isVisibleFocusable(el: HTMLElement, dialogNode: HTMLElement | null): boolean {
   if (el.tabIndex < 0) return false;
-  if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+  if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
   const closedDetails = el.closest('details:not([open])');
   if (closedDetails) {
     const summary = closedDetails.querySelector(':scope > summary');
     if (!summary || !summary.contains(el)) return false;
   }
-  const style = window.getComputedStyle(el);
-  return style.display !== 'none' && style.visibility !== 'hidden';
+  let current: HTMLElement | null = el;
+  while (current && current !== dialogNode) {
+    const style = window.getComputedStyle(current);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    current = current.parentElement;
+  }
+  return true;
 }
 
 export interface ModalDialogProps {
@@ -88,11 +93,14 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     const focusable = dialogNode
-      ? Array.from(dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isVisibleFocusable)
+      ? Array.from(dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) =>
+          isVisibleFocusable(el, dialogNode)
+        )
       : [];
     const initialFocus =
       dialogNode?.querySelector<HTMLElement>('[data-dialog-focus]') ??
-      focusable[0];
+      focusable[0] ??
+      dialogNode;
     if (initialFocus && (!dialogNode || !dialogNode.contains(document.activeElement))) {
       initialFocus.focus();
     }
@@ -109,9 +117,10 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       if (event.key !== 'Tab' || !dialogNode) return;
       const items = Array.from(
         dialogNode.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-      ).filter(isVisibleFocusable);
+      ).filter((el) => isVisibleFocusable(el, dialogNode));
       if (items.length === 0) {
         event.preventDefault();
+        dialogNode.focus();
         return;
       }
       const first = items[0];
@@ -152,6 +161,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
   const content = (
     <div
       ref={dialogRef}
+      tabIndex={-1}
       role={role}
       aria-modal="true"
       aria-busy={ariaBusy || undefined}
