@@ -36,6 +36,7 @@ interface DashboardCardSettingsModalProps {
   onResetHeroImage: () => void;
   onSetClimateConfig?: (config: ClimateCardConfig) => void;
   onUpdateWidget?: (widgetId: string, patch: UpdateWidgetPatch) => void;
+  onOpenDevices?: () => void;
   onClose: () => void;
 }
 
@@ -62,6 +63,7 @@ const HeroSettingsForm: React.FC<{
   onSetHeroImage: (url: string) => { ok: true } | { ok: false; error: string };
   onResetHeroImage: () => void;
   onSetClimateConfig?: (config: ClimateCardConfig) => void;
+  onOpenDevices?: () => void;
   onClose: () => void;
 }> = ({
   state,
@@ -72,6 +74,7 @@ const HeroSettingsForm: React.FC<{
   onSetHeroImage,
   onResetHeroImage,
   onSetClimateConfig,
+  onOpenDevices,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -208,6 +211,7 @@ const HeroSettingsForm: React.FC<{
           draft={climateDraft}
           setDraft={setClimateDraft}
           onRemoteValidationChange={setRemoteValidation}
+          onOpenDevices={onOpenDevices}
         />
         <div className="rounded-2xl bg-surface-subtle p-3.5 space-y-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -492,6 +496,7 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
   onResetHeroImage,
   onSetClimateConfig,
   onUpdateWidget,
+  onOpenDevices,
   onClose,
 }) => {
   const parsed = cardId ? parseDynamicCardId(cardId) : null;
@@ -544,6 +549,7 @@ export const DashboardCardSettingsModal: React.FC<DashboardCardSettingsModalProp
             onSetHeroImage={onSetHeroImage}
             onResetHeroImage={onResetHeroImage}
             onSetClimateConfig={onSetClimateConfig}
+            onOpenDevices={onOpenDevices}
             onClose={onClose}
           />
         ) : widget ? (

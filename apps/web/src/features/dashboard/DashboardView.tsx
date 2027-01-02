@@ -228,6 +228,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onResetHeroImage={layout.resetHeroImage}
               onSetClimateConfig={layout.setClimateConfig}
               onUpdateWidget={onUpdateWidget}
+              onOpenDevices={() => {
+                setSettingsCardId(null);
+                onNavigate('devices');
+              }}
               onClose={() => setSettingsCardId(null)}
             />
           </Suspense>

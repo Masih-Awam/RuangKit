@@ -1,9 +1,11 @@
 import {
   TUYA_IR_PROFILE_WIFI_SYSTEM,
   type AppState,
+  type CoreNode,
   type Device,
 } from '@ruangkit/contracts';
 import {
+  formatAdapterBadge,
   getDeviceConnectivity,
   isTimestampStale,
 } from '../../shared/utils/deviceConnectivity.ts';
@@ -43,7 +45,128 @@ export function isIrBlaster(device: Device): boolean {
 }
 
 export function isNativeClimateDevice(device: Device): boolean {
-  return device.category === 'climate' && device.tuyaIrProfile !== TUYA_IR_PROFILE_WIFI_SYSTEM;
+  if (device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM) return false;
+  if (
+    device.tuyaMode === 'cloud' &&
+    Array.isArray(device.capabilities) &&
+    device.capabilities.length === 0
+  ) {
+    return false;
+  }
+  return device.category === 'climate';
+}
+
+export interface ClimateControlCandidate {
+  device: Device;
+  supported: boolean;
+  sourceKind: 'native' | 'ir' | 'unsupported';
+  routeLabel: string;
+  integrationLabel: string;
+  coreName: string;
+  connectivityLabel: string;
+  reason?: string;
+}
+
+export function classifyClimateControlDevice(
+  device: Device,
+  cores: readonly CoreNode[]
+): ClimateControlCandidate | null {
+  const core = device.coreId ? cores.find((c) => c.id === device.coreId) : undefined;
+  const coreName = core?.name ?? (device.coreId ? device.coreId : 'Unassigned Core');
+  const integrationLabel = formatAdapterBadge(device);
+  const connectivityLabel = getDeviceConnectivity(device).label;
+  const missingCore = cores.length > 0 && (!device.coreId || !core);
+
+  if (isIrBlaster(device)) {
+    if (missingCore) {
+      return {
+        device,
+        supported: false,
+        sourceKind: 'unsupported',
+        routeLabel: 'Local IR',
+        integrationLabel,
+        coreName,
+        connectivityLabel,
+        reason: 'Owning Core is unavailable.',
+      };
+    }
+    return {
+      device,
+      supported: true,
+      sourceKind: 'ir',
+      routeLabel: 'Local IR',
+      integrationLabel,
+      coreName,
+      connectivityLabel,
+    };
+  }
+
+  if (isNativeClimateDevice(device)) {
+    if (missingCore) {
+      return {
+        device,
+        supported: false,
+        sourceKind: 'unsupported',
+        routeLabel: 'Native Climate',
+        integrationLabel,
+        coreName,
+        connectivityLabel,
+        reason: 'Owning Core is unavailable.',
+      };
+    }
+    return {
+      device,
+      supported: true,
+      sourceKind: 'native',
+      routeLabel: 'Native Climate',
+      integrationLabel,
+      coreName,
+      connectivityLabel,
+    };
+  }
+
+  let reason: string | undefined;
+  if (device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM) {
+    reason =
+      device.tuyaMode !== 'local'
+        ? 'IR control requires an independent Tuya Local integration (Cloud IR is unsupported).'
+        : 'Waiting for Core canonical device ID synchronization.';
+  } else if (device.category === 'climate') {
+    reason = 'Cloud device has no native climate control capabilities (Cloud IR is unsupported).';
+  } else if (device.tuyaMode === 'local') {
+    reason = 'No verified Local IR profile assigned. Set Wi-Fi Smart IR in Devices → Edit.';
+  } else if (
+    device.capabilities?.some((cap) => cap.id.startsWith('ir_') || cap.deviceClass === 'ir_remote')
+  ) {
+    reason = 'Device reports IR capabilities without a verified Local IR profile.';
+  }
+
+  if (!reason) return null;
+  return {
+    device,
+    supported: false,
+    sourceKind: 'unsupported',
+    routeLabel: 'Unsupported',
+    integrationLabel,
+    coreName,
+    connectivityLabel,
+    reason,
+  };
+}
+
+export function buildClimateControlCandidates(
+  devices: readonly Device[],
+  cores: readonly CoreNode[]
+): ClimateControlCandidate[] {
+  const supported: ClimateControlCandidate[] = [];
+  const unsupported: ClimateControlCandidate[] = [];
+  for (const device of devices) {
+    const candidate = classifyClimateControlDevice(device, cores);
+    if (!candidate) continue;
+    if (candidate.supported) supported.push(candidate);
+    else unsupported.push(candidate);
+  }
+  return [...supported, ...unsupported];
 }
 
 export function hasTemperatureSensor(device: Device): boolean {

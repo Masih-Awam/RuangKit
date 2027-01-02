@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as authClient from '../../../src/shared/infrastructure/authClient.ts';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { DashboardCardSettingsModal } from '../../../src/features/dashboard/DashboardCardSettingsModal.tsx';
 import {
@@ -112,16 +113,11 @@ describe('DashboardCardSettingsModal', () => {
       onSetClimateConfig,
     });
 
-    fireEvent.click(screen.getByRole('combobox', { name: 'Climate control source' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Native Climate Device' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Settings' }));
+    // Unconfigured state keeps Unbound selected and shows empty candidate message.
     expect(
-      screen.getByText('Select a native climate device or choose Unbound.')
+      screen.getByText('No climate or IR devices found across your Cores.')
     ).toBeInTheDocument();
-    expect(onSetClimateConfig).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('combobox', { name: 'Climate control source' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Unbound (no device)' }));
     fireEvent.click(screen.getByRole('combobox', { name: 'Temperature sensor' }));
     fireEvent.click(screen.getByRole('option', { name: 'Home Core · Bedroom Temp (°C)' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply Settings' }));
@@ -131,6 +127,96 @@ describe('DashboardCardSettingsModal', () => {
         sensorDeviceId: 'dev-sensor',
       })
     );
+  });
+
+  it('derives routing from searched device across Cores, shows unsupported reasons, and offers IR setup action', async () => {
+    vi.spyOn(authClient, 'listTuyaIrRemotesRequest').mockResolvedValue({
+      remotes: [],
+      remoteCount: 0,
+    } as unknown as Awaited<ReturnType<typeof authClient.listTuyaIrRemotesRequest>>);
+    const onSetClimateConfig = vi.fn();
+    const onOpenDevices = vi.fn();
+    const manyExtras = Array.from({ length: 180 }, (_, idx) => ({
+      id: `dev-extra-${idx}`,
+      coreId: 'core-2',
+      roomId: 'room-1',
+      name: `Extra Climate ${idx}`,
+      category: 'climate' as const,
+      protocol: 'zigbee2mqtt' as const,
+      isOn: false,
+      isFavorite: false,
+      online: true,
+      lastSeen: new Date().toISOString(),
+    }));
+    const multiState = createMockAppState({
+      cores: [
+        { ...state.cores[0], id: 'core-1', name: 'WSL2 Core', status: 'connected' },
+        { ...state.cores[0], id: 'core-2', name: 'Windows Core', status: 'connected' },
+      ],
+      devices: [
+        {
+          id: 'dev-cloud-ir',
+          coreId: 'core-1',
+          roomId: 'room-1',
+          name: 'IR AC Rumah',
+          category: 'climate',
+          protocol: 'tuya_cloud',
+          tuyaMode: 'cloud',
+          capabilities: [],
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: new Date().toISOString(),
+        },
+        {
+          id: 'dev-ir-1',
+          coreId: 'core-1',
+          roomId: 'room-1',
+          name: 'Tuya bgnl',
+          category: 'switches',
+          protocol: 'tuya_local',
+          tuyaMode: 'local',
+          tuyaIrProfile: 'wifi_system_dp201_202_v1',
+          tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          isOn: false,
+          isFavorite: false,
+          online: true,
+          lastSeen: new Date().toISOString(),
+        },
+        ...manyExtras,
+      ],
+    });
+    renderModal({
+      state: multiState,
+      token: 'tok',
+      onSetClimateConfig,
+      onOpenDevices,
+    });
+
+    // Hundreds of candidates supported with cap message.
+    expect(screen.getByText(/Showing first 120 of 182 matching devices/)).toBeInTheDocument();
+
+    // Unsupported Cloud Smart IR is shown disabled with explicit reason.
+    fireEvent.change(screen.getByLabelText('Search control devices'), {
+      target: { value: 'IR AC Rumah' },
+    });
+    const cloudBtn = screen.getByRole('option', { name: /IR AC Rumah/ });
+    expect(cloudBtn).toBeDisabled();
+    expect(screen.getByText(/Cloud IR is unsupported/)).toBeInTheDocument();
+
+    // Searching across Cores finds Local IR blaster and derives IR routing + shows setup action when 0 remotes exist.
+    fireEvent.change(screen.getByLabelText('Search control devices'), {
+      target: { value: 'bgnl' },
+    });
+    const localBtn = screen.getByRole('option', { name: /Tuya bgnl/ });
+    expect(localBtn).toBeEnabled();
+    expect(localBtn).toHaveTextContent('Local IR');
+    expect(localBtn).toHaveTextContent('Local · WSL2 Core · Online');
+    fireEvent.click(localBtn);
+
+    expect(await screen.findByText(/No learned IR remotes on Tuya bgnl yet/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Devices to Learn IR' }));
+    expect(onOpenDevices).toHaveBeenCalledTimes(1);
   });
 
   it('blocks applying an IR binding when remote compatibility cannot be verified (F11)', () => {

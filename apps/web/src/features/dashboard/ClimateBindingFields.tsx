@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Search, X } from 'lucide-react';
 import type { AppState, TuyaIrRemote } from '@ruangkit/contracts';
 import { listTuyaIrRemotesRequest } from '../../shared/infrastructure/authClient.ts';
 import { Select } from '../../shared/ui/Select.tsx';
 import {
+  buildClimateControlCandidates,
   hasTemperatureSensor,
   isIrBlaster,
-  isNativeClimateDevice,
   type IrRemoteValidationState,
 } from './climateBindingHelpers.ts';
-import type { ClimateCardConfig, ClimateSourceKind } from './dashboardLayoutModel.ts';
+import type { ClimateCardConfig } from './dashboardLayoutModel.ts';
+
+const MAX_VISIBLE_CANDIDATES = 120;
 
 interface ClimateBindingFieldsProps {
   state: AppState;
@@ -16,6 +19,7 @@ interface ClimateBindingFieldsProps {
   draft: ClimateCardConfig;
   setDraft: React.Dispatch<React.SetStateAction<ClimateCardConfig>>;
   onRemoteValidationChange?: (validation: IrRemoteValidationState) => void;
+  onOpenDevices?: () => void;
 }
 
 export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
@@ -24,36 +28,61 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
   draft,
   setDraft,
   onRemoteValidationChange,
+  onOpenDevices,
 }) => {
+  const [searchQuery, setSearchQuery] = useState('');
   const [remotes, setRemotes] = useState<TuyaIrRemote[]>([]);
   const [remotesLoading, setRemotesLoading] = useState(false);
   const [remotesError, setRemotesError] = useState<string | null>(null);
 
-  const effectiveCoreId = draft.coreId || state.activeCoreId || state.cores[0]?.id || '';
-
-  const nativeCandidates = useMemo(
-    () =>
-      state.devices.filter(
-        (d) => isNativeClimateDevice(d) && (!effectiveCoreId || d.coreId === effectiveCoreId)
-      ),
-    [effectiveCoreId, state.devices]
+  const candidates = useMemo(
+    () => buildClimateControlCandidates(state.devices, state.cores),
+    [state.devices, state.cores]
   );
 
-  const irBlasters = useMemo(
-    () =>
-      state.devices.filter(
-        (d) => isIrBlaster(d) && (!effectiveCoreId || d.coreId === effectiveCoreId)
-      ),
-    [effectiveCoreId, state.devices]
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredCandidates = useMemo(() => {
+    if (!normalizedQuery) return candidates;
+    return candidates.filter((c) =>
+      [
+        c.device.name,
+        c.integrationLabel,
+        c.coreName,
+        c.connectivityLabel,
+        c.routeLabel,
+        c.device.tuyaDeviceId ?? '',
+        c.device.id,
+      ].some((v) => v.toLowerCase().includes(normalizedQuery))
+    );
+  }, [candidates, normalizedQuery]);
+
+  const visibleCandidates = useMemo(
+    () => filteredCandidates.slice(0, MAX_VISIBLE_CANDIDATES),
+    [filteredCandidates]
   );
 
-  const selectedBlaster = useMemo(
-    () =>
-      draft.sourceKind === 'ir' && draft.deviceId
-        ? irBlasters.find((d) => d.id === draft.deviceId)
-        : undefined,
-    [draft.deviceId, draft.sourceKind, irBlasters]
-  );
+  const selectedCandidate = useMemo(() => {
+    if (draft.sourceKind === 'none' || !draft.deviceId) return undefined;
+    return candidates.find(
+      (c) => c.device.id === draft.deviceId && (!draft.coreId || c.device.coreId === draft.coreId)
+    );
+  }, [candidates, draft.coreId, draft.deviceId, draft.sourceKind]);
+
+  const selectedBlaster = useMemo(() => {
+    if (draft.sourceKind !== 'ir' || !draft.deviceId) return undefined;
+    const match = state.devices.find(
+      (d) => d.id === draft.deviceId && (!draft.coreId || d.coreId === draft.coreId)
+    );
+    return match && isIrBlaster(match) ? match : undefined;
+  }, [draft.coreId, draft.deviceId, draft.sourceKind, state.devices]);
+
+  const effectiveCoreId =
+    selectedBlaster?.tuyaCanonicalCoreId ||
+    selectedBlaster?.coreId ||
+    draft.coreId ||
+    state.activeCoreId ||
+    state.cores[0]?.id ||
+    '';
 
   const sensorCandidates = useMemo(
     () => state.devices.filter(hasTemperatureSensor),
@@ -84,12 +113,7 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
     setRemotesLoading(true);
     setRemotesError(null);
     onRemoteValidationChange?.({ loading: true, error: null, validRemoteIds: [] });
-    listTuyaIrRemotesRequest(
-      token,
-      selectedBlaster.tuyaCanonicalCoreId || effectiveCoreId,
-      canonicalId,
-      controller.signal
-    )
+    listTuyaIrRemotesRequest(token, effectiveCoreId, canonicalId, controller.signal)
       .then((res) => {
         if (controller.signal.aborted) return;
         const owned = res.remotes.filter((r) => r.deviceId === canonicalId);
@@ -121,7 +145,6 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
     draft.sourceKind,
     effectiveCoreId,
     onRemoteValidationChange,
-    selectedBlaster?.tuyaCanonicalCoreId,
     selectedBlaster?.tuyaCanonicalDeviceId,
     token,
   ]);
@@ -147,166 +170,206 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
           />
         </label>
 
-        <div className="space-y-1">
-          <span className="block text-[11px] font-medium text-ink-muted">Control Source</span>
-          <Select
-            ariaLabel="Climate control source"
-            value={draft.sourceKind}
-            onChange={(next) => {
-              const kind = next as ClimateSourceKind;
-              setDraft((prev) => ({
-                ...prev,
-                sourceKind: kind,
-                coreId: kind === 'none' ? undefined : prev.coreId || effectiveCoreId || undefined,
-                deviceId: undefined,
-                remoteId: undefined,
-                remoteName: undefined,
-              }));
-            }}
-            options={[
-              { value: 'none', label: 'Unbound (no device)' },
-              { value: 'native', label: 'Native Climate Device' },
-              { value: 'ir', label: 'Local IR Blaster' },
-            ]}
-          />
-        </div>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-ink-muted">Control Device</span>
+            <span className="text-[10px] text-ink-muted">
+              {selectedCandidate
+                ? `${selectedCandidate.device.name} · ${selectedCandidate.routeLabel}`
+                : draft.sourceKind === 'none'
+                  ? 'Unbound'
+                  : 'Unavailable binding'}
+            </span>
+          </div>
 
-        {draft.sourceKind !== 'none' && (
-          <div className="space-y-2.5 pt-1">
-            {state.cores.length > 0 && (
-              <div className="space-y-1">
-                <span className="block text-[11px] font-medium text-ink-muted">Core</span>
-                <Select
-                  ariaLabel="Climate Core"
-                  value={effectiveCoreId}
-                  onChange={(nextCoreId) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      coreId: nextCoreId,
-                      deviceId: undefined,
-                      remoteId: undefined,
-                      remoteName: undefined,
-                    }))
-                  }
-                  options={state.cores.map((core) => ({
-                    value: core.id,
-                    label: `${core.name} (${core.status})`,
-                  }))}
-                />
-              </div>
+          {draft.sourceKind !== 'none' && !selectedCandidate && (
+            <p role="alert" className="text-[11px] text-warning rounded-xl bg-warning-bg border border-warning-border px-3 py-2">
+              Previously bound device is unavailable. Choose another Control Device or Unbound.
+            </p>
+          )}
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              aria-label="Search control devices"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search devices by name, Core, or integration…"
+              className="w-full rounded-2xl bg-surface pl-8 pr-8 py-2 text-xs text-ink border border-border-strong focus:outline-none focus:ring-2 focus:ring-focus"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear control device search"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             )}
+          </div>
 
-            {draft.sourceKind === 'native' && (
-              <div className="space-y-1">
-                <span className="block text-[11px] font-medium text-ink-muted">
-                  Native Climate Device
-                </span>
-                {nativeCandidates.length === 0 ? (
-                  <p className="text-[11px] text-ink-muted rounded-xl bg-surface px-3 py-2 border border-border">
-                    No native climate devices on this Core. Connect one in Devices or use a Local IR
-                    Blaster.
-                  </p>
-                ) : (
-                  <Select
-                    ariaLabel="Climate device"
-                    value={draft.deviceId ?? ''}
-                    onChange={(nextDeviceId) =>
+          <div
+            role="listbox"
+            aria-label="Control device candidates"
+            className="max-h-56 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-surface divide-y divide-border"
+          >
+            <button
+              type="button"
+              role="option"
+              aria-selected={draft.sourceKind === 'none'}
+              onClick={() =>
+                setDraft((prev) => ({
+                  ...prev,
+                  sourceKind: 'none',
+                  coreId: undefined,
+                  deviceId: undefined,
+                  remoteId: undefined,
+                  remoteName: undefined,
+                }))
+              }
+              className={`w-full text-left px-3 py-2.5 text-xs transition-colors ${
+                draft.sourceKind === 'none'
+                  ? 'bg-selected text-ink font-semibold'
+                  : 'hover:bg-surface-subtle text-ink'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span>Unbound (no device)</span>
+                <span className="text-[10px] text-ink-muted">Monitor only</span>
+              </div>
+            </button>
+
+            {visibleCandidates.length === 0 ? (
+              <p className="px-3 py-3 text-[11px] text-ink-muted">
+                {normalizedQuery
+                  ? `No matching devices for "${searchQuery.trim()}".`
+                  : 'No climate or IR devices found across your Cores.'}
+              </p>
+            ) : (
+              visibleCandidates.map((c) => {
+                const isSelected =
+                  draft.sourceKind !== 'none' &&
+                  draft.deviceId === c.device.id &&
+                  (!draft.coreId || c.device.coreId === draft.coreId);
+                return (
+                  <button
+                    key={c.device.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    aria-disabled={!c.supported}
+                    disabled={!c.supported}
+                    onClick={() => {
+                      if (!c.supported) return;
+                      const nextSourceKind = c.sourceKind === 'ir' ? 'ir' : 'native';
                       setDraft((prev) => ({
                         ...prev,
-                        coreId: effectiveCoreId || undefined,
-                        deviceId: nextDeviceId || undefined,
-                      }))
-                    }
-                    options={[
-                      { value: '', label: 'Select climate device…' },
-                      ...nativeCandidates.map((d) => ({
-                        value: d.id,
-                        label: `${d.name} (${d.online ? 'Online' : 'Offline'})`,
-                      })),
-                    ]}
-                  />
+                        sourceKind: nextSourceKind,
+                        coreId: c.device.coreId || undefined,
+                        deviceId: c.device.id,
+                        remoteId:
+                          nextSourceKind === 'ir' && prev.deviceId === c.device.id
+                            ? prev.remoteId
+                            : undefined,
+                        remoteName:
+                          nextSourceKind === 'ir' && prev.deviceId === c.device.id
+                            ? prev.remoteName
+                            : undefined,
+                      }));
+                    }}
+                    className={`w-full text-left px-3 py-2.5 transition-colors ${
+                      !c.supported
+                        ? 'opacity-60 cursor-not-allowed bg-surface'
+                        : isSelected
+                          ? 'bg-selected'
+                          : 'hover:bg-surface-subtle'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-ink truncate">{c.device.name}</span>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          c.supported
+                            ? 'bg-secondary text-ink'
+                            : 'bg-disabled text-disabled-ink'
+                        }`}
+                      >
+                        {c.routeLabel}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-ink-muted truncate">
+                      {c.integrationLabel} · {c.coreName} · {c.connectivityLabel}
+                    </div>
+                    {!c.supported && c.reason && (
+                      <div className="mt-1 text-[10px] text-warning leading-snug">{c.reason}</div>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {filteredCandidates.length > MAX_VISIBLE_CANDIDATES && (
+            <p className="text-[10px] text-ink-muted">
+              Showing first {MAX_VISIBLE_CANDIDATES} of {filteredCandidates.length} matching devices.
+              Refine search to narrow.
+            </p>
+          )}
+        </div>
+
+        {selectedBlaster && (
+          <div className="space-y-1.5 pt-1">
+            <span className="block text-[11px] font-medium text-ink-muted">
+              Learned IR Remote
+            </span>
+            {remotesLoading ? (
+              <p className="text-[11px] text-ink-muted">Loading IR remotes…</p>
+            ) : remotesError ? (
+              <p role="alert" className="text-[11px] text-error">
+                {remotesError}
+              </p>
+            ) : remotes.length === 0 ? (
+              <div className="rounded-xl bg-surface px-3 py-2.5 border border-border space-y-2">
+                <p className="text-[11px] text-ink-muted">
+                  No learned IR remotes on {selectedBlaster.name} yet. Create one in Devices → Open
+                  IR Remote.
+                </p>
+                {onOpenDevices && (
+                  <button
+                    type="button"
+                    onClick={onOpenDevices}
+                    className="px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-[11px] font-semibold text-ink transition-colors"
+                  >
+                    Open Devices to Learn IR
+                  </button>
                 )}
               </div>
-            )}
-
-            {draft.sourceKind === 'ir' && (
+            ) : (
               <>
-                <div className="space-y-1">
-                  <span className="block text-[11px] font-medium text-ink-muted">
-                    Local IR Blaster
-                  </span>
-                  {irBlasters.length === 0 ? (
-                    <p className="text-[11px] text-ink-muted rounded-xl bg-surface px-3 py-2 border border-border">
-                      No Local IR blasters on this Core. Enroll a Tuya Local IR device first.
-                    </p>
-                  ) : (
-                    <Select
-                      ariaLabel="IR blaster"
-                      value={draft.deviceId ?? ''}
-                      onChange={(nextDeviceId) =>
-                        setDraft((prev) => ({
-                          ...prev,
-                          coreId: effectiveCoreId || undefined,
-                          deviceId: nextDeviceId || undefined,
-                          remoteId: undefined,
-                          remoteName: undefined,
-                        }))
-                      }
-                      options={[
-                        { value: '', label: 'Select IR blaster…' },
-                        ...irBlasters.map((d) => ({
-                          value: d.id,
-                          label: `${d.name} (${d.online ? 'Online' : 'Offline'})`,
-                        })),
-                      ]}
-                    />
-                  )}
-                </div>
-
-                {selectedBlaster && (
-                  <div className="space-y-1">
-                    <span className="block text-[11px] font-medium text-ink-muted">
-                      Learned IR Remote
-                    </span>
-                    {remotesLoading ? (
-                      <p className="text-[11px] text-ink-muted">Loading IR remotes…</p>
-                    ) : remotesError ? (
-                      <p role="alert" className="text-[11px] text-error">
-                        {remotesError}
-                      </p>
-                    ) : remotes.length === 0 ? (
-                      <p className="text-[11px] text-ink-muted rounded-xl bg-surface px-3 py-2 border border-border">
-                        No learned IR remotes on {selectedBlaster.name} yet. Create one in Devices →
-                        Open IR Remote.
-                      </p>
-                    ) : (
-                      <>
-                        {draft.remoteId && !remotes.some((r) => r.id === draft.remoteId) && (
-                          <p role="alert" className="text-[11px] text-warning">
-                            Previously bound IR remote is missing on {selectedBlaster.name}. Select
-                            an existing remote or choose Unbound.
-                          </p>
-                        )}
-                        <Select
-                          ariaLabel="IR remote"
-                          value={draft.remoteId ?? ''}
-                          onChange={(nextRemoteId) => {
-                            const found = remotes.find((r) => r.id === nextRemoteId);
-                            setDraft((prev) => ({
-                              ...prev,
-                              remoteId: nextRemoteId || undefined,
-                              remoteName: found?.name,
-                            }));
-                          }}
-                          options={[
-                            { value: '', label: 'Select IR remote…' },
-                            ...remotes.map((r) => ({ value: r.id, label: r.name })),
-                          ]}
-                        />
-                      </>
-                    )}
-                  </div>
+                {draft.remoteId && !remotes.some((r) => r.id === draft.remoteId) && (
+                  <p role="alert" className="text-[11px] text-warning">
+                    Previously bound IR remote is missing on {selectedBlaster.name}. Select an
+                    existing remote or choose Unbound.
+                  </p>
                 )}
+                <Select
+                  ariaLabel="IR remote"
+                  value={draft.remoteId ?? ''}
+                  onChange={(nextRemoteId) => {
+                    const found = remotes.find((r) => r.id === nextRemoteId);
+                    setDraft((prev) => ({
+                      ...prev,
+                      remoteId: nextRemoteId || undefined,
+                      remoteName: found?.name,
+                    }));
+                  }}
+                  options={[
+                    { value: '', label: 'Select IR remote…' },
+                    ...remotes.map((r) => ({ value: r.id, label: r.name })),
+                  ]}
+                />
               </>
             )}
           </div>
