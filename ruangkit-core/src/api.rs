@@ -23,6 +23,7 @@ mod state;
 mod tuya;
 mod tuya_cloud;
 mod tuya_cloud_ir;
+mod tuya_cloud_ir_keys;
 mod tuya_cloud_ir_learn;
 mod tuya_cloud_manual;
 mod tuya_cloud_sync;

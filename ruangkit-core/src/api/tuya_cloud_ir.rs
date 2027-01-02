@@ -3,6 +3,7 @@
 //! dispatch through `cloud_policy`. Raw vendor codes stay inside Core.
 
 use super::auth::TraceContext;
+use super::tuya_cloud_ir_keys::{normalize_preset_keys, select_preset_key_and_payload};
 use super::tuya_cloud_manual::{active_identity, failure_response};
 use super::util::{now_iso, problem_typed};
 use crate::diagnostics::{log_diagnostic, sanitize_identifier, DiagnosticEvent};
@@ -455,6 +456,7 @@ async fn run_refresh_keys(
                 } else {
                     &item.id
                 },
+                vendor_key_id: None,
                 key_code: &item.key_name,
                 key_name: &item.key_name,
                 standard_key: false,
@@ -490,20 +492,15 @@ async fn run_refresh_keys(
             )
         })?
         .map_err(|e| map_vendor_failure(&e, "ir_inventory"))?;
-        let id_strings: Vec<String> = res.key_list.iter().map(|k| k.key_id.to_string()).collect();
-        let records: Vec<CloudIrKeyRecord<'_>> = res
-            .key_list
+        let normalized = normalize_preset_keys(&res.key_list)?;
+        let records: Vec<CloudIrKeyRecord<'_>> = normalized
             .iter()
-            .zip(id_strings.iter())
-            .map(|(k, kid)| CloudIrKeyRecord {
-                key_id: kid.as_str(),
-                key_code: &k.key,
-                key_name: if k.key_name.is_empty() {
-                    &k.key
-                } else {
-                    &k.key_name
-                },
-                standard_key: k.standard_key,
+            .map(|item| CloudIrKeyRecord {
+                key_id: item.internal_id.as_str(),
+                vendor_key_id: item.vendor_key_id,
+                key_code: item.key_code.as_str(),
+                key_name: item.key_name.as_str(),
+                standard_key: item.standard_key,
                 opaque_code: "",
                 climate_state_json: None,
             })
@@ -729,36 +726,22 @@ pub(crate) async fn send_command(
                 false,
             );
         }
-        let req_key = body.get("key").and_then(Value::as_str).unwrap_or("");
-        let req_key_id = body.get("keyId").and_then(Value::as_i64);
-        if req_key.is_empty() && req_key_id.is_none() {
-            return bad_request(
-                "key or keyId is required for preset IR send",
-                &trace.traceparent,
-            );
-        }
         let cached_keys = {
             let db = state.db.lock().await;
             registry::list_cloud_ir_keys(&db, device_id, &remote_id).unwrap_or_default()
         };
-        let Some(matched) = cached_keys.iter().find(|k| {
-            (!req_key.is_empty() && k.key == req_key)
-                || req_key_id.is_some_and(|id| k.key_id == id.to_string())
-        }) else {
-            return bad_request(
-                "Requested key is not in this remote's verified key list",
-                &trace.traceparent,
-            );
-        };
-        let parsed_key_id = matched.key_id.parse::<i64>().ok();
-        let payload = if matched.standard_key {
-            json!({ "category_id": remote.category_id, "key": matched.key, "key_id": parsed_key_id })
-        } else {
-            json!({ "raw_key": matched.key, "key_id": parsed_key_id })
+        let (is_raw, payload) = match select_preset_key_and_payload(
+            &body,
+            &cached_keys,
+            remote.category_id,
+            &trace.traceparent,
+        ) {
+            Ok(v) => v,
+            Err(resp) => return resp,
         };
         handle
             .client
-            .send_ir_preset_key(&native_id, &remote_id, &payload, !matched.standard_key)
+            .send_ir_preset_key(&native_id, &remote_id, &payload, is_raw)
             .await
     };
     let _ = flush_usage(&state).await;

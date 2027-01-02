@@ -106,6 +106,7 @@ export function sendTuyaCloudIrCommandRequest(
   remoteId: string,
   payload: {
     deviceId: string;
+    selectedKeyId?: string;
     key?: string;
     keyId?: string | number;
     standardKey?: boolean;

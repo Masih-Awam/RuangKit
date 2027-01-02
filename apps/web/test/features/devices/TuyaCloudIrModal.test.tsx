@@ -146,4 +146,55 @@ describe('TuyaCloudIrModal', () => {
     await screen.findByText(/Single-key AC remote/i);
     expect(screen.queryByText('Preset AC Control')).toBeNull();
   });
+
+  it('CIR21/CIR25: renders 5 preset AC keys sharing vendorKeyId=0 with distinct identities and sends selectedKeyId + keyId=0', async () => {
+    const acRemote = { ...FIVE_REMOTES[1], remoteId: 'r_ac5', remoteName: 'AC Five Keys', remoteKind: 'preset', keysFetchedAt: '2027-01-02T06:00:00Z', singleAir: false };
+    const acKeys = [
+      { deviceId: 'd_cloudhub001', remoteId: 'r_ac5', keyId: 'preset:111', vendorKeyId: 0, key: 'F', keyName: 'Fan', standardKey: true, updatedAt: '2027-01-02T06:00:00Z' },
+      { deviceId: 'd_cloudhub001', remoteId: 'r_ac5', keyId: 'preset:222', vendorKeyId: 0, key: 'M', keyName: 'Mode', standardKey: true, updatedAt: '2027-01-02T06:00:00Z' },
+      { deviceId: 'd_cloudhub001', remoteId: 'r_ac5', keyId: 'preset:333', vendorKeyId: 0, key: 'PowerOff', keyName: 'Power Off', standardKey: true, updatedAt: '2027-01-02T06:00:00Z' },
+      { deviceId: 'd_cloudhub001', remoteId: 'r_ac5', keyId: 'preset:444', vendorKeyId: 0, key: 'PowerOn', keyName: 'Power On', standardKey: true, updatedAt: '2027-01-02T06:00:00Z' },
+      { deviceId: 'd_cloudhub001', remoteId: 'r_ac5', keyId: 'preset:555', vendorKeyId: 0, key: 'T', keyName: 'Temp', standardKey: true, updatedAt: '2027-01-02T06:00:00Z' },
+    ];
+    const sendBodies: Array<Record<string, unknown>> = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/tuya/cloud/ir/remotes?deviceId=d_cloudhub001')) {
+        return new Response(JSON.stringify({ remotes: [acRemote], remoteCount: 1 }), { status: 200 });
+      }
+      if (url.endsWith('/tuya/cloud/ir/operations?deviceId=d_cloudhub001')) {
+        return new Response(JSON.stringify({ operations: [] }), { status: 200 });
+      }
+      if (url.includes('/keys?')) {
+        return new Response(JSON.stringify({ remote: acRemote, keys: acKeys }), { status: 200 });
+      }
+      if (url.endsWith('/send')) {
+        sendBodies.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(JSON.stringify({ ok: true, status: 'accepted_by_vendor', remoteId: 'r_ac5' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+
+    render(<TuyaCloudIrModal open device={CLOUD_BLASTER} token="tok" coreId="core-1" onClose={() => {}} />);
+    await screen.findByText('AC Five Keys');
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    await screen.findByRole('button', { name: 'Power Off' });
+    expect(screen.getByRole('button', { name: 'Power On' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Fan' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mode' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Temp' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Power Off' }));
+    await waitFor(() => expect(sendBodies).toHaveLength(1));
+    expect(sendBodies[0]).toEqual({
+      deviceId: 'd_cloudhub001',
+      selectedKeyId: 'preset:333',
+      key: 'PowerOff',
+      keyId: 0,
+      standardKey: true,
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
 });
