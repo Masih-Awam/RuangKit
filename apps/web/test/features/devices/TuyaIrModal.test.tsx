@@ -78,14 +78,16 @@ describe('TuyaIrModal', () => {
     expect(String(vi.mocked(globalThis.fetch).mock.calls[0]?.[0])).toContain(`deviceId=${canonical}`);
     expect(vi.mocked(globalThis.fetch).mock.calls.every(([u]) => !String(u).includes('ty-'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Press Power' }));
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command cmd-1: unknown/), { timeout: 3000 });
-    expect(screen.getByRole('status')).toHaveTextContent(/TUYA_UNKNOWN_OUTCOME/);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Could not confirm whether the remote received this command/), { timeout: 3000 });
     expect(sends).toBe(1);
     expect(commandPolls).toBeGreaterThanOrEqual(2);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
     expect(sends).toBe(1);
     fireEvent.click(screen.getByRole('button', { name: 'Press Power' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/IR busy.*TUYA_IR_SESSION_BUSY/), { timeout: 2000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced IR settings' }));
+    expect(screen.getByText(/Last Command cmd-1: unknown/)).toBeInTheDocument();
+    expect(screen.getByText(/TUYA_UNKNOWN_OUTCOME/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalled();
   });
@@ -262,7 +264,7 @@ describe('TuyaIrModal G4 lifecycle regressions', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/IR busy/);
     await waitFor(() => expect(button).not.toBeDisabled());
     fireEvent.click(button);
-    expect(await screen.findByRole('status')).toHaveTextContent(/Command cmd-2: confirmed/);
+    expect(await screen.findByRole('status')).toHaveTextContent(/Command sent\./);
     expect(sends).toBe(2);
   });
 
@@ -381,7 +383,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
     expect(sends).toBe(1);
     refreshSucceeds = true;
     fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command cmd-refresh: confirmed/));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command sent\./));
     expect(sends).toBe(1);
     expect(screen.queryByRole('button', { name: 'Acknowledge unknown outcome' })).toBeNull();
   });
@@ -426,7 +428,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
     expect(requestIds).toHaveLength(2);
     mode = 'confirm';
     fireEvent.click(press);
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command cmd-resolved: confirmed/));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command sent\./));
     expect(requestIds).toHaveLength(3);
     expect(requestIds[2]).toBe(requestIds[1]);
   });
@@ -461,7 +463,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     lost = false;
     fireEvent.click(press);
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command cmd-new: confirmed/));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command sent\./));
     expect(requestIds).toHaveLength(2);
     expect(requestIds[1]).not.toBe(requestIds[0]);
   });
@@ -493,7 +495,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
     const { unmount } = render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Press Power' }));
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command cmd-unmount: unknown/));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Could not confirm whether the remote received this command/));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
     expect(polls).toBe(1);
     unmount();

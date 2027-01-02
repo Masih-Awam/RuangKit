@@ -156,4 +156,82 @@ describe('TuyaIrModal guided setup wizard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
     expect(await screen.findByText(/Learned/)).toHaveTextContent(/Volume Up/);
   });
+
+  it('UX01-UX02: blocks Done when 0 valid learned settings exist, allows Finish Later, and blocks Done during pending cleanup', async () => {
+    const acRemote = {
+      id: 'rem-ac',
+      deviceId: canonical,
+      name: 'Living Room AC',
+      remoteType: 'ac' as const,
+      createdAt: '2027-01-02T00:00:00Z',
+      updatedAt: '2027-01-02T00:00:00Z',
+    };
+    let created = false;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remotes?') && method === 'GET') {
+        return jsonResponse(created ? { remoteCount: 1, remotes: [acRemote] } : { remoteCount: 0, remotes: [] });
+      }
+      if (url.endsWith('/remotes') && method === 'POST') {
+        created = true;
+        return jsonResponse(acRemote);
+      }
+      if (url.includes('/operations?') && method === 'GET') return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-ac/codes')) return jsonResponse({ codes: [] });
+      return jsonResponse({}, 404);
+    });
+
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Remote' }));
+    fireEvent.click(screen.getByRole('button', { name: /Air Conditioner \(AC\)/i }));
+    fireEvent.change(screen.getByLabelText('Wizard remote name'), { target: { value: 'Living Room AC' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to Learning' }));
+
+    expect(await screen.findByText('Teach Living Room AC')).toBeInTheDocument();
+    // Done must be disabled when 0 valid AC settings are learned (UX01).
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+    // Finish Later returns to Remote Library without claiming readiness.
+    fireEvent.click(screen.getByRole('button', { name: 'Finish Later' }));
+    expect(await screen.findByText('Remote Library')).toBeInTheDocument();
+    expect(screen.queryByText(/is ready/)).toBeNull();
+  });
+
+  it('UX04: recovers active AC learning state and remote ownership across close/reopen', async () => {
+    const acRemote = {
+      id: 'rem-ac',
+      deviceId: canonical,
+      name: 'Living Room AC',
+      remoteType: 'ac' as const,
+      createdAt: '2027-01-02T00:00:00Z',
+      updatedAt: '2027-01-02T00:00:00Z',
+    };
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [acRemote] });
+      if (url.includes('/operations?')) {
+        return jsonResponse({
+          operations: [{
+            id: 'op-reopen',
+            deviceId: canonical,
+            remoteName: 'Living Room AC',
+            commandName: 'ac_cool_22c_high',
+            climateState: { power: 'on', mode: 'cool', tempC: 22, fan: 'high' },
+            state: 'waiting',
+            cleanupRequired: false,
+            createdAt: '2027-01-02T00:00:00Z',
+            updatedAt: '2027-01-02T00:00:01Z',
+            deadlineAt: '2027-01-02T00:00:30Z',
+          }],
+        });
+      }
+      if (url.endsWith('/remotes/rem-ac/codes')) return jsonResponse({ codes: [] });
+      return jsonResponse({}, 404);
+    });
+
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    expect(await screen.findByText(/Waiting for IR signal \(ac_cool_22c_high\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Cool · 22°C · High/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+  });
 });

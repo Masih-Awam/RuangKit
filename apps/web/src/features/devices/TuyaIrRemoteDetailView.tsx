@@ -102,30 +102,34 @@ export const TuyaIrRemoteDetailView: React.FC<TuyaIrRemoteDetailViewProps> = ({
           className="text-xs rounded-2xl border border-border bg-surface-subtle px-3.5 py-2.5 flex flex-wrap items-center gap-2"
         >
           <span>
-            {lastCommand ? `Command ${lastCommand.id}: ${lastCommand.status}` : 'Playback outcome unknown'}
-            {lastCommand?.errorCode ? ` · ${lastCommand.errorCode} (${lastCommand.errorKind ?? 'error'})` : ''}
-            {lastCommand?.idempotentReplay ? ' · replay' : ''}
-            {playbackPending ? ' · awaiting protocol result (no automatic resend)' : ''}
-            {unresolvedPlayback ? ' · outcome unknown; Refresh status to reconcile (no automatic resend)' : ''}
+            {playbackPending
+              ? 'Sending command… Waiting for confirmation (will not auto-resend).'
+              : unresolvedPlayback
+                ? 'Could not confirm whether the remote received this command. Check status or acknowledge before sending another command.'
+                : lastCommand?.status === 'confirmed'
+                  ? 'Command sent.'
+                  : 'Command did not succeed. Try again or check Advanced diagnostics.'}
           </span>
           {lastCommand && (
             <button
               type="button"
+              aria-label="Refresh status"
               disabled={busy || refreshingStatus}
               onClick={() => void onRefreshPlaybackStatus()}
               className="px-2.5 py-1 rounded-full bg-secondary hover:bg-secondary-hover text-ink text-[11px] font-semibold"
             >
-              {refreshingStatus ? 'Refreshing status…' : 'Refresh status'}
+              {refreshingStatus ? 'Checking…' : 'Check status'}
             </button>
           )}
           {unresolvedPlayback && (
             <button
               type="button"
+              aria-label="Acknowledge unknown outcome"
               disabled={busy}
               onClick={onAcknowledgeUnknownPlayback}
               className="px-2.5 py-1 rounded-full bg-warning-bg text-warning text-[11px] font-semibold"
             >
-              Acknowledge unknown outcome
+              Acknowledge
             </button>
           )}
         </div>

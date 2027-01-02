@@ -185,6 +185,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     const learned = refreshed.find((remote) => remote.name === remoteName);
     if (learned) {
       setSelectedRemoteId(learned.id);
+      setWizardType(learned.remoteType === 'ac' ? 'ac' : 'generic');
+      setWizardName(learned.name);
       await loadCodesFor(learned.id);
     }
   }, [loadCodesFor, loadRemotes]);
@@ -218,6 +220,8 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         if (match) {
           setSelectedRemoteId(match.id);
           setWizardType(match.remoteType === 'ac' ? 'ac' : 'generic');
+        } else if (restored.climateState) {
+          setWizardType('ac');
         }
         setWizardName(restored.remoteName);
         setWizardStep('learn');
@@ -667,6 +671,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
                 setView('detail');
               }}
               onStartAddRemote={() => {
+                setSelectedRemoteId('');
                 setWizardType('ac');
                 setWizardName('');
                 setOperation(null);
@@ -695,6 +700,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
               setRemoteName={setWizardName}
               activeRemote={selectedRemote}
               codes={codes}
+              codesLoading={codesLoading}
               writesBlocked={writesBlocked}
               busy={busy}
               operation={operation}

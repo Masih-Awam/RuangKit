@@ -36,6 +36,7 @@ interface TuyaIrSetupWizardProps {
   setRemoteName: (name: string) => void;
   activeRemote: TuyaIrRemote | null;
   codes: TuyaIrCode[];
+  codesLoading?: boolean;
   writesBlocked: boolean;
   busy: boolean;
   operation: TuyaIrOperation | null;
@@ -64,6 +65,7 @@ export const TuyaIrSetupWizard: React.FC<TuyaIrSetupWizardProps> = ({
   setRemoteName,
   activeRemote,
   codes,
+  codesLoading = false,
   writesBlocked,
   busy,
   operation,
@@ -111,13 +113,24 @@ export const TuyaIrSetupWizard: React.FC<TuyaIrSetupWizardProps> = ({
     [fan, mode, parsedTemp, power, swing]
   );
 
-  const effectiveAcState = activeOperation && frozenAcState ? frozenAcState : acDraftState;
+  const effectiveAcState =
+    activeOperation && (frozenAcState || operation?.climateState)
+      ? (frozenAcState ?? operation!.climateState!)
+      : acDraftState;
   const acCommandName = useMemo(
     () => formatClimateCommandName(effectiveAcState),
     [effectiveAcState]
   );
   const invalidTemp = power === 'on' && tempInput.trim() !== '' && parsedTemp === undefined;
   const mappedAcCount = useMemo(() => getMappedClimateCodes(codes).length, [codes]);
+  const validLearnedCount = remoteType === 'ac' ? mappedAcCount : codes.length;
+  const canComplete =
+    Boolean(activeRemote) &&
+    validLearnedCount > 0 &&
+    !activeOperation &&
+    !busy &&
+    !codesLoading &&
+    !cleanupPending;
 
   const opState = operation?.state;
   const isSucceeded = opState === 'completed';
@@ -474,6 +487,7 @@ export const TuyaIrSetupWizard: React.FC<TuyaIrSetupWizardProps> = ({
                     disabled={
                       writesBlocked ||
                       busy ||
+                      codesLoading ||
                       (remoteType === 'ac' ? invalidTemp : !genericCommand.trim())
                     }
                     onClick={() => {
@@ -496,9 +510,19 @@ export const TuyaIrSetupWizard: React.FC<TuyaIrSetupWizardProps> = ({
                     )}
                   </button>
                 )}
+                {validLearnedCount === 0 && (
+                  <button
+                    type="button"
+                    disabled={activeOperation || busy || codesLoading}
+                    onClick={onBackToLibrary}
+                    className="px-3.5 py-1.5 rounded-full bg-surface border border-border text-xs font-semibold text-ink disabled:opacity-50"
+                  >
+                    Finish Later
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={activeOperation}
+                  disabled={!canComplete}
                   onClick={() => setStep('complete')}
                   className="px-3.5 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-xs font-semibold text-ink disabled:opacity-50"
                 >
@@ -517,12 +541,16 @@ export const TuyaIrSetupWizard: React.FC<TuyaIrSetupWizardProps> = ({
           </div>
           <div className="space-y-1">
             <h3 className="text-sm font-semibold text-ink">
-              {activeRemote?.name || remoteName} is ready
+              {validLearnedCount > 0
+                ? `${activeRemote?.name || remoteName} is ready`
+                : `${activeRemote?.name || remoteName} setup incomplete`}
             </h3>
             <p className="text-xs text-ink-muted">
-              {remoteType === 'ac'
-                ? `${mappedAcCount} AC setting${mappedAcCount === 1 ? '' : 's'} saved locally on ${deviceName}.`
-                : `${codes.length} button${codes.length === 1 ? '' : 's'} saved locally on ${deviceName}.`}
+              {validLearnedCount === 0
+                ? 'No learned settings saved yet. Teach at least one button before using this remote.'
+                : remoteType === 'ac'
+                  ? `${mappedAcCount} AC setting${mappedAcCount === 1 ? '' : 's'} saved locally on ${deviceName}.`
+                  : `${codes.length} button${codes.length === 1 ? '' : 's'} saved locally on ${deviceName}.`}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
