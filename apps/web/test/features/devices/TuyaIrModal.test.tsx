@@ -73,6 +73,7 @@ describe('TuyaIrModal', () => {
     });
     const onClose = vi.fn();
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={onClose} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     expect(await screen.findByText('Power')).toBeInTheDocument();
     expect(String(vi.mocked(globalThis.fetch).mock.calls[0]?.[0])).toContain(`deviceId=${canonical}`);
     expect(vi.mocked(globalThis.fetch).mock.calls.every(([u]) => !String(u).includes('ty-'))).toBe(true);
@@ -109,9 +110,11 @@ describe('TuyaIrModal', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
-    expect(await screen.findByText(/Operation op-1/)).toHaveTextContent(/waiting/);
+    expect(await screen.findByText(/Waiting for IR signal \(Power\)/)).toBeInTheDocument();
     expect(await screen.findByText(/Operation status refresh failed/)).toBeInTheDocument();
-    expect(await screen.findByText('AC')).toBeInTheDocument();
+    expect(await screen.findByText(/Learned/)).toHaveTextContent(/Power/);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Remote' }));
     expect(await screen.findByText('Power')).toBeInTheDocument();
     expect(pollCount).toBeGreaterThanOrEqual(2);
     expect(remotesLoaded).toBeGreaterThanOrEqual(2);
@@ -133,14 +136,12 @@ describe('TuyaIrModal', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
-    expect(await screen.findByText(/Cleanup required for AC/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('New remote name'), { target: { value: 'New Remote' } });
-    expect(screen.getByRole('button', { name: 'Create remote' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Start learn' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry cleanup' }));
-    await waitFor(() => expect(screen.queryByText(/Cleanup required for AC/)).toBeNull());
+    expect(await screen.findByText(/Could not learn "Power"/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Clean Up Blaster' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Clean Up Blaster' })).toBeNull());
     expect(remediated).toBe(true);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Create remote' })).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Try Again' })).not.toBeDisabled());
   });
 
   it('guards against obsolete remote code responses after switching remotes', async () => {
@@ -157,7 +158,8 @@ describe('TuyaIrModal', () => {
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
     expect(await screen.findByText('TV')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('TV'));
+    const openBtns = screen.getAllByRole('button', { name: 'Open' });
+    fireEvent.click(openBtns[1]);
     expect(await screen.findByText('Mute')).toBeInTheDocument();
     await act(async () => { resolveA?.(jsonResponse({ codes: [{ ...code, commandName: 'OldPower' }] })); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
@@ -169,11 +171,19 @@ describe('TuyaIrModal', () => {
   it('cancels an armed learn operation through Core without resending learn', async () => {
     let learnPosts = 0;
     let cancels = 0;
+    let created = false;
     vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
-      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 0, remotes: [] });
+      if (url.includes('/remotes?') && method === 'GET') {
+        return jsonResponse(created ? { remoteCount: 1, remotes: [remote] } : { remoteCount: 0, remotes: [] });
+      }
+      if (url.endsWith('/remotes') && method === 'POST') {
+        created = true;
+        return jsonResponse(remote);
+      }
       if (url.includes('/operations?') && method === 'GET') return jsonResponse({ operations: [] });
+      if (url.endsWith('/remotes/rem-1/codes')) return jsonResponse({ codes: [] });
       if (url.endsWith('/learn') && method === 'POST') {
         learnPosts += 1;
         return jsonResponse(op({ state: 'arming', cleanupRequired: false }));
@@ -188,16 +198,20 @@ describe('TuyaIrModal', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByLabelText('Learn remote')).toBeInTheDocument());
-    fireEvent.change(screen.getByLabelText('Learn remote'), { target: { value: 'AC' } });
-    fireEvent.change(screen.getByLabelText('Learn command'), { target: { value: 'Power' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Start learn' }));
-    expect(await screen.findByText(/Operation op-1/)).toHaveTextContent(/arming/);
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel learn' }));
-    await waitFor(() => expect(screen.getByText(/Operation op-1/)).toHaveTextContent(/cancelled/));
+    const addRemoteBtn = await screen.findByRole('button', { name: 'Add Remote' });
+    await waitFor(() => expect(addRemoteBtn).not.toBeDisabled());
+    fireEvent.click(addRemoteBtn);
+    fireEvent.click(screen.getByRole('button', { name: /Other Appliance/i }));
+    fireEvent.change(screen.getByLabelText('Wizard remote name'), { target: { value: 'AC' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to Learning' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start Learning' })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Start Learning' }));
+    expect(await screen.findByText(/Waiting for IR signal/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByText(/was cancelled/)).toBeInTheDocument());
     expect(cancels).toBe(1);
     expect(learnPosts).toBe(1);
-    expect(screen.queryByRole('button', { name: 'Cancel learn' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   });
 
   it('rejects missing canonical identity or explicit IR profile without network writes', async () => {
@@ -242,6 +256,7 @@ describe('TuyaIrModal G4 lifecycle regressions', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     const button = await screen.findByRole('button', { name: 'Press Power' });
     fireEvent.click(button);
     expect(await screen.findByRole('alert')).toHaveTextContent(/IR busy/);
@@ -274,6 +289,7 @@ describe('TuyaIrModal G4 lifecycle regressions', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Press Power' }));
     expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(/polling stopped|journal refresh failed/);
     expect(polls).toBeGreaterThanOrEqual(2);
@@ -299,11 +315,10 @@ describe('TuyaIrModal G4 lifecycle regressions', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Learn More' }));
     await waitFor(() => expect(codesRound).toBeGreaterThanOrEqual(1));
-    fireEvent.change(screen.getByLabelText('Learn remote'), { target: { value: 'AC' } });
-    fireEvent.change(screen.getByLabelText('Learn command'), { target: { value: 'Power' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Start learn' }));
-    expect(await screen.findByText('Power', {}, { timeout: 3000 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Start Learning' }));
+    expect(await screen.findByText(/Learned/)).toBeInTheDocument();
     expect(codesRound).toBeGreaterThanOrEqual(2);
   });
 
@@ -316,10 +331,10 @@ describe('TuyaIrModal G4 lifecycle regressions', () => {
       return jsonResponse({});
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={{ ...device, online: false }} onClose={() => {}} />);
+    expect(await screen.findByRole('button', { name: 'Add Remote' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
     expect(await screen.findByText('Power')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Press Power' })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('New remote name'), { target: { value: 'Blocked' } });
-    expect(screen.getByRole('button', { name: 'Create remote' })).toBeDisabled();
     expect(screen.getByRole('alert')).toHaveTextContent(/Device is offline/);
   });
 });
@@ -358,6 +373,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Press Power' }));
     expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(/Refresh status/);
     expect(polls).toBeGreaterThanOrEqual(2);
@@ -394,6 +410,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     const press = await screen.findByRole('button', { name: 'Press Power' });
     fireEvent.click(press);
     expect(await screen.findByRole('alert')).toHaveTextContent(/Playback rejected/);
@@ -435,6 +452,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     const press = await screen.findByRole('button', { name: 'Press Power' });
     fireEvent.click(press);
     expect(await screen.findByRole('alert')).toHaveTextContent(/outcome unknown/i);
@@ -473,6 +491,7 @@ describe('TuyaIrModal H4 playback reconciliation regressions', () => {
       return jsonResponse({}, 404);
     });
     const { unmount } = render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Press Power' }));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Command cmd-unmount: unknown/));
     fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
@@ -534,7 +553,8 @@ describe('TuyaIrModal portable IR library export/import', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
-    expect(await screen.findByText('Power')).toBeInTheDocument();
+    await screen.findByRole('button', { name: 'Open' });
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced IR settings' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Export library' })).not.toBeDisabled());
     fireEvent.click(screen.getByRole('button', { name: 'Export library' }));
     await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
@@ -576,6 +596,8 @@ describe('TuyaIrModal portable IR library export/import', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    await screen.findByRole('button', { name: 'Open' });
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced IR settings' }));
     const input = await screen.findByLabelText('Import IR library file');
     const file = new File([fileText], 'backup.ruangkit-ir.json', { type: 'application/json' });
     if (typeof file.arrayBuffer !== 'function') {
@@ -623,6 +645,8 @@ describe('TuyaIrModal portable IR library export/import', () => {
       return jsonResponse({}, 404);
     });
     render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    await screen.findByRole('button', { name: 'Open' });
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced IR settings' }));
     const input = await screen.findByLabelText('Import IR library file');
     const fileText = JSON.stringify(library);
     const file = new File([fileText], 'backup.ruangkit-ir.json', { type: 'application/json' });

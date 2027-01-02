@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, SlidersHorizontal, X } from 'lucide-react';
 import type {
   ClimateIrState,
   TuyaIrCode,
@@ -11,13 +12,8 @@ import type {
   TuyaIrRemoteType,
 } from '@ruangkit/contracts';
 import { TUYA_IR_PROFILE_WIFI_SYSTEM, isTuyaIrTerminalState, tuyaIrCleanupPending } from '@ruangkit/contracts';
-import { ApiProblemError } from '../../shared/infrastructure/authClient.ts';
-import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
-import { Skeleton } from '../../shared/ui/Skeleton.tsx';
-import { TuyaIrLearnSection, TuyaIrRemotesSection } from './TuyaIrAcLearnPanel.tsx';
-import { TuyaIrCodeList } from './TuyaIrCodeList.tsx';
-import { TuyaIrLibraryBackupSection } from './TuyaIrLibraryBackupSection.tsx';
 import {
+  ApiProblemError,
   cancelTuyaIrOperationRequest,
   createTuyaIrCodeRequest,
   createTuyaIrRemoteRequest,
@@ -37,15 +33,20 @@ import {
   renameTuyaIrRemoteRequest,
   sendTuyaIrCodeRequest,
 } from '../../shared/infrastructure/authClient.ts';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
+import { TuyaIrAdvancedView } from './TuyaIrAdvancedView.tsx';
+import { TuyaIrLibraryView } from './TuyaIrLibraryView.tsx';
+import { TuyaIrRemoteDetailView } from './TuyaIrRemoteDetailView.tsx';
+import { TuyaIrSetupWizard, type IrWizardStep } from './TuyaIrSetupWizard.tsx';
+import {
+  arrayBufferToBase64,
+  formatIrErrorText as errorText,
+  isValidIrTarget as validIrTarget,
+  makeIrRequestId as makeRequestId,
+  type TuyaIrDeviceRef,
+} from './tuyaIrModalHelpers.ts';
 
-export interface TuyaIrDeviceRef {
-  id: string;
-  name: string;
-  coreId?: string;
-  tuyaMode?: 'local' | 'cloud';
-  irProfile?: string;
-  online?: boolean;
-}
+export type { TuyaIrDeviceRef };
 
 interface TuyaIrModalProps {
   token: string | null;
@@ -54,46 +55,15 @@ interface TuyaIrModalProps {
   onClose: () => void;
 }
 
-function errorText(err: unknown): string {
-  if (err instanceof ApiProblemError) {
-    const code = err.problem.errorCode ? ` [${err.problem.errorCode}${err.problem.stage ? `/${err.problem.stage}` : ''}]` : '';
-    return `${err.problem.title}: ${err.problem.detail}${code}${err.problem.traceId ? ` (trace ${err.problem.traceId})` : ''}`;
-  }
-  return err instanceof Error ? err.message : 'Tuya IR request failed';
-}
-
-function makeRequestId(prefix: string): string {
-  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID().replace(/-/g, '')
-    : `${Date.now()}${Math.floor(Math.random() * 1_000_000)}`;
-  return `${prefix}_${random}`.slice(0, 120);
-}
-
-function isCanonicalId(value: string | undefined): value is string {
-  return typeof value === 'string' && /^d_[A-Za-z0-9_-]+$/.test(value);
-}
-
-function validIrTarget(device: TuyaIrDeviceRef, coreId: string): boolean {
-  return (
-    isCanonicalId(device.id) &&
-    Boolean(coreId) &&
-    device.tuyaMode === 'local' &&
-    device.irProfile === TUYA_IR_PROFILE_WIFI_SYSTEM
-  );
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunk = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + chunk)));
-  }
-  return btoa(binary);
-}
+type ModalView = 'library' | 'wizard' | 'detail' | 'advanced';
 
 export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device, onClose }) => {
   const supported = validIrTarget(device, coreId) && Boolean(token);
+  const [view, setView] = useState<ModalView>('library');
+  const [wizardStep, setWizardStep] = useState<IrWizardStep>('type');
+  const [wizardType, setWizardType] = useState<TuyaIrRemoteType>('ac');
+  const [wizardName, setWizardName] = useState('');
+
   const [remotes, setRemotes] = useState<TuyaIrRemote[]>([]);
   const [selectedRemoteId, setSelectedRemoteId] = useState('');
   const [codes, setCodes] = useState<TuyaIrCode[]>([]);
@@ -116,18 +86,14 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [learnMode, setLearnMode] = useState<'generic' | 'ac'>('generic');
-  const [newRemoteType, setNewRemoteType] = useState<TuyaIrRemoteType>('generic');
-  const [newRemoteName, setNewRemoteName] = useState('');
+
   const [renameRemoteName, setRenameRemoteName] = useState('');
   const [newCodeName, setNewCodeName] = useState('');
   const [newRawCode, setNewRawCode] = useState('');
   const [overwrite, setOverwrite] = useState(false);
-  const [learnRemote, setLearnRemote] = useState('');
-  const [learnCommand, setLearnCommand] = useState('');
-  const [learnTimeout, setLearnTimeout] = useState(30);
   const [renameCodeId, setRenameCodeId] = useState('');
   const [renameCodeName, setRenameCodeName] = useState('');
+
   const codeReadSeq = useRef(0);
   const importReadSeq = useRef(0);
   const playbackSeq = useRef(0);
@@ -155,8 +121,6 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const activeOperation = Boolean(operation && !isTuyaIrTerminalState(operation.state));
   const cleanupPending = operation ? tuyaIrCleanupPending(operation) : false;
   const offline = device.online === false;
-  const inputClass =
-    'rounded-xl border border-border-strong bg-surface-subtle px-2 py-1 text-xs text-ink placeholder:text-ink-subtle focus:outline-none focus:ring-2 focus:ring-focus disabled:opacity-50';
   const writesBlocked =
     busy || activeOperation || cleanupPending || !supported || codesLoading ||
     playbackPending || importingLibrary || offline || loadError !== null;
@@ -187,13 +151,11 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
         setCodes(response.codes);
         setLoadError(null);
       }
-      return;
     } catch (err) {
       if (mounted.current && seq === codeReadSeq.current) {
         setCodes([]);
         setError(errorText(err));
       }
-      return;
     } finally {
       if (mounted.current && seq === codeReadSeq.current) {
         setCodesLoading(false);
@@ -217,6 +179,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     });
     return response.remotes;
   }, [coreId, device.id, supported, token]);
+
   const refreshAfterLearn = useCallback(async (remoteName: string) => {
     const refreshed = await loadRemotes(remoteName);
     const learned = refreshed.find((remote) => remote.name === remoteName);
@@ -230,8 +193,9 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     if (!supported || !token) return;
     let cancelled = false;
     void run(async () => {
+      let loadedRemotes: TuyaIrRemote[] = [];
       try {
-        await loadRemotes();
+        loadedRemotes = await loadRemotes();
       } catch (err) {
         setLoadError(errorText(err));
         throw err;
@@ -250,8 +214,14 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
       const restored = active ?? pendingCleanup;
       if (restored) {
         setOperation(restored);
-        setLearnRemote(restored.remoteName);
-        setLearnCommand(restored.commandName ?? '');
+        const match = loadedRemotes.find((r) => r.name === restored.remoteName);
+        if (match) {
+          setSelectedRemoteId(match.id);
+          setWizardType(match.remoteType === 'ac' ? 'ac' : 'generic');
+        }
+        setWizardName(restored.remoteName);
+        setWizardStep('learn');
+        setView('wizard');
       }
     });
     return () => { cancelled = true; };
@@ -298,20 +268,20 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
   const confirmDelete = (label: string): boolean =>
     window.confirm(`Delete ${label}? This removes the saved IR metadata.`);
 
-  const addRemote = () => run(async () => {
-    if (!token || writesBlocked || !newRemoteName.trim()) return;
+  const createRemoteAndContinue = () => run(async () => {
+    if (!token || writesBlocked || !wizardName.trim()) return;
     const created = await createTuyaIrRemoteRequest(
       token,
       coreId,
       device.id,
-      newRemoteName.trim(),
+      wizardName.trim(),
       undefined,
-      newRemoteType
+      wizardType
     );
-    setNewRemoteName('');
-    await loadRemotes();
+    await loadRemotes(created.name);
     setSelectedRemoteId(created.id);
-    if (created.remoteType === 'ac') setLearnMode('ac');
+    setOperation(null);
+    setWizardStep('learn');
   });
 
   const renameRemote = () => run(async () => {
@@ -325,9 +295,10 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     if (!token || writesBlocked || !confirmDelete(`remote ${name}`)) return;
     await deleteTuyaIrRemoteRequest(token, coreId, remoteId);
     await loadRemotes();
+    setView('library');
   });
 
-  const addCode = () => run(async () => {
+  const addManualCode = () => run(async () => {
     if (!token || writesBlocked || !selectedRemoteId || !newCodeName.trim() || !newRawCode.trim()) return;
     await createTuyaIrCodeRequest(token, coreId, selectedRemoteId, {
       commandName: newCodeName.trim(),
@@ -524,9 +495,10 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
       const encoded = arrayBufferToBase64(await file.arrayBuffer());
       if (!mounted.current || seq !== importReadSeq.current) return;
       const preview = await previewTuyaIrImportRequest(token, coreId, device.id, encoded, importMode);
-      if (!mounted.current || seq !== importReadSeq.current) return;
-      setImportBase64(encoded);
-      setImportPreview(preview);
+      if (!mounted.current || seq === importReadSeq.current) {
+        setImportBase64(encoded);
+        setImportPreview(preview);
+      }
     } catch (err) {
       if (mounted.current && seq === importReadSeq.current) {
         setImportFileError(errorText(err));
@@ -554,14 +526,15 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     }
   });
 
-  const startLearn = () => run(async () => {
-    if (!token || writesBlocked || !learnRemote.trim() || !learnCommand.trim()) return;
-    const started = await learnTuyaIrLearn(token, coreId, {
+  const startGenericLearn = (commandName: string, replaceExisting: boolean) => run(async () => {
+    const targetRemote = selectedRemote?.name || wizardName.trim();
+    if (!token || writesBlocked || !targetRemote || !commandName) return;
+    const started = await learnTuyaIrRequest(token, coreId, {
       deviceId: device.id,
-      remote: learnRemote.trim(),
-      command: learnCommand.trim(),
-      timeoutSeconds: learnTimeout,
-      overwrite,
+      remote: targetRemote,
+      command: commandName,
+      timeoutSeconds: 30,
+      overwrite: replaceExisting,
       requestId: makeRequestId('learn'),
     });
     setOperation(started);
@@ -570,20 +543,16 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     }
   });
 
-  const startAcLearn = (
-    remoteName: string,
-    commandName: string,
-    climateState: ClimateIrState,
-    replaceExisting: boolean
-  ) =>
+  const startAcLearn = (commandName: string, climateState: ClimateIrState, replaceExisting: boolean) =>
     run(async () => {
-      if (!token || writesBlocked || !remoteName || !commandName) return;
-      const started = await learnTuyaIrLearn(token, coreId, {
+      const targetRemote = selectedRemote?.name || wizardName.trim();
+      if (!token || writesBlocked || !targetRemote || !commandName) return;
+      const started = await learnTuyaIrRequest(token, coreId, {
         deviceId: device.id,
-        remote: remoteName,
+        remote: targetRemote,
         command: commandName,
         climateState,
-        timeoutSeconds: learnTimeout,
+        timeoutSeconds: 30,
         overwrite: replaceExisting,
         requestId: makeRequestId('learn'),
       });
@@ -607,7 +576,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
     return (
       <ModalDialog open onClose={onClose} ariaLabel="Tuya Local IR">
         <div className="w-full max-w-xl p-5 sm:p-6 space-y-3 rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal">
-          <h2 className="text-base font-semibold text-ink">Tuya Local IR — {device.name}</h2>
+          <h2 className="text-base font-semibold text-ink">IR Remotes — {device.name}</h2>
           <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">
             Local IR unavailable: this device needs a synchronized canonical Core device ID, the exact verified Local IR profile
             ({TUYA_IR_PROFILE_WIFI_SYSTEM}), an explicit Local adapter source and Core owner session. No IR request was sent.
@@ -620,180 +589,200 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
 
   return (
     <ModalDialog open onClose={onClose} ariaLabel="Tuya Local IR">
-      <div className="w-full max-w-2xl max-h-[90dvh] overflow-auto p-5 sm:p-6 space-y-4 rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-ink">Tuya Local IR — {device.name}</h2>
-              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${offline ? 'bg-warning-bg text-warning' : 'bg-success-bg text-success'}`}>
-                {offline ? 'Offline' : 'Ready'}
-              </span>
-            </div>
-            <p className="text-xs text-ink-muted">
-              Local IR library ({TUYA_IR_PROFILE_WIFI_SYSTEM}); independent from Tuya Cloud credentials, inventory and commands.
-              Closing this window does not cancel an active learn operation owned by Core.
-            </p>
-          </div>
-          <button type="button" onClick={onClose} className="text-xs font-semibold px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-ink shrink-0">Close</button>
-        </div>
-
-        {offline && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Device is offline; IR writes are disabled. Cleanup remediation remains available when the session recovers.</div>}
-        {loadError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">IR library refresh failed: {loadError}</div>}
-        {error && <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">{error}</div>}
-        {pollError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Operation status refresh failed: {pollError}. Retrying…</div>}
-
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
-        <div className="space-y-4 rounded-2xl border border-border bg-surface-subtle/50 p-3.5">
-        <TuyaIrRemotesSection
-          remotes={remotes}
-          selectedRemote={selectedRemote ?? undefined}
-          selectedRemoteId={selectedRemoteId}
-          setSelectedRemoteId={setSelectedRemoteId}
-          setLearnMode={setLearnMode}
-          newRemoteName={newRemoteName}
-          setNewRemoteName={setNewRemoteName}
-          newRemoteType={newRemoteType}
-          setNewRemoteType={setNewRemoteType}
-          renameRemoteName={renameRemoteName}
-          setRenameRemoteName={setRenameRemoteName}
-          writesBlocked={writesBlocked}
-          inputClass={inputClass}
-          onAddRemote={() => void addRemote()}
-          onRenameRemote={() => void renameRemote()}
-          onRemoveRemote={(id, name) => void removeRemote(id, name)}
-        />
-
-        <section aria-label="IR codes" className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-              Saved codes {selectedRemote ? `— ${selectedRemote.name}` : ''}
-            </h3>
-            {selectedRemote && codes.length > 0 && (
-              <input
-                type="search"
-                aria-label="Search saved IR codes"
-                value={codeQuery}
-                onChange={(e) => setCodeQuery(e.target.value)}
-                placeholder="Filter codes…"
-                className={inputClass}
-              />
+      <div className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-border shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {view !== 'library' && (
+              <button
+                type="button"
+                aria-label="Back to Remote Library"
+                onClick={() => setView('library')}
+                className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
             )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm sm:text-base font-semibold text-ink truncate">
+                  IR Remotes — {device.name}
+                </h2>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${offline ? 'bg-warning-bg text-warning' : 'bg-success-bg text-success'}`}>
+                  {offline ? 'Offline' : 'Ready'}
+                </span>
+              </div>
+              <p className="text-[11px] text-ink-muted truncate">
+                {view === 'library'
+                  ? 'Manage and teach local infrared remotes'
+                  : view === 'wizard'
+                    ? 'Guided remote setup & learning'
+                    : view === 'detail'
+                      ? 'Learned controls & playback'
+                      : 'Backup, raw codes & diagnostics'}
+              </p>
+            </div>
           </div>
-          {codesLoading && (
-            <div role="status" aria-busy="true" aria-label="Loading saved IR codes" className="space-y-2">
-              <span className="sr-only">Loading codes…</span>
-              {Array.from({ length: 3 }, (_, index) => (
-                <div key={index} className="flex items-center gap-2 rounded-xl border border-border p-2">
-                  <Skeleton className="h-3 w-24 rounded-full" />
-                  <Skeleton className="h-2.5 w-16 rounded-full" />
-                  <Skeleton className="ml-auto h-6 w-20 rounded-full" />
-                </div>
-              ))}
-            </div>
-          )}
-          <TuyaIrCodeList
-            selectedRemote={Boolean(selectedRemote)}
-            codesLoading={codesLoading}
-            codes={codes}
-            codeQuery={codeQuery}
-            writesBlocked={writesBlocked}
-            playbackPending={playbackPending}
-            renameCodeId={renameCodeId}
-            renameCodeName={renameCodeName}
-            inputClass={inputClass}
-            setRenameCodeId={setRenameCodeId}
-            setRenameCodeName={setRenameCodeName}
-            playCode={playCode}
-            renameCode={renameCode}
-            removeCode={removeCode}
-          />
-          {selectedRemote && (
-            <div className="flex flex-wrap gap-2">
-              <input aria-label="Command name" value={newCodeName} maxLength={64} onChange={(e) => setNewCodeName(e.target.value)} placeholder="Command name" className={inputClass} />
-              <input aria-label="Raw learned code" value={newRawCode} onChange={(e) => setNewRawCode(e.target.value)} placeholder="Learned report/base64" className={inputClass} />
-              <label className="text-xs flex items-center gap-1 text-ink"><input type="checkbox" className="accent-accent" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />Overwrite</label>
-              <button type="button" disabled={writesBlocked || !newCodeName.trim() || !newRawCode.trim()} onClick={() => void addCode()} className="px-3 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">Add code</button>
-            </div>
-          )}
-          {(lastCommand || unresolvedPlayback) && (
-            <div role="status" className="text-xs rounded-xl bg-surface-subtle p-2 flex flex-wrap items-center gap-2">
-              <span>
-                {lastCommand ? `Command ${lastCommand.id}: ${lastCommand.status}` : 'Playback outcome unknown'}
-                {lastCommand?.errorCode ? ` · ${lastCommand.errorCode} (${lastCommand.errorKind ?? 'error'})` : ''}
-                {lastCommand?.idempotentReplay ? ' · replay' : ''}
-                {playbackPending ? ' · awaiting protocol result (no automatic resend)' : ''}
-                {unresolvedPlayback ? ' · outcome unknown; Refresh status to reconcile (no automatic resend)' : ''}
-              </span>
-              {lastCommand && (
-                <button type="button" disabled={busy || refreshingStatus} onClick={() => void refreshPlaybackStatus()} className="px-2 py-1 rounded-full bg-secondary text-ink hover:bg-secondary-hover text-xs">
-                  {refreshingStatus ? 'Refreshing status…' : 'Refresh status'}
-                </button>
-              )}
-              {unresolvedPlayback && (
-                <button type="button" disabled={busy} onClick={acknowledgeUnknownPlayback} className="px-2 py-1 rounded-full bg-warning-bg text-warning text-xs">
-                  Acknowledge unknown outcome
-                </button>
-              )}
-            </div>
-          )}
-        </section>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="Advanced IR settings"
+              onClick={() => setView((v) => (v === 'advanced' ? 'library' : 'advanced'))}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                view === 'advanced'
+                  ? 'bg-selected border border-selected-border text-ink'
+                  : 'bg-secondary hover:bg-secondary-hover text-ink'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Advanced</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={onClose}
+              className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        <div className="space-y-4 rounded-2xl border border-border bg-surface-subtle/50 p-3.5">
-        <TuyaIrLibraryBackupSection
-          busy={busy}
-          exportingLibrary={exportingLibrary}
-          importingLibrary={importingLibrary}
-          selectedRemote={selectedRemote}
-          importMode={importMode}
-          setImportMode={setImportMode}
-          importBase64={importBase64}
-          importFileName={importFileName}
-          importPreview={importPreview}
-          importFileError={importFileError}
-          importNotice={importNotice}
-          inputClass={inputClass}
-          exportLibrary={exportLibrary}
-          selectImportFile={selectImportFile}
-          confirmImport={confirmImport}
-        />
+        <div className="flex-auto min-h-0 overflow-y-auto px-5 sm:px-6 py-4 space-y-3">
+          {offline && (
+            <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">
+              Device is offline; learning and playback are disabled. Cleanup remediation remains available in Advanced.
+            </div>
+          )}
+          {loadError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">IR library refresh failed: {loadError}</div>}
+          {error && <div role="alert" className="text-xs rounded-xl border border-error-border bg-error-bg text-error p-3">{error}</div>}
+          {pollError && <div role="alert" className="text-xs rounded-xl border border-warning-border bg-warning-bg p-3 text-warning">Operation status refresh failed: {pollError}. Retrying…</div>}
 
-        <TuyaIrLearnSection
-          learnMode={learnMode}
-          setLearnMode={setLearnMode}
-          learnRemote={learnRemote}
-          setLearnRemote={setLearnRemote}
-          learnCommand={learnCommand}
-          setLearnCommand={setLearnCommand}
-          learnTimeout={learnTimeout}
-          setLearnTimeout={setLearnTimeout}
-          selectedRemoteName={selectedRemote?.name}
-          codes={codes}
-          writesBlocked={writesBlocked}
-          busy={busy}
-          overwrite={overwrite}
-          operation={operation}
-          activeOperation={activeOperation}
-          cleanupPending={cleanupPending}
-          inputClass={inputClass}
-          onStartLearn={() => void startLearn()}
-          onStartAcLearn={(remoteName, commandName, climateState, replaceExisting) =>
-            void startAcLearn(remoteName, commandName, climateState, replaceExisting)
-          }
-          onCancelLearn={() => void cancelLearn()}
-          onRemediate={() => void remediate()}
-        />
-        </div>
+          {view === 'library' && (
+            <TuyaIrLibraryView
+              deviceName={device.name}
+              remotes={remotes}
+              writesBlocked={writesBlocked}
+              onSelectRemote={(remote) => {
+                setSelectedRemoteId(remote.id);
+                setView('detail');
+              }}
+              onStartAddRemote={() => {
+                setWizardType('ac');
+                setWizardName('');
+                setOperation(null);
+                setWizardStep('type');
+                setView('wizard');
+              }}
+              onLearnMoreForRemote={(remote) => {
+                setSelectedRemoteId(remote.id);
+                setWizardType(remote.remoteType === 'ac' ? 'ac' : 'generic');
+                setWizardName(remote.name);
+                setOperation(null);
+                setWizardStep('learn');
+                setView('wizard');
+              }}
+            />
+          )}
+
+          {view === 'wizard' && (
+            <TuyaIrSetupWizard
+              deviceName={device.name}
+              step={wizardStep}
+              setStep={setWizardStep}
+              remoteType={wizardType}
+              setRemoteType={setWizardType}
+              remoteName={wizardName}
+              setRemoteName={setWizardName}
+              activeRemote={selectedRemote}
+              codes={codes}
+              writesBlocked={writesBlocked}
+              busy={busy}
+              operation={operation}
+              activeOperation={activeOperation}
+              cleanupPending={cleanupPending}
+              onCreateRemoteAndContinue={createRemoteAndContinue}
+              onStartGenericLearn={startGenericLearn}
+              onStartAcLearn={startAcLearn}
+              onCancelLearn={cancelLearn}
+              onRemediate={remediate}
+              onOpenRemote={(remote) => {
+                setSelectedRemoteId(remote.id);
+                setView('detail');
+              }}
+              onBackToLibrary={() => setView('library')}
+            />
+          )}
+
+          {view === 'detail' && selectedRemote && (
+            <TuyaIrRemoteDetailView
+              remote={selectedRemote}
+              codes={codes}
+              codesLoading={codesLoading}
+              codeQuery={codeQuery}
+              setCodeQuery={setCodeQuery}
+              writesBlocked={writesBlocked}
+              playbackPending={playbackPending}
+              busy={busy}
+              refreshingStatus={refreshingStatus}
+              lastCommand={lastCommand}
+              unresolvedPlayback={unresolvedPlayback}
+              renameRemoteName={renameRemoteName}
+              setRenameRemoteName={setRenameRemoteName}
+              renameCodeId={renameCodeId}
+              renameCodeName={renameCodeName}
+              setRenameCodeId={setRenameCodeId}
+              setRenameCodeName={setRenameCodeName}
+              onRenameRemote={renameRemote}
+              onDeleteRemote={() => removeRemote(selectedRemote.id, selectedRemote.name)}
+              onPlayCode={playCode}
+              onRenameCode={renameCode}
+              onRemoveCode={removeCode}
+              onRefreshPlaybackStatus={refreshPlaybackStatus}
+              onAcknowledgeUnknownPlayback={acknowledgeUnknownPlayback}
+              onLearnMore={() => {
+                setWizardType(selectedRemote.remoteType === 'ac' ? 'ac' : 'generic');
+                setWizardName(selectedRemote.name);
+                setOperation(null);
+                setWizardStep('learn');
+                setView('wizard');
+              }}
+            />
+          )}
+
+          {view === 'advanced' && (
+            <TuyaIrAdvancedView
+              deviceId={device.id}
+              coreId={coreId}
+              busy={busy}
+              writesBlocked={writesBlocked}
+              exportingLibrary={exportingLibrary}
+              importingLibrary={importingLibrary}
+              selectedRemote={selectedRemote}
+              importMode={importMode}
+              setImportMode={setImportMode}
+              importBase64={importBase64}
+              importFileName={importFileName}
+              importPreview={importPreview}
+              importFileError={importFileError}
+              importNotice={importNotice}
+              newCodeName={newCodeName}
+              setNewCodeName={setNewCodeName}
+              newRawCode={newRawCode}
+              setNewRawCode={setNewRawCode}
+              overwrite={overwrite}
+              setOverwrite={setOverwrite}
+              operation={operation}
+              cleanupPending={cleanupPending}
+              lastCommand={lastCommand}
+              exportLibrary={exportLibrary}
+              selectImportFile={selectImportFile}
+              confirmImport={confirmImport}
+              addManualCode={addManualCode}
+              onRemediate={remediate}
+            />
+          )}
         </div>
       </div>
     </ModalDialog>
   );
 };
-
-async function learnTuyaIrLearn(
-  token: string,
-  coreId: string,
-  payload: Parameters<typeof learnTuyaIrRequest>[2]
-) {
-  return learnTuyaIrRequest(token, coreId, payload);
-}
