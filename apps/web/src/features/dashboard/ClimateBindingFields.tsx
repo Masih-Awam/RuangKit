@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import type { AppState, TuyaIrRemote } from '@ruangkit/contracts';
 import { listTuyaIrRemotesRequest } from '../../shared/infrastructure/authClient.ts';
+import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { Select } from '../../shared/ui/Select.tsx';
 import {
   buildClimateControlCandidates,
@@ -11,7 +12,7 @@ import {
 } from './climateBindingHelpers.ts';
 import type { ClimateCardConfig } from './dashboardLayoutModel.ts';
 
-const MAX_VISIBLE_CANDIDATES = 120;
+const CANDIDATE_PAGE_SIZES = [12, 24, 50] as const;
 
 interface ClimateBindingFieldsProps {
   state: AppState;
@@ -56,9 +57,15 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
     );
   }, [candidates, normalizedQuery]);
 
-  const visibleCandidates = useMemo(
-    () => filteredCandidates.slice(0, MAX_VISIBLE_CANDIDATES),
-    [filteredCandidates]
+  const pagination = usePagination({
+    totalItems: filteredCandidates.length,
+    initialPageSize: 12,
+    pageSizeOptions: CANDIDATE_PAGE_SIZES,
+  });
+
+  const pagedCandidates = useMemo(
+    () => pagination.slicePage(filteredCandidates),
+    [filteredCandidates, pagination]
   );
 
   const selectedCandidate = useMemo(() => {
@@ -194,7 +201,10 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
               type="text"
               aria-label="Search control devices"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                pagination.resetPage();
+              }}
               placeholder="Search devices by name, Core, or integration…"
               className="w-full rounded-2xl bg-surface pl-8 pr-8 py-2 text-xs text-ink border border-border-strong focus:outline-none focus:ring-2 focus:ring-focus"
             />
@@ -202,7 +212,10 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
               <button
                 type="button"
                 aria-label="Clear control device search"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  pagination.resetPage();
+                }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
               >
                 <X className="w-3.5 h-3.5" />
@@ -241,14 +254,14 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
               </div>
             </button>
 
-            {visibleCandidates.length === 0 ? (
+            {pagedCandidates.length === 0 ? (
               <p className="px-3 py-3 text-[11px] text-ink-muted">
                 {normalizedQuery
                   ? `No matching devices for "${searchQuery.trim()}".`
                   : 'No climate or IR devices found across your Cores.'}
               </p>
             ) : (
-              visibleCandidates.map((c) => {
+              pagedCandidates.map((c) => {
                 const isSelected =
                   draft.sourceKind !== 'none' &&
                   draft.deviceId === c.device.id &&
@@ -311,12 +324,17 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
             )}
           </div>
 
-          {filteredCandidates.length > MAX_VISIBLE_CANDIDATES && (
-            <p className="text-[10px] text-ink-muted">
-              Showing first {MAX_VISIBLE_CANDIDATES} of {filteredCandidates.length} matching devices.
-              Refine search to narrow.
-            </p>
-          )}
+          <Pagination
+            page={pagination.page}
+            pageCount={pagination.pageCount}
+            pageSize={pagination.pageSize}
+            totalItems={filteredCandidates.length}
+            pageSizeOptions={CANDIDATE_PAGE_SIZES}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+            hideWhenSinglePage
+            ariaLabel="Control device candidates pagination"
+          />
         </div>
 
         {selectedBlaster && (

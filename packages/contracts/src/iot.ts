@@ -145,6 +145,7 @@ export interface Device {
   commandMapping?: DeviceCommandMapping;
   tuyaDeviceId?: string;
   tuyaMode?: TuyaMode;
+  tuyaCategory?: string;
   tuyaLocalIp?: string;
   tuyaLocalVersion?: TuyaLocalVersion;
   tuyaDpCode?: string;

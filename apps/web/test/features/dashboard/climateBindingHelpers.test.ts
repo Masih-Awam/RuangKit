@@ -27,8 +27,8 @@ function dev(overrides: Partial<Device>): Device {
   };
 }
 
-describe('climateBindingHelpers - device-first classification', () => {
-  it('derives Local IR vs Native Climate automatically across all Cores', () => {
+describe('climateBindingHelpers - device-first classification (CP01-CP03)', () => {
+  it('derives Local IR vs authoritative Native Climate automatically across all Cores', () => {
     const irBlaster = dev({
       id: 'd-ir',
       name: 'Tuya bgnl',
@@ -44,56 +44,92 @@ describe('climateBindingHelpers - device-first classification', () => {
       coreId: 'core-2',
       category: 'climate',
       protocol: 'zigbee2mqtt',
+      capabilities: [
+        { id: 'target_temperature', kind: 'property', access: 'read_write', valueType: 'number', deviceClass: 'thermostat' },
+      ],
     });
 
-    const irRes = classifyClimateControlDevice(irBlaster, CORES)!;
+    const irRes = classifyClimateControlDevice(irBlaster, CORES, [irBlaster, nativeAc])!;
     expect(irRes.supported).toBe(true);
     expect(irRes.sourceKind).toBe('ir');
     expect(irRes.coreName).toBe('WSL2 Core');
     expect(irRes.integrationLabel).toBe('Local');
 
-    const nativeRes = classifyClimateControlDevice(nativeAc, CORES)!;
+    const nativeRes = classifyClimateControlDevice(nativeAc, CORES, [irBlaster, nativeAc])!;
     expect(nativeRes.supported).toBe(true);
     expect(nativeRes.sourceKind).toBe('native');
     expect(nativeRes.coreName).toBe('Windows Core');
     expect(nativeRes.integrationLabel).toBe('Zigbee');
   });
 
-  it('surfaces relevant unsupported devices with explicit reasons instead of hiding them', () => {
-    const cloudIr = dev({
-      id: 'd-cloud-ir',
+  it('CP01-CP03: keeps #62 Cloud IR AC Rumah unsupported, rejects category-only climate, and ignores standard Tuya Local switches', () => {
+    // Actual #62 runtime IR AC Rumah: category 'switches' (wnykq fallback), empty capabilities, missing irProfile
+    const cloudIrByCategory = dev({
+      id: 'd-cloud-ir-meta',
       name: 'IR AC Rumah',
       coreId: 'core-1',
-      category: 'climate',
+      category: 'switches',
       protocol: 'tuya_cloud',
       tuyaMode: 'cloud',
+      tuyaCategory: 'wnykq',
+      tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
       capabilities: [],
     });
-    const unconfiguredLocal = dev({
-      id: 'd-local-no-ir',
+    // Also works via exact native ID correlation even without tuyaCategory
+    const cloudIrLegacy = dev({
+      id: 'd-cloud-ir-corr',
+      name: 'Device 1',
+      coreId: 'core-1',
+      category: 'switches',
+      protocol: 'tuya_cloud',
+      tuyaMode: 'cloud',
+      tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+      capabilities: [],
+    });
+    const localBgnlConfigured = dev({
+      id: 'd-local-bgnl',
       name: 'Tuya bgnl',
       coreId: 'core-1',
       category: 'switches',
       protocol: 'tuya_local',
       tuyaMode: 'local',
+      tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
+      tuyaIrProfile: TUYA_IR_PROFILE_WIFI_SYSTEM,
+      tuyaCanonicalDeviceId: 'd_ef0e0ddcf58e96ef21785fd0',
     });
-    const plainPlug = dev({
-      id: 'd-plug',
-      name: 'Hall Plug',
+    // CP02: category 'climate' without writable climate capabilities is unsupported
+    const categoryOnlyClimate = dev({
+      id: 'd-cat-only',
+      name: 'Read-only Climate',
+      coreId: 'core-1',
+      category: 'climate',
+      protocol: 'zigbee2mqtt',
+      capabilities: [{ id: 'temperature', kind: 'property', access: 'read_only', valueType: 'number' }],
+    });
+    // CP03: standard Tuya Local switch must NOT appear as an IR candidate
+    const standardLocalSwitch = dev({
+      id: 'd-local-switch',
+      name: 'Kitchen Switch',
       coreId: 'core-1',
       category: 'switches',
-      protocol: 'zigbee2mqtt',
+      protocol: 'tuya_local',
+      tuyaMode: 'local',
+      tuyaDeviceId: 'a3standardlocal000001',
     });
 
-    const list = buildClimateControlCandidates([cloudIr, unconfiguredLocal, plainPlug], CORES);
-    expect(list).toHaveLength(2);
-    expect(list[0]).toMatchObject({
-      supported: false,
-      reason: expect.stringContaining('Cloud IR is unsupported'),
-    });
-    expect(list[1]).toMatchObject({
-      supported: false,
-      reason: expect.stringContaining('No verified Local IR profile assigned'),
-    });
+    const list = buildClimateControlCandidates(
+      [cloudIrByCategory, cloudIrLegacy, localBgnlConfigured, categoryOnlyClimate, standardLocalSwitch],
+      CORES
+    );
+    expect(list.map((c) => c.device.id)).toEqual([
+      'd-local-bgnl',
+      'd-cloud-ir-meta',
+      'd-cloud-ir-corr',
+      'd-cat-only',
+    ]);
+    expect(list[0].supported).toBe(true);
+    expect(list[1]).toMatchObject({ supported: false, reason: expect.stringContaining('Cloud IR is unsupported') });
+    expect(list[2]).toMatchObject({ supported: false, reason: expect.stringContaining('Cloud IR is unsupported') });
+    expect(list[3]).toMatchObject({ supported: false, reason: expect.stringContaining('no authoritative native climate control capabilities') });
   });
 });

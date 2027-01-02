@@ -136,13 +136,16 @@ describe('DashboardCardSettingsModal', () => {
     } as unknown as Awaited<ReturnType<typeof authClient.listTuyaIrRemotesRequest>>);
     const onSetClimateConfig = vi.fn();
     const onOpenDevices = vi.fn();
-    const manyExtras = Array.from({ length: 180 }, (_, idx) => ({
+    const manyExtras = Array.from({ length: 200 }, (_, idx) => ({
       id: `dev-extra-${idx}`,
       coreId: 'core-2',
       roomId: 'room-1',
       name: `Extra Climate ${idx}`,
       category: 'climate' as const,
       protocol: 'zigbee2mqtt' as const,
+      capabilities: [
+        { id: 'target_temperature', kind: 'property', access: 'read_write', valueType: 'number', deviceClass: 'thermostat' },
+      ],
       isOn: false,
       isFavorite: false,
       online: true,
@@ -159,9 +162,11 @@ describe('DashboardCardSettingsModal', () => {
           coreId: 'core-1',
           roomId: 'room-1',
           name: 'IR AC Rumah',
-          category: 'climate',
+          category: 'switches',
           protocol: 'tuya_cloud',
           tuyaMode: 'cloud',
+          tuyaCategory: 'wnykq',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
           capabilities: [],
           isOn: false,
           isFavorite: false,
@@ -176,6 +181,7 @@ describe('DashboardCardSettingsModal', () => {
           category: 'switches',
           protocol: 'tuya_local',
           tuyaMode: 'local',
+          tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
           isOn: false,
@@ -193,8 +199,12 @@ describe('DashboardCardSettingsModal', () => {
       onOpenDevices,
     });
 
-    // Hundreds of candidates supported with cap message.
-    expect(screen.getByText(/Showing first 120 of 182 matching devices/)).toBeInTheDocument();
+    // CP04: 200+ candidates use shared Pagination (12 per page by default) instead of a hard cap.
+    expect(screen.getByRole('navigation', { name: 'Control device candidates pagination' })).toBeInTheDocument();
+    expect(screen.getByText('202 total')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Showing 13–24')).toBeInTheDocument();
 
     // Unsupported Cloud Smart IR is shown disabled with explicit reason.
     fireEvent.change(screen.getByLabelText('Search control devices'), {

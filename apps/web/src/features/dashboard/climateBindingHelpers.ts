@@ -1,8 +1,10 @@
 import {
+  authoritativeCapabilities,
   TUYA_IR_PROFILE_WIFI_SYSTEM,
   type AppState,
   type CoreNode,
   type Device,
+  type TuyaMappedCapability,
 } from '@ruangkit/contracts';
 import {
   formatAdapterBadge,
@@ -44,16 +46,56 @@ export function isIrBlaster(device: Device): boolean {
   );
 }
 
+const CLIMATE_CONTROL_CAP_IDS = new Set([
+  'target_temperature',
+  'temperature_set',
+  'temp_set',
+  'hvac_mode',
+  'climate_mode',
+  'thermostat_mode',
+  'mode',
+  'fan_speed',
+]);
+
+function hasNativeClimateCapability(caps: readonly TuyaMappedCapability[]): boolean {
+  return caps.some(
+    (cap) =>
+      (cap.kind === undefined || cap.kind === 'property') &&
+      (cap.access === 'read_write' || cap.access === 'write_only') &&
+      (cap.deviceClass === 'climate' ||
+        cap.deviceClass === 'thermostat' ||
+        cap.deviceClass === 'hvac' ||
+        CLIMATE_CONTROL_CAP_IDS.has(cap.id))
+  );
+}
+
 export function isNativeClimateDevice(device: Device): boolean {
   if (device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM) return false;
-  if (
-    device.tuyaMode === 'cloud' &&
-    Array.isArray(device.capabilities) &&
-    device.capabilities.length === 0
-  ) {
-    return false;
-  }
-  return device.category === 'climate';
+  const caps = authoritativeCapabilities(device);
+  if (!caps) return false;
+  return hasNativeClimateCapability(caps);
+}
+
+function hasIrCapability(device: Device): boolean {
+  return Boolean(
+    device.capabilities?.some((cap) => cap.id.startsWith('ir_') || cap.deviceClass === 'ir_remote') ||
+      device.tuyaCapabilities?.some(
+        (cap) => cap.id.startsWith('ir_') || cap.deviceClass === 'ir_remote'
+      )
+  );
+}
+
+function hasCorrelatedIrPeer(device: Device, allDevices: readonly Device[]): boolean {
+  if (!device.tuyaDeviceId) return false;
+  return allDevices.some(
+    (other) =>
+      other.id !== device.id &&
+      other.tuyaDeviceId === device.tuyaDeviceId &&
+      (!device.coreId || !other.coreId || other.coreId === device.coreId) &&
+      (other.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM ||
+        other.tuyaCategory === 'wnykq' ||
+        hasIrCapability(other))
+  );
 }
 
 export interface ClimateControlCandidate {
@@ -69,7 +111,8 @@ export interface ClimateControlCandidate {
 
 export function classifyClimateControlDevice(
   device: Device,
-  cores: readonly CoreNode[]
+  cores: readonly CoreNode[],
+  allDevices: readonly Device[] = []
 ): ClimateControlCandidate | null {
   const core = device.coreId ? cores.find((c) => c.id === device.coreId) : undefined;
   const coreName = core?.name ?? (device.coreId ? device.coreId : 'Unassigned Core');
@@ -125,20 +168,25 @@ export function classifyClimateControlDevice(
     };
   }
 
+  const isKnownSmartIr =
+    device.tuyaCategory === 'wnykq' ||
+    hasIrCapability(device) ||
+    hasCorrelatedIrPeer(device, allDevices);
+
   let reason: string | undefined;
   if (device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM) {
     reason =
       device.tuyaMode !== 'local'
         ? 'IR control requires an independent Tuya Local integration (Cloud IR is unsupported).'
         : 'Waiting for Core canonical device ID synchronization.';
-  } else if (device.category === 'climate') {
-    reason = 'Cloud device has no native climate control capabilities (Cloud IR is unsupported).';
-  } else if (device.tuyaMode === 'local') {
-    reason = 'No verified Local IR profile assigned. Set Wi-Fi Smart IR in Devices → Edit.';
-  } else if (
-    device.capabilities?.some((cap) => cap.id.startsWith('ir_') || cap.deviceClass === 'ir_remote')
-  ) {
-    reason = 'Device reports IR capabilities without a verified Local IR profile.';
+  } else if (device.tuyaMode === 'cloud' && (isKnownSmartIr || device.category === 'climate')) {
+    reason =
+      'Cloud device has no authoritative native climate control capabilities (Cloud IR is unsupported).';
+  } else if (device.tuyaMode === 'local' && (isKnownSmartIr || device.category === 'climate')) {
+    reason =
+      'Smart IR / climate device has no verified Local IR profile assigned. Set Wi-Fi Smart IR in Devices → Edit.';
+  } else if (device.category === 'climate' || isKnownSmartIr) {
+    reason = 'Device has no authoritative native climate control capabilities.';
   }
 
   if (!reason) return null;
@@ -161,7 +209,7 @@ export function buildClimateControlCandidates(
   const supported: ClimateControlCandidate[] = [];
   const unsupported: ClimateControlCandidate[] = [];
   for (const device of devices) {
-    const candidate = classifyClimateControlDevice(device, cores);
+    const candidate = classifyClimateControlDevice(device, cores, devices);
     if (!candidate) continue;
     if (candidate.supported) supported.push(candidate);
     else unsupported.push(candidate);

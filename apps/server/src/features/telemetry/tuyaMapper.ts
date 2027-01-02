@@ -247,6 +247,7 @@ export function upsertTuyaCloudDevices(
       tuyaDeviceId: snap.id,
       tuyaMode: 'cloud',
       tuyaSource: 'cloud',
+      ...(safeCategory ? { tuyaCategory: safeCategory } : {}),
       tuyaIrCapable: false,
       tuyaLocalIp: (typeof snap.ip === 'string' && snap.ip) || prev?.tuyaLocalIp,
       tuyaLocalVersion: prev?.tuyaLocalVersion ?? '3.3',

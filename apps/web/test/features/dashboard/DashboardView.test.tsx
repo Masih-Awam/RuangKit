@@ -150,6 +150,9 @@ function richState() {
         roomId: 'room-2',
         category: 'climate',
         protocol: 'tuya_cloud',
+        capabilities: [
+          { id: 'target_temperature', kind: 'property', access: 'read_write', valueType: 'number', deviceClass: 'thermostat' },
+        ],
         isOn: false,
         isFavorite: false,
         online: true,

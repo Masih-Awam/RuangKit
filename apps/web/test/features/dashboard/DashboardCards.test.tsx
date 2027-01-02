@@ -162,6 +162,9 @@ describe('DashboardCards', () => {
           roomId: 'room-1',
           category: 'climate',
           protocol: 'zigbee2mqtt',
+          capabilities: [
+            { id: 'target_temperature', kind: 'property', access: 'read_write', valueType: 'number', deviceClass: 'thermostat' },
+          ],
           isOn: false,
           isFavorite: false,
           online: true,
