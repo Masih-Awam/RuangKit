@@ -4,6 +4,7 @@ import { deviceSupportsPower, type Device } from '@ruangkit/contracts';
 import { ToggleSwitch } from '../../shared/ui/Primitives.tsx';
 import {
   formatAdapterBadge,
+  getCloudIrAvailability,
   getDeviceConnectivity,
   getLocalIrAvailability,
   isIrRemoteDevice,
@@ -47,6 +48,7 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
       const connectivity = getDeviceConnectivity(device);
       const isIr = isIrRemoteDevice(device);
       const irInfo = getLocalIrAvailability(device, activeCoreId);
+      const cloudIrInfo = getCloudIrAvailability(device, activeCoreId);
       const isTuyaCloud = Boolean(device.tuyaDeviceId && device.tuyaMode === 'cloud');
       const cloudCanRefresh = Boolean(
         isTuyaCloud &&
@@ -112,6 +114,23 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
                 }`}
               >
                 {irInfo.supported ? 'Open IR Remote' : 'Local IR'}
+              </button>
+            )}
+            {cloudIrInfo.isTuyaCloudIr && (
+              <button
+                type="button"
+                disabled={!cloudIrInfo.supported}
+                onClick={() => {
+                  if (cloudIrInfo.supported) onOpenIr?.(device.id);
+                }}
+                aria-label={cloudIrInfo.supported ? `Manage Cloud IR for ${device.name}` : `Cloud IR unavailable for ${device.name}`}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                  cloudIrInfo.supported
+                    ? 'bg-primary hover:bg-primary-hover text-on-primary'
+                    : 'bg-disabled text-disabled-ink cursor-not-allowed'
+                }`}
+              >
+                {cloudIrInfo.supported ? 'Open Cloud IR' : 'Cloud IR'}
               </button>
             )}
             {cloudCanRefresh && onRefreshCloudDevice && (

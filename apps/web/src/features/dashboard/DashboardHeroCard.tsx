@@ -16,8 +16,10 @@ import type { AppState, ClimateIrState, TuyaIrCode } from '@ruangkit/contracts';
 import {
   ApiProblemError,
   getTuyaIrCommandRequest,
+  listTuyaCloudIrRemotesRequest,
   listTuyaIrCodesRequest,
   listTuyaIrRemotesRequest,
+  sendTuyaCloudIrCommandRequest,
   sendTuyaIrCodeRequest,
 } from '../../shared/infrastructure/authClient.ts';
 import type { NavTab } from '../../shared/navigation.ts';
@@ -230,38 +232,40 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
     setRemoteStatus('loading');
     setCodesStatus('idle');
     setIrCodes([]);
-    listTuyaIrRemotesRequest(token, targetCoreId, canonicalId, controller.signal)
-      .then(async (res) => {
-        if (controller.signal.aborted) return;
-        const match = res.remotes.some(
-          (r) => r.id === climateConfig.remoteId && r.deviceId === canonicalId
-        );
-        if (!match) {
-          setRemoteStatus('deleted');
-          setCodesStatus('idle');
+    const isCloudIr = boundDevice?.protocol === 'tuya_cloud' || climateConfig.remoteSource === 'cloud';
+    const verifyPromise = isCloudIr
+      ? listTuyaCloudIrRemotesRequest(token, targetCoreId, canonicalId, controller.signal).then((res) => {
+          if (controller.signal.aborted) return;
+          const match = (res.remotes ?? []).find((r) => r.remoteId === climateConfig.remoteId && !r.isDiy && r.categoryId === 5);
+          setRemoteStatus(match ? 'verified' : 'deleted');
+          setCodesStatus(match ? 'loaded' : 'idle');
           setIrCodes([]);
-          return;
-        }
-        setRemoteStatus('verified');
-        setCodesStatus('loading');
-        try {
-          const codesRes = await listTuyaIrCodesRequest(
-            token,
-            targetCoreId,
-            climateConfig.remoteId!,
-            controller.signal
-          );
-          if (!controller.signal.aborted) {
-            setIrCodes(codesRes.codes);
-            setCodesStatus('loaded');
-          }
-        } catch {
-          if (!controller.signal.aborted) {
+        })
+      : listTuyaIrRemotesRequest(token, targetCoreId, canonicalId, controller.signal).then(async (res) => {
+          if (controller.signal.aborted) return;
+          const match = res.remotes.some((r) => r.id === climateConfig.remoteId && r.deviceId === canonicalId);
+          if (!match) {
+            setRemoteStatus('deleted');
+            setCodesStatus('idle');
             setIrCodes([]);
-            setCodesStatus('error');
+            return;
           }
-        }
-      })
+          setRemoteStatus('verified');
+          setCodesStatus('loading');
+          try {
+            const codesRes = await listTuyaIrCodesRequest(token, targetCoreId, climateConfig.remoteId!, controller.signal);
+            if (!controller.signal.aborted) {
+              setIrCodes(codesRes.codes);
+              setCodesStatus('loaded');
+            }
+          } catch {
+            if (!controller.signal.aborted) {
+              setIrCodes([]);
+              setCodesStatus('error');
+            }
+          }
+        });
+    verifyPromise
       .catch(() => {
         if (controller.signal.aborted) return;
         setRemoteStatus('core_unavailable');
@@ -327,6 +331,19 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
           : 'Command still pending — use Refresh status before another command.'
       );
     }
+  };
+
+  const handleSendCloudAc = async (acCommand: Record<string, number>, label: string) => {
+    const targetCoreId = boundCanonicalCoreId || climateConfig.coreId || boundDeviceCoreId || '';
+    if (!token || !targetCoreId || !boundCanonicalDeviceId || !climateConfig.remoteId || remoteStatus !== 'verified') return;
+    setSendingIr(true);
+    setDispatchMessage('Sending Cloud AC command…');
+    try {
+      await sendTuyaCloudIrCommandRequest(token, targetCoreId, climateConfig.remoteId, { deviceId: boundCanonicalDeviceId, acCommand });
+      setLastSentLabel(label);
+      setDispatchMessage('Accepted by Tuya Cloud (virtual status only).');
+    } catch (err) { setDispatchMessage(err instanceof Error ? err.message : 'Cloud IR command failed.'); }
+    finally { setSendingIr(false); }
   };
 
   const handleDispatchIrCode = async (targetState: ClimateIrState, code: TuyaIrCode) => {
@@ -759,6 +776,12 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
                 >
                   Retry
                 </button>
+              </div>
+            ) : climateConfig.sourceKind === 'ir' && (boundDevice?.protocol === 'tuya_cloud' || climateConfig.remoteSource === 'cloud') && remoteStatus === 'verified' ? (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <button type="button" disabled={sendingIr || !boundDevice?.online} onClick={() => void handleSendCloudAc({ power: 1, mode: 1, temp: 24, wind: 0 }, 'Cool · 24°C')} className="px-2.5 py-1 rounded-full bg-surface-overlay border border-border text-ink text-[10px] font-semibold disabled:opacity-50">Cool 24°C</button>
+                <button type="button" disabled={sendingIr || !boundDevice?.online} onClick={() => void handleSendCloudAc({ power: 0 }, 'Off')} className="px-2.5 py-1 rounded-full bg-surface-overlay border border-border text-ink text-[10px] font-semibold disabled:opacity-50">Power Off</button>
+                {dispatchMessage && <span className="text-[10px] text-ink-muted">{dispatchMessage}</span>}
               </div>
             ) : (
               <div>

@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import type { AppState, TuyaIrRemote } from '@ruangkit/contracts';
-import { listTuyaIrRemotesRequest } from '../../shared/infrastructure/authClient.ts';
+import type { AppState, TuyaCloudIrRemote, TuyaIrRemote } from '@ruangkit/contracts';
+import {
+  listTuyaCloudIrRemotesRequest,
+  listTuyaIrRemotesRequest,
+  refreshTuyaCloudIrRemotesRequest,
+} from '../../shared/infrastructure/authClient.ts';
 import { Pagination, usePagination } from '../../shared/ui/Pagination.tsx';
 import { Select } from '../../shared/ui/Select.tsx';
 import {
   buildClimateControlCandidates,
   hasTemperatureSensor,
+  isCloudIrBlaster,
   isIrBlaster,
   type IrRemoteValidationState,
 } from './climateBindingHelpers.ts';
@@ -32,8 +37,20 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
   onOpenDevices,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [remotes, setRemotes] = useState<TuyaIrRemote[]>([]);
+  const [remoteSearch, setRemoteSearch] = useState('');
+  const [remotes, setRemotes] = useState<
+    Array<{
+      id: string;
+      name: string;
+      eligible: boolean;
+      reason?: string;
+      source: 'local' | 'cloud';
+      categoryId?: number;
+      subtitle: string;
+    }>
+  >([]);
   const [remotesLoading, setRemotesLoading] = useState(false);
+  const [remotesRefreshing, setRemotesRefreshing] = useState(false);
   const [remotesError, setRemotesError] = useState<string | null>(null);
 
   const candidates = useMemo(
@@ -96,6 +113,40 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
     [state.devices]
   );
 
+  const isCloudBlaster = Boolean(selectedBlaster && isCloudIrBlaster(selectedBlaster));
+
+  const mapLocalRemotes = (rows: TuyaIrRemote[]) =>
+    rows.map((r) => {
+      const eligible = r.remoteType !== 'generic';
+      return {
+        id: r.id,
+        name: r.name,
+        eligible,
+        reason: eligible ? undefined : 'Not an AC remote (generic buttons only).',
+        source: 'local' as const,
+        subtitle: r.remoteType === 'generic' ? 'Local Generic' : 'Local AC',
+      };
+    });
+
+  const mapCloudRemotes = (rows: TuyaCloudIrRemote[]) =>
+    rows.map((r) => {
+      const eligible = !r.isDiy && r.categoryId === 5;
+      const reason = r.isDiy
+        ? 'DIY Cloud remote lacks verified AC controls.'
+        : r.categoryId !== 5
+          ? 'Not an AC remote.'
+          : undefined;
+      return {
+        id: r.remoteId,
+        name: r.remoteName,
+        eligible,
+        reason,
+        source: 'cloud' as const,
+        categoryId: r.categoryId,
+        subtitle: `${r.brandName ? `${r.brandName} · ` : ''}${r.isDiy ? 'Cloud DIY' : 'Cloud Preset'}`,
+      };
+    });
+
   useEffect(() => {
     if (draft.sourceKind !== 'ir' || !selectedBlaster?.tuyaCanonicalDeviceId || !effectiveCoreId) {
       setRemotes([]);
@@ -106,11 +157,11 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
     }
     if (!token) {
       setRemotes([]);
-      setRemotesError('Sign in required to verify learned IR remotes.');
+      setRemotesError('Sign in required to verify IR remotes.');
       setRemotesLoading(false);
       onRemoteValidationChange?.({
         loading: false,
-        error: 'Sign in required to verify learned IR remotes.',
+        error: 'Sign in required to verify IR remotes.',
         validRemoteIds: [],
       });
       return;
@@ -120,15 +171,21 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
     setRemotesLoading(true);
     setRemotesError(null);
     onRemoteValidationChange?.({ loading: true, error: null, validRemoteIds: [] });
-    listTuyaIrRemotesRequest(token, effectiveCoreId, canonicalId, controller.signal)
-      .then((res) => {
+    const req = isCloudBlaster
+      ? listTuyaCloudIrRemotesRequest(token, effectiveCoreId, canonicalId, controller.signal).then((res) =>
+          mapCloudRemotes(res.remotes ?? [])
+        )
+      : listTuyaIrRemotesRequest(token, effectiveCoreId, canonicalId, controller.signal).then((res) =>
+          mapLocalRemotes((res.remotes ?? []).filter((r) => r.deviceId === canonicalId))
+        );
+    req
+      .then((mapped) => {
         if (controller.signal.aborted) return;
-        const owned = res.remotes.filter((r) => r.deviceId === canonicalId);
-        setRemotes(owned);
+        setRemotes(mapped);
         onRemoteValidationChange?.({
           loading: false,
           error: null,
-          validRemoteIds: owned.map((r) => r.id),
+          validRemoteIds: mapped.filter((r) => r.eligible).map((r) => r.id),
         });
       })
       .catch((err) => {
@@ -151,10 +208,31 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
   }, [
     draft.sourceKind,
     effectiveCoreId,
+    isCloudBlaster,
     onRemoteValidationChange,
     selectedBlaster?.tuyaCanonicalDeviceId,
     token,
   ]);
+
+  const handleRefreshCloudRemotes = async () => {
+    if (!token || !selectedBlaster?.tuyaCanonicalDeviceId || !effectiveCoreId || !isCloudBlaster) return;
+    setRemotesRefreshing(true);
+    setRemotesError(null);
+    try {
+      const res = await refreshTuyaCloudIrRemotesRequest(token, effectiveCoreId, selectedBlaster.tuyaCanonicalDeviceId);
+      const mapped = mapCloudRemotes(res.remotes ?? []);
+      setRemotes(mapped);
+      onRemoteValidationChange?.({
+        loading: false,
+        error: null,
+        validRemoteIds: mapped.filter((r) => r.eligible).map((r) => r.id),
+      });
+    } catch (err) {
+      setRemotesError(err instanceof Error ? err.message : 'Failed to refresh Cloud IR remotes.');
+    } finally {
+      setRemotesRefreshing(false);
+    }
+  };
 
   const coreNameById = useMemo(
     () => new Map(state.cores.map((c) => [c.id, c.name])),
@@ -339,9 +417,21 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
 
         {selectedBlaster && (
           <div className="space-y-1.5 pt-1">
-            <span className="block text-[11px] font-medium text-ink-muted">
-              Learned IR Remote
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-[11px] font-medium text-ink-muted">
+                {isCloudBlaster ? 'Cloud AC Remote' : 'Learned IR Remote'}
+              </span>
+              {isCloudBlaster && (
+                <button
+                  type="button"
+                  disabled={remotesRefreshing || !token}
+                  onClick={() => void handleRefreshCloudRemotes()}
+                  className="text-[11px] font-semibold text-primary hover:underline disabled:opacity-50"
+                >
+                  {remotesRefreshing ? 'Refreshing…' : 'Refresh from Tuya'}
+                </button>
+              )}
+            </div>
             {remotesLoading ? (
               <p className="text-[11px] text-ink-muted">Loading IR remotes…</p>
             ) : remotesError ? (
@@ -351,8 +441,9 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
             ) : remotes.length === 0 ? (
               <div className="rounded-xl bg-surface px-3 py-2.5 border border-border space-y-2">
                 <p className="text-[11px] text-ink-muted">
-                  No learned IR remotes on {selectedBlaster.name} yet. Create one in Devices → Open
-                  IR Remote.
+                  {isCloudBlaster
+                    ? `No cached Cloud remotes on ${selectedBlaster.name} yet. Click Refresh from Tuya or open Cloud IR in Devices.`
+                    : `No learned IR remotes on ${selectedBlaster.name} yet. Create one in Devices → Open IR Remote.`}
                 </p>
                 {onOpenDevices && (
                   <button
@@ -360,34 +451,66 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
                     onClick={onOpenDevices}
                     className="px-3 py-1.5 rounded-full bg-secondary hover:bg-secondary-hover text-[11px] font-semibold text-ink transition-colors"
                   >
-                    Open Devices to Learn IR
+                    Open Devices to Setup IR
                   </button>
                 )}
               </div>
             ) : (
               <>
-                {draft.remoteId && !remotes.some((r) => r.id === draft.remoteId) && (
+                {draft.remoteId && !remotes.some((r) => r.id === draft.remoteId && r.eligible) && (
                   <p role="alert" className="text-[11px] text-warning">
-                    Previously bound IR remote is missing on {selectedBlaster.name}. Select an
-                    existing remote or choose Unbound.
+                    Previously bound remote &ldquo;{draft.remoteName || draft.remoteId}&rdquo; is unavailable or not an AC remote.
                   </p>
                 )}
-                <Select
-                  ariaLabel="IR remote"
-                  value={draft.remoteId ?? ''}
-                  onChange={(nextRemoteId) => {
-                    const found = remotes.find((r) => r.id === nextRemoteId);
-                    setDraft((prev) => ({
-                      ...prev,
-                      remoteId: nextRemoteId || undefined,
-                      remoteName: found?.name,
-                    }));
-                  }}
-                  options={[
-                    { value: '', label: 'Select IR remote…' },
-                    ...remotes.map((r) => ({ value: r.id, label: r.name })),
-                  ]}
-                />
+                {remotes.length > 4 && (
+                  <input
+                    type="text"
+                    value={remoteSearch}
+                    onChange={(e) => setRemoteSearch(e.target.value)}
+                    placeholder="Filter remotes by name…"
+                    aria-label="Filter IR remotes"
+                    className="w-full rounded-xl bg-surface px-3 py-1.5 text-xs text-ink border border-border"
+                  />
+                )}
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-border bg-surface divide-y divide-border">
+                  {remotes
+                    .filter((r) => !remoteSearch.trim() || r.name.toLowerCase().includes(remoteSearch.trim().toLowerCase()))
+                    .map((r) => {
+                      const isSel = draft.remoteId === r.id;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          disabled={!r.eligible}
+                          onClick={() => {
+                            if (!r.eligible) return;
+                            setDraft((prev) => ({
+                              ...prev,
+                              remoteId: r.id,
+                              remoteName: r.name,
+                              remoteSource: r.source,
+                              remoteCategoryId: r.categoryId,
+                            }));
+                          }}
+                          className={`w-full text-left px-3 py-2 text-xs transition-colors ${
+                            !r.eligible
+                              ? 'opacity-60 cursor-not-allowed'
+                              : isSel
+                                ? 'bg-selected font-semibold'
+                                : 'hover:bg-surface-subtle'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-ink truncate">{r.name}</span>
+                            <span className="text-[10px] text-ink-muted shrink-0">{r.subtitle}</span>
+                          </div>
+                          {!r.eligible && r.reason && (
+                            <div className="text-[10px] text-warning mt-0.5">{r.reason}</div>
+                          )}
+                        </button>
+                      );
+                    })}
+                </div>
               </>
             )}
           </div>

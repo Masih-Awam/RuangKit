@@ -11,12 +11,8 @@ import {
   makeSceneCardId,
   makeWidgetCardId,
   parseDynamicCardId,
-  type BuiltinDashboardCardId,
-  type DashboardCardLabels,
-  type DashboardCardId,
-  type DashboardEntities,
-  type DynamicCardKind,
-  type DynamicDashboardCardId,
+  type BuiltinDashboardCardId, type DashboardCardLabels, type DashboardCardId,
+  type DashboardEntities, type DynamicCardKind, type DynamicDashboardCardId,
 } from './dashboardDynamicIds.ts';
 
 export {
@@ -29,12 +25,8 @@ export {
   makeSceneCardId,
   makeWidgetCardId,
   parseDynamicCardId,
-  type BuiltinDashboardCardId,
-  type DashboardCardLabels,
-  type DashboardCardId,
-  type DashboardEntities,
-  type DynamicCardKind,
-  type DynamicDashboardCardId,
+  type BuiltinDashboardCardId, type DashboardCardLabels, type DashboardCardId,
+  type DashboardEntities, type DynamicCardKind, type DynamicDashboardCardId,
 };
 
 export type DashboardBreakpoint = 'lg' | 'md' | 'sm';
@@ -59,6 +51,8 @@ export interface ClimateCardConfig {
   deviceId?: string;
   remoteId?: string;
   remoteName?: string;
+  remoteSource?: 'local' | 'cloud';
+  remoteCategoryId?: number;
   sensorCoreId?: string;
   sensorDeviceId?: string;
 }
@@ -518,17 +512,16 @@ function cleanOptionalString(raw: unknown): string | undefined {
 export function normalizeClimateConfig(raw: unknown): ClimateCardConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_CLIMATE_CONFIG };
   const c = raw as Partial<ClimateCardConfig>;
-  const name =
-    typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 64) : 'Home Climate';
-  const sourceKind: ClimateSourceKind =
-    c.sourceKind === 'native' || c.sourceKind === 'ir' ? c.sourceKind : 'none';
+  const name = typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 64) : 'Home Climate';
+  const sourceKind: ClimateSourceKind = c.sourceKind === 'native' || c.sourceKind === 'ir' ? c.sourceKind : 'none';
   const coreId = cleanOptionalString(c.coreId);
   const deviceId = cleanOptionalString(c.deviceId);
   const remoteId = sourceKind === 'ir' ? cleanOptionalString(c.remoteId) : undefined;
   const remoteName = sourceKind === 'ir' ? cleanOptionalString(c.remoteName) : undefined;
+  const remoteSource = sourceKind === 'ir' && (c.remoteSource === 'cloud' || c.remoteSource === 'local') ? c.remoteSource : undefined;
+  const remoteCategoryId = sourceKind === 'ir' && typeof c.remoteCategoryId === 'number' && Number.isFinite(c.remoteCategoryId) ? c.remoteCategoryId : undefined;
   const sensorCoreId = cleanOptionalString(c.sensorCoreId);
   const sensorDeviceId = cleanOptionalString(c.sensorDeviceId);
-
   return {
     name,
     sourceKind,
@@ -536,6 +529,8 @@ export function normalizeClimateConfig(raw: unknown): ClimateCardConfig {
     ...(sourceKind !== 'none' && deviceId ? { deviceId } : {}),
     ...(remoteId ? { remoteId } : {}),
     ...(remoteName ? { remoteName } : {}),
+    ...(remoteSource ? { remoteSource } : {}),
+    ...(remoteCategoryId !== undefined ? { remoteCategoryId } : {}),
     ...(sensorDeviceId && sensorCoreId ? { sensorCoreId } : {}),
     ...(sensorDeviceId ? { sensorDeviceId } : {}),
   };

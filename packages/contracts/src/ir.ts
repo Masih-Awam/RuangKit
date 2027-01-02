@@ -220,3 +220,82 @@ export interface CoreCommandSubmission {
   updatedAt?: string;
 }
 
+export interface TuyaCloudIrRemote {
+  deviceId: string;
+  remoteId: string;
+  remoteName: string;
+  categoryId: number;
+  brandId: number;
+  brandName: string;
+  remoteIndex: number;
+  isDiy: boolean;
+  singleAir?: boolean | null;
+  duplicatePower?: boolean | null;
+  keysFetchedAt?: string | null;
+  stale: boolean;
+  fetchedAt: string;
+  updatedAt: string;
+}
+
+export interface TuyaCloudIrRemoteListResponse {
+  remotes: TuyaCloudIrRemote[];
+  remoteCount: number;
+  cached?: boolean;
+  refreshedAt?: string;
+}
+
+export interface TuyaCloudIrKey {
+  deviceId: string;
+  remoteId: string;
+  keyId: string;
+  key: string;
+  keyName: string;
+  standardKey: boolean;
+  climateState?: ClimateIrState;
+  updatedAt: string;
+}
+
+export interface TuyaCloudIrKeyListResponse {
+  remote: TuyaCloudIrRemote;
+  keys: TuyaCloudIrKey[];
+  cached?: boolean;
+  refreshedAt?: string;
+}
+
+export interface TuyaCloudIrOperation {
+  id: string;
+  deviceId: string;
+  remoteId?: string | null;
+  remoteName: string;
+  categoryId: number;
+  keyName: string;
+  climateState?: ClimateIrState;
+  learningTime?: number | null;
+  hasCapturedSignal: boolean;
+  state: 'waiting' | 'captured' | 'saved' | 'cancelled' | string;
+  errorCode?: string | null;
+  cleanupRequired: boolean;
+  requestId: string;
+  createdAt: string;
+  updatedAt: string;
+  deadlineAt: string;
+}
+
+export interface TuyaCloudIrOperationListResponse {
+  operations: TuyaCloudIrOperation[];
+}
+
+export interface TuyaLocalIrCopySummary {
+  ok: boolean;
+  preview: boolean;
+  sourceDeviceId: string;
+  targetDeviceId: string;
+  mode: TuyaIrImportMode;
+  createdRemotes: number;
+  reusedRemotes: number;
+  createdCommands: number;
+  updatedCommands: number;
+  skippedCommands: number;
+  conflicts: TuyaIrImportConflict[];
+}
+

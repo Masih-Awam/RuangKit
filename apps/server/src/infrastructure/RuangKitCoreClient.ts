@@ -735,7 +735,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     return tuyaIrHttpRequest<T>((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), method, path, body, traceparent);
   }
 
-  async tuyaCloudRequest<T>(method: 'GET' | 'POST', path: string, body: unknown, traceparent = createTraceparent()): Promise<{ status: number; data: T }> {
+  async tuyaCloudRequest<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body: unknown, traceparent = createTraceparent()): Promise<{ status: number; data: T }> {
     return tuyaCloudHttpRequest<T>((m, p, t, b, ms) => this.request(m, p, t, b, ms), Boolean(this.httpBaseUrl), method, path, body, traceparent);
   }
 

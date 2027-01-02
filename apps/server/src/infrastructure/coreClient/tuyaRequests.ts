@@ -64,7 +64,7 @@ export async function tuyaIrHttpRequest<T>(
 export async function tuyaCloudHttpRequest<T>(
   request: CoreRequestFn,
   httpAvailable: boolean,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   body: unknown,
   traceparent: string
@@ -74,7 +74,7 @@ export async function tuyaCloudHttpRequest<T>(
     method,
     path,
     traceparent,
-    method === 'GET' ? undefined : body,
+    method === 'GET' || method === 'DELETE' ? undefined : body,
     30_000
   );
   return { status: result.status, data: result.data as T };

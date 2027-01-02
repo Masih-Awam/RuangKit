@@ -8,6 +8,7 @@ interface TuyaIrLibraryViewProps {
   writesBlocked: boolean;
   onSelectRemote: (remote: TuyaIrRemote) => void;
   onStartAddRemote: () => void;
+  onStartCopyRemote?: () => void;
   onLearnMoreForRemote: (remote: TuyaIrRemote) => void;
 }
 
@@ -17,6 +18,7 @@ export const TuyaIrLibraryView: React.FC<TuyaIrLibraryViewProps> = ({
   writesBlocked,
   onSelectRemote,
   onStartAddRemote,
+  onStartCopyRemote,
   onLearnMoreForRemote,
 }) => {
   if (remotes.length === 0) {
@@ -32,15 +34,27 @@ export const TuyaIrLibraryView: React.FC<TuyaIrLibraryViewProps> = ({
             Learned remotes are stored locally on your Core.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={writesBlocked}
-          onClick={onStartAddRemote}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold shadow-primary disabled:opacity-50 transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Add Remote
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            disabled={writesBlocked}
+            onClick={onStartAddRemote}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold shadow-primary disabled:opacity-50 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Remote
+          </button>
+          {onStartCopyRemote && (
+            <button
+              type="button"
+              disabled={writesBlocked}
+              onClick={onStartCopyRemote}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-border-subtle bg-surface hover:bg-surface-muted text-xs font-semibold text-ink disabled:opacity-50 transition-colors"
+            >
+              Copy Saved Remote
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -54,15 +68,27 @@ export const TuyaIrLibraryView: React.FC<TuyaIrLibraryViewProps> = ({
             Choose a remote to send commands or teach new buttons.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={writesBlocked}
-          onClick={onStartAddRemote}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50 shrink-0 transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Add Remote
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onStartCopyRemote && (
+            <button
+              type="button"
+              disabled={writesBlocked}
+              onClick={onStartCopyRemote}
+              className="px-3 py-1.5 rounded-full border border-border-subtle bg-surface hover:bg-surface-muted text-xs font-semibold text-ink disabled:opacity-50"
+            >
+              Copy Saved Remote
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={writesBlocked}
+            onClick={onStartAddRemote}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold disabled:opacity-50 shrink-0 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Remote
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

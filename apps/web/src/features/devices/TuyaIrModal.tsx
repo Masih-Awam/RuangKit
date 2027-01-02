@@ -35,16 +35,11 @@ import {
 } from '../../shared/infrastructure/authClient.ts';
 import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import { TuyaIrAdvancedView } from './TuyaIrAdvancedView.tsx';
+import { TuyaIrCopyView } from './TuyaIrCopyView.tsx';
 import { TuyaIrLibraryView } from './TuyaIrLibraryView.tsx';
 import { TuyaIrRemoteDetailView } from './TuyaIrRemoteDetailView.tsx';
 import { TuyaIrSetupWizard, type IrWizardStep } from './TuyaIrSetupWizard.tsx';
-import {
-  arrayBufferToBase64,
-  formatIrErrorText as errorText,
-  isValidIrTarget as validIrTarget,
-  makeIrRequestId as makeRequestId,
-  type TuyaIrDeviceRef,
-} from './tuyaIrModalHelpers.ts';
+import { arrayBufferToBase64, formatIrErrorText as errorText, isValidIrTarget as validIrTarget, makeIrRequestId as makeRequestId, type TuyaIrDeviceRef } from './tuyaIrModalHelpers.ts';
 
 export type { TuyaIrDeviceRef };
 
@@ -52,12 +47,14 @@ interface TuyaIrModalProps {
   token: string | null;
   coreId: string;
   device: TuyaIrDeviceRef;
+  allDevices?: readonly import('@ruangkit/contracts').Device[];
+  cores?: readonly import('@ruangkit/contracts').CoreNode[];
   onClose: () => void;
 }
 
-type ModalView = 'library' | 'wizard' | 'detail' | 'advanced';
+type ModalView = 'library' | 'wizard' | 'detail' | 'advanced' | 'copy';
 
-export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device, onClose }) => {
+export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device, allDevices = [], cores = [], onClose }) => {
   const supported = validIrTarget(device, coreId) && Boolean(token);
   const [view, setView] = useState<ModalView>('library');
   const [wizardStep, setWizardStep] = useState<IrWizardStep>('type');
@@ -590,30 +587,20 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
       </ModalDialog>
     );
   }
-
   return (
     <ModalDialog open onClose={onClose} ariaLabel="Tuya Local IR">
       <div className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal overflow-hidden">
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-border shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             {view !== 'library' && (
-              <button
-                type="button"
-                aria-label="Back to Remote Library"
-                onClick={() => setView('library')}
-                className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shrink-0"
-              >
+              <button type="button" aria-label="Back to Remote Library" onClick={() => setView('library')} className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shrink-0">
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="text-sm sm:text-base font-semibold text-ink truncate">
-                  IR Remotes — {device.name}
-                </h2>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${offline ? 'bg-warning-bg text-warning' : 'bg-success-bg text-success'}`}>
-                  {offline ? 'Offline' : 'Ready'}
-                </span>
+                <h2 className="text-sm sm:text-base font-semibold text-ink truncate">IR Remotes — {device.name}</h2>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${offline ? 'bg-warning-bg text-warning' : 'bg-success-bg text-success'}`}>{offline ? 'Offline' : 'Ready'}</span>
               </div>
               <p className="text-[11px] text-ink-muted truncate">
                 {view === 'library'
@@ -678,6 +665,7 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
                 setWizardStep('type');
                 setView('wizard');
               }}
+              onStartCopyRemote={allDevices.length > 1 ? () => setView('copy') : undefined}
               onLearnMoreForRemote={(remote) => {
                 setSelectedRemoteId(remote.id);
                 setWizardType(remote.remoteType === 'ac' ? 'ac' : 'generic');
@@ -685,6 +673,21 @@ export const TuyaIrModal: React.FC<TuyaIrModalProps> = ({ token, coreId, device,
                 setOperation(null);
                 setWizardStep('learn');
                 setView('wizard');
+              }}
+            />
+          )}
+
+          {view === 'copy' && token && (
+            <TuyaIrCopyView
+              token={token}
+              targetDevice={device as import('@ruangkit/contracts').Device}
+              targetCoreId={coreId}
+              allDevices={allDevices}
+              cores={cores}
+              onBack={() => setView('library')}
+              onCopied={() => {
+                setView('library');
+                void loadRemotes();
               }}
             />
           )}

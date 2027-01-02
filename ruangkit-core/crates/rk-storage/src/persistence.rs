@@ -491,6 +491,58 @@ CREATE TABLE IF NOT EXISTS tuya_ir_operations(
   deadline_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tuya_ir_operations_device ON tuya_ir_operations(device_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS tuya_cloud_ir_remotes(
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  remote_id TEXT NOT NULL,
+  config_identity TEXT NOT NULL,
+  remote_name TEXT NOT NULL,
+  category_id INTEGER NOT NULL DEFAULT 0,
+  brand_id INTEGER NOT NULL DEFAULT 0,
+  brand_name TEXT NOT NULL DEFAULT '',
+  remote_index INTEGER NOT NULL DEFAULT 0,
+  is_diy INTEGER NOT NULL DEFAULT 0,
+  single_air INTEGER,
+  duplicate_power INTEGER,
+  keys_fetched_at TEXT,
+  stale INTEGER NOT NULL DEFAULT 0,
+  fetched_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(device_id, remote_id)
+);
+CREATE INDEX IF NOT EXISTS idx_tuya_cloud_ir_remotes_device ON tuya_cloud_ir_remotes(device_id, config_identity);
+CREATE TABLE IF NOT EXISTS tuya_cloud_ir_keys(
+  device_id TEXT NOT NULL,
+  remote_id TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  key_code TEXT NOT NULL,
+  key_name TEXT NOT NULL,
+  standard_key INTEGER NOT NULL DEFAULT 1,
+  opaque_code TEXT NOT NULL DEFAULT '',
+  climate_state_json TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(device_id, remote_id, key_id),
+  FOREIGN KEY(device_id, remote_id) REFERENCES tuya_cloud_ir_remotes(device_id, remote_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS tuya_cloud_ir_operations(
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  config_identity TEXT NOT NULL,
+  remote_id TEXT,
+  remote_name TEXT NOT NULL,
+  category_id INTEGER NOT NULL DEFAULT 0,
+  key_name TEXT NOT NULL,
+  climate_state_json TEXT,
+  learning_time INTEGER,
+  captured_code TEXT,
+  state TEXT NOT NULL,
+  error_code TEXT,
+  cleanup_required INTEGER NOT NULL DEFAULT 0,
+  request_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deadline_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tuya_cloud_ir_ops_device ON tuya_cloud_ir_operations(device_id, updated_at DESC);
 "#;
 
 #[cfg(test)]

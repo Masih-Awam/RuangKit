@@ -234,4 +234,51 @@ describe('TuyaIrModal guided setup wizard', () => {
     expect(screen.getByText(/Cool · 22°C · High/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
   });
+
+  it('UX02: blocks Done even with nonempty learned codes when cleanupRequired is still pending', async () => {
+    const acRemote = {
+      id: 'rem-ac',
+      deviceId: canonical,
+      name: 'Living Room AC',
+      remoteType: 'ac' as const,
+      createdAt: '2027-01-02T00:00:00Z',
+      updatedAt: '2027-01-02T00:00:00Z',
+    };
+    const acCode = {
+      id: 'code-1',
+      remoteId: 'rem-ac',
+      commandName: 'ac_cool_24c_auto',
+      encodingFormat: 'wifi_system_dp_base64_v1',
+      profile: 'wifi_system_dp201_202_v1',
+      climateState: { power: 'on' as const, mode: 'cool' as const, tempC: 24, fan: 'auto' as const },
+      createdAt: '2027-01-02T00:00:00Z',
+      updatedAt: '2027-01-02T00:00:00Z',
+    };
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/remotes?')) return jsonResponse({ remoteCount: 1, remotes: [acRemote] });
+      if (url.includes('/operations?')) {
+        return jsonResponse({
+          operations: [{
+            id: 'op-cleanup',
+            deviceId: canonical,
+            remoteName: 'Living Room AC',
+            commandName: 'ac_cool_24c_auto',
+            climateState: { power: 'on', mode: 'cool', tempC: 24, fan: 'auto' },
+            state: 'failed',
+            cleanupRequired: true,
+            createdAt: '2027-01-02T00:00:00Z',
+            updatedAt: '2027-01-02T00:00:01Z',
+            deadlineAt: '2027-01-02T00:00:30Z',
+          }],
+        });
+      }
+      if (url.endsWith('/remotes/rem-ac/codes')) return jsonResponse({ codes: [acCode] });
+      return jsonResponse({}, 404);
+    });
+
+    render(<TuyaIrModal token="tok" coreId="core-1" device={device} onClose={() => {}} />);
+    expect(await screen.findByText(/1 learned/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+  });
 });

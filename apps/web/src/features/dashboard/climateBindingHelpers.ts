@@ -38,13 +38,26 @@ export interface SensorFreshness {
   isCurrent: boolean;
 }
 
-export function isIrBlaster(device: Device): boolean {
+export function isLocalIrBlaster(device: Device): boolean {
   return (
     device.tuyaMode === 'local' &&
     device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM &&
     Boolean(device.tuyaCanonicalDeviceId && /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId)) &&
     Boolean(device.tuyaCanonicalCoreId && (!device.coreId || device.tuyaCanonicalCoreId === device.coreId))
   );
+}
+
+export function isCloudIrBlaster(device: Device): boolean {
+  return (
+    device.protocol === 'tuya_cloud' &&
+    (device.tuyaCategory === 'wnykq' || device.tuyaCategory === 'hw' || hasIrCapability(device)) &&
+    Boolean(device.tuyaCanonicalDeviceId && /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId)) &&
+    Boolean(device.tuyaCanonicalCoreId && (!device.coreId || device.tuyaCanonicalCoreId === device.coreId))
+  );
+}
+
+export function isIrBlaster(device: Device): boolean {
+  return isLocalIrBlaster(device) || isCloudIrBlaster(device);
 }
 
 const CLIMATE_CONTROL_CAP_IDS = new Set([
@@ -120,12 +133,13 @@ export function classifyClimateControlDevice(
   const missingCore = cores.length > 0 && (!device.coreId || !core);
 
   if (isIrBlaster(device)) {
+    const routeLabel = isCloudIrBlaster(device) ? 'Cloud IR' : 'Local IR';
     if (missingCore) {
       return {
         device,
         supported: false,
         sourceKind: 'unsupported',
-        routeLabel: 'Local IR',
+        routeLabel,
         integrationLabel,
         coreName,
         connectivityLabel,
@@ -136,7 +150,7 @@ export function classifyClimateControlDevice(
       device,
       supported: true,
       sourceKind: 'ir',
-      routeLabel: 'Local IR',
+      routeLabel,
       integrationLabel,
       coreName,
       connectivityLabel,
