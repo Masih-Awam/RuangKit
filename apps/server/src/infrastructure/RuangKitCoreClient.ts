@@ -46,16 +46,22 @@ import {
 export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreClient {
   private applySnapshotMetadata(data: CoreStateSnapshot, latencyMs?: number, heartbeatIso?: string): void {
     const incomingKey = data.coreKey?.trim();
-    if (incomingKey && isValidCoreKey(incomingKey)) {
+    const validIncoming = incomingKey && isValidCoreKey(incomingKey) ? incomingKey : undefined;
+    if (this.coreKey || validIncoming) {
       try {
-        const adopted = validateIncomingCoreIdentity(this.coreKey, incomingKey);
+        const adopted = validateIncomingCoreIdentity(this.coreKey, validIncoming, Boolean(this.coreKey));
         if (adopted) this.coreKey = adopted;
       } catch (err) {
+        this.identityMismatch = true;
         this.probeGen += 1;
-        this.emitStatus({ status: 'error', error: 'Core identity mismatch: responding Core does not match registered Core Key.' });
+        this.emitStatus({
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Core identity mismatch.',
+        });
         throw err;
       }
     }
+    this.identityMismatch = false;
     if (data.cloudMqttStatus) {
       this.cloudMqttStatus = data.cloudMqttStatus;
     }
@@ -108,6 +114,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       return undefined;
     }
     if (!envelope.online) {
+      this.probeGen += 1;
       this.emitStatus({
         status: 'disconnected',
         lastHeartbeatIso: envelope.timestamp || nowIso(),
@@ -116,9 +123,11 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       return undefined;
     }
     if (envelope.snapshot) {
+      this.probeGen += 1;
       this.applySnapshotMetadata(envelope.snapshot, undefined, envelope.timestamp || nowIso());
       return envelope.snapshot;
     }
+    this.probeGen += 1;
     this.emitStatus({
       status: 'connected',
       lastHeartbeatIso: envelope.timestamp || nowIso(),
@@ -138,6 +147,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       };
       return;
     }
+    this.probeGen += 1;
     this.emitStatus({
       status: nextStatus,
       lastHeartbeatIso: now,
@@ -155,6 +165,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       httpBaseUrl: this.httpBaseUrl,
       token: this.token,
       status: this.status,
+      identityMismatch: this.identityMismatch,
       mqttStatus: this.mqttStatus,
       cloudMqttStatus: this.cloudMqttStatus,
       tuyaStatus: this.tuyaStatus,
@@ -164,9 +175,11 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     try {
       return await this.configureCandidate(config, traceparent);
     } catch (error) {
+      this.probeGen += 1;
       this.name = previous.name;
       this.coreKey = previous.coreKey;
       this.transportMode = previous.transportMode;
+      this.identityMismatch = previous.identityMismatch;
       const startupRecovery = previous.status.status === 'unconfigured';
       if (startupRecovery) {
         this.httpBaseUrl = this.httpBaseUrl ?? previous.httpBaseUrl;
@@ -276,6 +289,7 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
     this.token = token;
     this.probeGen += 1;
     this.lastVerifiedAtMs = 0;
+    this.identityMismatch = false;
     this.emitStatus({
       status: 'connecting',
       urlSet: true,
@@ -345,12 +359,20 @@ export class RuangKitCoreClient extends CoreClientBase implements IRuangKitCoreC
       };
     }
 
-    const { data, latencyMs } = await this.request<CoreStateSnapshot>(
-      'GET',
-      '/api/v1/state',
-      traceparent
-    );
-    this.applySnapshotMetadata(data, latencyMs);
+    const gen = this.probeGen;
+    const { data, latencyMs } = await performCoreHttpRequest<CoreStateSnapshot>({
+      baseUrl: this.httpBaseUrl!,
+      token: this.token!,
+      name: this.name,
+      allowLoopbackForTest: this.allowLoopbackForTest,
+      method: 'GET',
+      path: '/api/v1/state',
+      traceparent,
+      timeoutMs: 10_000,
+    });
+    if (this.probeGen === gen) {
+      this.applySnapshotMetadata(data, latencyMs);
+    }
     return {
       ...data,
       logs: this.cachedLogs,

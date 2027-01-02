@@ -266,12 +266,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                       }}
                       className={`w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 ${
                         core.id === activeCoreId
-                          ? 'bg-selected text-ink font-semibold ring-1 ring-inset ring-selected-border'
+                          ? 'bg-surface-subtle text-ink font-semibold ring-1 ring-inset ring-border-strong'
                           : 'text-ink-muted hover:bg-surface-subtle'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">{core.name}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                          <span className="truncate">{core.name}</span>
+                          {core.id === activeCoreId && (
+                            <Check className="w-3.5 h-3.5 text-ink shrink-0" aria-label="Selected Core" />
+                          )}
+                        </div>
                         <div className="text-[10px] text-ink-muted truncate font-mono">
                           {core.status === 'connected'
                             ? core.urlDisplay || 'Online'

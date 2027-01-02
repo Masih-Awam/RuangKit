@@ -4,7 +4,8 @@ import { AppError } from '../../domain/errors.ts';
 import type { CoreStateSnapshot } from '../../domain/ports.ts';
 import { CoreHttpTransportError, performCoreHttpRequest } from './http.ts';
 
-export const CORE_HEALTH_INTERVAL_MS = 30_000;
+export const CORE_HEALTH_TICK_MS = 10_000;
+export const CORE_HEALTH_INTERVAL_MS = 20_000;
 export const CORE_HEALTH_TIMEOUT_MS = 3_000;
 export const CORE_MQTT_HEARTBEAT_TTL_MS = 90_000;
 
@@ -34,6 +35,24 @@ export function classifyCoreRequestFailure(
   return null;
 }
 
+export function classifyHealthProbeFailure(
+  err: unknown
+): { status: CoreConnectionState['status']; error: string } {
+  const base = classifyCoreRequestFailure(err);
+  if (base) return base;
+  if (err instanceof AppError && err.status >= 502 && err.status <= 504) {
+    return {
+      status: 'disconnected',
+      error: err.message || `Core gateway error (HTTP ${err.status}).`,
+    };
+  }
+  const detail = err instanceof Error ? err.message : 'Core health probe failed.';
+  return {
+    status: 'error',
+    error: detail,
+  };
+}
+
 export function isCloudMqttHeartbeatStale(
   lastHeartbeatIso: string | undefined,
   ttlMs = CORE_MQTT_HEARTBEAT_TTL_MS,
@@ -47,10 +66,21 @@ export function isCloudMqttHeartbeatStale(
 
 export function validateIncomingCoreIdentity(
   establishedKey: string,
-  incomingKey: string | undefined
+  incomingKey: string | undefined,
+  requireWhenEstablished = false
 ): string | null {
   const clean = incomingKey?.trim();
-  if (!clean) return null;
+  if (!clean) {
+    if (establishedKey && requireWhenEstablished) {
+      throw new AppError(
+        409,
+        'Core Identity Mismatch',
+        'Responding Core omitted its registered Core Key.',
+        'core-identity-mismatch'
+      );
+    }
+    return null;
+  }
   if (establishedKey && clean !== establishedKey) {
     throw new AppError(
       409,
@@ -111,11 +141,14 @@ export async function runCoreHealthProbe(ctx: {
       timeoutMs: ctx.timeoutMs,
     });
     if (!ctx.isCurrentGen()) return;
+    if (!data || typeof data !== 'object' || typeof data.version !== 'string') {
+      throw new AppError(502, 'Invalid Core Response', 'Core health response is invalid.', 'invalid-core-response');
+    }
     ctx.onSuccess(data, latencyMs);
   } catch (err) {
     if (!ctx.isCurrentGen()) return;
-    const failure = classifyCoreRequestFailure(err);
-    if (failure && (ctx.status.status !== failure.status || ctx.status.error !== failure.error)) {
+    const failure = classifyHealthProbeFailure(err);
+    if (ctx.status.status !== failure.status || ctx.status.error !== failure.error) {
       ctx.onStatusChange({ ...failure, lastHeartbeatIso: ctx.status.lastHeartbeatIso || nowIso() });
     }
   }

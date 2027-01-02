@@ -220,6 +220,7 @@ describe('server/infrastructure/RuangKitCoreClient', () => {
     fetchSpy.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
+          coreKey: 'key-01',
           version: '1.3.0',
           uptimeSec: 100,
           tuyaDevices: [],

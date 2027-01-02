@@ -68,6 +68,7 @@ export abstract class CoreClientBase {
   protected probeGen = 0;
   protected lastVerifiedAtMs = 0;
   protected activeHealthCheck: Promise<void> | null = null;
+  protected identityMismatch = false;
 
   protected status: CoreConnectionState = {
     status: 'unconfigured',
@@ -267,6 +268,7 @@ export abstract class CoreClientBase {
     this.probeGen += 1;
     this.lastVerifiedAtMs = 0;
     this.activeHealthCheck = null;
+    this.identityMismatch = false;
     this.httpBaseUrl = null;
     this.token = null;
     this.emitStatus({
@@ -296,6 +298,14 @@ export abstract class CoreClientBase {
         { coreId: 'Direct HTTP URL required for DB/Console tools.' }
       );
     }
+    if (this.identityMismatch) {
+      throw new AppError(
+        409,
+        'Core Identity Mismatch',
+        'Responding Core identity does not match registered Core Key.',
+        'core-identity-mismatch'
+      );
+    }
     const gen = this.probeGen;
     try {
       const res = await performCoreHttpRequest<T>({
@@ -309,7 +319,7 @@ export abstract class CoreClientBase {
         body,
         timeoutMs,
       });
-      if (this.probeGen === gen) {
+      if (this.probeGen === gen && !this.identityMismatch) {
         this.lastVerifiedAtMs = Date.now();
         if (this.status.status !== 'connected') {
           this.emitStatus({ status: 'connected', latencyMs: res.latencyMs, lastHeartbeatIso: nowIso(), error: undefined });

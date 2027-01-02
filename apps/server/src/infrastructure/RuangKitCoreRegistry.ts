@@ -17,7 +17,12 @@ import type {
   TuyaLocalDataEvent,
 } from '../domain/ports.ts';
 import { RuangKitCoreClient } from './RuangKitCoreClient.ts';
-import { CORE_HEALTH_INTERVAL_MS, CORE_HEALTH_TIMEOUT_MS, CORE_MQTT_HEARTBEAT_TTL_MS } from './coreClient/health.ts';
+import {
+  CORE_HEALTH_INTERVAL_MS,
+  CORE_HEALTH_TICK_MS,
+  CORE_HEALTH_TIMEOUT_MS,
+  CORE_MQTT_HEARTBEAT_TTL_MS,
+} from './coreClient/health.ts';
 
 interface RegistryOptions {
   coreRepo: ICoreRepository;
@@ -87,6 +92,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   }
 
   startHealthMonitor(
+    tickMs = CORE_HEALTH_TICK_MS,
     intervalMs = CORE_HEALTH_INTERVAL_MS,
     timeoutMs = CORE_HEALTH_TIMEOUT_MS,
     mqttTtlMs = CORE_MQTT_HEARTBEAT_TTL_MS
@@ -94,7 +100,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
     this.stopHealthMonitor();
     this.healthTimer = setInterval(() => {
       void this.runHealthChecksOnce({ intervalMs, timeoutMs, mqttTtlMs });
-    }, intervalMs);
+    }, tickMs);
     this.healthTimer.unref();
   }
 

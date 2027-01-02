@@ -367,4 +367,70 @@ describe('server/application/WorkspaceUseCases - handlers', () => {
     expect(updated.find((d) => d.id === 'local-core2')?.online).toBe(true);
   });
 
+  it('records deduplicated Core offline and reconnected notifications in state.notifications on status transitions', async () => {
+    const core = makeMockCoreClient('core-1', 'key_one', true);
+    let currentStatus = core.getStatus();
+    const origNodeSummary = core.getNodeSummary;
+    core.getStatus = () => currentStatus;
+    core.getNodeSummary = (deviceCount?: number) => ({
+      ...origNodeSummary(deviceCount),
+      status: currentStatus.status,
+      error: currentStatus.error,
+    });
+    const { uc, db } = setupWorkspace([core]);
+    await uc.getOrCreateWorkspace('u1');
+
+    // Initial hydration / connecting -> connected does not emit reconnect spam
+    currentStatus = {
+      status: 'connected',
+      urlSet: true,
+      tokenSet: true,
+      tuyaLocalOnline: 0,
+      zigbeeOnline: false,
+      lastHeartbeatIso: '2026-01-01T00:00:00.000Z',
+    };
+    await uc.handleCoreStatusUpdate('core-1', currentStatus);
+    expect((await uc.getOrCreateWorkspace('u1')).notifications).toHaveLength(0);
+
+    // connected -> disconnected records Core offline notification
+    currentStatus = {
+      status: 'disconnected',
+      urlSet: true,
+      tokenSet: true,
+      tuyaLocalOnline: 0,
+      zigbeeOnline: false,
+      error: 'timeout',
+      lastHeartbeatIso: '2026-01-01T00:01:00.000Z',
+    };
+    await uc.handleCoreStatusUpdate('core-1', currentStatus);
+    let notes = (await uc.getOrCreateWorkspace('u1')).notifications;
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ title: 'Core offline', tone: 'warning', read: false });
+    expect(notes[0].message).toContain('core-1');
+
+    // Repeated disconnected updates do not duplicate the notification
+    currentStatus = {
+      ...currentStatus,
+      lastHeartbeatIso: '2026-01-01T00:02:00.000Z',
+    };
+    await uc.handleCoreStatusUpdate('core-1', currentStatus);
+    expect((await uc.getOrCreateWorkspace('u1')).notifications).toHaveLength(1);
+
+    // disconnected -> connected records Core reconnected notification
+    currentStatus = {
+      status: 'connected',
+      urlSet: true,
+      tokenSet: true,
+      tuyaLocalOnline: 0,
+      zigbeeOnline: false,
+      lastHeartbeatIso: '2026-01-01T00:03:00.000Z',
+    };
+    await uc.handleCoreStatusUpdate('core-1', currentStatus);
+    notes = (await uc.getOrCreateWorkspace('u1')).notifications;
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toMatchObject({ title: 'Core reconnected', tone: 'success', read: false });
+    expect(notes[0].message).toContain('core-1');
+    db.close();
+  });
+
 });
