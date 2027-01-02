@@ -262,14 +262,15 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
 
     fireEvent.click(screen.getByRole('switch', { name: 'Toggle Local Plug' }));
     expect(onToggleDevice).toHaveBeenCalledWith('tuya-local-1', 'Devices List');
-
-    // Switch back to Grid view -> 24/page default restored, test Star + capability-driven View details
-    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
     fireEvent.click(screen.getByRole('button', { name: 'Star Local Plug' }));
     expect(onToggleFavorite).toHaveBeenCalledWith('tuya-local-1');
     fireEvent.click(screen.getByRole('button', { name: 'More actions for Local Plug' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'View details' }));
     expect(screen.getByText(/tuya-local-dev-1/)).toBeInTheDocument();
+
+    // Switch back to Grid view -> 12/page default restored
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+    expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
 
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();

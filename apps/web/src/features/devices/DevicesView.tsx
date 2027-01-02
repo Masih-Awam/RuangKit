@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Select } from '../../shared/ui/Select';
 import { SearchInput } from '../../shared/ui/Input';
+import { DeviceDeleteModal } from './DeviceDeleteModal.tsx';
 import {
   AppState,
   Device,
@@ -129,6 +130,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
   const [editError, setEditError] = useState('');
   const [editPending, setEditPending] = useState<EditPendingState | null>(null);
   const [openMenuDeviceId, setOpenMenuDeviceId] = useState<string | null>(null);
+  const [confirmDeleteDeviceId, setConfirmDeleteDeviceId] = useState<string | null>(null);
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [levelDrafts, setLevelDrafts] = useState<Record<string, number>>({});
   const {
@@ -452,7 +454,16 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           getCloudRefreshGuard={(device) => getDeviceCloudRefreshGuard(state, device, wsStatus)}
           getIcon={getIcon}
           onToggleDevice={onToggleDevice}
-          onDeleteDevice={onDeleteDevice}
+          onToggleFavorite={onToggleFavorite}
+          onEditDevice={onEditDevice ? (device) => {
+            setEditingDeviceId(device.id);
+            setEditName(device.name);
+            setEditRoomId(device.roomId);
+            setEditIrProfile(device.tuyaIrProfile ?? '');
+            setEditPending(null);
+            setEditError('');
+          } : undefined}
+          onDeleteDevice={setConfirmDeleteDeviceId}
           onOpenIr={setIrDeviceId}
           onRefreshCloudDevice={onRefreshCloudDevice ? triggerCloudRefresh : undefined}
         />
@@ -692,9 +703,7 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
                           aria-label={`Remove ${device.name}`}
                           onClick={() => {
                             setOpenMenuDeviceId(null);
-                            if (window.confirm(`Unlink ${device.name} from this workspace? This disables any active Tuya Local session but does not unpair or reset the physical device. You can restore the binding explicitly via Add Device > Removed devices.`)) {
-                              onDeleteDevice(device.id);
-                            }
+                            setConfirmDeleteDeviceId(device.id);
                           }}
                           className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-error hover:bg-error-bg inline-flex items-center gap-1.5"
                         >
@@ -710,6 +719,15 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
           })}
         </div>
       )}
+      <DeviceDeleteModal
+        open={Boolean(confirmDeleteDeviceId)}
+        deviceName={deviceById.get(confirmDeleteDeviceId ?? '')?.name}
+        onCancel={() => setConfirmDeleteDeviceId(null)}
+        onConfirm={() => {
+          if (confirmDeleteDeviceId) onDeleteDevice(confirmDeleteDeviceId);
+          setConfirmDeleteDeviceId(null);
+        }}
+      />
       <DeviceEditModal
         device={editingDevice}
         rooms={state.rooms}
