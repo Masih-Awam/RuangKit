@@ -95,7 +95,7 @@ export const HardwareCoreDbPane: React.FC<HardwareCoreDbPaneProps> = ({
           )}
 
           {rows.length === 0 || columns.length === 0 ? (
-            <pre className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-[11px] leading-relaxed max-h-[360px] overflow-auto border border-[#24322A]">
+            <pre className="rounded-2xl bg-surface-subtle text-ink p-4 font-mono text-[11px] leading-relaxed max-h-[360px] overflow-auto border border-border">
               {JSON.stringify(dbSnapshot.rows, null, 2)}
             </pre>
           ) : (

@@ -147,14 +147,13 @@ export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = (
       </button>
     </form>
 
-    {/* Intentionally dark terminal surface remains fixed in both themes for console legibility. */}
     <div
       ref={outputRef}
       aria-busy={consoleRunning}
-      className="rounded-2xl bg-[#101813] text-[#E6EFE8] p-4 font-mono text-xs max-h-[380px] overflow-y-auto space-y-3 border border-[#24322A]"
+      className="rounded-2xl bg-surface-subtle text-ink p-4 font-mono text-xs max-h-[380px] overflow-y-auto space-y-3 border border-border"
     >
       {consoleHistory.length === 0 ? (
-        <div className="text-[#889B8E]">
+        <div className="text-ink-muted">
           {!activeCoreUrlSet
             ? 'Direct HTTP Core URL is required for remote terminal access (commands & telemetry still run via Cloud MQTT).'
             : connected
@@ -165,10 +164,10 @@ export const HardwareCoreConsolePane: React.FC<HardwareCoreConsolePaneProps> = (
         consoleHistory.map((item) => (
           <div
             key={item.traceId}
-            className="space-y-1 border-b border-white/10 pb-2.5 last:border-b-0 last:pb-0"
+            className="space-y-1 border-b border-border pb-2.5 last:border-b-0 last:pb-0"
           >
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[#889B8E]">
-              <span className="text-primary min-w-0 truncate">$ {item.command}</span>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+              <span className="text-accent min-w-0 truncate">$ {item.command}</span>
               <span className="shrink-0">{item.traceId}</span>
             </div>
             <pre className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
