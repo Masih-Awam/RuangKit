@@ -37,6 +37,7 @@ describe('climateBindingHelpers - device-first classification (CP01-CP03)', () =
       tuyaMode: 'local',
       tuyaIrProfile: TUYA_IR_PROFILE_WIFI_SYSTEM,
       tuyaCanonicalDeviceId: 'd_ef0e0ddcf58e96ef21785fd0',
+      tuyaCanonicalCoreId: 'core-1',
     });
     const nativeAc = dev({
       id: 'd-native',
@@ -96,6 +97,7 @@ describe('climateBindingHelpers - device-first classification (CP01-CP03)', () =
       tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
       tuyaIrProfile: TUYA_IR_PROFILE_WIFI_SYSTEM,
       tuyaCanonicalDeviceId: 'd_ef0e0ddcf58e96ef21785fd0',
+      tuyaCanonicalCoreId: 'core-1',
     });
     // CP02: category 'climate' without writable climate capabilities is unsupported
     const categoryOnlyClimate = dev({
@@ -131,5 +133,54 @@ describe('climateBindingHelpers - device-first classification (CP01-CP03)', () =
     expect(list[1]).toMatchObject({ supported: false, reason: expect.stringContaining('Cloud IR is unsupported') });
     expect(list[2]).toMatchObject({ supported: false, reason: expect.stringContaining('Cloud IR is unsupported') });
     expect(list[3]).toMatchObject({ supported: false, reason: expect.stringContaining('no authoritative native climate control capabilities') });
+  });
+
+  it('CP06-CP07: rejects non-climate fans/generic mode and enforces canonical Core ownership on IR blasters', () => {
+    const smartFan = dev({
+      id: 'd-fan',
+      name: 'Standing Fan',
+      coreId: 'core-1',
+      category: 'climate',
+      protocol: 'zigbee2mqtt',
+      capabilities: [
+        { id: 'fan_speed', kind: 'property', access: 'read_write', valueType: 'integer' },
+        { id: 'mode', kind: 'property', access: 'read_write', valueType: 'enum' },
+      ],
+    });
+    const mismatchedIr = dev({
+      id: 'd-ir-mismatch',
+      name: 'Mismatched IR',
+      coreId: 'core-1',
+      tuyaMode: 'local',
+      tuyaIrProfile: TUYA_IR_PROFILE_WIFI_SYSTEM,
+      tuyaCanonicalDeviceId: 'd_ef0e0ddcf58e96ef21785fd0',
+      tuyaCanonicalCoreId: 'core-2',
+    });
+    const missingCanonicalCoreIr = dev({
+      id: 'd-ir-nocore',
+      name: 'Unbound Core IR',
+      coreId: 'core-1',
+      tuyaMode: 'local',
+      tuyaIrProfile: TUYA_IR_PROFILE_WIFI_SYSTEM,
+      tuyaCanonicalDeviceId: 'd_ef0e0ddcf58e96ef21785fd1',
+    });
+
+    const list = buildClimateControlCandidates(
+      [smartFan, mismatchedIr, missingCanonicalCoreIr],
+      CORES
+    );
+    expect(list.every((c) => !c.supported)).toBe(true);
+    expect(list[0]).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining('no authoritative native climate control capabilities'),
+    });
+    expect(list[1]).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining('canonical Core owner mismatch'),
+    });
+    expect(list[2]).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining('canonical Core owner mismatch'),
+    });
   });
 });

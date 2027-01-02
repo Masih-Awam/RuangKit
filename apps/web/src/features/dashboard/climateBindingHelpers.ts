@@ -42,7 +42,8 @@ export function isIrBlaster(device: Device): boolean {
   return (
     device.tuyaMode === 'local' &&
     device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM &&
-    Boolean(device.tuyaCanonicalDeviceId && /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId))
+    Boolean(device.tuyaCanonicalDeviceId && /^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId)) &&
+    Boolean(device.tuyaCanonicalCoreId && (!device.coreId || device.tuyaCanonicalCoreId === device.coreId))
   );
 }
 
@@ -53,8 +54,6 @@ const CLIMATE_CONTROL_CAP_IDS = new Set([
   'hvac_mode',
   'climate_mode',
   'thermostat_mode',
-  'mode',
-  'fan_speed',
 ]);
 
 function hasNativeClimateCapability(caps: readonly TuyaMappedCapability[]): boolean {
@@ -175,10 +174,13 @@ export function classifyClimateControlDevice(
 
   let reason: string | undefined;
   if (device.tuyaIrProfile === TUYA_IR_PROFILE_WIFI_SYSTEM) {
-    reason =
-      device.tuyaMode !== 'local'
-        ? 'IR control requires an independent Tuya Local integration (Cloud IR is unsupported).'
-        : 'Waiting for Core canonical device ID synchronization.';
+    if (device.tuyaMode !== 'local') {
+      reason = 'IR control requires an independent Tuya Local integration (Cloud IR is unsupported).';
+    } else if (!device.tuyaCanonicalDeviceId || !/^d_[A-Za-z0-9_-]+$/.test(device.tuyaCanonicalDeviceId)) {
+      reason = 'Waiting for Core canonical device ID synchronization.';
+    } else {
+      reason = 'Local IR unavailable: canonical Core owner mismatch or missing Core ownership.';
+    }
   } else if (device.tuyaMode === 'cloud' && (isKnownSmartIr || device.category === 'climate')) {
     reason =
       'Cloud device has no authoritative native climate control capabilities (Cloud IR is unsupported).';

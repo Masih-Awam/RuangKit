@@ -184,6 +184,7 @@ describe('DashboardCardSettingsModal', () => {
           tuyaDeviceId: 'a36d8e212f67a0ea2dbgnl',
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
           isOn: false,
           isFavorite: false,
           online: true,
@@ -249,6 +250,7 @@ describe('DashboardCardSettingsModal', () => {
           tuyaMode: 'local',
           tuyaIrProfile: 'wifi_system_dp201_202_v1',
           tuyaCanonicalDeviceId: 'd_0123456789abcdef01234567',
+          tuyaCanonicalCoreId: 'core-1',
         },
       ],
     });
