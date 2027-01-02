@@ -300,9 +300,12 @@ describe('src/store/useRuangKitStore', () => {
     });
     expect(mockState.sendCommandSpy).toHaveBeenCalledWith('workspace:reset', {});
 
-    // onUnauthorized clears session
-    act(() => {
+    // onUnauthorized clears session when refresh fails
+    mockState.refreshRequestSpy.mockRejectedValueOnce(new Error('expired'));
+    await act(async () => {
       mockState.wsCallbacks!.onUnauthorized();
+      await Promise.resolve();
+      await Promise.resolve();
     });
     expect(result.current.user).toBeNull();
 
@@ -386,6 +389,159 @@ describe('src/store/useRuangKitStore', () => {
     act(() => result.current.notifyFormError('Temporary again'));
     unmount();
     expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('emits deduplicated Core disconnect and recovery toasts without initial hydration spam', async () => {
+    const connectedState = {
+      activeCoreId: 'c1',
+      cores: [{ id: 'c1', name: 'Orange Pi Core', status: 'connected' }],
+    } as unknown as AppState;
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-active',
+      user: { id: 'u1', name: 'Current', email: 'a@b.c', role: 'Member' },
+      state: connectedState,
+    });
+    const { result } = renderHook(() => useRuangKitStore());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    // Initial hydration of an already-connected Core produces zero toasts.
+    act(() => {
+      mockState.wsCallbacks?.onState?.(connectedState);
+    });
+    expect(result.current.toasts).toHaveLength(0);
+
+    // Transition connected -> disconnected emits one Core offline toast.
+    const offlineState: AppState = {
+      ...connectedState,
+      cores: [{ ...connectedState.cores[0], status: 'disconnected', error: 'Timeout' }],
+    };
+    act(() => {
+      mockState.wsCallbacks?.onState?.(offlineState);
+    });
+    expect(result.current.toasts).toHaveLength(1);
+    expect(result.current.toasts[0]?.title).toBe('Core offline');
+
+    // Repeated offline snapshot does not duplicate the toast.
+    act(() => {
+      mockState.wsCallbacks?.onState?.(offlineState);
+    });
+    expect(result.current.toasts).toHaveLength(1);
+
+    // Recovery disconnected -> connected emits Core reconnected toast.
+    act(() => {
+      mockState.wsCallbacks?.onState?.(connectedState);
+    });
+    expect(result.current.toasts[0]?.title).toBe('Core reconnected');
+  });
+
+  it('preserves actionable 502 Upstream Core Error title and detail instead of masking as Server Error', async () => {
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-active',
+      user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
+      state: { activeCoreId: 'c1', cores: [] } as unknown as AppState,
+    });
+    const { result } = renderHook(() => useRuangKitStore());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    act(() => {
+      mockState.wsCallbacks?.onProblem?.(
+        {
+          type: 'https://ruangkit.io/problems/upstream-core-error',
+          title: 'Upstream Core Error',
+          status: 502,
+          detail: 'Core "Home" HTTP 502 on /api/v1/tuya/cloud/sync: Direct Core HTTP origin is unreachable.',
+          traceId: '9890d784',
+        },
+        '00-9890d784388afb225f4a5aec568c0170-df1cc60eb8ecad8b-01',
+        'tuya:cloud:sync'
+      );
+    });
+
+    expect(result.current.toasts[0]).toMatchObject({
+      tone: 'error',
+      title: 'Upstream Core Error',
+      traceId: '9890d784',
+    });
+    expect(result.current.toasts[0]?.message).toContain('Direct Core HTTP origin is unreachable.');
+
+    // Generic 500 internal-error still masks as Server Error
+    act(() => {
+      mockState.wsCallbacks?.onProblem?.(
+        {
+          type: 'https://ruangkit.io/problems/internal-error',
+          title: 'Server Error',
+          status: 500,
+          detail: 'Internal service error. Check server logs using Trace ID.',
+          traceId: 'abcd1234',
+        },
+        '00-abcd1234388afb225f4a5aec568c0170-df1cc60eb8ecad8b-01',
+        'device:toggle'
+      );
+    });
+    expect(result.current.toasts[0]).toMatchObject({
+      tone: 'error',
+      title: 'Server Error',
+      traceId: 'abcd1234',
+    });
+  });
+
+  it('recovers from 401 via single-flight refresh without replaying non-idempotent commands, and signs out if refresh fails (#33)', async () => {
+    const baseState = { activeCoreId: 'c1', cores: [] } as unknown as AppState;
+    mockState.refreshRequestSpy.mockResolvedValueOnce({
+      token: 'jwt-initial',
+      user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
+      state: baseState,
+    });
+    const { result } = renderHook(() => useRuangKitStore());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(result.current.token).toBe('jwt-initial');
+
+    // Simulate Add Core with expired access token + concurrent 401s (WS 401 + REST 401)
+    let resolveRefresh!: (v: AuthResponse) => void;
+    mockState.refreshRequestSpy.mockImplementationOnce(
+      () => new Promise<AuthResponse>((resolve) => { resolveRefresh = resolve; })
+    );
+    mockState.inspectCoreDbSpy
+      .mockRejectedValueOnce(new ApiProblemError({ type: 't', title: 'Unauthorized', status: 401, detail: 'expired' }))
+      .mockResolvedValueOnce({ dbPath: '', sizeBytes: 0, tables: [], activeTable: 'core_logs', rows: [] });
+
+    act(() => {
+      result.current.actions.addCore({ name: 'Home', transportMode: 'http', url: 'https://core.test', token: 'tok' });
+    });
+    const callsAfterAddCore = mockState.sendCommandSpy.mock.calls.length;
+    const refreshCallsBefore = mockState.refreshRequestSpy.mock.calls.length;
+
+    let dbPromise!: Promise<unknown>;
+    act(() => {
+      mockState.wsCallbacks?.onUnauthorized();
+      dbPromise = result.current.actions.inspectCoreDb('c1');
+    });
+    expect(mockState.refreshRequestSpy.mock.calls.length - refreshCallsBefore).toBe(1);
+
+    await act(async () => {
+      resolveRefresh({
+        token: 'jwt-refreshed',
+        user: { id: 'u1', email: 'a@b.c', name: 'A', role: 'Member' },
+        state: baseState,
+      });
+      await dbPromise;
+    });
+    expect(result.current.token).toBe('jwt-refreshed');
+    expect(mockState.connectSpy).toHaveBeenCalledWith('jwt-refreshed');
+    expect(mockState.sendCommandSpy.mock.calls.length).toBe(callsAfterAddCore);
+    expect(mockState.inspectCoreDbSpy).toHaveBeenLastCalledWith('jwt-refreshed', 'c1', 'core_logs', 25, undefined);
+    expect(result.current.toasts.some((t) => t.title === 'Session ended')).toBe(false);
+
+    // If refresh fails (revoked/expired refresh cookie), genuinely sign out
+    mockState.refreshRequestSpy.mockRejectedValueOnce(new Error('Refresh revoked'));
+    await act(async () => {
+      mockState.wsCallbacks?.onUnauthorized();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.token).toBeNull();
+    expect(result.current.user).toBeNull();
+    expect(result.current.toasts[0]?.title).toBe('Session ended');
   });
 
 });

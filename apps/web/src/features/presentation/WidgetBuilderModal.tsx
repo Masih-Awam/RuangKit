@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Select } from '../../shared/ui/Select';
+import { ModalDialog } from '../../shared/ui/ModalDialog';
 import {
   Activity,
   ArrowLeft,
@@ -76,7 +77,7 @@ interface PickerWidgetItem {
 
 type PickerItem = PickerCardItem | PickerWidgetItem;
 
-// Fixed widget category palette matching dashboard/helpers getAccentStyle; deliberately not UI theme tokens.
+// theme-allow-start: user-selected widget accent palette paired with dashboard/helpers
 const ACCENT_DOTS: Record<WidgetAccent, string> = {
   emerald: 'bg-[#559129]',
   blue: 'bg-[#3E764D]',
@@ -84,6 +85,7 @@ const ACCENT_DOTS: Record<WidgetAccent, string> = {
   purple: 'bg-[#7C5CDB]',
   coral: 'bg-[#D9482B]',
 };
+// theme-allow-end
 
 const TYPE_ICONS: Record<WidgetType, typeof Cpu> = {
   toggle: Cpu,
@@ -242,12 +244,7 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
       setRoomId('all');
       setError('');
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || step !== 'configure') return;
@@ -349,17 +346,10 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="widget-builder-title"
-      onClick={onClose}
-    >
+    <ModalDialog open onClose={onClose} ariaLabel={step === 'catalog' ? 'Add Card' : `Configure ${selectedMeta.label}`}>
       <form
         onSubmit={handleSubmit}
         className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-4 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <h2
@@ -392,13 +382,30 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Card categories">
+            <div
+              className="flex flex-wrap gap-1.5"
+              role="tablist"
+              aria-label="Card categories"
+              onKeyDown={(e) => {
+                const idx = WIDGET_CATALOG_CATEGORIES.findIndex((c) => c.id === category);
+                let nextIdx = -1;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % WIDGET_CATALOG_CATEGORIES.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + WIDGET_CATALOG_CATEGORIES.length) % WIDGET_CATALOG_CATEGORIES.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = WIDGET_CATALOG_CATEGORIES.length - 1;
+                if (nextIdx >= 0) {
+                  e.preventDefault();
+                  setCategory(WIDGET_CATALOG_CATEGORIES[nextIdx]!.id);
+                }
+              }}
+            >
               {WIDGET_CATALOG_CATEGORIES.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   role="tab"
                   aria-selected={category === item.id}
+                  tabIndex={category === item.id ? 0 : -1}
                   onClick={() => setCategory(item.id)}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                     category === item.id
@@ -658,6 +665,6 @@ export const WidgetBuilderModal: React.FC<WidgetBuilderModalProps> = ({
           )}
         </div>
       </form>
-    </div>
+    </ModalDialog>
   );
 };

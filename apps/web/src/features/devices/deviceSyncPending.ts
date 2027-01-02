@@ -1,0 +1,267 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { AppState, Device, TuyaCloudRequestUsage } from '@ruangkit/contracts';
+import type { WsConnectionStatus } from '../../shared/infrastructure/wsClient.ts';
+
+export const CLOUD_ACTION_TIMEOUT_MS = 20_000;
+
+export interface PendingCommandRef {
+  traceparent: string;
+  prevSeq: number;
+  coreId?: string;
+  deadlineAt: number;
+}
+
+export interface CommandResultMatch {
+  seq: number;
+  action: string;
+  traceparent: string;
+  ok: boolean;
+  problem?: { detail?: string; title?: string };
+}
+
+export function isCoreOnlineForCloudAction(
+  state: AppState,
+  coreId?: string
+): { online: boolean; reason?: string } {
+  const cores = Array.isArray(state.cores) ? state.cores : [];
+  if (cores.length === 0) {
+    return { online: false, reason: 'Add a Core first to sync Tuya Cloud.' };
+  }
+  const explicitId = coreId?.trim() || state.activeCoreId?.trim();
+  const target = explicitId
+    ? cores.find((c) => c.id === explicitId)
+    : cores[0];
+  if (!target) {
+    return { online: false, reason: 'Target Core is unavailable or removed.' };
+  }
+  if (target.status !== 'connected') {
+    const label =
+      target.status === 'error'
+        ? 'unreachable (auth/identity error)'
+        : target.status === 'unconfigured'
+          ? 'not configured'
+          : 'offline';
+    return {
+      online: false,
+      reason: `${target.name || 'Core'} is ${label}. Restore Core connectivity before syncing.`,
+    };
+  }
+  return { online: true };
+}
+
+export function getCoreCloudUsage(state: AppState, coreId?: string): TuyaCloudRequestUsage | undefined {
+  const cores = Array.isArray(state.cores) ? state.cores : [];
+  const targetId = coreId?.trim() || state.activeCoreId?.trim();
+  const targetCore = targetId ? cores.find((c) => c.id === targetId) : cores[0];
+  if (targetCore?.tuyaStatus?.requestUsage) {
+    return targetCore.tuyaStatus.requestUsage;
+  }
+  if (!coreId?.trim() || coreId.trim() === state.activeCoreId?.trim()) {
+    return state.tuyaStatus?.requestUsage;
+  }
+  return undefined;
+}
+
+export function isCloudUsageGuardBlocked(usage?: TuyaCloudRequestUsage): boolean {
+  if (!usage) return false;
+  const retryBlocked = Boolean(
+    usage.retryAfterUntil &&
+      Number.isFinite(Date.parse(usage.retryAfterUntil)) &&
+      Date.parse(usage.retryAfterUntil) > Date.now()
+  );
+  return Boolean(usage.exhaustedCode || usage.budget?.exhausted || retryBlocked);
+}
+
+export function isCloudUsageCooldown(usage?: TuyaCloudRequestUsage): boolean {
+  if (!usage) return false;
+  const cooldownMs = Math.max(0, (usage.refreshCooldownSeconds ?? 5) * 1000);
+  const lastRefreshMs = usage.lastRefreshAt ? Date.parse(usage.lastRefreshAt) : NaN;
+  return Number.isFinite(lastRefreshMs) && Date.now() - lastRefreshMs < cooldownMs;
+}
+
+export function getDeviceCloudRefreshGuard(
+  state: AppState,
+  device: Device,
+  wsStatus: WsConnectionStatus
+): { blocked: boolean; reason?: string } {
+  if (wsStatus !== 'open') {
+    return { blocked: true, reason: 'Server connection is not ready' };
+  }
+  const coreAvailability = isCoreOnlineForCloudAction(state, device.coreId);
+  if (!coreAvailability.online) {
+    return { blocked: true, reason: coreAvailability.reason };
+  }
+  const usage = getCoreCloudUsage(state, device.coreId);
+  if (isCloudUsageGuardBlocked(usage) || isCloudUsageCooldown(usage)) {
+    return { blocked: true, reason: 'Manual Cloud refresh cooldown/budget/rate guard active' };
+  }
+  return { blocked: false };
+}
+
+export function matchesPendingCommand(
+  pending: PendingCommandRef,
+  result: CommandResultMatch | null | undefined,
+  action: string
+): boolean {
+  if (!result) return false;
+  if (result.seq <= pending.prevSeq) return false;
+  if (result.action !== action) return false;
+  return Boolean(pending.traceparent && result.traceparent === pending.traceparent);
+}
+
+export function toPendingFlags(map: Record<string, PendingCommandRef>): Record<string, boolean> {
+  const flags: Record<string, boolean> = {};
+  for (const key of Object.keys(map)) {
+    flags[key] = true;
+  }
+  return flags;
+}
+
+export function useCloudActionPending(params: {
+  state: AppState;
+  wsStatus: WsConnectionStatus;
+  commandResult: CommandResultMatch | null;
+  onSyncCloud?: (coreId?: string) => string | void;
+  onRefreshCloudDevice?: (deviceId: string, force?: boolean) => string | void;
+}) {
+  const { state, wsStatus, commandResult, onSyncCloud, onRefreshCloudDevice } = params;
+  const [cloudRefreshPending, setCloudRefreshPending] = useState<Record<string, PendingCommandRef>>({});
+  const [cloudSyncPending, setCloudSyncPending] = useState<PendingCommandRef | null>(null);
+  const cloudSyncing = Boolean(cloudSyncPending);
+  const cloudRefreshFlags = useMemo(() => toPendingFlags(cloudRefreshPending), [cloudRefreshPending]);
+
+  const activeCoreAvailability = isCoreOnlineForCloudAction(state, state.activeCoreId);
+  const cloudUsage = getCoreCloudUsage(state, state.activeCoreId);
+  const cloudGuardBlocked = isCloudUsageGuardBlocked(cloudUsage);
+
+  // Correlated terminal response cleanup (F16, F20)
+  useEffect(() => {
+    if (!commandResult) return;
+    if (cloudSyncPending && matchesPendingCommand(cloudSyncPending, commandResult, 'tuya:cloud:sync')) {
+      setCloudSyncPending(null);
+    }
+    const entries = Object.entries(cloudRefreshPending);
+    if (entries.length > 0) {
+      const remaining: Record<string, PendingCommandRef> = {};
+      let changed = false;
+      for (const [deviceId, ref] of entries) {
+        if (matchesPendingCommand(ref, commandResult, 'tuya:cloud:refresh')) {
+          changed = true;
+        } else {
+          remaining[deviceId] = ref;
+        }
+      }
+      if (changed) {
+        setCloudRefreshPending(remaining);
+      }
+    }
+  }, [cloudRefreshPending, cloudSyncPending, commandResult]);
+
+  // Per-operation Core availability & WS disconnect cleanup (F19)
+  useEffect(() => {
+    if (wsStatus !== 'open') {
+      setCloudSyncPending((prev) => (prev === null ? prev : null));
+      setCloudRefreshPending((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+    if (cloudSyncPending && !isCoreOnlineForCloudAction(state, cloudSyncPending.coreId).online) {
+      setCloudSyncPending(null);
+    }
+    const entries = Object.entries(cloudRefreshPending);
+    if (entries.length > 0) {
+      const remaining: Record<string, PendingCommandRef> = {};
+      let changed = false;
+      for (const [deviceId, ref] of entries) {
+        if (isCoreOnlineForCloudAction(state, ref.coreId).online) {
+          remaining[deviceId] = ref;
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) {
+        setCloudRefreshPending(remaining);
+      }
+    }
+  }, [cloudRefreshPending, cloudSyncPending, state, wsStatus]);
+
+  // Independent earliest-deadline expiration (F18)
+  useEffect(() => {
+    const deadlines: number[] = [];
+    if (cloudSyncPending) deadlines.push(cloudSyncPending.deadlineAt);
+    for (const ref of Object.values(cloudRefreshPending)) {
+      deadlines.push(ref.deadlineAt);
+    }
+    if (deadlines.length === 0) return;
+
+    const earliest = Math.min(...deadlines);
+    const delayMs = Math.max(0, earliest - Date.now());
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      setCloudSyncPending((prev) => (prev && prev.deadlineAt <= now ? null : prev));
+      setCloudRefreshPending((prev) => {
+        const remaining: Record<string, PendingCommandRef> = {};
+        let changed = false;
+        for (const [deviceId, ref] of Object.entries(prev)) {
+          if (ref.deadlineAt <= now) {
+            changed = true;
+          } else {
+            remaining[deviceId] = ref;
+          }
+        }
+        return changed ? remaining : prev;
+      });
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [cloudRefreshPending, cloudSyncPending]);
+
+  const triggerCloudRefresh = (device: Device) => {
+    if (!onRefreshCloudDevice || cloudRefreshPending[device.id]) return;
+    if (getDeviceCloudRefreshGuard(state, device, wsStatus).blocked) return;
+    const prevSeq = commandResult?.seq ?? 0;
+    let traceparent: string | void;
+    try {
+      traceparent = onRefreshCloudDevice(device.id);
+    } catch {
+      return;
+    }
+    if (typeof traceparent !== 'string' || !traceparent.trim()) return;
+    setCloudRefreshPending((prev) => ({
+      ...prev,
+      [device.id]: {
+        traceparent,
+        prevSeq,
+        coreId: device.coreId || state.activeCoreId || undefined,
+        deadlineAt: Date.now() + CLOUD_ACTION_TIMEOUT_MS,
+      },
+    }));
+  };
+
+  const triggerCloudSync = () => {
+    if (!onSyncCloud || cloudSyncPending) return;
+    if (wsStatus !== 'open' || !activeCoreAvailability.online) return;
+    const prevSeq = commandResult?.seq ?? 0;
+    let traceparent: string | void;
+    try {
+      traceparent = onSyncCloud();
+    } catch {
+      return;
+    }
+    if (typeof traceparent !== 'string' || !traceparent.trim()) return;
+    setCloudSyncPending({
+      traceparent,
+      prevSeq,
+      coreId: state.activeCoreId || undefined,
+      deadlineAt: Date.now() + CLOUD_ACTION_TIMEOUT_MS,
+    });
+  };
+
+  return {
+    cloudSyncing,
+    cloudRefreshFlags,
+    cloudUsage,
+    cloudGuardBlocked,
+    activeCoreAvailability,
+    triggerCloudRefresh,
+    triggerCloudSync,
+  };
+}

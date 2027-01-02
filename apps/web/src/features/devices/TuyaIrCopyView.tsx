@@ -151,7 +151,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
       </div>
 
       {sourceBlasters.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border-subtle p-5 text-center space-y-2">
+        <div className="rounded-2xl border border-dashed border-border p-5 text-center space-y-2">
           <p className="text-xs font-semibold text-ink">No other compatible Local IR blasters found</p>
           <p className="text-[11px] text-ink-muted">
             Another Local IR blaster with matching profile ({targetIrProfile}) is required to copy saved remotes.
@@ -159,13 +159,13 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
           <button
             type="button"
             onClick={onBack}
-            className="px-3 py-1.5 rounded-full border border-border-subtle text-xs font-semibold text-ink"
+            className="px-3 py-1.5 rounded-full border border-border text-xs font-semibold text-ink"
           >
             Back
           </button>
         </div>
       ) : (
-        <div className="space-y-3 rounded-2xl border border-border-subtle bg-surface-muted/40 p-3">
+        <div className="space-y-3 rounded-2xl border border-border bg-surface-subtle/40 p-3">
           <div>
             <label className="block text-[11px] font-semibold text-ink-muted mb-1">Source Blaster</label>
             <Select
@@ -213,7 +213,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
           )}
 
           {preview && (
-            <div className="rounded-xl border border-border-subtle bg-surface p-3 text-xs space-y-1">
+            <div className="rounded-xl border border-border bg-surface p-3 text-xs space-y-1">
               <div className="font-semibold text-ink">Copy Preview</div>
               <div className="text-ink-muted">
                 New remotes: <strong>{preview.createdRemotes}</strong> · New buttons/settings:{' '}
@@ -232,7 +232,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
             <button
               type="button"
               onClick={onBack}
-              className="px-3 py-1.5 rounded-full border border-border-subtle text-xs font-semibold text-ink-muted hover:text-ink"
+              className="px-3 py-1.5 rounded-full border border-border text-xs font-semibold text-ink-muted hover:text-ink"
             >
               Back
             </button>
@@ -240,7 +240,7 @@ export const TuyaIrCopyView: React.FC<TuyaIrCopyViewProps> = ({
               type="button"
               disabled={!selectedSource || sourceRemotes.length === 0 || busy}
               onClick={() => void handlePreview()}
-              className="px-3.5 py-1.5 rounded-full border border-border-subtle text-xs font-semibold text-ink hover:bg-surface disabled:opacity-50"
+              className="px-3.5 py-1.5 rounded-full border border-border text-xs font-semibold text-ink hover:bg-surface disabled:opacity-50"
             >
               Preview Copy
             </button>

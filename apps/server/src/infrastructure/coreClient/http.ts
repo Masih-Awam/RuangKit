@@ -5,7 +5,7 @@ import type { MqttConnectionState, TuyaConnectionState } from '@ruangkit/contrac
 import { AppError, badGatewayError } from '../../domain/errors.ts';
 import { createPinnedPublicDispatcher } from '../envConfig.ts';
 import { getTraceContext, recordContextSpan } from '../observability/ObservabilityContext.ts';
-import { extractErrorDetails, sanitizeDiagnosticText, toRouteTemplate } from '../observability/redaction.ts';
+import { extractErrorDetails, sanitizeClientErrorDetail, sanitizeDiagnosticText, toRouteTemplate } from '../observability/redaction.ts';
 
 export const DEFAULT_MQTT_STATUS: MqttConnectionState = {
   status: 'needs_credentials',
@@ -35,9 +35,9 @@ export class CoreHttpTransportError extends AppError {
 
 function formatTransportErrorMessage(err: unknown): string {
   const details = extractErrorDetails(err);
-  if (details.causeChain.length === 0) return details.message;
+  if (details.causeChain.length === 0) return sanitizeClientErrorDetail(details.message, 300);
   const causes = details.causeChain.map((c) => `${c.type}: ${c.message}`).join(' -> ');
-  return `${details.message} (${causes})`;
+  return sanitizeClientErrorDetail(`${details.message} (${causes})`, 300);
 }
 
 export function summarizeUpstreamError(
@@ -58,10 +58,12 @@ export function summarizeUpstreamError(
   }
 
   const problem = (parsed && typeof parsed === 'object' ? parsed : {}) as Partial<ProblemDetail>;
-  const rawDetail = String(problem.detail || problem.title || `Core HTTP ${res.status}`)
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 300);
+  const rawDetail = sanitizeClientErrorDetail(
+    String(problem.detail || problem.title || `Core HTTP ${res.status}`)
+      .replace(/\s+/g, ' ')
+      .trim(),
+    300
+  );
 
   return {
     detail: rawDetail || `Core HTTP ${res.status}`,

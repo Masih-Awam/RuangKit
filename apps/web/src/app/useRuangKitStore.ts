@@ -50,6 +50,7 @@ export function useRuangKitStore() {
 
   const commandResultSeqRef = useRef(0);
   const authRequestSequenceRef = useRef(0);
+  const prevCoreStatusRef = useRef<Map<string, AppState['cores'][number]['status']> | null>(null);
   const toastTimersRef = useRef(new Map<string, number>());
 
   const wsClientRef = useRef<RuangKitWsClient | null>(null);
@@ -139,6 +140,26 @@ export function useRuangKitStore() {
     pushToast({ tone: 'warning', title: 'Session ended', message: 'Please sign in again.' });
   }, [pushToast]);
 
+  const recoverSessionOrSignOut = useCallback(async (): Promise<string | null> => {
+    const requestSequence = authRequestSequenceRef.current;
+    try {
+      sessionRestorePromise ??= refreshRequest().finally(() => {
+        sessionRestorePromise = undefined;
+      });
+      const res = await sessionRestorePromise;
+      if (requestSequence !== authRequestSequenceRef.current) return null;
+      setToken(res.token);
+      setUser(res.user);
+      setState(res.state);
+      return res.token;
+    } catch {
+      if (requestSequence === authRequestSequenceRef.current) {
+        handleUnauthorized();
+      }
+      return null;
+    }
+  }, [handleUnauthorized]);
+
   useEffect(() => {
     if (!token) return;
     const requestSequence = authRequestSequenceRef.current;
@@ -157,6 +178,32 @@ export function useRuangKitStore() {
     const client = new RuangKitWsClient({
       onStatus: setWsStatus,
       onState: (nextState) => {
+        const cores = Array.isArray(nextState.cores) ? nextState.cores : [];
+        const prevMap = prevCoreStatusRef.current;
+        const nextMap = new Map(cores.map((c) => [c.id, c.status]));
+        if (prevMap === null) {
+          if (cores.length > 0) {
+            prevCoreStatusRef.current = nextMap;
+          }
+        } else {
+          for (const core of cores) {
+            const prev = prevMap.get(core.id);
+            if (prev === 'connected' && (core.status === 'disconnected' || core.status === 'error')) {
+              pushToast({
+                tone: 'error',
+                title: 'Core offline',
+                message: `${core.name} is ${core.status === 'error' ? 'unreachable (auth/identity error)' : 'offline'}${core.error ? `: ${core.error}` : '.'}`,
+              });
+            } else if ((prev === 'disconnected' || prev === 'error') && core.status === 'connected') {
+              pushToast({
+                tone: 'success',
+                title: 'Core reconnected',
+                message: `${core.name} is back online.`,
+              });
+            }
+          }
+          prevCoreStatusRef.current = nextMap;
+        }
         setState(nextState);
       },
       onCommandOk: (action, traceparent) => {
@@ -189,8 +236,16 @@ export function useRuangKitStore() {
             problem,
           });
         }
-        const isLocalProblem = problem.errorCode?.startsWith('ws-') === true;
-        const isUpstreamCoreProblem = problem.errorCode === 'upstream-core-error' || problem.errorCode === 'core-client-error';
+        const problemSlug = problem.type?.split('/').pop();
+        const isLocalProblem =
+          problem.errorCode?.startsWith('ws-') === true || problemSlug?.startsWith('ws-') === true;
+        const isUpstreamCoreProblem =
+          problem.errorCode === 'upstream-core-error' ||
+          problem.errorCode === 'core-client-error' ||
+          problem.errorCode === 'core-offline' ||
+          problemSlug === 'upstream-core-error' ||
+          problemSlug === 'core-client-error' ||
+          problemSlug === 'core-offline';
         const is5xx = !isLocalProblem && !isUpstreamCoreProblem && problem.status >= 500;
         pushToast({
           tone: 'error',
@@ -201,14 +256,16 @@ export function useRuangKitStore() {
           traceId: problem.traceId,
         });
       },
-      onUnauthorized: handleUnauthorized,
+      onUnauthorized: () => {
+        void recoverSessionOrSignOut();
+      },
     });
     wsClientRef.current = client;
     return () => {
       client.disconnect();
       wsClientRef.current = null;
     };
-  }, [handleUnauthorized, pushToast]);
+  }, [pushToast, recoverSessionOrSignOut]);
 
   useEffect(() => {
     const client = wsClientRef.current;
@@ -360,7 +417,13 @@ export function useRuangKitStore() {
   // single token, websocket and toast lifecycle.
   const actions = {
     ...useWorkspaceActions(send),
-    ...useCoreActions({ send, tokenRef, handleUnauthorized, pushToast }),
+    ...useCoreActions({
+      send,
+      tokenRef,
+      handleUnauthorized,
+      recoverSession: recoverSessionOrSignOut,
+      pushToast,
+    }),
     ...useDeviceActions(send),
     ...useDashboardActions(send),
     ...useAutomationActions(send),

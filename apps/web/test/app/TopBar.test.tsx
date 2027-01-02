@@ -2,6 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { TopBar } from '../../src/app/TopBar.tsx';
+import type { CoreNode } from '@ruangkit/contracts';
 import { createMockAppState, createMockCoreNode } from '../fixtures/mockAppState.ts';
 
 describe('src/components/TopBar', () => {
@@ -256,5 +257,59 @@ describe('src/components/TopBar', () => {
     expect(onResetDashboard).toHaveBeenCalledTimes(1);
     expect(onCancelDashboardEdit).toHaveBeenCalledTimes(1);
     expect(onDoneDashboardEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('F07: separates selected Core styling from offline connectivity styling in pill and menu', () => {
+    const cores: CoreNode[] = [
+      createMockCoreNode({
+        id: 'core-off',
+        name: 'Retired Core',
+        coreKey: 'key_off',
+        transportMode: 'http',
+        status: 'disconnected',
+      }),
+      createMockCoreNode({
+        id: 'core-on',
+        name: 'Active Core',
+        coreKey: 'key_on',
+        transportMode: 'http',
+        status: 'connected',
+      }),
+    ];
+
+    render(
+      <TopBar
+        cores={cores}
+        activeCoreId="core-off"
+        onSelectCore={vi.fn()}
+        onOpenAddCore={vi.fn()}
+        rooms={[]}
+        selectedRoomId="all"
+        onSelectRoom={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenRoomManager={vi.fn()}
+        wsStatus="open"
+        onOpenMqttConnect={vi.fn()}
+        unreadNotifications={0}
+        onOpenNotifications={vi.fn()}
+        onSelectTab={vi.fn()}
+        activeTab="dashboard"
+        profileAvatar="raka"
+        theme="light"
+        onChangeTheme={vi.fn()}
+      />
+    );
+
+    const pill = screen.getByRole('button', { name: 'Core selector (Retired Core)' });
+    expect(pill).toHaveTextContent('Retired Core');
+    expect(pill.querySelector('.bg-error-solid')).not.toBeNull();
+    expect(pill.querySelector('.bg-accent')).toBeNull();
+
+    fireEvent.click(pill);
+    const retiredMenuItem = screen.getByRole('menuitem', { name: /Retired Core/i });
+    expect(retiredMenuItem.className).not.toContain('bg-selected');
+    expect(retiredMenuItem).toHaveTextContent('Offline');
+    expect(retiredMenuItem.querySelector('[aria-label="Selected Core"]')).not.toBeNull();
+    expect(retiredMenuItem.querySelector('.bg-error-solid')).not.toBeNull();
   });
 });

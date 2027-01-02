@@ -7,15 +7,10 @@ frontend) paired with the Rust `ruangkit-core` edge gateway.
 
 ## Persistence
 
-Both the backend and `ruangkit-core` use **local, file-based SQLite only**.
-There is no cloud SQLite synchronization, automatic restore, or replacement
-managed database service. See
-[docs/local-sqlite-persistence.md](docs/local-sqlite-persistence.md) for:
+- **RuangKit Web backend:** Uses **PostgreSQL + TimescaleDB** as the sole production and development database (`docker-compose.dev.yml` and `docker-compose.prod.yml`), with no backend SQLite runtime fallback.
+- **RuangKit Core (`ruangkit-core`):** Uses **local, file-based SQLite** for standalone edge operation, command journaling, and local IR libraries.
 
-- single-instance and persistent-storage deployment requirements,
-- safe migration from legacy GCS SQLite snapshots,
-- local backup and restore procedures, and
-- secret-protection requirements (`RUANGKIT_SECRET_KEY`).
+See [docs/local-sqlite-persistence.md](docs/local-sqlite-persistence.md) for `ruangkit-core` SQLite persistence, legacy backend migration tooling, and secret-protection requirements (`RUANGKIT_SECRET_KEY`).
 
 ## Development
 

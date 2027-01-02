@@ -33,6 +33,7 @@
     "lint:web": "npm run lint -w @ruangkit/web",
     "lint:server": "npm run lint -w @ruangkit/server",
     "check:lines": "node scripts/check-line-limit.mjs",
+    "check:theme": "node scripts/check-theme-tokens.mjs",
     "test:scripts": "node --test scripts/test/*.test.mjs",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "affected": "node scripts/affected.mjs",

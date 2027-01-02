@@ -383,11 +383,41 @@ export class WorkspaceRuntimeUseCases {
     return synced;
   }
 
-  async handleCoreStatusUpdate(coreId: string, _status: CoreConnectionState): Promise<void> {
+  async handleCoreStatusUpdate(coreId: string, status: CoreConnectionState): Promise<void> {
     for (const userId of await this.targetUserIdsForCore(coreId)) {
       await this.updateWorkspaceNowOrQueue(
         userId,
-        async (state) => await this.syncCoreMirrors(state, userId),
+        async (state) => {
+          const priorCore = state.cores.find((c) => c.id === coreId);
+          const next = await this.syncCoreMirrors(state, userId);
+          if (!priorCore || priorCore.status === status.status) {
+            return next;
+          }
+          const coreName = priorCore.name || 'Core';
+          let notice: AppState['notifications'][number] | null = null;
+          if (priorCore.status === 'connected' && (status.status === 'disconnected' || status.status === 'error')) {
+            notice = {
+              id: `notif-core-${coreId}-${Date.now()}`,
+              title: 'Core offline',
+              message: `${coreName} is ${status.status === 'error' ? 'unreachable (auth/identity error)' : 'offline'}${status.error ? `: ${status.error}` : '.'}`,
+              timestamp: nowIso(),
+              read: false,
+              tone: 'warning',
+            };
+          } else if ((priorCore.status === 'disconnected' || priorCore.status === 'error') && status.status === 'connected') {
+            notice = {
+              id: `notif-core-${coreId}-${Date.now()}`,
+              title: 'Core reconnected',
+              message: `${coreName} is back online.`,
+              timestamp: nowIso(),
+              read: false,
+              tone: 'success',
+            };
+          }
+          return notice
+            ? capWorkspaceCollections({ ...next, notifications: [notice, ...next.notifications] })
+            : next;
+        },
         (next) => this.hub?.broadcastWorkspaceState(userId, next)
       );
     }

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RefreshCw, Server, Trash2, X } from 'lucide-react';
 import type { ActivityLog, CloudMqttBrokerState, CoreNode } from '@ruangkit/contracts';
 import { validateCoreUrl } from '../../shared/utils/secureUrls.ts';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import {
   COMMAND_PENDING_TIMEOUT_MS,
   type WsCommandResult,
@@ -239,15 +240,6 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
     });
   }, [commandResult, cores, open, submitState]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
   if (!open) return null;
 
   const activeTransport: 'http' | 'cloud-mqtt' | 'hybrid' =
@@ -385,18 +377,15 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
         : 'Direct HTTP(S) · URL + Bearer Token';
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label={mode === 'add' ? 'Add RuangKitCore' : 'Configure RuangKitCore'}
-      onClick={onClose}
+    <ModalDialog
+      open
+      onClose={onClose}
+      ariaLabel={mode === 'add' ? 'Add RuangKitCore' : 'Configure RuangKitCore'}
     >
       <form
         onSubmit={handleSubmit}
         noValidate
         className="bg-surface rounded-[24px] sm:rounded-[26px] shadow-modal w-full max-w-md max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden overscroll-contain border border-border"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 pt-5 pb-3.5 shrink-0 border-b border-border">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -716,6 +705,6 @@ export const CoreConnectModal: React.FC<CoreConnectModalProps> = ({
           )}
         </div>
       </form>
-    </div>
+    </ModalDialog>
   );
 };

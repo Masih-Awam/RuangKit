@@ -100,30 +100,30 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     expect(screen.queryByText('Unobserved Node')).toBeNull();
   });
 
-  it('preserves 12/24/50 pagination, ARIA26 nav semantics, boundary controls, and clamping on shrink', () => {
+  it('preserves 24/page Grid default with 12/24/50 pagination, ARIA26 nav semantics, boundary controls, and clamping on shrink', () => {
     const fiftyOne = Array.from({ length: 51 }, (_, i) => makeDevice(i + 1));
     const { rerender } = renderDevices(fiftyOne);
 
     const nav = screen.getByRole('navigation', { name: 'Pagination' });
     expect(nav).toBeInTheDocument();
     expect(screen.getByText('51 total')).toBeInTheDocument();
-    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
-    expect(screen.getByLabelText('Page 1 of 5')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+    expect(screen.getByLabelText('Page 1 of 3')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
 
-    // Navigate to last page (5 of 5) and verify boundary disabled state
-    for (let i = 0; i < 4; i += 1) {
+    // Navigate to last page (3 of 3) and verify boundary disabled state
+    for (let i = 0; i < 2; i += 1) {
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     }
-    expect(screen.getByLabelText('Page 5 of 5')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByLabelText('Page 3 of 3')).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('Showing 49–51')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
 
-    // Shrink list from 51 -> 13 items while on page 5: clamps cleanly to page 2 of 2
-    const thirteen = fiftyOne.slice(0, 13);
+    // Shrink list from 51 -> 25 items while on page 3: clamps cleanly to page 2 of 2
+    const twentyFive = fiftyOne.slice(0, 25);
     rerender(
       <DevicesView
-        state={createMockAppState({ devices: thirteen })}
+        state={createMockAppState({ devices: twentyFive })}
         selectedRoomId="all"
         onToggleDevice={vi.fn()}
         onSetDeviceLevel={vi.fn()}
@@ -134,11 +134,11 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
       />
     );
     expect(screen.getByLabelText('Page 2 of 2')).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByText('Showing 13–13')).toBeInTheDocument();
+    expect(screen.getByText('Showing 25–25')).toBeInTheDocument();
 
-    // Change page size to 24 -> single page, resets to page 1
+    // Change page size to 50 -> single page, resets to page 1
     fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
-    fireEvent.click(screen.getByRole('option', { name: '24' }));
-    expect(screen.getByText('Showing 1–13')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: '50' }));
+    expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
   });
 });

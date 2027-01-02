@@ -17,6 +17,12 @@ import type {
   TuyaLocalDataEvent,
 } from '../domain/ports.ts';
 import { RuangKitCoreClient } from './RuangKitCoreClient.ts';
+import {
+  CORE_HEALTH_INTERVAL_MS,
+  CORE_HEALTH_TICK_MS,
+  CORE_HEALTH_TIMEOUT_MS,
+  CORE_MQTT_HEARTBEAT_TTL_MS,
+} from './coreClient/health.ts';
 
 interface RegistryOptions {
   coreRepo: ICoreRepository;
@@ -31,6 +37,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   private readonly owners = new Map<string, string>();
   private readonly unsubs = new Map<string, Array<() => void>>();
   private readonly allowLoopbackForTest: boolean;
+  private healthTimer: ReturnType<typeof setInterval> | null = null;
 
   private readonly statusListeners = new Set<
     (coreId: string, status: CoreConnectionState) => void
@@ -81,6 +88,38 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
         })
       );
     }
+    this.startHealthMonitor();
+  }
+
+  startHealthMonitor(
+    tickMs = CORE_HEALTH_TICK_MS,
+    intervalMs = CORE_HEALTH_INTERVAL_MS,
+    timeoutMs = CORE_HEALTH_TIMEOUT_MS,
+    mqttTtlMs = CORE_MQTT_HEARTBEAT_TTL_MS
+  ): void {
+    this.stopHealthMonitor();
+    this.healthTimer = setInterval(() => {
+      void this.runHealthChecksOnce({ intervalMs, timeoutMs, mqttTtlMs });
+    }, tickMs);
+    this.healthTimer.unref();
+  }
+
+  stopHealthMonitor(): void {
+    if (this.healthTimer) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
+    }
+  }
+
+  async runHealthChecksOnce(opts?: {
+    intervalMs?: number;
+    timeoutMs?: number;
+    mqttTtlMs?: number;
+  }): Promise<void> {
+    const clients = Array.from(this.clients.values());
+    await Promise.allSettled(
+      clients.map((client) => client.checkHealth?.(opts) ?? Promise.resolve())
+    );
   }
 
   private registerClient(client: IRuangKitCoreClient): void {
@@ -165,6 +204,7 @@ export class RuangKitCoreRegistry implements ICoreRegistry {
   }
 
   closeAll(): void {
+    this.stopHealthMonitor();
     for (const coreId of [...this.clients.keys()]) {
       this.unregisterClient(coreId);
     }

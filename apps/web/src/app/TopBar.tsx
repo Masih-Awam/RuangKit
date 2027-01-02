@@ -227,10 +227,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span className="hidden lg:inline max-w-[120px] truncate">{coreLabel}</span>
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
-                !activeCore
+                !activeCore || activeCore.status === 'unconfigured'
                   ? 'bg-ink-subtle'
                   : activeCore.status === 'connected'
                   ? 'bg-accent'
+                  : activeCore.status === 'connecting'
+                  ? 'bg-warning-solid'
                   : 'bg-error-solid'
               }`}
             />
@@ -264,19 +266,38 @@ export const TopBar: React.FC<TopBarProps> = ({
                       }}
                       className={`w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between gap-2 ${
                         core.id === activeCoreId
-                          ? 'bg-selected text-ink font-semibold ring-1 ring-inset ring-selected-border'
+                          ? 'bg-surface-subtle text-ink font-semibold ring-1 ring-inset ring-border-strong'
                           : 'text-ink-muted hover:bg-surface-subtle'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">{core.name}</div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                          <span className="truncate">{core.name}</span>
+                          {core.id === activeCoreId && (
+                            <Check className="w-3.5 h-3.5 text-ink shrink-0" aria-label="Selected Core" />
+                          )}
+                        </div>
                         <div className="text-[10px] text-ink-muted truncate font-mono">
-                          {core.urlDisplay || core.status}
+                          {core.status === 'connected'
+                            ? core.urlDisplay || 'Online'
+                            : core.status === 'disconnected'
+                              ? 'Offline'
+                              : core.status === 'error'
+                                ? 'Auth / Identity error'
+                                : core.status === 'connecting'
+                                  ? 'Connecting'
+                                  : 'Unconfigured'}
                         </div>
                       </div>
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
-                          core.status === 'connected' ? 'bg-accent' : 'bg-error-solid'
+                          core.status === 'connected'
+                            ? 'bg-accent'
+                            : core.status === 'connecting'
+                              ? 'bg-warning-solid'
+                              : core.status === 'unconfigured'
+                                ? 'bg-ink-subtle'
+                                : 'bg-error-solid'
                         }`}
                       />
                     </button>

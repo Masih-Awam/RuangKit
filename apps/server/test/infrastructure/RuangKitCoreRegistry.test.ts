@@ -159,6 +159,7 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       new Response(
         JSON.stringify({
           version: '1.3.0',
+          coreKey: 'http_01',
           coreName: 'HTTP Core',
           uptimeSec: 13,
           tuyaLocalOnline: 0,
@@ -174,6 +175,24 @@ describe('server/infrastructure/RuangKitCoreRegistry', () => {
       url: 'http://127.0.0.1:8080',
       token: 'tok',
     });
+    // Omitting coreKey when core already has an established identity fails closed
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          version: '1.3.0',
+          coreName: 'HTTP Core',
+          uptimeSec: 13,
+          tuyaLocalOnline: 0,
+          zigbeeOnline: false,
+        }),
+        { status: 200 }
+      )
+    );
+    await expect(registry.addOrConfigureCore({
+      id: 'http-core',
+      url: 'http://127.0.0.1:8080',
+      token: 'tok',
+    })).rejects.toThrow(/Core Identity Mismatch|omitted its registered Core Key/);
     const oldUrlDisplay = reconf.client.getStatus().urlDisplay;
     await expect(registry.addOrConfigureCore({
       id: 'http-core',

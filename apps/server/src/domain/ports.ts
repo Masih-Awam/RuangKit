@@ -351,6 +351,7 @@ export interface IRuangKitCoreClient {
     traceparent: string
   ): Promise<void>;
   getStatus(): CoreConnectionState;
+  checkHealth?(opts?: { intervalMs?: number; timeoutMs?: number; mqttTtlMs?: number }): Promise<void>;
   getNodeSummary(deviceCount?: number): CoreNode;
   getCachedLogs(): CoreLogEntry[];
   clearCachedLogs(): void;

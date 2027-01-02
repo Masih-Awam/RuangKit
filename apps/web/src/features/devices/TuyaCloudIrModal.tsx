@@ -220,14 +220,14 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
   return (
     <ModalDialog open={open} onClose={onClose} ariaLabel="Tuya Cloud IR">
       <div className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-[24px] sm:rounded-[26px] border border-border bg-surface shadow-modal overflow-hidden">
-      <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-border-subtle">
+      <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-border">
         <div className="flex items-center gap-2.5 min-w-0">
           {view !== 'library' && (
             <button
               type="button"
               onClick={() => setView('library')}
               aria-label="Back to Cloud remotes"
-              className="p-1.5 rounded-full hover:bg-surface-muted text-ink-muted hover:text-ink"
+              className="p-1.5 rounded-full hover:bg-surface-subtle text-ink-muted hover:text-ink"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
@@ -246,7 +246,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Close"
-          className="p-1.5 rounded-full hover:bg-surface-muted text-ink-muted hover:text-ink"
+          className="p-1.5 rounded-full hover:bg-surface-subtle text-ink-muted hover:text-ink"
         >
           <X className="w-4 h-4" />
         </button>
@@ -270,7 +270,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search remotes, brand, or ID…"
                   aria-label="Search Cloud IR remotes"
-                  className="w-full rounded-full border border-border-subtle bg-surface-muted/40 pl-8 pr-3 py-1.5 text-xs text-ink"
+                  className="w-full rounded-full border border-border bg-surface-subtle/40 pl-8 pr-3 py-1.5 text-xs text-ink"
                 />
               </div>
               <div className="flex items-center gap-2">
@@ -278,7 +278,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                   type="button"
                   disabled={refreshing}
                   onClick={() => void handleRefreshRemotes()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border-subtle text-xs font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border text-xs font-semibold text-ink hover:bg-surface-subtle disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                   {refreshing ? 'Refreshing…' : 'Refresh from Tuya'}
@@ -299,7 +299,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
             {loading ? (
               <p className="text-xs text-ink-muted py-6 text-center">Loading cached Cloud remotes…</p>
             ) : pagedRemotes.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-border-subtle p-6 text-center space-y-2">
+              <div className="rounded-2xl border border-dashed border-border p-6 text-center space-y-2">
                 <p className="text-xs font-semibold text-ink">
                   {remotes.length === 0 ? 'No cached Cloud remotes yet' : 'No remotes match your search'}
                 </p>
@@ -312,7 +312,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                 {pagedRemotes.map((rem) => (
                   <div
                     key={rem.remoteId}
-                    className="rounded-2xl border border-border-subtle bg-surface-muted/30 p-3 flex items-center justify-between gap-2"
+                    className="rounded-2xl border border-border bg-surface-subtle/30 p-3 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
@@ -339,7 +339,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void openRemoteDetail(rem)}
-                      className="px-3 py-1 rounded-full bg-surface border border-border-subtle text-xs font-semibold text-ink hover:border-primary shrink-0"
+                      className="px-3 py-1 rounded-full bg-surface border border-border text-xs font-semibold text-ink hover:border-primary shrink-0"
                     >
                       Open
                     </button>
@@ -364,7 +364,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
 
         {view === 'detail' && selectedRemote && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-border-subtle bg-surface-muted/30 p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-2xl border border-border bg-surface-subtle/30 p-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-bold text-ink">{selectedRemote.remoteName}</div>
                 <div className="text-[11px] text-ink-muted">
@@ -381,7 +381,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                   type="button"
                   disabled={keysLoading}
                   onClick={() => void handleRefreshKeys()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border-subtle text-xs font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border text-xs font-semibold text-ink hover:bg-surface-subtle disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${keysLoading ? 'animate-spin' : ''}`} />
                   {keys.length === 0 ? 'Load Keys' : 'Refresh Keys'}
@@ -399,22 +399,22 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
             </div>
 
             {sendStatus && (
-              <div className="rounded-xl border border-border-subtle bg-surface-muted/40 px-3 py-2 text-xs text-ink">
+              <div className="rounded-xl border border-border bg-surface-subtle/40 px-3 py-2 text-xs text-ink">
                 {sendStatus}
               </div>
             )}
 
             {selectedRemote.remoteKind !== 'unknown' && !selectedRemote.isDiy && selectedRemote.categoryId === 5 && (
               !selectedRemote.keysFetchedAt ? (
-                <div className="rounded-2xl border border-border-subtle p-3 text-xs text-ink-muted">
+                <div className="rounded-2xl border border-border p-3 text-xs text-ink-muted">
                   Load Keys to verify whether this AC remote supports multi-key scene controls or single-key commands.
                 </div>
               ) : selectedRemote.singleAir === true ? (
-                <div className="rounded-2xl border border-border-subtle p-3 text-xs text-ink-muted">
+                <div className="rounded-2xl border border-border p-3 text-xs text-ink-muted">
                   Single-key AC remote — use the verified keys below to send commands.
                 </div>
               ) : (
-                <div className="rounded-2xl border border-border-subtle p-3 space-y-3">
+                <div className="rounded-2xl border border-border p-3 space-y-3">
                   <div className="text-xs font-semibold text-ink">Preset AC Control</div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <Select
@@ -486,7 +486,7 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
                       key={k.keyId}
                       type="button"
                       onClick={() => void handleSendKey(k)}
-                      className="px-3 py-1.5 rounded-full border border-border-subtle bg-surface hover:border-primary text-xs font-semibold text-ink"
+                      className="px-3 py-1.5 rounded-full border border-border bg-surface hover:border-primary text-xs font-semibold text-ink"
                     >
                       {k.keyName || k.key}
                     </button>

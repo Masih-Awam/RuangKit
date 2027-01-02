@@ -429,7 +429,7 @@ export const ClimateBindingFields: React.FC<ClimateBindingFieldsProps> = ({
                   type="button"
                   disabled={remotesRefreshing || !token}
                   onClick={() => void handleRefreshCloudRemotes()}
-                  className="text-[11px] font-semibold text-primary hover:underline disabled:opacity-50"
+                  className="text-[11px] font-semibold text-accent hover:underline disabled:opacity-50"
                 >
                   {remotesRefreshing ? 'Refreshing…' : 'Refresh from Tuya'}
                 </button>

@@ -56,9 +56,9 @@ export function getAccentStyle(accent: DashboardWidget['accent']) {
       return 'bg-error-bg text-error';
     // Purple/sage are widget category accent colors (paired with WidgetBuilder ACCENT_DOTS), not UI surface colors.
     case 'purple':
-      return 'bg-[#EFEAFC] text-[#6D47D9] dark:bg-[#2A2042] dark:text-[#C4B5FD]';
+      return 'bg-[#EFEAFC] text-[#6D47D9] dark:bg-[#2A2042] dark:text-[#C4B5FD]'; // theme-allow: light/dark paired category badge
     default:
-      return 'bg-[#E8F2EA] text-[#3E764D] dark:bg-[#1A2E21] dark:text-[#86EFAC]';
+      return 'bg-[#E8F2EA] text-[#3E764D] dark:bg-[#1A2E21] dark:text-[#86EFAC]'; // theme-allow: light/dark paired category badge
   }
 }
 

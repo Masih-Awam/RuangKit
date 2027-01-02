@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc -b ../../packages/contracts/tsconfig.json --pretty false && vite build",
     "preview": "vite preview",
-    "lint": "tsc -b tsconfig.json --pretty false && tsc -p tsconfig.test.json --pretty false",
+    "lint": "node ../../scripts/check-theme-tokens.mjs && tsc -b tsconfig.json --pretty false && tsc -p tsconfig.test.json --pretty false",
     "test": "node ../../scripts/run-tests.mjs web"
   },
   "dependencies": {

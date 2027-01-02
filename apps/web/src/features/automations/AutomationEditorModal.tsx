@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import type { AppState, AutomationAction, AutomationRule, WsClientAction } from '@ruangkit/contracts';
 import type { WsCommandResult } from '../../shared/session/commandResult.ts';
 import { Select } from '../../shared/ui/Select.tsx';
+import { ModalDialog } from '../../shared/ui/ModalDialog.tsx';
 import {
   defaultCondition,
   describeActions,
@@ -152,14 +153,13 @@ export const AutomationEditorModal: React.FC<AutomationEditorModalProps> = ({
   const errorMessage = error || (submission?.kind === 'error' ? submission.message : '');
 
   return (
-    <div className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-      role="dialog" aria-modal="true" aria-label={rule ? 'Edit rule' : 'New rule'}>
+    <ModalDialog open={open} onClose={onClose} ariaLabel={rule ? 'Edit rule' : 'New rule'}>
       <form onSubmit={submit} noValidate
-        className="w-full max-w-xl max-h-[90vh] overflow-y-auto rk-card p-5 space-y-3">
+        className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rk-card p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-ink">{rule ? 'Edit rule' : 'New rule'}</h2>
           <button type="button" onClick={onClose} aria-label="Close rule editor"
-            className="w-7 h-7 rounded-full text-ink-muted hover:text-ink flex items-center justify-center">
+            className="w-8 h-8 rounded-full bg-secondary hover:bg-secondary-hover text-ink flex items-center justify-center shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -287,6 +287,6 @@ export const AutomationEditorModal: React.FC<AutomationEditorModalProps> = ({
           </button>
         </div>
       </form>
-    </div>
+    </ModalDialog>
   );
 };

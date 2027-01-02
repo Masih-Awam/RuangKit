@@ -566,4 +566,26 @@ describe('DashboardView', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'test-cancel' })[0]);
     expect(window.localStorage.getItem('ruangkit.dashboard.legacy.v1.claim')).toBeNull();
   });
+
+  it('shows Core offline banner with cached state notice when active Core is disconnected', () => {
+    const handlers = createHandlers();
+    const state = createMockAppState({
+      activeCoreId: 'core-1',
+      cores: [
+        {
+          ...createMockAppState().cores[0],
+          id: 'core-1',
+          name: 'Orange Pi Core',
+          status: 'disconnected',
+          error: 'Timeout',
+        },
+      ],
+    });
+    render(<Harness state={state} handlers={handlers} />);
+    const banner = screen.getByTestId('dashboard-core-offline-banner');
+    expect(banner).toHaveTextContent(/Orange Pi Core is offline/i);
+    expect(banner).toHaveTextContent(/showing cached device state/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Core settings' }));
+    expect(handlers.onNavigate).toHaveBeenCalledWith('hardware');
+  });
 });

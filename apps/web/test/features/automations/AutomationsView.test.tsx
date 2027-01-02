@@ -37,7 +37,7 @@ describe('features/automations/AutomationsView - compact shell and cards', () =>
     expect(screen.getByRole('button', { name: 'New Scene' })).toBeInTheDocument();
 
     // Rule summary is human-readable, no raw operator or pin jargon.
-    const rules = screen.getByRole('region', { name: 'Rules' });
+    const rules = screen.getByRole('tabpanel', { name: /Rules/ });
     expect(within(rules).getByText(/Living Room Temperature rises above 30 °C/)).toBeInTheDocument();
     expect(within(rules).getByText(/turn on Living Room Fan · Power/)).toBeInTheDocument();
     fireEvent.click(within(rules).getByRole('switch', { name: 'Toggle Cool the living room' }));
@@ -51,7 +51,7 @@ describe('features/automations/AutomationsView - compact shell and cards', () =>
     expect(props.onDeleteAutomation).toHaveBeenCalledWith('aut-cool');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Scenes tab' }));
-    const scenes = screen.getByRole('region', { name: 'Scenes' });
+    const scenes = screen.getByRole('tabpanel', { name: /Scenes/ });
     expect(within(scenes).getByText('Evening Lights')).toBeInTheDocument();
     expect(within(scenes).getByText(/turn on Dual Relay · Gang 1 Power/)).toBeInTheDocument();
     fireEvent.click(within(scenes).getByRole('button', { name: 'Run' }));
@@ -112,7 +112,7 @@ describe('AutomationsView pagination and compact lists', () => {
     const props = makeProps(state);
     const { rerender } = render(<AutomationsView {...props} />);
 
-    const rulesSection = screen.getByRole('region', { name: 'Rules' });
+    const rulesSection = screen.getByRole('tabpanel', { name: /Rules/ });
     expect(within(rulesSection).getAllByRole('button', { name: /^Delete Rule / })).toHaveLength(6);
     expect(within(rulesSection).getByText('15 total')).toBeInTheDocument();
     expect(within(rulesSection).getByText('1/3')).toBeInTheDocument();
@@ -121,7 +121,7 @@ describe('AutomationsView pagination and compact lists', () => {
     expect(within(rulesSection).getByText('Rule 7')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Scenes tab' }));
-    const scenesSection = screen.getByRole('region', { name: 'Scenes' });
+    const scenesSection = screen.getByRole('tabpanel', { name: /Scenes/ });
     expect(within(scenesSection).getAllByRole('button', { name: /^Delete scene / })).toHaveLength(8);
     expect(within(scenesSection).getByText('20 total')).toBeInTheDocument();
     expect(within(scenesSection).getByText('1/3')).toBeInTheDocument();
@@ -133,6 +133,42 @@ describe('AutomationsView pagination and compact lists', () => {
     expect(within(scenesSection).getAllByRole('button', { name: /^Delete scene / })).toHaveLength(16);
 
     rerender(<AutomationsView {...props} state={{ ...state, scenes: scenes.slice(0, 2), automations: automations.slice(0, 2) }} />);
-    expect(screen.getByRole('region', { name: 'Scenes' }).querySelector('[data-pagination]')).toBeNull();
+    expect(screen.getByRole('tabpanel', { name: /Scenes/ }).querySelector('[data-pagination]')).toBeNull();
+  });
+
+  it('filters rules by trigger type (device/sensor vs schedule)', () => {
+    const base = createAutomationState();
+    const deviceRule = {
+      ...base.automations[0]!,
+      id: 'rule-device',
+      name: 'Device Trigger Rule',
+    };
+    const scheduleRule = {
+      ...base.automations[0]!,
+      id: 'rule-schedule',
+      name: 'Schedule Trigger Rule',
+      trigger: {
+        type: 'schedule' as const,
+        sourceId: 'schedule',
+        sourceLabel: 'Schedule',
+        threshold: '',
+        schedule: { time: '07:00', days: [1, 2, 3, 4, 5], timeZone: 'UTC' },
+      },
+    };
+    const state = createAutomationState({ automations: [deviceRule, scheduleRule] });
+    render(<AutomationsView {...makeProps(state)} />);
+
+    expect(screen.getByText('Device Trigger Rule')).toBeInTheDocument();
+    expect(screen.getByText('Schedule Trigger Rule')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by trigger' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Schedule' }));
+    expect(screen.queryByText('Device Trigger Rule')).toBeNull();
+    expect(screen.getByText('Schedule Trigger Rule')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by trigger' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Device / sensor' }));
+    expect(screen.getByText('Device Trigger Rule')).toBeInTheDocument();
+    expect(screen.queryByText('Schedule Trigger Rule')).toBeNull();
   });
 });

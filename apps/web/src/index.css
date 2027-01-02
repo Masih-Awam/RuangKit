@@ -30,6 +30,7 @@
   --color-warning: var(--rk-warning);
   --color-warning-bg: var(--rk-warning-bg);
   --color-warning-border: var(--rk-warning-border);
+  --color-warning-solid: var(--rk-warning-solid);
   --color-error: var(--rk-error);
   --color-error-bg: var(--rk-error-bg);
   --color-error-border: var(--rk-error-border);
@@ -76,6 +77,7 @@
   --rk-warning: #8a4b00;
   --rk-warning-bg: #fff6e8;
   --rk-warning-border: #a97a2f;
+  --rk-warning-solid: #b45309;
   --rk-error: #b42318;
   --rk-error-bg: #fff8f7;
   --rk-error-border: #c36b64;
@@ -123,10 +125,11 @@
   --rk-warning: #fcd34d;
   --rk-warning-bg: #261e12;
   --rk-warning-border: #8a6c35;
+  --rk-warning-solid: #f59e0b;
   --rk-error: #fca5a5;
   --rk-error-bg: #291716;
   --rk-error-border: #a85a52;
-  --rk-error-solid: #b42318;
+  --rk-error-solid: #dc2626;
   --rk-on-error: #ffffff;
   --rk-info: #93c5fd;
   --rk-info-bg: #162233;

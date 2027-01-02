@@ -16,8 +16,7 @@ interface DeviceListViewProps {
   activeCoreId: string;
   token?: string | null;
   cloudRefreshPending?: Record<string, boolean>;
-  cloudGuardBlocked?: boolean;
-  cloudCooldown?: boolean;
+  getCloudRefreshGuard?: (device: Device) => { blocked: boolean; reason?: string };
   getIcon: (cat: Device['category'], device?: Device) => React.ComponentType<{ className?: string }>;
   onToggleDevice: (deviceId: string, source?: string) => void;
   onDeleteDevice: (deviceId: string) => void;
@@ -31,8 +30,7 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
   activeCoreId,
   token = null,
   cloudRefreshPending = {},
-  cloudGuardBlocked = false,
-  cloudCooldown = false,
+  getCloudRefreshGuard,
   getIcon,
   onToggleDevice,
   onDeleteDevice,
@@ -133,17 +131,21 @@ export const DeviceListView: React.FC<DeviceListViewProps> = ({
                 {cloudIrInfo.supported ? 'Open Cloud IR' : 'Cloud IR'}
               </button>
             )}
-            {cloudCanRefresh && onRefreshCloudDevice && (
-              <button
-                type="button"
-                disabled={!token || refreshPending || cloudGuardBlocked || cloudCooldown}
-                onClick={() => onRefreshCloudDevice(device)}
-                aria-label={`Refresh Cloud ${device.name}`}
-                className="px-2 py-0.5 rounded-full bg-secondary hover:bg-secondary-hover text-[10px] font-semibold text-ink disabled:opacity-50"
-              >
-                {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
-              </button>
-            )}
+            {cloudCanRefresh && onRefreshCloudDevice && (() => {
+              const refreshGuard = getCloudRefreshGuard ? getCloudRefreshGuard(device) : { blocked: false };
+              return (
+                <button
+                  type="button"
+                  disabled={!token || refreshPending || refreshGuard.blocked}
+                  onClick={() => onRefreshCloudDevice(device)}
+                  aria-label={`Refresh Cloud ${device.name}`}
+                  title={refreshGuard.reason || 'Explicit manual Tuya Cloud status refresh (one vendor API action; no polling)'}
+                  className="px-2 py-0.5 rounded-full bg-secondary hover:bg-secondary-hover text-[10px] font-semibold text-ink disabled:opacity-50"
+                >
+                  {refreshPending ? 'Refreshing…' : 'Refresh Cloud'}
+                </button>
+              );
+            })()}
             {isControllable && (
               <ToggleSwitch
                 checked={device.isOn}
