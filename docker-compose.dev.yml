@@ -1,0 +1,96 @@
+name: ruangkit-dev
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.18.2-pg17
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ruangkit}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-ruangkit}
+    volumes:
+      - ruangkit_dev_pg_data:/var/lib/postgresql/data
+    networks:
+      - ruangkit_dev_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-ruangkit} -d ${POSTGRES_DB:-ruangkit}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ruangkit}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ruangkit}
+      TRUSTED_PROXY: 172.16.0.0/12
+      DEV_TUNNEL_METRICS_URL: http://cloudflared:2000/quicktunnel
+      DEV_TUNNEL_STATE_FILE: /runtime/tunnel-state.json
+    volumes:
+      - ./apps:/app/apps
+      - ./packages:/app/packages
+      - ./scripts:/app/scripts
+      - ./tsconfig.json:/app/tsconfig.json:ro
+      - ./tsconfig.base.json:/app/tsconfig.base.json:ro
+      - ./vitest.config.ts:/app/vitest.config.ts:ro
+      - ruangkit_dev_node_modules:/app/node_modules
+      - ruangkit_dev_runtime:/runtime
+    networks:
+      - ruangkit_dev_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/api/ready || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    restart: always
+    depends_on:
+      app:
+        condition: service_healthy
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --metrics
+      - 0.0.0.0:2000
+      - --url
+      - http://app:3000
+    networks:
+      - ruangkit_dev_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+volumes:
+  ruangkit_dev_pg_data:
+    external: true
+  ruangkit_dev_node_modules:
+  ruangkit_dev_runtime:
+
+networks:
+  ruangkit_dev_internal:
+    driver: bridge

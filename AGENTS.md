@@ -8,6 +8,19 @@ These instructions apply to all first-party code and coding agents working in th
 - Read relevant issues and their latest maintainer comments. Preserve existing work; do not force-push, discard another agent's changes, or bypass security/test gates.
 - Keep changes small, tested, and documented. Commit and push verified checkpoints.
 
+## Persistent Docker development stack — mandatory
+
+- Every coding-agent development session MUST use the persistent Docker Compose development stack (`docker-compose.dev.yml`, project `ruangkit-dev`) rather than ad-hoc host `npm run dev` or standalone `cloudflared` processes.
+- Before editing code in a development task, inspect the checkout/branch, Docker daemon, active Compose projects, and DB volume (`ruangkit_dev_pg_data`). Start or reuse the detached stack with `npm run dev:docker` (`./scripts/dev-up.sh`), which waits for `postgres` (`pg_isready`), `app` (`/api/ready`), and the rotating Cloudflare Quick Tunnel URL (`/runtime/tunnel-state.json`).
+- Lifecycle commands (from repository root):
+  - `npm run dev:docker` — idempotent start/reuse detached (`restart: always` on `postgres`, `app`, `cloudflared`).
+  - `npm run dev:docker:status` — container health and current `https://*.trycloudflare.com` preview URL.
+  - `npm run dev:docker:logs` — inspect bounded container logs.
+  - `npm run dev:docker:restart [service]` — restart a targeted service (default `app`).
+  - `npm run dev:docker:down` — stop and remove project containers/networks only (never deletes DB volumes).
+- Read-only review/research, local physical E2E, and release verification are not development sessions and must not start or mutate the stack unnecessarily.
+- Leave the verified dev stack running when handing off for owner review; never run `down -v`, prune DB volumes, or publish credentials, `.env` values, or private preview URLs in public issues.
+
 ## CI execution — manual only during early development
 
 - Keep CI, runtime integration and signing-key verification workflows `workflow_dispatch` only. Do not add automatic push, pull-request or scheduled triggers unless the maintainer explicitly requests them.

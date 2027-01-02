@@ -10,6 +10,11 @@
   ],
   "scripts": {
     "dev": "npm run build:contracts && tsx watch --clear-screen=false --ignore 'apps/web/**' scripts/dev-server.ts",
+    "dev:docker": "bash scripts/dev-up.sh",
+    "dev:docker:status": "bash scripts/dev-status.sh",
+    "dev:docker:logs": "bash scripts/dev-logs.sh",
+    "dev:docker:restart": "bash scripts/dev-restart.sh",
+    "dev:docker:down": "bash scripts/dev-down.sh",
     "build": "npm run build:contracts && npm run build -w @ruangkit/web && npm run build -w @ruangkit/server",
     "start": "npm run build:contracts && tsx scripts/start-server.ts",
     "preview": "npm run preview -w @ruangkit/web",
