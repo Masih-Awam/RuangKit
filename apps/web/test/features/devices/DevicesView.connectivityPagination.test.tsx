@@ -141,4 +141,140 @@ describe('DevicesView connectivity & pagination (REQ-65-C1..C3, P1..P2)', () => 
     fireEvent.click(screen.getByRole('option', { name: '50' }));
     expect(screen.getByText('Showing 1–25')).toBeInTheDocument();
   });
+
+  it('applies deterministic Grid->List (50) and List->Grid (24) defaults, preserves active-mode choices, and issues zero REST calls', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const fiftyFive = Array.from({ length: 55 }, (_, i) => makeDevice(i + 1));
+    renderDevices(fiftyFive);
+
+    // Starts in Grid at 24/page
+    expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+
+    // Manually choose 12/page in Grid, then click active Grid button -> preserves 12
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '12' }));
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+
+    // Actual transition Grid (12) -> List -> deterministically sets 50/page
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    expect(screen.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Showing 1–50')).toBeInTheDocument();
+
+    // Manually choose 24/page in List, then click active List button -> preserves 24
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '24' }));
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+
+    // Actual transition List (24) -> Grid -> deterministically sets 24/page; also from 12 -> Grid -> 24
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '12' }));
+    expect(screen.getByText('Showing 1–12')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+    expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+
+    // Transition Grid (50) -> List -> 50, then List (50) -> Grid -> 24
+    fireEvent.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    fireEvent.click(screen.getByRole('option', { name: '50' }));
+    expect(screen.getByText('Showing 1–50')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    expect(screen.getByText('Showing 1–50')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+    expect(screen.getByText('Showing 1–24')).toBeInTheDocument();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('keeps Tuya Local & Cloud separate, supports combined filters, quick controls, and capability details with zero REST calls', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const onToggleDevice = vi.fn();
+    const onToggleFavorite = vi.fn();
+    const baseCore = createMockAppState().cores[0];
+    const state = createMockAppState({
+      cores: [
+        { ...baseCore, id: 'core-1', name: 'Core One', status: 'connected' },
+        { ...baseCore, id: 'core-2', name: 'Core Two', status: 'connected' },
+      ],
+      devices: [
+        makeDevice(1, {
+          id: 'tuya-local-1',
+          name: 'Local Plug',
+          protocol: 'tuya_local',
+          tuyaDeviceId: 'tuya-local-dev-1',
+          tuyaMode: 'local',
+          coreId: 'core-1',
+          online: true,
+          capabilities: [{ id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean' }],
+        }),
+        makeDevice(2, {
+          id: 'tuya-cloud-1',
+          name: 'Cloud Plug',
+          protocol: 'tuya_cloud',
+          tuyaDeviceId: 'tuya-cloud-dev-1',
+          tuyaMode: 'cloud',
+          coreId: 'core-2',
+          online: false,
+          capabilities: [{ id: 'power', kind: 'property', access: 'read_write', valueType: 'boolean' }],
+        }),
+      ],
+    });
+
+    render(
+      <DevicesView
+        state={state}
+        selectedRoomId="all"
+        onToggleDevice={onToggleDevice}
+        onSetDeviceLevel={vi.fn()}
+        onToggleFavorite={onToggleFavorite}
+        onDeleteDevice={vi.fn()}
+        onToggleGroup={vi.fn()}
+        onOpenProvision={vi.fn()}
+      />
+    );
+
+    // Filter Tuya Local only -> excludes Tuya Cloud
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by adapter' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Tuya Local' }));
+    expect(screen.getByText('Local Plug')).toBeInTheDocument();
+    expect(screen.queryByText('Cloud Plug')).toBeNull();
+
+    // Filter Tuya Cloud + Offline + Core Two
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by adapter' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Tuya Cloud' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Cached: Offline' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by Core node' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Core Two' }));
+    expect(screen.getByText('Cloud Plug')).toBeInTheDocument();
+    expect(screen.queryByText('Local Plug')).toBeNull();
+
+    // Reset filters, switch to List view, exercise quick controls & capability details
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by adapter' }));
+    fireEvent.click(screen.getByRole('option', { name: 'All adapters' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'All statuses' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Filter by Core node' }));
+    fireEvent.click(screen.getByRole('option', { name: 'All Cores' }));
+    fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Toggle Local Plug' }));
+    expect(onToggleDevice).toHaveBeenCalledWith('tuya-local-1', 'Devices List');
+
+    // Switch back to Grid view -> 24/page default restored, test Star + capability-driven View details
+    fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Star Local Plug' }));
+    expect(onToggleFavorite).toHaveBeenCalledWith('tuya-local-1');
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Local Plug' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'View details' }));
+    expect(screen.getByText(/tuya-local-dev-1/)).toBeInTheDocument();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
 });

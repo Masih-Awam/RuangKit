@@ -360,8 +360,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               aria-label="Grid view"
               aria-pressed={viewMode === 'grid'}
               onClick={() => {
+                if (viewMode === 'grid') return;
                 setViewMode('grid');
-                if (pagination.pageSize === 50) pagination.setPageSize(24);
+                pagination.setPageSize(24);
               }}
               className={`p-1.5 rounded-full transition-colors ${
                 viewMode === 'grid' ? 'bg-selected text-accent' : 'text-ink-muted hover:text-ink'
@@ -374,8 +375,9 @@ export const DevicesView: React.FC<DevicesViewProps> = ({
               aria-label="List view"
               aria-pressed={viewMode === 'list'}
               onClick={() => {
+                if (viewMode === 'list') return;
                 setViewMode('list');
-                if (pagination.pageSize === 24) pagination.setPageSize(50);
+                pagination.setPageSize(50);
               }}
               className={`p-1.5 rounded-full transition-colors ${
                 viewMode === 'list' ? 'bg-selected text-accent' : 'text-ink-muted hover:text-ink'
