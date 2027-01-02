@@ -76,7 +76,7 @@ interface PickerWidgetItem {
 
 type PickerItem = PickerCardItem | PickerWidgetItem;
 
-// Fixed widget category palette matching dashboard/helpers getAccentStyle; deliberately not UI theme tokens.
+// theme-allow-start: user-selected widget accent palette paired with dashboard/helpers
 const ACCENT_DOTS: Record<WidgetAccent, string> = {
   emerald: 'bg-[#559129]',
   blue: 'bg-[#3E764D]',
@@ -84,6 +84,7 @@ const ACCENT_DOTS: Record<WidgetAccent, string> = {
   purple: 'bg-[#7C5CDB]',
   coral: 'bg-[#D9482B]',
 };
+// theme-allow-end
 
 const TYPE_ICONS: Record<WidgetType, typeof Cpu> = {
   toggle: Cpu,

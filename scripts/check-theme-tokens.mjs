@@ -1,66 +1,36 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = process.cwd();
-const WEB_SRC = path.join(ROOT, 'apps/web/src');
-const INDEX_CSS = path.join(WEB_SRC, 'index.css');
+const ALL_TAILWIND_PALETTES = [
+  'slate', 'gray', 'zinc', 'neutral', 'stone',
+  'red', 'orange', 'amber', 'yellow', 'lime', 'green', 'emerald', 'teal',
+  'cyan', 'sky', 'blue', 'indigo', 'violet', 'purple', 'fuchsia', 'pink', 'rose',
+  'white', 'black',
+].join('|');
 
-// Narrowly documented files with intentional artwork, user-selected palettes, or paired category badges.
-const HARDCODED_COLOR_ALLOWLIST = new Set([
-  'apps/web/src/index.css',
-  'apps/web/src/shared/ui/Primitives.tsx',
-  'apps/web/src/features/presentation/WidgetBuilderModal.tsx',
-  'apps/web/src/features/dashboard/helpers.ts',
-]);
+const COLOR_PREFIX = '(?:bg|text|border|ring-offset|ring|from|to|via|fill|stroke)';
+const SEMANTIC_SUFFIX = '(?:solid|bg|border|surface|ink|muted|subtle|hover|strong)';
 
-const KNOWN_SEMANTIC_TOKENS = [
-  'canvas',
-  'surface',
-  'surface-subtle',
-  'border',
-  'border-strong',
-  'ink',
-  'ink-muted',
-  'ink-subtle',
-  'primary',
-  'primary-hover',
-  'on-primary',
-  'secondary',
-  'secondary-hover',
-  'accent',
-  'selected',
-  'selected-border',
-  'focus',
-  'disabled',
-  'disabled-ink',
-  'success',
-  'success-bg',
-  'success-border',
-  'warning',
-  'warning-bg',
-  'warning-border',
-  'warning-solid',
-  'error',
-  'error-bg',
-  'error-border',
-  'error-solid',
-  'on-error',
-  'info',
-  'info-bg',
-  'info-border',
-  'overlay',
-  'bar-muted',
-];
-
-const SEMANTIC_CLASS_RE = new RegExp(
-  `\\b(?:bg|text|border|ring-offset|ring|from|to|via|fill|stroke)-(${KNOWN_SEMANTIC_TOKENS.join('|')}|(?!offset-)[a-z]+-(?:solid|bg|border|surface|ink))\\b`,
+const HARDCODED_PALETTE_RE = new RegExp(
+  `\\b${COLOR_PREFIX}-(?:${ALL_TAILWIND_PALETTES})(?:-\\d{2,3})?(?:/\\d{1,3})?\\b`,
   'g'
 );
 
-const HARDCODED_PALETTE_RE =
-  /\b(?:bg|text|border|ring)-(?:slate|gray|zinc|neutral|stone|red|green|blue|amber|yellow|emerald|rose|white|black)(?:-\d+|\/\d+)?\b/g;
+const ARBITRARY_COLOR_RE =
+  /(?:#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\(\s*[^)]+\))/g;
 
-const HEX_COLOR_RE = /#[0-9a-fA-F]{3,8}\b/g;
+const SVG_ATTR_COLOR_RE =
+  /\b(?:fill|stroke)=["'](?!none\b|currentColor\b|url\()([^"']+)["']/g;
+
+const SEMANTIC_SUFFIX_CLASS_RE = new RegExp(
+  `\\b${COLOR_PREFIX}-((?!offset-)[a-z]+-${SEMANTIC_SUFFIX}|on-[a-z-]+|bar-[a-z-]+)(?:/\\d{1,3})?\\b`,
+  'g'
+);
+
+const THEME_ALLOW_LINE_RE = /theme-allow:\s*\S+/;
+const THEME_ALLOW_START_RE = /theme-allow-start:\s*\S+/;
+const THEME_ALLOW_END_RE = /theme-allow-end\b/;
 
 function walk(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -74,53 +44,86 @@ function walk(dir, out = []) {
   return out;
 }
 
-const cssText = fs.readFileSync(INDEX_CSS, 'utf8');
-const themeTokens = new Set([...cssText.matchAll(/--color-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
-const rootStart = cssText.indexOf(':root {');
-const darkStart = cssText.indexOf('.dark {');
-const rootBlock = cssText.slice(rootStart, darkStart);
-const darkBlock = cssText.slice(darkStart, cssText.indexOf('@layer base'));
-const rootVars = new Set([...rootBlock.matchAll(/--rk-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
-const darkVars = new Set([...darkBlock.matchAll(/--rk-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const errors = [];
+export function checkThemeTokens(options = {}) {
+  const rootDir = options.rootDir ?? DEFAULT_ROOT;
+  const webSrc = path.join(rootDir, 'apps/web/src');
+  const indexCss = path.join(webSrc, 'index.css');
 
-for (const tok of themeTokens) {
-  if (!rootVars.has(tok) || !darkVars.has(tok)) {
-    errors.push(`Theme token --color-${tok} is missing light (:root) or dark (.dark) --rk-${tok} definition in index.css.`);
+  if (!fs.existsSync(indexCss)) {
+    return { ok: false, tokenCount: 0, errors: [`Missing ${path.relative(rootDir, indexCss)}`] };
   }
-}
 
-for (const filePath of walk(WEB_SRC)) {
-  const rel = path.relative(ROOT, filePath).replace(/\\/g, '/');
-  const content = fs.readFileSync(filePath, 'utf8');
-  const lines = content.split(/\r?\n/);
+  const cssText = fs.readFileSync(indexCss, 'utf8');
+  const themeTokens = new Set([...cssText.matchAll(/--color-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+  const rootStart = cssText.indexOf(':root {');
+  const darkStart = cssText.indexOf('.dark {');
+  const layerStart = cssText.indexOf('@layer base');
+  const rootBlock = rootStart >= 0 && darkStart > rootStart ? cssText.slice(rootStart, darkStart) : '';
+  const darkBlock = darkStart >= 0 && layerStart > darkStart ? cssText.slice(darkStart, layerStart) : '';
+  const rootVars = new Set([...rootBlock.matchAll(/--rk-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+  const darkVars = new Set([...darkBlock.matchAll(/--rk-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
 
-  lines.forEach((line, idx) => {
-    for (const match of line.matchAll(SEMANTIC_CLASS_RE)) {
-      const tok = match[1];
-      if (!themeTokens.has(tok)) {
-        errors.push(`${rel}:${idx + 1}: Undefined theme token "${tok}" in class "${match[0]}".`);
-      }
+  const errors = [];
+
+  for (const tok of themeTokens) {
+    if (!rootVars.has(tok) || !darkVars.has(tok)) {
+      errors.push(`Theme token --color-${tok} is missing light (:root) or dark (.dark) --rk-${tok} definition in index.css.`);
     }
+  }
 
-    if (!HARDCODED_COLOR_ALLOWLIST.has(rel)) {
+  for (const filePath of walk(webSrc)) {
+    const rel = path.relative(rootDir, filePath).replace(/\\/g, '/');
+    const isCssDefFile = rel === 'apps/web/src/index.css';
+    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+    let inAllowBlock = false;
+
+    lines.forEach((line, idx) => {
+      if (THEME_ALLOW_START_RE.test(line)) {
+        inAllowBlock = true;
+        return;
+      }
+      if (THEME_ALLOW_END_RE.test(line)) {
+        inAllowBlock = false;
+        return;
+      }
+
+      for (const match of line.matchAll(SEMANTIC_SUFFIX_CLASS_RE)) {
+        const tok = match[1];
+        if (!themeTokens.has(tok)) {
+          errors.push(`${rel}:${idx + 1}: Undefined theme token "${tok}" in class "${match[0]}".`);
+        }
+      }
+
+      if (isCssDefFile || inAllowBlock || THEME_ALLOW_LINE_RE.test(line)) {
+        return;
+      }
+
       for (const match of line.matchAll(HARDCODED_PALETTE_RE)) {
-        errors.push(`${rel}:${idx + 1}: Unauthorized hardcoded Tailwind palette class "${match[0]}". Use semantic theme tokens.`);
+        errors.push(`${rel}:${idx + 1}: Unauthorized hardcoded Tailwind color "${match[0]}". Use semantic theme tokens or document an exception.`);
       }
-      for (const match of line.matchAll(HEX_COLOR_RE)) {
-        errors.push(`${rel}:${idx + 1}: Unauthorized hardcoded hex color "${match[0]}". Use semantic theme tokens.`);
+      for (const match of line.matchAll(ARBITRARY_COLOR_RE)) {
+        errors.push(`${rel}:${idx + 1}: Unauthorized hardcoded color "${match[0]}". Use semantic theme tokens or document an exception.`);
       }
-    }
-  });
-}
-
-if (errors.length > 0) {
-  console.error('Theme token/color guard failed:');
-  for (const err of errors) {
-    console.error(`  - ${err}`);
+      for (const match of line.matchAll(SVG_ATTR_COLOR_RE)) {
+        errors.push(`${rel}:${idx + 1}: Unauthorized hardcoded SVG color "${match[0]}". Use currentColor or semantic tokens.`);
+      }
+    });
   }
-  process.exit(1);
+
+  return { ok: errors.length === 0, tokenCount: themeTokens.size, errors };
 }
 
-console.log(`Theme token guard passed (${themeTokens.size} tokens verified across light/dark; 0 unauthorized hardcoded colors).`);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const result = checkThemeTokens();
+  if (!result.ok) {
+    console.error('Theme token/color guard failed:');
+    for (const err of result.errors) {
+      console.error(`  - ${err}`);
+    }
+    process.exit(1);
+  }
+  console.log(`Theme token guard passed (${result.tokenCount} tokens verified across light/dark; 0 unauthorized hardcoded colors).`);
+}

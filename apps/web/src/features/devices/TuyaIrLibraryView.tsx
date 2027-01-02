@@ -49,7 +49,7 @@ export const TuyaIrLibraryView: React.FC<TuyaIrLibraryViewProps> = ({
               type="button"
               disabled={writesBlocked}
               onClick={onStartCopyRemote}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-border-subtle bg-surface hover:bg-surface-muted text-xs font-semibold text-ink disabled:opacity-50 transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-border bg-surface hover:bg-surface-subtle text-xs font-semibold text-ink disabled:opacity-50 transition-colors"
             >
               Copy Saved Remote
             </button>
@@ -74,7 +74,7 @@ export const TuyaIrLibraryView: React.FC<TuyaIrLibraryViewProps> = ({
               type="button"
               disabled={writesBlocked}
               onClick={onStartCopyRemote}
-              className="px-3 py-1.5 rounded-full border border-border-subtle bg-surface hover:bg-surface-muted text-xs font-semibold text-ink disabled:opacity-50"
+              className="px-3 py-1.5 rounded-full border border-border bg-surface hover:bg-surface-subtle text-xs font-semibold text-ink disabled:opacity-50"
             >
               Copy Saved Remote
             </button>

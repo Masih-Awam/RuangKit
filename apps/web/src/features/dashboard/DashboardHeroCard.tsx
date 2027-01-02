@@ -477,7 +477,7 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
     {/* Photo scrim colors are fixed image-overlay tones in both themes. */}
     <div
       aria-hidden="true"
-      className="absolute inset-0 bg-gradient-to-t from-black/25 via-black/5 to-black/10 pointer-events-none"
+      className="absolute inset-0 bg-gradient-to-t from-black/25 via-black/5 to-black/10 pointer-events-none" // theme-allow: photo scrim over hero image
     />
 
     <div className="relative z-10 w-full max-w-[290px] rounded-[24px] bg-surface/90 backdrop-blur-md p-4 shadow-modal border border-surface/60 dark:border-ink/10 space-y-2.5">

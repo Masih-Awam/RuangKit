@@ -136,7 +136,7 @@ export const TuyaCloudIrLearnView: React.FC<TuyaCloudIrLearnViewProps> = ({
       </div>
 
       {!operation || operation.state === 'cancelled' || operation.state === 'saved' ? (
-        <div className="space-y-3 rounded-2xl border border-border-subtle bg-surface-muted/40 p-3">
+        <div className="space-y-3 rounded-2xl border border-border bg-surface-subtle/40 p-3">
           {!targetRemote && (
             <>
               <div>
@@ -156,7 +156,7 @@ export const TuyaCloudIrLearnView: React.FC<TuyaCloudIrLearnViewProps> = ({
                   onChange={(e) => setRemoteName(e.target.value)}
                   placeholder="e.g. Bedroom Fan"
                   maxLength={64}
-                  className="w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs text-ink"
+                  className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-ink"
                 />
               </div>
             </>
@@ -169,14 +169,14 @@ export const TuyaCloudIrLearnView: React.FC<TuyaCloudIrLearnViewProps> = ({
               onChange={(e) => setKeyName(e.target.value)}
               placeholder="e.g. Power, Speed, Cool 24C"
               maxLength={64}
-              className="w-full rounded-xl border border-border-subtle bg-surface px-3 py-2 text-xs text-ink"
+              className="w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-ink"
             />
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={onBack}
-              className="px-3 py-1.5 rounded-full border border-border-subtle text-xs font-semibold text-ink-muted hover:text-ink"
+              className="px-3 py-1.5 rounded-full border border-border text-xs font-semibold text-ink-muted hover:text-ink"
             >
               Finish Later
             </button>
@@ -191,12 +191,12 @@ export const TuyaCloudIrLearnView: React.FC<TuyaCloudIrLearnViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="space-y-3 rounded-2xl border border-border-subtle bg-surface-muted/40 p-3">
+        <div className="space-y-3 rounded-2xl border border-border bg-surface-subtle/40 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-ink">
               {operation.remoteName} · {operation.keyName}
             </span>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-surface border border-border-subtle text-ink-muted">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-surface border border-border text-ink-muted">
               {operation.state === 'captured' ? 'Signal captured' : 'Waiting for signal'}
             </span>
           </div>
@@ -214,7 +214,7 @@ export const TuyaCloudIrLearnView: React.FC<TuyaCloudIrLearnViewProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void handleCancel()}
-              className="px-3 py-1.5 rounded-full border border-border-subtle text-xs font-semibold text-ink-muted hover:text-ink disabled:opacity-50"
+              className="px-3 py-1.5 rounded-full border border-border text-xs font-semibold text-ink-muted hover:text-ink disabled:opacity-50"
             >
               Cancel
             </button>

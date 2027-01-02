@@ -84,6 +84,7 @@ export const RuangKitLogo: React.FC<{ size?: number }> = ({ size = 28 }) => {
 };
 
 // Fixed illustration palette for logo/avatar artwork; intentionally independent of UI theme tokens.
+// theme-allow-start: SVG avatar illustration artwork
 const AVATAR_PALETTES: Record<
   HouseholdMember['avatarVariant'],
   { bg: string; hair: string; skin: string; shirt: string; initials: string }
@@ -94,6 +95,7 @@ const AVATAR_PALETTES: Record<
   clara: { bg: '#F2EBFA', hair: '#4A3123', skin: '#F8D6C0', shirt: '#7C5CDB', initials: 'CW' },
   dion: { bg: '#FEF4DC', hair: '#2D3139', skin: '#EAC09E', shirt: '#D99B1E', initials: 'DA' },
 };
+// theme-allow-end
 
 export const AvatarIllustration: React.FC<{
   variant: HouseholdMember['avatarVariant'];
@@ -127,6 +129,7 @@ export const AvatarIllustration: React.FC<{
         d="M15.2 19.5C15.8 13.8 19.6 11 24.3 11C28.8 11 32.3 14 32.7 19C30.4 16.5 27.2 15.3 23.6 15.6C20.2 15.9 17.5 17.4 15.2 19.5Z"
         fill={p.hair}
       />
+      {/* theme-allow-start: SVG avatar facial features */}
       <circle cx="21" cy="21.3" r="1.1" fill="#1F2329" />
       <circle cx="27" cy="21.3" r="1.1" fill="#1F2329" />
       <path
@@ -135,6 +138,7 @@ export const AvatarIllustration: React.FC<{
         strokeWidth="1.2"
         strokeLinecap="round"
       />
+      {/* theme-allow-end */}
     </svg>
   );
 };
