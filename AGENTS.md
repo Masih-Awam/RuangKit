@@ -11,7 +11,7 @@ These instructions apply to all first-party code and coding agents working in th
 ## Persistent Docker development stack — mandatory
 
 - Every coding-agent development session MUST use the persistent Docker Compose development stack (`docker-compose.dev.yml`, project `ruangkit-dev`) rather than ad-hoc host `npm run dev` or standalone `cloudflared` processes.
-- Before editing code in a development task, inspect the checkout/branch, Docker daemon, active Compose projects, and DB volume (`ruangkit_dev_pg_data`). Start or reuse the detached stack with `npm run dev:docker` (`./scripts/dev-up.sh`), which waits for `postgres` (`pg_isready`), `app` (`/api/ready`), and the rotating Cloudflare Quick Tunnel URL (`/runtime/tunnel-state.json`).
+- Before editing code in a development task, inspect the checkout/branch, Docker daemon, active Compose projects, and DB volume (`ruangkit_dev_runtime_pg_data`). Start or reuse the detached stack with `npm run dev:docker` (`./scripts/dev-up.sh`, pass `--build` only when image/dependencies change), which waits for `postgres` (`pg_isready`), `app` (`/api/ready`), and a synchronized Cloudflare Quick Tunnel URL (`/runtime/tunnel-state.json`).
 - Lifecycle commands (from repository root):
   - `npm run dev:docker` — idempotent start/reuse detached (`restart: always` on `postgres`, `app`, `cloudflared`).
   - `npm run dev:docker:status` — container health and current `https://*.trycloudflare.com` preview URL.

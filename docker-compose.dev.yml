@@ -9,7 +9,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-ruangkit}
     volumes:
-      - ruangkit_dev_pg_data:/var/lib/postgresql/data
+      - ruangkit_dev_runtime_pg_data:/var/lib/postgresql/data
     networks:
       - ruangkit_dev_internal
     healthcheck:
@@ -86,7 +86,7 @@ services:
         max-file: '3'
 
 volumes:
-  ruangkit_dev_pg_data:
+  ruangkit_dev_runtime_pg_data:
     external: true
   ruangkit_dev_node_modules:
   ruangkit_dev_runtime:

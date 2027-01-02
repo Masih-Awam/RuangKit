@@ -72,18 +72,36 @@ export function writeTunnelStateAtomic(filePath, state) {
   fs.renameSync(tmp, filePath);
 }
 
-export function readTunnelState(filePath) {
+export function removeTunnelState(filePath) {
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // ignore
+  }
+}
+
+export function parseSynchronizedTunnelState(raw) {
+  try {
     const parsed = JSON.parse(raw);
+    if (parsed?.synchronized !== true) return null;
     const valid = parseTryCloudflareHostname(parsed?.origin || parsed?.hostname);
     if (!valid) return null;
     return {
       origin: valid.origin,
       hostname: valid.hostname,
       generation: String(parsed.generation || ''),
+      synchronized: true,
       updatedAt: String(parsed.updatedAt || ''),
     };
+  } catch {
+    return null;
+  }
+}
+
+export function readTunnelState(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    return parseSynchronizedTunnelState(raw);
   } catch {
     return null;
   }

@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildDevOriginEnv,
+  parseSynchronizedTunnelState,
   parseTryCloudflareHostname,
   readTunnelState,
+  removeTunnelState,
   writeTunnelStateAtomic,
 } from '../lib/dev-tunnel-url.mjs';
 
@@ -47,18 +49,34 @@ describe('dev-tunnel-url', () => {
     assert.equal(env.VITE_ALLOWED_HOSTS, 'localhost,127.0.0.1,[::1],app,new-host-42.trycloudflare.com');
   });
 
-  it('writes and reads tunnel state atomically', () => {
+  it('writes and reads synchronized tunnel state atomically and rejects stale or unsynchronized state', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rk-tunnel-test-'));
     const file = path.join(dir, 'tunnel-state.json');
     writeTunnelStateAtomic(file, {
       origin: 'https://fresh-tunnel.trycloudflare.com',
       hostname: 'fresh-tunnel.trycloudflare.com',
       generation: 'gen-1',
+      synchronized: true,
       updatedAt: '2027-01-02T07:00:00.000Z',
     });
     const read = readTunnelState(file);
     assert.equal(read?.origin, 'https://fresh-tunnel.trycloudflare.com');
     assert.equal(read?.generation, 'gen-1');
+    assert.equal(read?.synchronized, true);
+
+    assert.equal(
+      parseSynchronizedTunnelState(JSON.stringify({ origin: 'https://fresh-tunnel.trycloudflare.com' })),
+      null
+    );
+    assert.equal(
+      parseSynchronizedTunnelState(
+        JSON.stringify({ origin: 'https://fresh-tunnel.trycloudflare.com', synchronized: false })
+      ),
+      null
+    );
+
+    removeTunnelState(file);
+    assert.equal(readTunnelState(file), null);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

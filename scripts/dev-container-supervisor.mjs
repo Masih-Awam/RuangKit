@@ -1,21 +1,25 @@
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import {
   buildDevOriginEnv,
   parseTryCloudflareHostname,
+  removeTunnelState,
   writeTunnelStateAtomic,
 } from './lib/dev-tunnel-url.mjs';
 
 const TUNNEL_METRICS_URL = process.env.DEV_TUNNEL_METRICS_URL || 'http://cloudflared:2000/quicktunnel';
 const TUNNEL_STATE_FILE = process.env.DEV_TUNNEL_STATE_FILE || '/runtime/tunnel-state.json';
+const PORT = process.env.PORT || '3000';
 
 let contractsWatcher = null;
 let serverProc = null;
 let shuttingDown = false;
 let currentOrigin = '';
 let currentHostname = '';
+let currentGeneration = '';
 let restartQueued = false;
+let consecutiveTunnelErrors = 0;
+let syncTimer = null;
 
 function buildInitialContracts() {
   execFileSync('npx', ['tsc', '-b', 'packages/contracts/tsconfig.json', '--pretty', 'false'], {
@@ -37,6 +41,52 @@ function startContractsWatcher() {
   });
 }
 
+function cancelPendingReadinessSync() {
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+}
+
+function scheduleReadinessSync(expectedOrigin, expectedHostname, expectedGeneration, expectedProc) {
+  cancelPendingReadinessSync();
+  if (!expectedOrigin || shuttingDown) return;
+
+  const attempt = async () => {
+    syncTimer = null;
+    if (shuttingDown || serverProc !== expectedProc || currentOrigin !== expectedOrigin) {
+      return;
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/api/ready`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (res.ok && serverProc === expectedProc && currentOrigin === expectedOrigin) {
+        writeTunnelStateAtomic(TUNNEL_STATE_FILE, {
+          origin: expectedOrigin,
+          hostname: expectedHostname,
+          generation: expectedGeneration,
+          synchronized: true,
+          updatedAt: new Date().toISOString(),
+        });
+        console.log(`[dev-supervisor] published synchronized Quick Tunnel origin: ${expectedOrigin}`);
+        return;
+      }
+    } catch {
+      // Server still booting; retry until ready or superseded.
+    }
+    syncTimer = setTimeout(() => {
+      void attempt();
+    }, 1000);
+    syncTimer.unref();
+  };
+
+  syncTimer = setTimeout(() => {
+    void attempt();
+  }, 500);
+  syncTimer.unref();
+}
+
 function startAppServer() {
   if (shuttingDown) return;
   const originEnv = buildDevOriginEnv({
@@ -49,21 +99,28 @@ function startAppServer() {
     ...process.env,
     NODE_ENV: 'development',
     HOST: '0.0.0.0',
-    PORT: process.env.PORT || '3000',
-    PUBLIC_BASE_URL: originEnv.PUBLIC_BASE_URL || process.env.PUBLIC_BASE_URL || 'http://127.0.0.1:3000',
+    PORT,
+    PUBLIC_BASE_URL: originEnv.PUBLIC_BASE_URL || process.env.PUBLIC_BASE_URL || `http://127.0.0.1:${PORT}`,
     ALLOWED_ORIGINS: originEnv.ALLOWED_ORIGINS,
     VITE_ALLOWED_HOSTS: originEnv.VITE_ALLOWED_HOSTS,
   };
   console.log(
     `[dev-supervisor] starting server (PUBLIC_BASE_URL=${env.PUBLIC_BASE_URL}, VITE_ALLOWED_HOSTS=${env.VITE_ALLOWED_HOSTS})`
   );
-  serverProc = spawn(
+  const proc = spawn(
     'npx',
     ['tsx', 'watch', '--clear-screen=false', '--ignore', 'apps/web/**', '--ignore', 'packages/contracts/src/**', 'scripts/dev-server.ts'],
     { stdio: 'inherit', env }
   );
-  serverProc.on('exit', (code) => {
-    serverProc = null;
+  serverProc = proc;
+  if (currentOrigin) {
+    scheduleReadinessSync(currentOrigin, currentHostname, currentGeneration, proc);
+  }
+  proc.on('exit', (code) => {
+    if (serverProc === proc) {
+      serverProc = null;
+    }
+    cancelPendingReadinessSync();
     if (shuttingDown) return;
     if (restartQueued) {
       restartQueued = false;
@@ -76,6 +133,8 @@ function startAppServer() {
 }
 
 function restartAppServerForOrigin() {
+  cancelPendingReadinessSync();
+  removeTunnelState(TUNNEL_STATE_FILE);
   if (!serverProc) {
     startAppServer();
     return;
@@ -89,34 +148,38 @@ async function pollTunnelEndpoint() {
   try {
     const res = await fetch(TUNNEL_METRICS_URL, { signal: AbortSignal.timeout(2500) });
     if (res.ok) {
+      consecutiveTunnelErrors = 0;
       const data = await res.json();
       const valid = parseTryCloudflareHostname(data?.hostname);
       if (valid && valid.origin !== currentOrigin) {
         currentOrigin = valid.origin;
         currentHostname = valid.hostname;
-        writeTunnelStateAtomic(TUNNEL_STATE_FILE, {
-          origin: valid.origin,
-          hostname: valid.hostname,
-          generation: crypto.randomUUID(),
-          updatedAt: new Date().toISOString(),
-        });
-        console.log(`[dev-supervisor] synchronized Cloudflare Quick Tunnel origin: ${valid.origin}`);
+        currentGeneration = crypto.randomUUID();
+        console.log(`[dev-supervisor] detected Cloudflare Quick Tunnel origin: ${valid.origin}`);
         restartAppServerForOrigin();
       }
+      return;
     }
+    consecutiveTunnelErrors += 1;
   } catch {
-    // cloudflared may still be starting or rotating; keep existing process alive and retry.
+    consecutiveTunnelErrors += 1;
+  }
+
+  if (consecutiveTunnelErrors >= 2 && currentOrigin) {
+    console.warn('[dev-supervisor] Quick Tunnel metrics unavailable; clearing stale tunnel state');
+    currentOrigin = '';
+    currentHostname = '';
+    currentGeneration = '';
+    cancelPendingReadinessSync();
+    removeTunnelState(TUNNEL_STATE_FILE);
   }
 }
 
 function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  try {
-    fs.rmSync(TUNNEL_STATE_FILE, { force: true });
-  } catch {
-    // ignore
-  }
+  cancelPendingReadinessSync();
+  removeTunnelState(TUNNEL_STATE_FILE);
   if (serverProc) serverProc.kill('SIGTERM');
   if (contractsWatcher) contractsWatcher.kill('SIGTERM');
   setTimeout(() => process.exit(code), 300).unref();
@@ -125,12 +188,7 @@ function shutdown(code = 0) {
 process.on('SIGTERM', () => shutdown(0));
 process.on('SIGINT', () => shutdown(0));
 
-try {
-  fs.rmSync(TUNNEL_STATE_FILE, { force: true });
-} catch {
-  // ignore
-}
-
+removeTunnelState(TUNNEL_STATE_FILE);
 buildInitialContracts();
 startContractsWatcher();
 startAppServer();
