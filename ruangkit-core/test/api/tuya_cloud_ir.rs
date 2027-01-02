@@ -306,3 +306,114 @@ async fn cloud_ir_client_rejects_oversized_inventory_and_missing_learning_time()
     ));
     server.abort();
 }
+
+#[tokio::test]
+async fn cloud_ir_cir14_and_cir16_arm_cancel_restart_and_cleanup_recovery() {
+    use secrecy::SecretString;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let mut db = persistence::open(Path::new(":memory:")).expect("open memory db");
+    let now = "2027-01-02T06:45:00Z";
+    db.execute(
+        "INSERT INTO devices(id,name,type,availability,revision,state_json,created_at,updated_at) VALUES('d_cloudhub0000000000000002','Cloud Hub','ir','online',1,'{}',?1,?1)",
+        [now],
+    )
+    .unwrap();
+    registry::reserve_cloud_ir_operation(
+        &mut db,
+        "cirop_race",
+        "d_cloudhub0000000000000002",
+        "cfg-1",
+        None,
+        "Fan",
+        8,
+        "Power",
+        None,
+        "req-race",
+        now,
+        "2027-01-02T06:46:00Z",
+    )
+    .unwrap();
+    registry::update_cloud_ir_operation_state(
+        &db,
+        "cirop_race",
+        "cancelled",
+        None,
+        None,
+        Some("TUYA_CLOUD_DISARM_FAILED"),
+        true,
+        now,
+    )
+    .unwrap();
+    // CIR14: late arm cannot resurrect a cancelled operation
+    assert!(
+        !registry::mark_cloud_ir_operation_armed(&db, "cirop_race", 1700000000000, now).unwrap()
+    );
+    // CIR16: cleanup_required blocks new starts until remediated
+    assert_eq!(
+        registry::reserve_cloud_ir_operation(
+            &mut db,
+            "cirop_blocked",
+            "d_cloudhub0000000000000002",
+            "cfg-1",
+            None,
+            "Fan",
+            8,
+            "Power",
+            None,
+            "req-blocked",
+            now,
+            "2027-01-02T06:46:00Z",
+        )
+        .unwrap_err(),
+        "TUYA_IR_SESSION_BUSY"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body = if req.contains("/v1.0/token") {
+                r#"{"success":true,"result":{"access_token":"tok","expire_time":7200}}"#.to_owned()
+            } else {
+                r#"{"success":true,"result":true}"#.to_owned()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+    let client = crate::tuya_cloud::TuyaCloudClient::with_loopback_base_url(
+        "cid".into(),
+        SecretString::new("sec".into()),
+        format!("http://{addr}"),
+    )
+    .unwrap();
+    assert!(client.set_ir_learning_state("hub1", false).await.is_ok());
+    registry::update_cloud_ir_operation_state(
+        &db,
+        "cirop_race",
+        "cancelled",
+        None,
+        None,
+        None,
+        false,
+        now,
+    )
+    .unwrap();
+    assert!(
+        registry::list_cloud_ir_operations(&db, "d_cloudhub0000000000000002", "cfg-1")
+            .unwrap()
+            .iter()
+            .all(|o| !o.cleanup_required)
+    );
+    server.abort();
+}

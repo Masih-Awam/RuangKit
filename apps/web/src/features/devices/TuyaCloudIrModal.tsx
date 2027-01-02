@@ -399,59 +399,69 @@ export const TuyaCloudIrModal: React.FC<TuyaCloudIrModalProps> = ({
               </div>
             )}
 
-            {!selectedRemote.isDiy && selectedRemote.categoryId === 5 && (
-              <div className="rounded-2xl border border-border-subtle p-3 space-y-3">
-                <div className="text-xs font-semibold text-ink">Preset AC Control</div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <Select
-                    value={acPower}
-                    onChange={(v) => setAcPower(v as '1' | '0')}
-                    options={[{ value: '1', label: 'Power On' }, { value: '0', label: 'Power Off' }]}
-                    ariaLabel="Cloud AC Power"
-                  />
-                  <Select
-                    value={acMode}
-                    onChange={setAcMode}
-                    options={[
-                      { value: '0', label: 'Auto' },
-                      { value: '1', label: 'Cool' },
-                      { value: '2', label: 'Dry' },
-                      { value: '3', label: 'Heat' },
-                      { value: '4', label: 'Fan' },
-                    ]}
-                    ariaLabel="Cloud AC Mode"
-                  />
-                  <Select
-                    value={acTemp}
-                    onChange={setAcTemp}
-                    options={Array.from({ length: 15 }, (_, i) => {
-                      const t = String(16 + i);
-                      return { value: t, label: `${t}°C` };
-                    })}
-                    ariaLabel="Cloud AC Temperature"
-                  />
-                  <Select
-                    value={acWind}
-                    onChange={setAcWind}
-                    options={[
-                      { value: '0', label: 'Auto Wind' },
-                      { value: '1', label: 'Low' },
-                      { value: '2', label: 'Medium' },
-                      { value: '3', label: 'High' },
-                    ]}
-                    ariaLabel="Cloud AC Wind"
-                  />
+            {selectedRemote.remoteKind !== 'unknown' && !selectedRemote.isDiy && selectedRemote.categoryId === 5 && (
+              !selectedRemote.keysFetchedAt ? (
+                <div className="rounded-2xl border border-border-subtle p-3 text-xs text-ink-muted">
+                  Load Keys to verify whether this AC remote supports multi-key scene controls or single-key commands.
                 </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => void handleSendAc()}
-                    className="px-4 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold"
-                  >
-                    Send AC Command
-                  </button>
+              ) : selectedRemote.singleAir === true ? (
+                <div className="rounded-2xl border border-border-subtle p-3 text-xs text-ink-muted">
+                  Single-key AC remote — use the verified keys below to send commands.
                 </div>
-              </div>
+              ) : (
+                <div className="rounded-2xl border border-border-subtle p-3 space-y-3">
+                  <div className="text-xs font-semibold text-ink">Preset AC Control</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <Select
+                      value={acPower}
+                      onChange={(v) => setAcPower(v as '1' | '0')}
+                      options={[{ value: '1', label: 'Power On' }, { value: '0', label: 'Power Off' }]}
+                      ariaLabel="Cloud AC Power"
+                    />
+                    <Select
+                      value={acMode}
+                      onChange={setAcMode}
+                      options={[
+                        { value: '0', label: 'Auto' },
+                        { value: '1', label: 'Cool' },
+                        { value: '2', label: 'Dry' },
+                        { value: '3', label: 'Heat' },
+                        { value: '4', label: 'Fan' },
+                      ]}
+                      ariaLabel="Cloud AC Mode"
+                    />
+                    <Select
+                      value={acTemp}
+                      onChange={setAcTemp}
+                      options={Array.from({ length: 15 }, (_, i) => {
+                        const t = String(16 + i);
+                        return { value: t, label: `${t}°C` };
+                      })}
+                      ariaLabel="Cloud AC Temperature"
+                    />
+                    <Select
+                      value={acWind}
+                      onChange={setAcWind}
+                      options={[
+                        { value: '0', label: 'Auto Wind' },
+                        { value: '1', label: 'Low' },
+                        { value: '2', label: 'Medium' },
+                        { value: '3', label: 'High' },
+                      ]}
+                      ariaLabel="Cloud AC Wind"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void handleSendAc()}
+                      className="px-4 py-1.5 rounded-full bg-primary hover:bg-primary-hover text-on-primary text-xs font-semibold"
+                    >
+                      Send AC Command
+                    </button>
+                  </div>
+                </div>
+              )
             )}
 
             <div className="space-y-2">

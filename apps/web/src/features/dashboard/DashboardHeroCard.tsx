@@ -236,7 +236,7 @@ export const HeroCard: React.FC<DashboardCardProps> = ({
     const verifyPromise = isCloudIr
       ? listTuyaCloudIrRemotesRequest(token, targetCoreId, canonicalId, controller.signal).then((res) => {
           if (controller.signal.aborted) return;
-          const match = (res.remotes ?? []).find((r) => r.remoteId === climateConfig.remoteId && !r.isDiy && r.categoryId === 5);
+          const match = (res.remotes ?? []).find((r) => r.remoteId === climateConfig.remoteId && r.remoteKind !== 'unknown' && !r.isDiy && r.categoryId === 5 && r.singleAir !== true);
           setRemoteStatus(match ? 'verified' : 'deleted');
           setCodesStatus(match ? 'loaded' : 'idle');
           setIrCodes([]);

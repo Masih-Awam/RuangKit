@@ -224,22 +224,116 @@ pub(crate) async fn learn_start(
     };
     let _ = flush_usage(&state).await;
     let armed_now = now_iso();
-    let db = state.db.lock().await;
-    if let Err(err) =
-        registry::mark_cloud_ir_operation_armed(&db, &op_id, learning_time, &armed_now)
-    {
-        return problem_typed(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Storage error",
-            &err,
-            &trace.traceparent,
-            "TUYA_STORAGE_ERROR",
-            "storage",
-            true,
+    let armed_ok = {
+        let db = state.db.lock().await;
+        match registry::mark_cloud_ir_operation_armed(&db, &op_id, learning_time, &armed_now) {
+            Ok(ok) => ok,
+            Err(err) => {
+                return problem_typed(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Storage error",
+                    &err,
+                    &trace.traceparent,
+                    "TUYA_STORAGE_ERROR",
+                    "storage",
+                    true,
+                );
+            }
+        }
+    };
+    if !armed_ok {
+        let disarm_ok = handle
+            .client
+            .set_ir_learning_state(&native_id, false)
+            .await
+            .is_ok();
+        let _ = flush_usage(&state).await;
+        let db = state.db.lock().await;
+        let err_code = if disarm_ok {
+            None
+        } else {
+            Some("TUYA_CLOUD_DISARM_FAILED")
+        };
+        let _ = registry::update_cloud_ir_operation_state(
+            &db,
+            &op_id,
+            "cancelled",
+            None,
+            None,
+            err_code,
+            !disarm_ok,
+            &now_iso(),
         );
+        let ops =
+            registry::list_cloud_ir_operations(&db, device_id, &identity.0).unwrap_or_default();
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "operation": ops.into_iter().find(|o| o.id == op_id) })),
+        )
+            .into_response();
     }
+    let db = state.db.lock().await;
     let ops = registry::list_cloud_ir_operations(&db, device_id, &identity.0).unwrap_or_default();
     Json(json!({ "operation": ops.into_iter().find(|o| o.id == op_id) })).into_response()
+}
+
+async fn load_owned_operation(
+    state: &AppState,
+    op_id: &str,
+    trace: &str,
+) -> Result<
+    (
+        registry::CloudIrOperationView,
+        String,
+        Option<String>,
+        String,
+    ),
+    Response,
+> {
+    let active = active_identity(state, trace).await?;
+    let (op, op_identity, captured) = {
+        let db = state.db.lock().await;
+        match registry::get_cloud_ir_operation_with_secret(&db, op_id) {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return Err(problem_typed(
+                    StatusCode::NOT_FOUND,
+                    "Not found",
+                    "Cloud IR operation not found",
+                    trace,
+                    "TUYA_IR_NOT_FOUND",
+                    "lookup",
+                    false,
+                ))
+            }
+            Err(err) => {
+                return Err(problem_typed(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Storage error",
+                    &err,
+                    trace,
+                    "TUYA_STORAGE_ERROR",
+                    "storage",
+                    true,
+                ))
+            }
+        }
+    };
+    if op_identity != active.0 {
+        return Err(problem_typed(
+            StatusCode::CONFLICT,
+            "Configuration changed",
+            "Operation belongs to a different Cloud configuration",
+            trace,
+            "TUYA_CLOUD_CONFIG_CHANGED",
+            "validate",
+            false,
+        ));
+    }
+    let native_id = resolve_cloud_hub(state, &op.device_id)
+        .await
+        .map_err(|failure| failure_response(&failure, trace))?;
+    Ok((op, op_identity, captured, native_id))
 }
 
 pub(crate) async fn learn_check(
@@ -250,53 +344,11 @@ pub(crate) async fn learn_check(
     let Some(op_id) = body.get("operationId").and_then(Value::as_str) else {
         return bad_request("operationId is required", &trace.traceparent);
     };
-    let active = match active_identity(&state, &trace.traceparent).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let (op, op_identity, _) = {
-        let db = state.db.lock().await;
-        match registry::get_cloud_ir_operation_with_secret(&db, op_id) {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return problem_typed(
-                    StatusCode::NOT_FOUND,
-                    "Not found",
-                    "Cloud IR operation not found",
-                    &trace.traceparent,
-                    "TUYA_IR_NOT_FOUND",
-                    "lookup",
-                    false,
-                )
-            }
-            Err(err) => {
-                return problem_typed(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Storage error",
-                    &err,
-                    &trace.traceparent,
-                    "TUYA_STORAGE_ERROR",
-                    "storage",
-                    true,
-                )
-            }
-        }
-    };
-    if op_identity != active.0 {
-        return problem_typed(
-            StatusCode::CONFLICT,
-            "Configuration changed",
-            "Operation belongs to a different Cloud configuration",
-            &trace.traceparent,
-            "TUYA_CLOUD_CONFIG_CHANGED",
-            "validate",
-            false,
-        );
-    }
-    let native_id = match resolve_cloud_hub(&state, &op.device_id).await {
-        Ok(id) => id,
-        Err(failure) => return failure_response(&failure, &trace.traceparent),
-    };
+    let (op, op_identity, _, native_id) =
+        match load_owned_operation(&state, op_id, &trace.traceparent).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
     if op.state != "waiting" {
         return Json(json!({ "operation": op })).into_response();
     }
@@ -418,53 +470,11 @@ pub(crate) async fn learn_save(
     let Some(op_id) = body.get("operationId").and_then(Value::as_str) else {
         return bad_request("operationId is required", &trace.traceparent);
     };
-    let active = match active_identity(&state, &trace.traceparent).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let (op, op_identity, captured) = {
-        let db = state.db.lock().await;
-        match registry::get_cloud_ir_operation_with_secret(&db, op_id) {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return problem_typed(
-                    StatusCode::NOT_FOUND,
-                    "Not found",
-                    "Cloud IR operation not found",
-                    &trace.traceparent,
-                    "TUYA_IR_NOT_FOUND",
-                    "lookup",
-                    false,
-                )
-            }
-            Err(err) => {
-                return problem_typed(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Storage error",
-                    &err,
-                    &trace.traceparent,
-                    "TUYA_STORAGE_ERROR",
-                    "storage",
-                    true,
-                )
-            }
-        }
-    };
-    if op_identity != active.0 {
-        return problem_typed(
-            StatusCode::CONFLICT,
-            "Configuration changed",
-            "Operation belongs to a different Cloud configuration",
-            &trace.traceparent,
-            "TUYA_CLOUD_CONFIG_CHANGED",
-            "validate",
-            false,
-        );
-    }
-    let native_id = match resolve_cloud_hub(&state, &op.device_id).await {
-        Ok(id) => id,
-        Err(failure) => return failure_response(&failure, &trace.traceparent),
-    };
+    let (op, op_identity, captured, native_id) =
+        match load_owned_operation(&state, op_id, &trace.traceparent).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
     if op.state == "saved" {
         return Json(json!({ "operation": op, "remoteId": op.remote_id })).into_response();
     }
@@ -622,56 +632,25 @@ pub(crate) async fn cancel_operation(
     Extension(trace): Extension<TraceContext>,
     Path(op_id): Path<String>,
 ) -> Response {
-    let active = match active_identity(&state, &trace.traceparent).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let (op, op_identity, _) = {
-        let db = state.db.lock().await;
-        match registry::get_cloud_ir_operation_with_secret(&db, &op_id) {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return problem_typed(
-                    StatusCode::NOT_FOUND,
-                    "Not found",
-                    "Cloud IR operation not found",
-                    &trace.traceparent,
-                    "TUYA_IR_NOT_FOUND",
-                    "lookup",
-                    false,
-                )
-            }
-            Err(err) => {
-                return problem_typed(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Storage error",
-                    &err,
-                    &trace.traceparent,
-                    "TUYA_STORAGE_ERROR",
-                    "storage",
-                    true,
-                )
-            }
-        }
-    };
-    if op_identity != active.0 {
+    let (op, op_identity, _, native_id) =
+        match load_owned_operation(&state, &op_id, &trace.traceparent).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    if op.state == "saving" {
         return problem_typed(
             StatusCode::CONFLICT,
-            "Configuration changed",
-            "Operation belongs to a different Cloud configuration",
+            "Save in progress",
+            "Cannot cancel while save is in flight; wait for save outcome",
             &trace.traceparent,
-            "TUYA_CLOUD_CONFIG_CHANGED",
-            "validate",
+            "TUYA_IR_SESSION_BUSY",
+            "cancel",
             false,
         );
     }
-    let native_id = match resolve_cloud_hub(&state, &op.device_id).await {
-        Ok(id) => id,
-        Err(failure) => return failure_response(&failure, &trace.traceparent),
-    };
     let mut cleanup_required = op.cleanup_required;
     let mut error_code = None;
-    if op.state == "waiting" || op.cleanup_required {
+    if op.state == "arming" || op.state == "waiting" || op.cleanup_required {
         match state.cloud_policy.client(&state).await {
             Ok(handle) if handle.identity == op_identity => {
                 let disarm_ok = handle
@@ -713,53 +692,11 @@ pub(crate) async fn remediate_operation(
     Extension(trace): Extension<TraceContext>,
     Path(op_id): Path<String>,
 ) -> Response {
-    let active = match active_identity(&state, &trace.traceparent).await {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let (op, op_identity, _) = {
-        let db = state.db.lock().await;
-        match registry::get_cloud_ir_operation_with_secret(&db, &op_id) {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                return problem_typed(
-                    StatusCode::NOT_FOUND,
-                    "Not found",
-                    "Cloud IR operation not found",
-                    &trace.traceparent,
-                    "TUYA_IR_NOT_FOUND",
-                    "lookup",
-                    false,
-                )
-            }
-            Err(err) => {
-                return problem_typed(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Storage error",
-                    &err,
-                    &trace.traceparent,
-                    "TUYA_STORAGE_ERROR",
-                    "storage",
-                    true,
-                )
-            }
-        }
-    };
-    if op_identity != active.0 {
-        return problem_typed(
-            StatusCode::CONFLICT,
-            "Configuration changed",
-            "Operation belongs to a different Cloud configuration",
-            &trace.traceparent,
-            "TUYA_CLOUD_CONFIG_CHANGED",
-            "validate",
-            false,
-        );
-    }
-    let native_id = match resolve_cloud_hub(&state, &op.device_id).await {
-        Ok(id) => id,
-        Err(failure) => return failure_response(&failure, &trace.traceparent),
-    };
+    let (op, op_identity, _, native_id) =
+        match load_owned_operation(&state, &op_id, &trace.traceparent).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
     if !op.cleanup_required {
         return Json(json!({ "operation": op })).into_response();
     }

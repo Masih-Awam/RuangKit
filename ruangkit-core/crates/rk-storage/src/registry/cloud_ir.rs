@@ -465,13 +465,14 @@ pub fn mark_cloud_ir_operation_armed(
     op_id: &str,
     learning_time: i64,
     now: &str,
-) -> Result<(), String> {
-    db.execute(
-        "UPDATE tuya_cloud_ir_operations SET state='waiting', learning_time=?1, cleanup_required=1, updated_at=?2 WHERE id=?3",
-        params![learning_time, now, op_id],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+) -> Result<bool, String> {
+    let changed = db
+        .execute(
+            "UPDATE tuya_cloud_ir_operations SET state='waiting', learning_time=?1, cleanup_required=1, updated_at=?2 WHERE id=?3 AND state='arming'",
+            params![learning_time, now, op_id],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(changed == 1)
 }
 
 pub fn try_begin_cloud_ir_save(db: &Connection, op_id: &str, now: &str) -> Result<bool, String> {

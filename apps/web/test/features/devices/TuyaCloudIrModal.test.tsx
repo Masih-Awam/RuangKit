@@ -120,4 +120,30 @@ describe('TuyaCloudIrModal', () => {
       expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/learn/save'))).toBe(true);
     });
   });
+
+  it('CIR15: does not advertise multi-key Preset AC Control for singleAir or unverified AC remotes', async () => {
+    const remotes = [
+      { ...FIVE_REMOTES[1], remoteId: 'r_single', remoteName: 'Single Air AC', remoteKind: 'preset', keysFetchedAt: '2027-01-02T06:00:00Z', singleAir: true },
+      { ...FIVE_REMOTES[1], remoteId: 'r_unloaded', remoteName: 'Unloaded AC', remoteKind: 'preset', keysFetchedAt: null, singleAir: null },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/tuya/cloud/ir/remotes?deviceId=d_cloudhub001')) {
+        return new Response(JSON.stringify({ remotes, remoteCount: 2 }), { status: 200 });
+      }
+      if (url.endsWith('/tuya/cloud/ir/operations?deviceId=d_cloudhub001')) {
+        return new Response(JSON.stringify({ operations: [] }), { status: 200 });
+      }
+      if (url.includes('/keys?')) {
+        return new Response(JSON.stringify({ remote: remotes[0], keys: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+
+    render(<TuyaCloudIrModal open device={CLOUD_BLASTER} token="tok" coreId="core-1" onClose={() => {}} />);
+    await screen.findByText('Single Air AC');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open' })[0]!);
+    await screen.findByText(/Single-key AC remote/i);
+    expect(screen.queryByText('Preset AC Control')).toBeNull();
+  });
 });
